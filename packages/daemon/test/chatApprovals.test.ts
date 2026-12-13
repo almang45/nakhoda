@@ -80,31 +80,26 @@ describe("permissionReply", () => {
   const decided = (decision: "allow" | "always" | "deny", extras = {}) => ({ kind: "decided" as const, decision, ...extras });
 
   it("passes answers back as updated input", () => {
-    expect(permissionReply("AskUserQuestion", ask, [], decided("allow", { answers: { "Which color?": "Red" } }))).toEqual({
+    expect(permissionReply("AskUserQuestion", ask, decided("allow", { answers: { "Which color?": "Red" } }))).toEqual({
       behavior: "allow",
       updatedInput: { ...ask, answers: { "Which color?": "Red" } },
     });
   });
 
-  it("keeps Always allow to this session, never the user's settings files", () => {
-    const suggestions = [
-      { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "make *" }], behavior: "allow", destination: "localSettings" },
-      { type: "setMode", mode: "bypassPermissions", destination: "session" },
-    ];
-    expect(permissionReply("Bash", { command: "make" }, suggestions, decided("always"))).toEqual({
+  it("never forwards Claude's rule suggestions on Always allow", () => {
+    expect(permissionReply("Bash", { command: "make" }, decided("always"))).toEqual({
       behavior: "allow",
       updatedInput: { command: "make" },
-      updatedPermissions: [{ ...suggestions[0], destination: "session" }],
     });
   });
 
   it("sends a plan back with the user's reason, and denies on no answer", () => {
-    expect(permissionReply("ExitPlanMode", {}, [], decided("deny", { message: "split step 2" }))).toEqual({
+    expect(permissionReply("ExitPlanMode", {}, decided("deny", { message: "split step 2" }))).toEqual({
       behavior: "deny",
       message: "The user sent the plan back: split step 2",
     });
-    expect(permissionReply("Bash", {}, [], { kind: "timeout" })).toMatchObject({ behavior: "deny" });
-    expect(permissionReply("Bash", {}, [], decided("deny"))).toMatchObject({ behavior: "deny" });
+    expect(permissionReply("Bash", {}, { kind: "timeout" })).toMatchObject({ behavior: "deny" });
+    expect(permissionReply("Bash", {}, decided("deny"))).toMatchObject({ behavior: "deny" });
   });
 });
 
@@ -166,6 +161,24 @@ describe("AgentStatusService chat prompts", () => {
     await expect(outcome).resolves.toEqual({ kind: "cancelled" });
     expect(ws).toMatchObject({ status: "idle", pendingApprovals: undefined });
     expect(publish).toHaveBeenCalled();
+  });
+
+  it("remembers Always allow for the exact Bash command in this session only", async () => {
+    ws.sessionId = "s1";
+    const first = service.requestChatDecision(ws, "Bash", { command: "make test" }, new AbortController().signal);
+    service.decide(ws.id, ws.pendingApprovals![0].id, "always");
+    await expect(first).resolves.toMatchObject({ kind: "decided", decision: "always" });
+
+    await expect(service.requestChatDecision(ws, "Bash", { command: "make test" }, new AbortController().signal)).resolves.toEqual({
+      kind: "decided",
+      decision: "allow",
+    });
+    void service.requestChatDecision(ws, "Bash", { command: "make test; rm -rf ~" }, new AbortController().signal);
+    expect(ws.pendingApprovals).toHaveLength(1);
+
+    ws.sessionId = "s2";
+    void service.requestChatDecision(ws, "Bash", { command: "make test" }, new AbortController().signal);
+    expect(ws.pendingApprovals).toHaveLength(2);
   });
 
   it("times out to no answer", async () => {

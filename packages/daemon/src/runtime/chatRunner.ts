@@ -15,14 +15,13 @@ export function chatPromptsViaStdio(): boolean {
 
 /** The `response` of a control_response answering a can_use_tool request. */
 export type PermissionReply =
-  | { behavior: "allow"; updatedInput: Record<string, unknown>; updatedPermissions?: unknown[] }
+  | { behavior: "allow"; updatedInput: Record<string, unknown> }
   | { behavior: "deny"; message: string };
 
 /** Asks the user about one tool call; resolves with Claude's answer. `signal` aborts when the turn ends. */
 export type PermissionRequestHandler = (
   toolName: string,
   input: Record<string, unknown>,
-  suggestions: unknown[],
   signal: AbortSignal
 ) => Promise<PermissionReply>;
 
@@ -176,10 +175,9 @@ export class ChatRunner {
         return;
       }
       const input = request.input && typeof request.input === "object" ? (request.input as Record<string, unknown>) : {};
-      const suggestions = Array.isArray(request.permission_suggestions) ? request.permission_suggestions : [];
       const controller = new AbortController();
       prompts.set(requestId, controller);
-      void permissionHandler(request.tool_name, input, suggestions, controller.signal)
+      void permissionHandler(request.tool_name, input, controller.signal)
         .catch((err: unknown): PermissionReply => ({
           behavior: "deny",
           message: `Nakhoda could not ask the user: ${err instanceof Error ? err.message : String(err)}`,

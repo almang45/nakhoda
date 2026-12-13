@@ -104,21 +104,10 @@ export function validateDecisionExtras(
 const DENIED = "Denied by the user from the Nakhoda web UI.";
 const NO_ANSWER = "No answer from the user in the Nakhoda web UI; do not retry this call, continue without it or ask in your reply.";
 
-/**
- * "Always allow" applies Claude's own suggestions for the rest of this session only: a suggestion aimed at
- * local or project settings would write to the user's settings files, which Nakhoda never does.
- */
-function sessionOnly(suggestions: unknown[]): unknown[] {
-  return suggestions
-    .filter((s): s is Record<string, unknown> => !!s && typeof s === "object" && (s as Record<string, unknown>).type === "addRules")
-    .map((s) => ({ ...s, destination: "session" }));
-}
-
 /** Turns the user's decision into the control_response Claude gets for a can_use_tool request. */
 export function permissionReply(
   toolName: string,
   input: Record<string, unknown>,
-  suggestions: unknown[],
   outcome: ApprovalOutcome
 ): PermissionReply {
   if (outcome.kind !== "decided") return { behavior: "deny", message: NO_ANSWER };
@@ -134,11 +123,6 @@ export function permissionReply(
   if (toolName === "AskUserQuestion" && outcome.answers) {
     return { behavior: "allow", updatedInput: { ...input, answers: outcome.answers } };
   }
-  if (outcome.decision === "always") {
-    const updatedPermissions = sessionOnly(suggestions);
-    return updatedPermissions.length > 0
-      ? { behavior: "allow", updatedInput: input, updatedPermissions }
-      : { behavior: "allow", updatedInput: input };
-  }
+  // "always" is remembered by Nakhoda (exact command / tool), never sent as Claude's broader rule suggestions.
   return { behavior: "allow", updatedInput: input };
 }

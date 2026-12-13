@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   NotificationToast,
   StatusExplanation,
@@ -245,6 +246,10 @@ export class AgentStatusService {
     input: Record<string, unknown>,
     signal: AbortSignal
   ): Promise<ApprovalOutcome> {
+    // The chat input is untrimmed, so Bash can be keyed on the full command's hash just like the hook path.
+    const command = toolName === "Bash" && typeof input.command === "string" ? input.command : undefined;
+    const key = approvalKey(toolName, input, command === undefined ? undefined : createHash("sha256").update(command).digest("hex"));
+    if (this.approvals.isAlwaysAllowed(ws.id, ws.sessionId, key)) return { kind: "decided", decision: "allow" };
     const details = describeChatRequest(toolName, input);
     const request = this.approvals.request(ws.id, details, signal);
     if (!request) {
@@ -257,6 +262,7 @@ export class AgentStatusService {
     logEvent("info", "approvals", "requested", { workspaceId: ws.id, approvalId: request.approval.id, tool: details.toolName, kind: details.kind });
 
     const outcome = await request.outcome;
+    if (outcome.kind === "decided" && outcome.decision === "always") this.approvals.rememberAlwaysAllow(ws.id, ws.sessionId, key);
     const remaining = this.approvals.pendingFor(ws.id);
     ws.pendingApprovals = remaining.length > 0 ? remaining : undefined;
     logEvent("info", "approvals", "settled", {

@@ -90,7 +90,7 @@ describe("ChatRunner stdio permission prompts", () => {
     }));
     const result = await run("hello", handler, "plan");
 
-    expect(handler).toHaveBeenCalledWith("AskUserQuestion", { questions: [] }, [{ type: "addRules" }], expect.any(AbortSignal));
+    expect(handler).toHaveBeenCalledWith("AskUserQuestion", { questions: [] }, expect.any(AbortSignal));
     expect(result.outcome).toBe("complete");
     expect(JSON.parse(result.text)).toEqual({
       subtype: "success",
@@ -105,7 +105,7 @@ describe("ChatRunner stdio permission prompts", () => {
 
   it("aborts an open prompt when the turn is interrupted", async () => {
     let signal: AbortSignal | undefined;
-    const handler: PermissionRequestHandler = (_tool, _input, _s, sig) => {
+    const handler: PermissionRequestHandler = (_tool, _input, sig) => {
       signal = sig;
       return new Promise(() => undefined);
     };
@@ -118,12 +118,15 @@ describe("ChatRunner stdio permission prompts", () => {
 
   it("aborts a prompt Claude withdraws and never answers it", async () => {
     let signal: AbortSignal | undefined;
-    const handler: PermissionRequestHandler = (_tool, _input, _s, sig) => {
+    const handler: PermissionRequestHandler = (_tool, _input, sig) => {
       signal = sig;
       return new Promise(() => undefined);
     };
-    void run("cancel", handler);
+    const turn = run("cancel", handler);
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    // The fake never ends this turn; stop it so the next test does not find the workspace busy.
+    runner.interrupt("ws-0000dddd");
+    await turn;
   });
 
   it("keeps the one-shot prompt argument with NAKHODA_CHAT_RUNTIME=legacy", async () => {

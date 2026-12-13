@@ -287,7 +287,7 @@ describe("NakhodaHarness", () => {
       const opts = lastTurn().opts as { permissionMode?: string; onPermissionRequest?: PermissionRequestHandler };
       expect(opts.permissionMode).toBe("plan");
 
-      const reply = opts.onPermissionRequest!("ExitPlanMode", { plan: "1. do it" }, [], new AbortController().signal);
+      const reply = opts.onPermissionRequest!("ExitPlanMode", { plan: "1. do it" }, new AbortController().signal);
       await vi.waitFor(() => expect(ws.pendingApprovals?.[0]).toMatchObject({ kind: "plan", plan: "1. do it" }));
       harness.agentStatus.decide(ws.id, ws.pendingApprovals![0].id, "allow");
       await expect(reply).resolves.toEqual({ behavior: "allow", updatedInput: { plan: "1. do it" } });

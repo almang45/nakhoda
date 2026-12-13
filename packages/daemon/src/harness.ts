@@ -700,8 +700,7 @@ export class NakhodaHarness {
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
           cliBinDir: this.cliBinDir,
           permissionMode: ws.permissionMode,
-          onPermissionRequest: (toolName, input, suggestions, signal) =>
-            this.answerChatPrompt(ws, toolName, input, suggestions, signal),
+          onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
           onMessage: (msg) => {
@@ -818,7 +817,6 @@ export class NakhodaHarness {
     ws: Workspace,
     toolName: string,
     input: Record<string, unknown>,
-    suggestions: unknown[],
     signal: AbortSignal
   ): Promise<PermissionReply> {
     const outcome = await this.agentStatus.requestChatDecision(ws, toolName, input, signal);
@@ -828,7 +826,7 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
       this.store.scheduleSave();
     }
-    return permissionReply(toolName, input, suggestions, outcome);
+    return permissionReply(toolName, input, outcome);
   }
 
   /** Chat workspaces on a Claude engine: the permission mode later turns start in. */
