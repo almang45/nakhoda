@@ -321,8 +321,8 @@ instead of the hook, so the same card appears in the chat pane and on the worksp
 extra kinds: an **AskUserQuestion** card (pick options or type an answer; Skip denies) and a **plan**
 card for `ExitPlanMode` (the plan is sanitized markdown; Approve, or Send back with optional feedback;
 approving leaves Plan mode). The turn waits for the card even with no Web UI open; after
-`NAKHODA_APPROVAL_TIMEOUT_SEC`, or on Stop, the tool is denied. Always stays scoped to that Claude
-session. The permission mode is set with `POST /api/workspaces/:id/permission-mode {"mode":"default"|"acceptEdits"|"plan"}`
+`NAKHODA_APPROVAL_TIMEOUT_SEC`, or on Stop, the tool is denied. Always works as above (same tool,
+for `Bash` the exact command, this session only); Claude's broader rule suggestions are never applied. The permission mode is set with `POST /api/workspaces/:id/permission-mode {"mode":"default"|"acceptEdits"|"plan"}`
 and applies from the next turn. `NAKHODA_CHAT_RUNTIME=legacy` restores the old `claude -p <prompt>`
 behaviour (permission tools refused).
 
