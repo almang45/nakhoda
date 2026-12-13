@@ -77,14 +77,15 @@ export function validateDecisionExtras(
       throw new ValidationError("answers must be an object of question text to answer");
     }
     const asked = new Set((approval.questions ?? []).map((q) => q.question));
-    const answers: Record<string, string> = {};
-    for (const [question, answer] of Object.entries(body.answers as Record<string, unknown>)) {
+    const entries = Object.entries(body.answers as Record<string, unknown>);
+    for (const [question, answer] of entries) {
       if (!asked.has(question)) throw new ValidationError("answers name a question that was not asked");
       if (typeof answer !== "string" || !answer.trim() || answer.length > MAX_ANSWER_CHARS) {
         throw new ValidationError(`each answer must be 1-${MAX_ANSWER_CHARS} characters`);
       }
-      answers[question] = answer;
     }
+    // fromEntries defines own properties, so a question named "__proto__" stays a plain key.
+    const answers = Object.fromEntries(entries) as Record<string, string>;
     if (Object.keys(answers).length !== asked.size) throw new ValidationError("answer every question");
     extras.answers = answers;
   } else if (kind === "question" && decision === "allow") {
@@ -109,15 +110,15 @@ const NO_ANSWER = "No answer from the user in the Nakhoda web UI; do not retry t
  * so map each back by re-sanitizing the original the same way describeChatRequest did.
  */
 function originalKeys(input: Record<string, unknown>, answers: Record<string, string>): Record<string, string> {
-  const raw = Array.isArray(input.questions) ? input.questions : [];
-  const out: Record<string, string> = {};
-  raw.forEach((q) => {
+  const raw: unknown[] = Array.isArray(input.questions) ? input.questions : [];
+  const shown = new Map(Object.entries(answers));
+  const pairs: Array<[string, string]> = [];
+  for (const q of raw) {
     const original = (q as Record<string, unknown> | null)?.question;
-    if (typeof original !== "string") return;
-    const answer = answers[sanitizeText(original, MAX_TEXT_CHARS)];
-    if (answer !== undefined) out[original] = answer;
-  });
-  return out;
+    const answer = typeof original === "string" ? shown.get(sanitizeText(original, MAX_TEXT_CHARS)) : undefined;
+    if (typeof original === "string" && answer !== undefined) pairs.push([original, answer]);
+  }
+  return Object.fromEntries(pairs);
 }
 
 /** Turns the user's decision into the control_response Claude gets for a can_use_tool request. */

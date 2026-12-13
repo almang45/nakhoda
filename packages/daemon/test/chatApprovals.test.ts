@@ -68,6 +68,13 @@ describe("validateDecisionExtras", () => {
     expect(validateDecisionExtras(question, "deny", {})).toEqual({});
   });
 
+  it("keeps a question named __proto__ as a plain answer key", () => {
+    const proto = approval({ kind: "question", questions: [{ question: "__proto__", header: "", options: [], multiSelect: false }] });
+    const { answers } = validateDecisionExtras(proto, "allow", { answers: JSON.parse('{"__proto__":"yes"}') as unknown });
+    expect(Object.getPrototypeOf(answers)).toBe(Object.prototype);
+    expect(Object.keys(answers!)).toEqual(["__proto__"]);
+  });
+
   it("takes a message only when a plan is sent back", () => {
     expect(validateDecisionExtras(plan, "deny", { message: " fewer steps " })).toEqual({ message: "fewer steps" });
     expect(validateDecisionExtras(plan, "allow", {})).toEqual({});

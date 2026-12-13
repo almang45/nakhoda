@@ -84,25 +84,23 @@ interface FormProps {
 
 function QuestionForm({ approval, busy, decide }: FormProps) {
   const questions = approval.questions ?? [];
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [typed, setTyped] = useState<Record<string, string>>({});
+  // Indexed by question position: the question text comes from the agent and must not become an object key.
+  const [picked, setPicked] = useState<string[][]>(() => questions.map(() => []));
+  const [typed, setTyped] = useState<string[]>(() => questions.map(() => ""));
 
-  const toggle = (question: string, label: string, multi: boolean) =>
-    setPicked((p) => {
-      const cur = p[question] ?? [];
-      const next = multi ? (cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]) : [label];
-      return { ...p, [question]: next };
-    });
+  const toggle = (i: number, label: string, multi: boolean) =>
+    setPicked((p) =>
+      p.map((cur, j) => (j !== i ? cur : multi ? (cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]) : [label]))
+    );
 
   // A typed answer wins over picked options; multi-select picks are joined like the CLI does.
-  const answers = Object.fromEntries(
-    questions.map((q) => [q.question, typed[q.question]?.trim() || (picked[q.question] ?? []).join(", ")])
-  );
-  const complete = questions.every((q) => answers[q.question]);
+  const answerList = questions.map((_, i) => typed[i].trim() || picked[i].join(", "));
+  const answers = Object.fromEntries(questions.map((q, i) => [q.question, answerList[i]]));
+  const complete = answerList.every(Boolean);
 
   return (
     <div className="mt-1 space-y-2">
-      {questions.map((q) => (
+      {questions.map((q, i) => (
         <fieldset key={q.question} className="space-y-1">
           <legend className="text-slate-200">{q.question}</legend>
           {q.options.map((o) => (
@@ -110,8 +108,8 @@ function QuestionForm({ approval, busy, decide }: FormProps) {
               <input
                 type={q.multiSelect ? "checkbox" : "radio"}
                 name={`${approval.id}:${q.question}`}
-                checked={(picked[q.question] ?? []).includes(o.label)}
-                onChange={() => toggle(q.question, o.label, q.multiSelect)}
+                checked={picked[i].includes(o.label)}
+                onChange={() => toggle(i, o.label, q.multiSelect)}
                 className="mt-0.5"
               />
               <span>
@@ -123,8 +121,8 @@ function QuestionForm({ approval, busy, decide }: FormProps) {
           <input
             aria-label={`Other answer to: ${q.question}`}
             placeholder="Other…"
-            value={typed[q.question] ?? ""}
-            onChange={(e) => setTyped((t) => ({ ...t, [q.question]: e.target.value }))}
+            value={typed[i]}
+            onChange={(e) => setTyped((t) => t.map((v, j) => (j === i ? e.target.value : v)))}
             maxLength={2000}
             className={fieldCls}
           />
