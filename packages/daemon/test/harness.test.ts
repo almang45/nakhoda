@@ -97,6 +97,7 @@ describe("NakhodaHarness", () => {
   describe("init / restart reconciliation", () => {
     it("idles chat workspaces and fails chat-backed jobs left running by a dead daemon", async () => {
       const chatWs = await harness.createWorkspace({ engine: "claude", name: "chat" });
+      const blockedWs = await harness.createWorkspace({ engine: "claude", name: "asking" });
       const tmuxWs = await harness.createWorkspace({ engine: "shell", name: "term" });
       const jobs: Array<Partial<CrewJob>> = [
         { id: "job-chat", status: "in_progress", workspaceId: chatWs.id },
@@ -106,6 +107,7 @@ describe("NakhodaHarness", () => {
       ];
       await restart((s) => {
         s.workspaces.find((w) => w.id === chatWs.id)!.status = "working";
+        s.workspaces.find((w) => w.id === blockedWs.id)!.status = "blocked";
         s.jobs = jobs as CrewJob[];
       });
       vi.mocked(harness.tmux.listSessions).mockResolvedValue([
@@ -118,6 +120,7 @@ describe("NakhodaHarness", () => {
         status: "idle",
         activity: "Interrupted (daemon restarted)",
       });
+      expect(harness.findWorkspace(blockedWs.id)?.status).toBe("idle");
       const status = (id: string) => harness.store.getState().jobs.find((j) => j.id === id)?.status;
       expect(status("job-chat")).toBe("failed");
       expect(status("job-orphan")).toBe("failed");

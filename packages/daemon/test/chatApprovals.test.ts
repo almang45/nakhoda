@@ -86,6 +86,17 @@ describe("permissionReply", () => {
     });
   });
 
+  it("keys answers by Claude's own question text, not the sanitized one", () => {
+    const long = `Pick one ${"x".repeat(1200)}`;
+    const input = { questions: [{ question: long, header: "H", options: [{ label: "A" }, { label: "B" }], multiSelect: false }] };
+    const shown = describeChatRequest("AskUserQuestion", input).questions![0].question;
+    expect(shown).not.toBe(long);
+    expect(permissionReply("AskUserQuestion", input, decided("allow", { answers: { [shown]: "A" } }))).toEqual({
+      behavior: "allow",
+      updatedInput: { ...input, answers: { [long]: "A" } },
+    });
+  });
+
   it("never forwards Claude's rule suggestions on Always allow", () => {
     expect(permissionReply("Bash", { command: "make" }, decided("always"))).toEqual({
       behavior: "allow",

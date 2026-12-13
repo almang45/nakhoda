@@ -104,6 +104,22 @@ export function validateDecisionExtras(
 const DENIED = "Denied by the user from the Nakhoda web UI.";
 const NO_ANSWER = "No answer from the user in the Nakhoda web UI; do not retry this call, continue without it or ask in your reply.";
 
+/**
+ * Answers come keyed by the sanitized question text the card showed; Claude matches them on its own text,
+ * so map each back by re-sanitizing the original the same way describeChatRequest did.
+ */
+function originalKeys(input: Record<string, unknown>, answers: Record<string, string>): Record<string, string> {
+  const raw = Array.isArray(input.questions) ? input.questions : [];
+  const out: Record<string, string> = {};
+  raw.forEach((q) => {
+    const original = (q as Record<string, unknown> | null)?.question;
+    if (typeof original !== "string") return;
+    const answer = answers[sanitizeText(original, MAX_TEXT_CHARS)];
+    if (answer !== undefined) out[original] = answer;
+  });
+  return out;
+}
+
 /** Turns the user's decision into the control_response Claude gets for a can_use_tool request. */
 export function permissionReply(
   toolName: string,
@@ -121,7 +137,7 @@ export function permissionReply(
     return { behavior: "deny", message: DENIED };
   }
   if (toolName === "AskUserQuestion" && outcome.answers) {
-    return { behavior: "allow", updatedInput: { ...input, answers: outcome.answers } };
+    return { behavior: "allow", updatedInput: { ...input, answers: originalKeys(input, outcome.answers) } };
   }
   // "always" is remembered by Nakhoda (exact command / tool), never sent as Claude's broader rule suggestions.
   return { behavior: "allow", updatedInput: input };

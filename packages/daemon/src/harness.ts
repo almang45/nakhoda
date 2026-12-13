@@ -262,7 +262,8 @@ export class NakhodaHarness {
         delete ws.pendingApprovals;
         changed = true;
       }
-      if (ws.backend === "chat" && ws.status === "working") {
+      // A chat blocked on a prompt lost that prompt with the old daemon, so it is idle too.
+      if (ws.backend === "chat" && (ws.status === "working" || ws.status === "blocked")) {
         ws.status = "idle";
         ws.activity = "Interrupted (daemon restarted)";
         changed = true;
