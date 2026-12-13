@@ -248,7 +248,11 @@ export class AgentStatusService {
   ): Promise<ApprovalOutcome> {
     // The chat input is untrimmed, so Bash can be keyed on the full command's hash just like the hook path.
     const command = toolName === "Bash" && typeof input.command === "string" ? input.command : undefined;
-    const key = approvalKey(toolName, input, command === undefined ? undefined : createHash("sha256").update(command).digest("hex"));
+    // A question or plan needs a fresh answer every time, even when malformed input made it a permission card.
+    const key =
+      toolName === "AskUserQuestion" || toolName === "ExitPlanMode"
+        ? null
+        : approvalKey(toolName, input, command === undefined ? undefined : createHash("sha256").update(command).digest("hex"));
     if (this.approvals.isAlwaysAllowed(ws.id, ws.sessionId, key)) return { kind: "decided", decision: "allow" };
     const details = describeChatRequest(toolName, input);
     const request = this.approvals.request(ws.id, details, signal);

@@ -181,6 +181,16 @@ describe("AgentStatusService chat prompts", () => {
     expect(ws.pendingApprovals).toHaveLength(2);
   });
 
+  it("never remembers Always for a malformed question or plan", async () => {
+    ws.sessionId = "s1";
+    const first = service.requestChatDecision(ws, "ExitPlanMode", {}, new AbortController().signal);
+    expect(ws.pendingApprovals![0].kind).toBe("permission");
+    service.decide(ws.id, ws.pendingApprovals![0].id, "always");
+    await first;
+    void service.requestChatDecision(ws, "ExitPlanMode", { plan: "1. rm -rf" }, new AbortController().signal);
+    expect(ws.pendingApprovals).toHaveLength(1);
+  });
+
   it("times out to no answer", async () => {
     const outcome = service.requestChatDecision(ws, "Bash", { command: "make" }, new AbortController().signal);
     await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
