@@ -92,7 +92,7 @@ jobs:
 
       - name: cargo clippy
         working-directory: src-tauri
-        run: cargo clippy --all-targets --no-deps
+        run: cargo clippy --locked --all-targets --no-deps
 
   codeql:
     name: CodeQL (${{ matrix.language }})
