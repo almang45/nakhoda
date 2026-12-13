@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Workspace } from "@nakhoda/shared";
-import { ChatRunner, type ChatTurnCallbacks, type PermissionRequestHandler } from "../src/runtime/chatRunner.js";
+import { PROMPT_WITHDRAWN, ChatRunner, type ChatTurnCallbacks, type PermissionRequestHandler } from "../src/runtime/chatRunner.js";
 
 // Stands in for `claude`: records its argv, asks one AskUserQuestion over the control protocol and
 // echoes the answer it gets back as the assistant reply. `hang` in the prompt never ends the turn.
@@ -114,6 +114,8 @@ describe("ChatRunner stdio permission prompts", () => {
     expect(runner.interrupt("ws-0000dddd")).toBe(true);
     await expect(turn).resolves.toMatchObject({ outcome: "interrupted" });
     expect(signal!.aborted).toBe(true);
+    // No mode picked: the user's own Claude settings decide.
+    expect(JSON.parse(await fs.readFile(argsFile, "utf8"))).not.toContain("--permission-mode");
   });
 
   it("aborts a prompt Claude withdraws and never answers it", async () => {
@@ -124,6 +126,7 @@ describe("ChatRunner stdio permission prompts", () => {
     };
     const turn = run("cancel", handler);
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    expect(signal!.reason).toBe(PROMPT_WITHDRAWN);
     // The fake never ends this turn; stop it so the next test does not find the workspace busy.
     runner.interrupt("ws-0000dddd");
     await turn;

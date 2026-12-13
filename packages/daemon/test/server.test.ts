@@ -407,6 +407,8 @@ describe("server error mapping", () => {
 
     it("answers a chat question with answers and sets a chat permission mode", async () => {
       const ws = await server.harness.createWorkspace({ engine: "claude", name: "chat", cwd: dir });
+      // Stands in for a connected web UI: with none, a chat prompt is refused without a card.
+      server.harness.agentStatus.setViewerProbe(() => true);
       const questions = [{ question: "Which color?", header: "Color", options: [{ label: "Red", description: "" }, { label: "Blue", description: "" }], multiSelect: false }];
       const outcome = server.harness.agentStatus.requestChatDecision(ws, "AskUserQuestion", { questions }, new AbortController().signal);
       const approval = ws.pendingApprovals![0];

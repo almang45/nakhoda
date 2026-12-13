@@ -823,7 +823,7 @@ export class NakhodaHarness {
     const outcome = await this.agentStatus.requestChatDecision(ws, toolName, input, signal);
     // An approved plan leaves plan mode for the rest of the session; later turns must not start in it again.
     if (toolName === "ExitPlanMode" && outcome.kind === "decided" && outcome.decision !== "deny" && ws.permissionMode === "plan") {
-      ws.permissionMode = "default";
+      ws.permissionMode = undefined;
       this.emit({ type: "workspace_updated", workspace: ws });
       this.store.scheduleSave();
     }

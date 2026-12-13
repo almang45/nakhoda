@@ -72,7 +72,8 @@ export class ApprovalBroker {
   request(
     workspaceId: string,
     details: Pick<PendingApproval, "toolName" | "inputSummary" | "kind" | "questions" | "plan">,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    timeoutMs: number = this.timeoutMs
   ): { approval: PendingApproval; outcome: Promise<ApprovalOutcome> } | null {
     if (this.pendingFor(workspaceId).length >= MAX_PENDING_PER_WORKSPACE) return null;
     const now = Date.now();
@@ -80,7 +81,7 @@ export class ApprovalBroker {
       id: `ap-${crypto.randomBytes(8).toString("hex")}`,
       ...details,
       createdAt: now,
-      expiresAt: now + this.timeoutMs,
+      expiresAt: now + timeoutMs,
     };
     const outcome = new Promise<ApprovalOutcome>((resolve) => {
       let timer: NodeJS.Timeout | null = null;
@@ -93,7 +94,7 @@ export class ApprovalBroker {
         resolve(result);
       };
       this.pending.set(approval.id, { workspaceId, approval, settle });
-      timer = setTimeout(() => settle({ kind: "timeout" }), this.timeoutMs);
+      timer = setTimeout(() => settle({ kind: "timeout" }), timeoutMs);
       if (signal?.aborted) settle({ kind: "cancelled" });
       else signal?.addEventListener("abort", onAbort, { once: true });
     });

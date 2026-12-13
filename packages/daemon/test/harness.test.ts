@@ -284,6 +284,7 @@ describe("NakhodaHarness", () => {
 
     it("starts turns in the workspace's permission mode and leaves plan mode once a plan is approved", async () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
+      harness.agentStatus.setViewerProbe(() => true);
       expect(() => harness.setPermissionMode(ws.id, "bypassPermissions")).toThrow(/mode must be one of/);
       harness.setPermissionMode(ws.id, "plan");
       await harness.sendMessage(ws.id, "plan it");
@@ -294,7 +295,7 @@ describe("NakhodaHarness", () => {
       await vi.waitFor(() => expect(ws.pendingApprovals?.[0]).toMatchObject({ kind: "plan", plan: "1. do it" }));
       harness.agentStatus.decide(ws.id, ws.pendingApprovals![0].id, "allow");
       await expect(reply).resolves.toEqual({ behavior: "allow", updatedInput: { plan: "1. do it" } });
-      expect(ws.permissionMode).toBe("default");
+      expect(ws.permissionMode).toBeUndefined();
     });
 
     it("refuses permission modes for tmux and non-Claude workspaces", async () => {

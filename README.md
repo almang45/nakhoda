@@ -320,10 +320,13 @@ shows **Allow / Always / Deny** with the tool name and an input summary on the w
 instead of the hook, so the same card appears in the chat pane and on the workspace card, with two
 extra kinds: an **AskUserQuestion** card (pick options or type an answer; Skip denies) and a **plan**
 card for `ExitPlanMode` (the plan is sanitized markdown; Approve, or Send back with optional feedback;
-approving leaves Plan mode). The turn waits for the card even with no Web UI open; after
-`NAKHODA_APPROVAL_TIMEOUT_SEC`, or on Stop, the tool is denied. Always works as above (same tool,
-for `Bash` the exact command, this session only); Claude's broader rule suggestions are never applied. The permission mode is set with `POST /api/workspaces/:id/permission-mode {"mode":"default"|"acceptEdits"|"plan"}`
-and applies from the next turn. `NAKHODA_CHAT_RUNTIME=legacy` restores the old `claude -p <prompt>`
+approving leaves Plan mode). With no Web UI connected (crew jobs, child agents) the tool is denied at
+once, without a card. A permission card waits `NAKHODA_APPROVAL_TIMEOUT_SEC`, a question or plan up to
+30 minutes; then, or on Stop, the tool is denied. Always works as above (same tool, for `Bash` the
+exact command) for the whole Claude session, across turns; Claude's broader rule suggestions are never
+applied. The permission mode is set with `POST /api/workspaces/:id/permission-mode {"mode":"default"|"acceptEdits"|"plan"}`
+and applies from the next turn; `default` passes no `--permission-mode`, so your own Claude settings
+(`permissions.defaultMode`) decide. `NAKHODA_CHAT_RUNTIME=legacy` restores the old `claude -p <prompt>`
 behaviour (permission tools refused).
 
 ### Worktrees & checkpoints

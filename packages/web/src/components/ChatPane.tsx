@@ -88,7 +88,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
             >
               {CHAT_PERMISSION_MODES.map((m) => (
                 <option key={m} value={m}>
-                  {m === "default" ? "Ask" : m === "acceptEdits" ? "Accept edits" : "Plan"}
+                  {m === "default" ? "Default" : m === "acceptEdits" ? "Accept edits" : "Plan"}
                 </option>
               ))}
             </select>

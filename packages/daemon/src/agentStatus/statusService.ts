@@ -11,7 +11,7 @@ import { ValidationError, isClaudeEngine } from "../runtime/engines.js";
 import type { TmuxSessionInfo } from "../runtime/tmux.js";
 import { ApprovalBroker, approvalKey, type ApprovalOutcome } from "./approvals.js";
 import { describeChatRequest, validateDecisionExtras } from "./chatApprovals.js";
-import { chatPromptsViaStdio } from "../runtime/chatRunner.js";
+import { PROMPT_WITHDRAWN, chatPromptsViaStdio } from "../runtime/chatRunner.js";
 import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
@@ -34,6 +34,8 @@ export const SCREEN_QUIET_MS = 2000;
 // A hook-driven pane this quiet while working/blocked most likely missed its Stop hook; re-judge the screen.
 export const HOOK_STALE_MS = 5 * 60 * 1000;
 const DENY_MESSAGE = "Denied by the user from the Nakhoda web UI.";
+// How long a chat question or plan card waits for the user; a permission uses the approval timeout.
+const ANSWER_TIMEOUT_MS = 30 * 60 * 1000;
 
 /**
  * Owns how a workspace's status is derived: Claude Code hooks first, screen rules for engines without
@@ -130,7 +132,9 @@ export class AgentStatusService {
     // findWorkspace also matches names; a hook must name the workspace by its exact id.
     if (!ws || ws.id !== evt.workspaceId) throw new ValidationError(`unknown workspace: ${evt.workspaceId}`);
     this.lastHookAt.set(ws.id, Date.now());
-    if (evt.event === "SessionEnd") this.approvals.forgetSession(ws.id);
+    // A chat turn is its own `claude -p --resume` process, so its SessionEnd is not the end of the session;
+    // chat grants are dropped when the session id changes instead (rememberAlwaysAllow / isAlwaysAllowed).
+    if (evt.event === "SessionEnd" && ws.backend !== "chat") this.approvals.forgetSession(ws.id);
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
@@ -254,8 +258,15 @@ export class AgentStatusService {
         ? null
         : approvalKey(toolName, input, command === undefined ? undefined : createHash("sha256").update(command).digest("hex"));
     if (this.approvals.isAlwaysAllowed(ws.id, ws.sessionId, key)) return { kind: "decided", decision: "allow" };
+    // Nobody to ask (crew jobs, child agents): refuse at once instead of stalling every call for the timeout.
+    if (!this.viewerProbe()) {
+      logEvent("info", "approvals", "chat_prompt_unattended", { workspaceId: ws.id, tool: toolName });
+      return { kind: "timeout" };
+    }
     const details = describeChatRequest(toolName, input);
-    const request = this.approvals.request(ws.id, details, signal);
+    // Reading a plan or answering a question takes longer than a yes/no permission.
+    const timeoutMs = details.kind === "permission" ? this.approvals.timeout : Math.max(this.approvals.timeout, ANSWER_TIMEOUT_MS);
+    const request = this.approvals.request(ws.id, details, signal, timeoutMs);
     if (!request) {
       logEvent("warn", "approvals", "too_many_pending", { workspaceId: ws.id });
       return { kind: "cancelled" };
@@ -275,15 +286,24 @@ export class AgentStatusService {
       outcome: outcome.kind === "decided" ? outcome.decision : outcome.kind,
     });
     if (this.deps.findWorkspace(ws.id) !== ws) return outcome;
-    // Cancelled means the turn is over (interrupt, exit) and the runner has set the final status already.
-    if (outcome.kind === "cancelled") {
+    // Cancelled means the turn is over (interrupt, exit) and the runner has set the final status already,
+    // unless Claude only withdrew this prompt and keeps working.
+    if (outcome.kind === "cancelled" && signal.reason !== PROMPT_WITHDRAWN) {
       this.deps.publish(ws);
       return outcome;
     }
     const change: StatusChange =
       remaining.length > 0
         ? { status: "blocked", activity: `Needs approval: ${remaining[0].toolName}` }
-        : { status: "working", activity: outcome.kind === "decided" ? `Answered ${details.toolName}` : `${details.toolName}: no answer in time` };
+        : {
+            status: "working",
+            activity:
+              outcome.kind === "decided"
+                ? `Answered ${details.toolName}`
+                : outcome.kind === "cancelled"
+                  ? `${details.toolName}: withdrawn by Claude`
+                  : `${details.toolName}: no answer in time`,
+          };
     this.transition(ws, change, { kind: "runtime", detail: `chat prompt settled: ${outcome.kind}`, at: Date.now() });
     return outcome;
   }

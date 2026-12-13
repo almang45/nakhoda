@@ -3,6 +3,7 @@ import type { PendingApproval, Workspace } from "@nakhoda/shared";
 import { ApprovalBroker } from "../src/agentStatus/approvals.js";
 import { describeChatRequest, permissionReply, validateDecisionExtras } from "../src/agentStatus/chatApprovals.js";
 import { type AgentStatusDeps, AgentStatusService } from "../src/agentStatus/statusService.js";
+import { PROMPT_WITHDRAWN } from "../src/runtime/chatRunner.js";
 import { ValidationError } from "../src/runtime/engines.js";
 
 const TIMEOUT_MS = 10_000;
@@ -151,8 +152,7 @@ describe("AgentStatusService chat prompts", () => {
       { findWorkspace: (id) => workspaces.find((w) => w.id === id), publish, notify: vi.fn() },
       new ApprovalBroker(TIMEOUT_MS)
     );
-    // No web UI connected: a chat prompt still waits, unlike the tmux hook.
-    service.setViewerProbe(() => false);
+    service.setViewerProbe(() => true);
   });
 
   afterEach(() => {
@@ -207,6 +207,44 @@ describe("AgentStatusService chat prompts", () => {
     await first;
     void service.requestChatDecision(ws, "ExitPlanMode", { plan: "1. rm -rf" }, new AbortController().signal);
     expect(ws.pendingApprovals).toHaveLength(1);
+  });
+
+  it("refuses at once with no web UI connected, without a card", async () => {
+    service.setViewerProbe(() => false);
+    await expect(service.requestChatDecision(ws, "Bash", { command: "make" }, new AbortController().signal)).resolves.toEqual({
+      kind: "timeout",
+    });
+    expect(ws.pendingApprovals).toBeUndefined();
+    expect(ws.status).toBe("working");
+  });
+
+  it("goes back to working when Claude withdraws a prompt mid-turn", async () => {
+    const ac = new AbortController();
+    const outcome = service.requestChatDecision(ws, "Bash", { command: "make" }, ac.signal);
+    expect(ws.status).toBe("blocked");
+    ac.abort(PROMPT_WITHDRAWN);
+    await expect(outcome).resolves.toEqual({ kind: "cancelled" });
+    expect(ws).toMatchObject({ status: "working", activity: "Bash: withdrawn by Claude", pendingApprovals: undefined });
+  });
+
+  it("gives a plan far longer than a permission before it times out", async () => {
+    const outcome = service.requestChatDecision(ws, "ExitPlanMode", { plan: "1. go" }, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(TIMEOUT_MS);
+    expect(ws.pendingApprovals).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    await expect(outcome).resolves.toEqual({ kind: "timeout" });
+  });
+
+  it("keeps chat Always grants across a turn's SessionEnd", async () => {
+    ws.sessionId = "s1";
+    const first = service.requestChatDecision(ws, "Write", { file_path: "a" }, new AbortController().signal);
+    service.decide(ws.id, ws.pendingApprovals![0].id, "always");
+    await first;
+    await service.handleHook({ workspace: ws.id, event: "SessionEnd", payload: { hook_event_name: "SessionEnd", session_id: "s1" } });
+    await expect(service.requestChatDecision(ws, "Write", { file_path: "b" }, new AbortController().signal)).resolves.toEqual({
+      kind: "decided",
+      decision: "allow",
+    });
   });
 
   it("times out to no answer", async () => {

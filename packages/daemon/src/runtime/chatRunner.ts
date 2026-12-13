@@ -13,6 +13,9 @@ export function chatPromptsViaStdio(): boolean {
   return process.env.NAKHODA_CHAT_RUNTIME !== "legacy";
 }
 
+/** Abort reason when Claude itself withdraws a prompt (control_cancel_request) while the turn goes on. */
+export const PROMPT_WITHDRAWN = "withdrawn";
+
 /** The `response` of a control_response answering a can_use_tool request. */
 export type PermissionReply =
   | { behavior: "allow"; updatedInput: Record<string, unknown> }
@@ -126,7 +129,8 @@ export class ChatRunner {
       args = permissionHandler
         ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"]
         : ["-p", prompt, "--output-format", "stream-json", "--verbose"];
-      if (permissionHandler) args.push("--permission-mode", opts.permissionMode ?? "default");
+      // Only a mode picked in Nakhoda; otherwise the user's own Claude settings (defaultMode) apply.
+      if (permissionHandler && opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
       if (workspace.sessionId) {
         args.push("--resume", workspace.sessionId);
       }
@@ -232,7 +236,7 @@ export class ChatRunner {
         return;
       }
       if (evt.type === "control_cancel_request" && typeof evt.request_id === "string") {
-        prompts.get(evt.request_id)?.abort();
+        prompts.get(evt.request_id)?.abort(PROMPT_WITHDRAWN);
         prompts.delete(evt.request_id);
         return;
       }
