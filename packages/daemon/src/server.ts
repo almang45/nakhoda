@@ -334,7 +334,8 @@ export async function startServer(options: {
       if (approvalMatch && req.method === "POST") {
         const body = await readBody(req);
         const ws = harness.findWorkspace(decodeURIComponent(approvalMatch[1]));
-        if (!ws || !harness.agentStatus.decide(ws.id, decodeURIComponent(approvalMatch[2]), body.decision)) {
+        const extras = { answers: body.answers, message: body.message };
+        if (!ws || !harness.agentStatus.decide(ws.id, decodeURIComponent(approvalMatch[2]), body.decision, extras)) {
           sendJson(res, 404, { error: "No such pending approval (already decided or timed out)" });
           return;
         }
@@ -397,6 +398,11 @@ export async function startServer(options: {
         }
         if (action === "explain" && req.method === "GET") {
           sendJson(res, 200, harness.explainWorkspace(id));
+          return;
+        }
+        if (action === "permission-mode" && req.method === "POST") {
+          const body = await readBody(req);
+          sendJson(res, 200, harness.setPermissionMode(id, body.mode));
           return;
         }
         if (action === "interrupt" && req.method === "POST") {

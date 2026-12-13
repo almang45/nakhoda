@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, ServerEvent, Workspace } from "@nakhoda/shared";
-import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
+import type { ChatTurnCallbacks, PermissionRequestHandler } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
 
@@ -277,6 +277,26 @@ describe("NakhodaHarness", () => {
 
       cb.onComplete("all done");
       expect(eventsOf("toast").at(-1)?.toast).toMatchObject({ title: `${ws.name} finished`, level: "success" });
+    });
+
+    it("starts turns in the workspace's permission mode and leaves plan mode once a plan is approved", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      expect(() => harness.setPermissionMode(ws.id, "bypassPermissions")).toThrow(/mode must be one of/);
+      harness.setPermissionMode(ws.id, "plan");
+      await harness.sendMessage(ws.id, "plan it");
+      const opts = lastTurn().opts as { permissionMode?: string; onPermissionRequest?: PermissionRequestHandler };
+      expect(opts.permissionMode).toBe("plan");
+
+      const reply = opts.onPermissionRequest!("ExitPlanMode", { plan: "1. do it" }, [], new AbortController().signal);
+      await vi.waitFor(() => expect(ws.pendingApprovals?.[0]).toMatchObject({ kind: "plan", plan: "1. do it" }));
+      harness.agentStatus.decide(ws.id, ws.pendingApprovals![0].id, "allow");
+      await expect(reply).resolves.toEqual({ behavior: "allow", updatedInput: { plan: "1. do it" } });
+      expect(ws.permissionMode).toBe("default");
+    });
+
+    it("refuses permission modes for tmux and non-Claude workspaces", async () => {
+      const agy = await harness.createWorkspace({ engine: "agy" });
+      expect(() => harness.setPermissionMode(agy.id, "plan")).toThrow(/Claude chat workspaces only/);
     });
 
     it("refuses a second chat turn while one is running and records nothing", async () => {

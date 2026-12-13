@@ -8,7 +8,9 @@ import type {
 import { errorMessage, logEvent } from "../log.js";
 import { ValidationError, isClaudeEngine } from "../runtime/engines.js";
 import type { TmuxSessionInfo } from "../runtime/tmux.js";
-import { ApprovalBroker, approvalKey } from "./approvals.js";
+import { ApprovalBroker, approvalKey, type ApprovalOutcome } from "./approvals.js";
+import { describeChatRequest, validateDecisionExtras } from "./chatApprovals.js";
+import { chatPromptsViaStdio } from "../runtime/chatRunner.js";
 import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
@@ -149,6 +151,8 @@ export class AgentStatusService {
     source: StatusSource,
     signal?: AbortSignal
   ): Promise<HookReply> {
+    // Chat turns answer permissions over the stdio prompt (requestChatDecision); a card here would ask twice.
+    if (ws.backend === "chat" && chatPromptsViaStdio()) return {};
     const toolName = evt.toolName ?? "tool";
     const key = approvalKey(toolName, evt.toolInput, evt.commandSha256);
     if (this.approvals.isAlwaysAllowed(ws.id, evt.sessionId, key)) {
@@ -222,11 +226,56 @@ export class AgentStatusService {
     return {};
   }
 
-  decide(workspaceId: string, approvalId: string, decision: unknown): boolean {
+  decide(workspaceId: string, approvalId: string, decision: unknown, body: { answers?: unknown; message?: unknown } = {}): boolean {
     if (decision !== "allow" && decision !== "always" && decision !== "deny") {
       throw new ValidationError("decision must be one of allow, always, deny");
     }
-    return this.approvals.decide(workspaceId, approvalId, decision);
+    const approval = this.approvals.find(workspaceId, approvalId);
+    if (!approval) return false;
+    return this.approvals.decide(workspaceId, approvalId, decision, validateDecisionExtras(approval, decision, body));
+  }
+
+  /**
+   * A chat turn's permission prompt (tool permission, AskUserQuestion, ExitPlanMode). Unlike the tmux hook it
+   * waits even with no web UI connected: a chat has no terminal to fall back to, so a timeout means deny.
+   */
+  async requestChatDecision(
+    ws: Workspace,
+    toolName: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<ApprovalOutcome> {
+    const details = describeChatRequest(toolName, input);
+    const request = this.approvals.request(ws.id, details, signal);
+    if (!request) {
+      logEvent("warn", "approvals", "too_many_pending", { workspaceId: ws.id });
+      return { kind: "cancelled" };
+    }
+    const what = details.kind === "question" ? "Question" : details.kind === "plan" ? "Plan ready for review" : `Needs approval: ${details.toolName}`;
+    ws.pendingApprovals = this.approvals.pendingFor(ws.id);
+    this.transition(ws, { status: "blocked", activity: what }, { kind: "runtime", detail: `chat prompt: ${details.toolName}`, at: Date.now() });
+    logEvent("info", "approvals", "requested", { workspaceId: ws.id, approvalId: request.approval.id, tool: details.toolName, kind: details.kind });
+
+    const outcome = await request.outcome;
+    const remaining = this.approvals.pendingFor(ws.id);
+    ws.pendingApprovals = remaining.length > 0 ? remaining : undefined;
+    logEvent("info", "approvals", "settled", {
+      workspaceId: ws.id,
+      approvalId: request.approval.id,
+      outcome: outcome.kind === "decided" ? outcome.decision : outcome.kind,
+    });
+    if (this.deps.findWorkspace(ws.id) !== ws) return outcome;
+    // Cancelled means the turn is over (interrupt, exit) and the runner has set the final status already.
+    if (outcome.kind === "cancelled") {
+      this.deps.publish(ws);
+      return outcome;
+    }
+    const change: StatusChange =
+      remaining.length > 0
+        ? { status: "blocked", activity: `Needs approval: ${remaining[0].toolName}` }
+        : { status: "working", activity: outcome.kind === "decided" ? `Answered ${details.toolName}` : `${details.toolName}: no answer in time` };
+    this.transition(ws, change, { kind: "runtime", detail: `chat prompt settled: ${outcome.kind}`, at: Date.now() });
+    return outcome;
   }
 
   /**

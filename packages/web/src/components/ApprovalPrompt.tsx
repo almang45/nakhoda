@@ -1,21 +1,31 @@
 import { useState } from "react";
-import type { ApprovalDecision, PendingApproval } from "@nakhoda/shared";
+import { marked } from "marked";
+import DOMPurify from "dompurify";
+import type { ApprovalDecision, ApprovalDecisionBody, PendingApproval } from "@nakhoda/shared";
 import { ShieldAlert } from "lucide-react";
 import { api } from "../api";
 
+type Extras = Omit<ApprovalDecisionBody, "decision">;
+
+const btn = "flex-1 rounded px-1.5 py-1 font-medium disabled:opacity-50";
+const allowBtn = `${btn} bg-emerald-600 text-white hover:bg-emerald-500`;
+const denyBtn = `${btn} bg-rose-600 text-white hover:bg-rose-500`;
+const fieldCls = "w-full rounded bg-black/40 p-1.5 text-[11px] text-slate-200 placeholder:text-slate-500";
+
 /**
- * Allow / Always allow / Deny for a Claude tool permission request. Tool name and input come from
- * the agent, so they are rendered strictly as React text (escaped), never as HTML or markdown.
+ * Card for a pending approval: tool permission (Allow / Always / Deny), AskUserQuestion (pick or
+ * type answers) or ExitPlanMode (approve or send back). Agent text is rendered as React text, and
+ * the plan as markdown sanitized with DOMPurify, never as raw HTML.
  */
 export function ApprovalPrompt({ workspaceId, approval }: { workspaceId: string; approval: PendingApproval }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const decide = async (decision: ApprovalDecision) => {
+  const decide = async (decision: ApprovalDecision, extras: Extras = {}) => {
     setBusy(true);
     setError(null);
     try {
-      await api.decideApproval(workspaceId, approval.id, decision);
+      await api.decideApproval(workspaceId, approval.id, decision, extras);
     } catch (err) {
       // Usually "already decided or timed out": Claude then asks in the terminal instead.
       setError(err instanceof Error ? err.message : String(err));
@@ -23,42 +33,148 @@ export function ApprovalPrompt({ workspaceId, approval }: { workspaceId: string;
     }
   };
 
+  const title =
+    approval.kind === "question" ? "Claude has a question" : approval.kind === "plan" ? "Review plan" : `Allow ${approval.toolName}?`;
+
   return (
     <div className="mt-1 rounded-lg border border-orange-500/50 bg-orange-500/10 p-2 text-[11px]">
       <div className="flex items-center gap-1.5 font-semibold text-orange-200">
         <ShieldAlert className="h-3 w-3 shrink-0" />
-        <span className="truncate">Allow {approval.toolName}?</span>
+        <span className="truncate">{title}</span>
       </div>
-      {approval.inputSummary && (
-        <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-black/40 p-1.5 font-mono text-[10px] text-slate-200">
-          {approval.inputSummary}
-        </pre>
+      {approval.kind === "question" ? (
+        <QuestionForm approval={approval} busy={busy} decide={decide} />
+      ) : approval.kind === "plan" ? (
+        <PlanReview approval={approval} busy={busy} decide={decide} />
+      ) : (
+        <>
+          {approval.inputSummary && (
+            <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded bg-black/40 p-1.5 font-mono text-[10px] text-slate-200">
+              {approval.inputSummary}
+            </pre>
+          )}
+          <div className="mt-1.5 flex gap-1">
+            <button disabled={busy} onClick={() => void decide("allow")} className={allowBtn}>
+              Allow
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => void decide("always")}
+              title="Allow this tool (for Bash: this exact command) for the rest of this Claude session"
+              className={`${btn} bg-slate-700 text-slate-100 hover:bg-slate-600`}
+            >
+              Always
+            </button>
+            <button disabled={busy} onClick={() => void decide("deny")} className={denyBtn}>
+              Deny
+            </button>
+          </div>
+        </>
       )}
-      <div className="mt-1.5 flex gap-1">
-        <button
-          disabled={busy}
-          onClick={() => void decide("allow")}
-          className="flex-1 rounded bg-emerald-600 px-1.5 py-1 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-        >
-          Allow
+      {error && <p className="mt-1 text-[10px] text-rose-300">{error}</p>}
+    </div>
+  );
+}
+
+interface FormProps {
+  approval: PendingApproval;
+  busy: boolean;
+  decide: (decision: ApprovalDecision, extras?: Extras) => Promise<void>;
+}
+
+function QuestionForm({ approval, busy, decide }: FormProps) {
+  const questions = approval.questions ?? [];
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [typed, setTyped] = useState<Record<string, string>>({});
+
+  const toggle = (question: string, label: string, multi: boolean) =>
+    setPicked((p) => {
+      const cur = p[question] ?? [];
+      const next = multi ? (cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]) : [label];
+      return { ...p, [question]: next };
+    });
+
+  // A typed answer wins over picked options; multi-select picks are joined like the CLI does.
+  const answers = Object.fromEntries(
+    questions.map((q) => [q.question, typed[q.question]?.trim() || (picked[q.question] ?? []).join(", ")])
+  );
+  const complete = questions.every((q) => answers[q.question]);
+
+  return (
+    <div className="mt-1 space-y-2">
+      {questions.map((q) => (
+        <fieldset key={q.question} className="space-y-1">
+          <legend className="text-slate-200">{q.question}</legend>
+          {q.options.map((o) => (
+            <label key={o.label} className="flex cursor-pointer items-start gap-1.5 text-slate-300">
+              <input
+                type={q.multiSelect ? "checkbox" : "radio"}
+                name={`${approval.id}:${q.question}`}
+                checked={(picked[q.question] ?? []).includes(o.label)}
+                onChange={() => toggle(q.question, o.label, q.multiSelect)}
+                className="mt-0.5"
+              />
+              <span>
+                {o.label}
+                {o.description && <span className="block text-[10px] text-slate-500">{o.description}</span>}
+              </span>
+            </label>
+          ))}
+          <input
+            aria-label={`Other answer to: ${q.question}`}
+            placeholder="Other…"
+            value={typed[q.question] ?? ""}
+            onChange={(e) => setTyped((t) => ({ ...t, [q.question]: e.target.value }))}
+            maxLength={2000}
+            className={fieldCls}
+          />
+        </fieldset>
+      ))}
+      <div className="flex gap-1">
+        <button disabled={busy || !complete} onClick={() => void decide("allow", { answers })} className={allowBtn}>
+          Answer
         </button>
-        <button
-          disabled={busy}
-          onClick={() => void decide("always")}
-          title="Allow this tool (for Bash: this exact command) for the rest of this Claude session"
-          className="flex-1 rounded bg-slate-700 px-1.5 py-1 font-medium text-slate-100 hover:bg-slate-600 disabled:opacity-50"
-        >
-          Always
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => void decide("deny")}
-          className="flex-1 rounded bg-rose-600 px-1.5 py-1 font-medium text-white hover:bg-rose-500 disabled:opacity-50"
-        >
-          Deny
+        <button disabled={busy} onClick={() => void decide("deny")} className={denyBtn}>
+          Skip
         </button>
       </div>
-      {error && <p className="mt-1 text-[10px] text-rose-300">{error}</p>}
+    </div>
+  );
+}
+
+function PlanReview({ approval, busy, decide }: FormProps) {
+  const [feedback, setFeedback] = useState("");
+  const html = DOMPurify.sanitize(marked.parse(approval.plan ?? "", { async: false }), {
+    USE_PROFILES: { html: true },
+  });
+
+  return (
+    <div className="mt-1 space-y-1.5">
+      <div
+        className="prose prose-invert prose-sm max-h-64 overflow-auto rounded bg-black/40 p-2 text-[11px]"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+      <textarea
+        aria-label="Feedback for sending the plan back"
+        placeholder="What should change? (optional)"
+        value={feedback}
+        onChange={(e) => setFeedback(e.target.value)}
+        maxLength={2000}
+        rows={2}
+        className={fieldCls}
+      />
+      <div className="flex gap-1">
+        <button disabled={busy} onClick={() => void decide("allow")} className={allowBtn}>
+          Approve
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => void decide("deny", feedback.trim() ? { message: feedback.trim() } : {})}
+          className={denyBtn}
+        >
+          Send back
+        </button>
+      </div>
     </div>
   );
 }

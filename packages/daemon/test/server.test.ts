@@ -405,6 +405,26 @@ describe("server error mapping", () => {
       expect(again.status).toBe(404);
     });
 
+    it("answers a chat question with answers and sets a chat permission mode", async () => {
+      const ws = await server.harness.createWorkspace({ engine: "claude", name: "chat", cwd: dir });
+      const questions = [{ question: "Which color?", header: "Color", options: [{ label: "Red", description: "" }, { label: "Blue", description: "" }], multiSelect: false }];
+      const outcome = server.harness.agentStatus.requestChatDecision(ws, "AskUserQuestion", { questions }, new AbortController().signal);
+      const approval = ws.pendingApprovals![0];
+      const url = `/api/workspaces/${ws.id}/approvals/${approval.id}`;
+
+      const missing = await api(url, { method: "POST", body: JSON.stringify({ decision: "allow" }) });
+      expect(missing.status).toBe(400);
+      const ok = await api(url, { method: "POST", body: JSON.stringify({ decision: "allow", answers: { "Which color?": "Blue" } }) });
+      expect(ok.status).toBe(200);
+      await expect(outcome).resolves.toMatchObject({ kind: "decided", answers: { "Which color?": "Blue" } });
+
+      const bad = await api(`/api/workspaces/${ws.id}/permission-mode`, { method: "POST", body: JSON.stringify({ mode: "yolo" }) });
+      expect(bad.status).toBe(400);
+      const set = await api(`/api/workspaces/${ws.id}/permission-mode`, { method: "POST", body: JSON.stringify({ mode: "acceptEdits" }) });
+      expect(set.status).toBe(200);
+      expect(await set.json()).toMatchObject({ id: ws.id, permissionMode: "acceptEdits" });
+    });
+
     it("requires the bearer token for approvals", async () => {
       const res = await fetch(`${baseUrl}/api/workspaces/ws-00000000/approvals/ap-1`, {
         method: "POST",

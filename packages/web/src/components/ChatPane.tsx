@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import type { Workspace } from "@nakhoda/shared";
+import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
 import {
   Bot,
   Send,
@@ -14,6 +14,7 @@ import {
 import { api } from "../api";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
+import { ApprovalPrompt } from "./ApprovalPrompt";
 
 interface Props {
   workspace: Workspace;
@@ -25,7 +26,19 @@ export function ChatPane({ workspace, onDelete }: Props) {
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   // The daemon runs one turn per workspace and answers 409 to a second send.
-  const running = workspace.backend === "chat" && workspace.status === "working";
+  // A turn waiting on an approval is still running, so it counts as busy too.
+  const running = workspace.backend === "chat" && (workspace.status === "working" || workspace.status === "blocked");
+  const isClaude = workspace.engine === "claude" || workspace.engine.startsWith("claude:");
+  const [modeError, setModeError] = useState<string | null>(null);
+
+  const changeMode = async (mode: ChatPermissionMode) => {
+    setModeError(null);
+    try {
+      await api.setPermissionMode(workspace.id, mode);
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : String(err));
+    }
+  };
   const endRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -65,6 +78,21 @@ export function ChatPane({ workspace, onDelete }: Props) {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {isClaude && (
+            <select
+              aria-label="Permission mode"
+              title={modeError ?? "Permission mode for the next turn"}
+              value={workspace.permissionMode ?? "default"}
+              onChange={(e) => void changeMode(e.target.value as ChatPermissionMode)}
+              className={`rounded border bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 ${modeError ? "border-rose-500" : "border-slate-700"}`}
+            >
+              {CHAT_PERMISSION_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {m === "default" ? "Ask" : m === "acceptEdits" ? "Accept edits" : "Plan"}
+                </option>
+              ))}
+            </select>
+          )}
           <ChangesPanel workspace={workspace} />
           <CheckpointsButton workspace={workspace} />
           <span className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono">
@@ -72,7 +100,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
             {(workspace.usage.inputTokens + workspace.usage.outputTokens).toLocaleString()} tok
             {workspace.usage.costUsd > 0 ? ` · $${workspace.usage.costUsd.toFixed(4)}` : ""}
           </span>
-          {workspace.status === "working" && (
+          {(running || workspace.status === "working") && (
             <button
               onClick={() => api.interruptWorkspace(workspace.id)}
               className="flex items-center gap-1 rounded bg-rose-500/20 border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/30"
@@ -166,6 +194,11 @@ export function ChatPane({ workspace, onDelete }: Props) {
 
       {/* Composer */}
       <div className="border-t border-slate-800/80 bg-[#0e121a] p-3">
+        {(workspace.pendingApprovals ?? []).map((ap) => (
+          <div key={ap.id} className="mb-2">
+            <ApprovalPrompt workspaceId={workspace.id} approval={ap} />
+          </div>
+        ))}
         {sendError && (
           <div role="alert" className="mb-2 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
             {sendError}
