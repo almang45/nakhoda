@@ -1,0 +1,109 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+
+type Handler = (e: { payload: unknown }) => void;
+
+class FakeWebview {
+  static all: FakeWebview[] = [];
+  handlers = new Map<string, Handler>();
+  close = vi.fn(async () => undefined);
+  hide = vi.fn(async () => undefined);
+  show = vi.fn(async () => undefined);
+  setPosition = vi.fn(async () => undefined);
+  setSize = vi.fn(async () => undefined);
+  constructor(
+    readonly window: unknown,
+    readonly label: string,
+    readonly options: { url: string }
+  ) {
+    FakeWebview.all.push(this);
+  }
+  once(event: string, handler: Handler) {
+    this.handlers.set(event, handler);
+    return Promise.resolve(() => undefined);
+  }
+  async emit(event: string, payload: unknown = null) {
+    await act(async () => this.handlers.get(event)?.({ payload }));
+  }
+}
+
+vi.mock("@tauri-apps/api/webview", () => ({ Webview: FakeWebview }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: "main" }) }));
+vi.mock("../src/updater", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/updater")>()),
+  isDesktop: () => true,
+}));
+vi.mock("../src/api", () => ({ api: { getPullRequest: vi.fn() } }));
+
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
+const { SidePanel } = await import("../src/components/SidePanel");
+const { useEscape } = await import("../src/escape");
+
+function Overlay() {
+  useEscape(true, () => undefined);
+  return <div>overlay</div>;
+}
+
+function Harness() {
+  const [open, setOpen] = useState(true);
+  const [overlay, setOverlay] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOverlay((o) => !o)}>toggle overlay</button>
+      {overlay && <Overlay />}
+      {open && <SidePanel view={{ kind: "web", url: "https://example.com/" }} onChange={() => undefined} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+const flush = () => act(async () => undefined);
+
+afterEach(() => {
+  cleanup();
+  FakeWebview.all = [];
+});
+
+describe("desktop browser pane", () => {
+  it("opens a native webview, hides it under an overlay, and closes it with the panel", async () => {
+    render(<Harness />);
+    const view = FakeWebview.all[0];
+    expect(view.options.url).toBe("https://example.com/");
+    await view.emit("tauri://created");
+    await flush();
+    expect(view.show).toHaveBeenCalled();
+    window.dispatchEvent(new Event("resize"));
+    expect(view.setSize).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByText("toggle overlay"));
+    await flush();
+    expect(view.hide).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText("Close side panel"));
+    await flush();
+    expect(view.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes a webview closed before creation only once it exists, and reports create errors", async () => {
+    render(<Harness />);
+    const early = FakeWebview.all[0];
+    fireEvent.click(screen.getByLabelText("Reload"));
+    await flush();
+    expect(early.close).not.toHaveBeenCalled();
+    await early.emit("tauri://created");
+    await flush();
+    expect(early.close).toHaveBeenCalledTimes(1);
+
+    const second = FakeWebview.all[1];
+    await second.emit("tauri://error", "unstable feature missing");
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain("unstable feature missing");
+    fireEvent.click(screen.getByLabelText("Close side panel"));
+    await flush();
+    expect(second.close).not.toHaveBeenCalled();
+  });
+});

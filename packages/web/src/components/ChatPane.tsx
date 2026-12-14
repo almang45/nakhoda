@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import type { Workspace } from "@nakhoda/shared";
@@ -30,6 +30,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
   // The daemon runs one turn per workspace and answers 409 to a second send.
   const running = workspace.backend === "chat" && workspace.status === "working";
   const endRef = useRef<HTMLDivElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -53,16 +54,23 @@ export function ChatPane({ workspace, onDelete }: Props) {
   };
 
   // Agent links must never navigate the app's own webview away: open them beside the chat instead.
-  const onTranscriptClick = (e: MouseEvent) => {
-    const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
-    // In a browser tab, Cmd/Ctrl-click keeps its usual "open in new tab".
-    if (!link || (!isDesktop() && !isPlainClick(e))) return;
-    const href = link.getAttribute("href") ?? "";
-    if (href.startsWith("#")) return;
-    e.preventDefault();
-    const view = sideViewFor(href);
-    if (view) setSide(view);
-  };
+  // Delegated natively: the links live in sanitized HTML, not in React elements.
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const onClick = (e: MouseEvent) => {
+      const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
+      // In a browser tab, Cmd/Ctrl-click keeps its usual "open in new tab".
+      if (!link || (!isDesktop() && !isPlainClick(e))) return;
+      const href = link.getAttribute("href") ?? "";
+      if (href.startsWith("#")) return;
+      e.preventDefault();
+      const view = sideViewFor(href);
+      if (view) setSide(view);
+    };
+    el.addEventListener("click", onClick);
+    return () => el.removeEventListener("click", onClick);
+  }, []);
 
   return (
     <div className="flex h-full bg-[#0b0e14]">
@@ -109,7 +117,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
         </div>
 
         {/* Transcript */}
-        <div onClick={onTranscriptClick} className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+        <div ref={transcriptRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
           {workspace.messages.length === 0 && (
             <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
               <Bot className="h-10 w-10 mb-3 text-slate-700" />

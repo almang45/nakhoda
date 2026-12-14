@@ -24,7 +24,7 @@ const pr: PullRequestDiff = {
 };
 
 vi.mock("../src/api", () => ({
-  api: { getPullRequest: vi.fn(async () => pr), sendMessage: vi.fn(), interruptWorkspace: vi.fn() },
+  api: { getPullRequest: vi.fn(async () => pr), sendMessage: vi.fn(async () => undefined), interruptWorkspace: vi.fn(async () => undefined) },
 }));
 
 // jsdom has no layout: ChatPane scrolls to the newest message on mount.
@@ -131,5 +131,40 @@ describe("ChatPane side panel", () => {
     expect(screen.getByTitle("Browser").getAttribute("src")).toBe("https://example.com/docs");
     fireEvent.click(screen.getByText("#7"));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("gh api failed"));
+  });
+
+  it("sends, restores a refused message, shows tools, stops and closes", async () => {
+    const onDelete = vi.fn();
+    const busy = {
+      ...workspace,
+      status: "working",
+      usage: { inputTokens: 10, outputTokens: 5, costUsd: 0.25 },
+      messages: [
+        { id: "t1", role: "tool", content: "", toolName: "Bash", toolInput: "ls -la" },
+        { id: "u1", role: "user", content: "hello" },
+        { id: "s1", role: "system", content: "boom" },
+      ],
+    } as unknown as Workspace;
+    const { rerender } = render(<ChatPane workspace={busy} onDelete={onDelete} />);
+    expect(screen.getByText("Bash")).toBeTruthy();
+    expect(screen.getByText("ls -la")).toBeTruthy();
+    expect(screen.getByText(/15 tok · \$0\.2500/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Stop"));
+    expect(api.interruptWorkspace).toHaveBeenCalledWith("ws-1");
+    fireEvent.click(screen.getByTitle("Close workspace"));
+    expect(onDelete).toHaveBeenCalled();
+
+    rerender(<ChatPane workspace={{ ...busy, status: "idle", messages: [] } as unknown as Workspace} />);
+    expect(screen.getByText(/Send a prompt below/)).toBeTruthy();
+    const box = screen.getByPlaceholderText(/Message agent/) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "do it" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith("ws-1", "do it"));
+
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error("turn still running"));
+    fireEvent.change(box, { target: { value: "again" } });
+    fireEvent.click(screen.getByText("Send"));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("turn still running"));
+    expect(box.value).toBe("again");
   });
 });

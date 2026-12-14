@@ -63,7 +63,7 @@ function unquoteGitPath(quoted: string): string {
     if (body[i] !== "\\") {
       bytes.push(body.charCodeAt(i));
     } else if (/^[0-7]{3}$/.test(body.slice(i + 1, i + 4))) {
-      bytes.push(parseInt(body.slice(i + 1, i + 4), 8));
+      bytes.push(Number.parseInt(body.slice(i + 1, i + 4), 8));
       i += 3;
     } else {
       bytes.push(C_ESCAPES[body[i + 1]] ?? body.charCodeAt(i + 1));
