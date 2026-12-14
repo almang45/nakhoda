@@ -42,6 +42,7 @@ import {
 } from "./runtime/engines.js";
 import { AgentHierarchy, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
+import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { AgentStatusService, type HookReply } from "./agentStatus/statusService.js";
@@ -138,6 +139,7 @@ export class NakhodaHarness {
   private opsTimer: NodeJS.Timeout | null = null;
   private statusTimer: NodeJS.Timeout | null = null;
   private andonTimer: NodeJS.Timeout | null = null;
+  private andonKey = "";
   private stopped = false;
   private serverUrl: string;
   /** `<dataDir>/bin` holding a `nakhoda` link to the desktop app's bundled CLI; prepended to agents' PATH. */
@@ -185,7 +187,12 @@ export class NakhodaHarness {
     this.subscribe((event) => this.hierarchy.onEvent(event));
     // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
     this.subscribe((event) => {
-      if (event.type === "workspace_updated" || event.type === "workspace_removed") this.scheduleAndonSync();
+      if (event.type !== "workspace_updated" && event.type !== "workspace_removed") return;
+      // Streamed chat messages and title changes also emit workspace_updated; only lamp changes need a sync.
+      const key = this.store.getState().workspaces.map((w) => `${w.id}:${andonLamp(w)}`).join();
+      if (key === this.andonKey) return;
+      this.andonKey = key;
+      this.scheduleAndonSync();
     });
     this.spaces = new SpaceService({
       state: () => this.store.getState(),
@@ -264,9 +271,10 @@ export class NakhodaHarness {
   private async syncAndon(): Promise<void> {
     try {
       const state = this.store.getState();
-      const andon = await this.ops.syncAndonBridge(state.workspaces, !state.settings.disabledMods.includes("andon"));
-      const prev = this.opsCache?.andon;
+      await this.ops.syncAndonBridge(state.workspaces, !state.settings.disabledMods.includes("andon"));
       if (!this.opsCache || this.stopped) return;
+      const prev = this.opsCache.andon;
+      const andon = this.ops.andonState(this.store.getState().workspaces);
       this.opsCache = { ...this.opsCache, andon };
       const changed =
         !prev ||
@@ -385,12 +393,14 @@ export class NakhodaHarness {
     };
   }
 
-  private opsSnapshot(): Promise<OpsSnapshot> {
+  private async opsSnapshot(): Promise<OpsSnapshot> {
     const state = this.store.getState();
-    return this.ops.snapshot(state.workspaces, {
+    const snap = await this.ops.snapshot(state.workspaces, {
       defaultAccount: state.settings.defaultClaudeAccount,
       disabledMods: state.settings.disabledMods,
     });
+    // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
+    return { ...snap, andon: this.ops.andonState(this.store.getState().workspaces) };
   }
 
   getSettings(): NakhodaSettings {

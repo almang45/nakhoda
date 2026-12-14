@@ -210,10 +210,29 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
       expect(harness.ops.snapshot).toHaveBeenCalledTimes(snapshots);
 
-      // Same counts: bridge files are rewritten but clients get no redundant push.
+      // Updates that leave every lamp alone (streamed chat messages, titles) write no bridge files.
+      ws.activity = "Using Bash…";
       harness.emit({ type: "workspace_updated", workspace: ws });
       await vi.advanceTimersByTimeAsync(300);
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
       expect(eventsOf("ops_updated")).toHaveLength(1);
+    });
+
+    it("keeps a lamp change made while a slow ops poll was running", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      await vi.advanceTimersByTimeAsync(300);
+      let finishPoll!: (snap: unknown) => void;
+      vi.mocked(harness.ops.snapshot).mockImplementationOnce(() => new Promise((resolve) => (finishPoll = resolve)));
+      await vi.advanceTimersByTimeAsync(15_000);
+
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      finishPoll({ stub: true, andon: { lamp: "green", workingCount: 0 } });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
     });
 
     it("kills leftover herdr viewer sessions at startup", async () => {
