@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CrewJob,
   CrewMember,
@@ -64,6 +64,13 @@ import { closeTopOverlay, useEscape } from "./escape";
 
 type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
 
+const TERMINAL_INPUT = "main .xterm-helper-textarea";
+
+/** Tab on a sidebar control would only walk the sidebar's buttons. */
+function isInSidebar(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-sidebar]") !== null;
+}
+
 function UnauthorizedScreen() {
   return (
     // No top bar here, so the whole background moves the window under the macOS overlay title bar.
@@ -112,6 +119,9 @@ export function App() {
   const [nav, setNav] = useState<NavMode>("workspace");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
+  // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
+  const [focusPick, setFocusPick] = useState<{ id: string | null; n: number }>({ id: null, n: 0 });
+  const lastTerminalInput = useRef<HTMLElement | null>(null);
   const [splitMode, setSplitMode] = useState(false);
   const [opsDrawerOpen, setOpsDrawerOpen] = useState(false);
 
@@ -269,16 +279,41 @@ export function App() {
 
   useEffect(() => requestOsNotifyPermissionOnFirstGesture(), []);
 
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && e.target.matches(TERMINAL_INPUT)) lastTerminalInput.current = e.target;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  const pickFocus = useCallback((id: string) => setFocusPick((p) => ({ id, n: p.n + 1 })), []);
+  const showWorkspace = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      pickFocus(id);
+    },
+    [pickFocus]
+  );
+
   // Keyboard shortcuts (cmux / awak style)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.key.toLowerCase() === "u") {
+      if (e.key === "Tab" && !e.shiftKey && isInSidebar(e.target)) {
+        // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
+        const last = lastTerminalInput.current;
+        const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
+        if (input) {
+          e.preventDefault();
+          input.focus();
+        }
+      } else if (e.altKey && e.key.toLowerCase() === "u") {
         e.preventDefault();
         // Urgent work in another space is still urgent: jump there, switching the filter if needed.
         const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
         if (urgent) {
           if (!visibleWorkspaces.includes(urgent)) setSpaceFilter(filterFor(urgent, spaces));
-          setActiveId(urgent.id);
+          showWorkspace(urgent.id);
           setNav("workspace");
           api.markRead(urgent.id);
         }
@@ -297,14 +332,14 @@ export function App() {
         const delta = e.key === "ArrowUp" ? -1 : 1;
         const next = treeRows[(idx + delta + treeRows.length) % treeRows.length]?.workspace;
         if (next) {
-          setActiveId(next.id);
+          showWorkspace(next.id);
           setNav("workspace");
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId]);
+  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId, showWorkspace]);
 
   /** Shows a workspace, switching the space filter when it lives in another space. */
   const openWorkspace = (target: Workspace | string) => {
@@ -313,7 +348,7 @@ export function App() {
       const home = filterFor(w, spaces);
       if (home !== spaceFilter) setSpaceFilter(home);
     }
-    setActiveId(typeof target === "string" ? target : target.id);
+    showWorkspace(typeof target === "string" ? target : target.id);
     setNav("workspace");
   };
 
@@ -321,8 +356,9 @@ export function App() {
     setNav("workspace");
     if (asSecondary && splitMode) {
       setSecondaryId(w.id);
+      pickFocus(w.id);
     } else {
-      setActiveId(w.id);
+      showWorkspace(w.id);
     }
     if (w.unread > 0 || w.needsAttention) {
       api.markRead(w.id).catch(() => {});
@@ -361,6 +397,11 @@ export function App() {
     workspaces.find((w) => w.id === secondaryId) ??
     visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
     null;
+  // Focus follows the picked pane while it is on screen, else the primary pane actually shown.
+  const focusTargetId =
+    focusPick.id !== null && (focusPick.id === activeWs?.id || (splitMode && focusPick.id === secondaryWs?.id))
+      ? focusPick.id
+      : (activeWs?.id ?? null);
 
   const openNewWorkspace = () => {
     setNewSpace(currentSpaceId ?? "");
@@ -428,7 +469,7 @@ export function App() {
     return ws.backend === "chat" ? (
       <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
     ) : (
-      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} />
+      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} focusRequest={ws.id === focusTargetId ? focusPick.n : null} />
     );
   };
 
@@ -437,7 +478,7 @@ export function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#090b10] text-slate-100">
       {/* Left cmux-style Vertical Sidebar */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
+      <aside data-sidebar className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
         {/* Brand */}
         <div
           data-tauri-drag-region

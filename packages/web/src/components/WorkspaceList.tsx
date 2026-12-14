@@ -56,6 +56,9 @@ function Row({
     <div>
       <button
         onClick={(e) => onSelect(w, e.shiftKey)}
+        // Herdr-style: rows never take focus, so the terminal keeps the cursor and Tab stays in it.
+        onMouseDown={(e) => e.preventDefault()}
+        tabIndex={-1}
         onContextMenu={onContextMenu}
         style={depth > 0 ? { marginLeft: `${indent}rem`, width: `calc(100% - ${indent}rem)` } : undefined}
         className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${tone}`}
