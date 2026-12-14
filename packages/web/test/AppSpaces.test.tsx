@@ -36,9 +36,9 @@ vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: (
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
 vi.mock("../src/components/TerminalPane", () => ({
-  TerminalPane: ({ workspace, autoFocus }: { workspace: Workspace; autoFocus?: boolean }) => (
+  TerminalPane: ({ workspace, focusRequest }: { workspace: Workspace; focusRequest?: number | null }) => (
     <div>
-      <div data-testid="pane" data-autofocus={String(autoFocus)}>
+      <div data-testid="pane" data-focus={String(focusRequest)}>
         {workspace.name}
       </div>
       <textarea aria-label={`${workspace.name} input`} className="xterm-helper-textarea" />
@@ -91,6 +91,7 @@ function snapshot(workspaces: Workspace[], spaces: Space[]): ServerEvent {
   return { type: "snapshot", workspaces, spaces, crew: [], jobs: [], schedules: [], ops: null as never };
 }
 
+const focusOf = () => screen.getAllByTestId("pane").map((p) => `${p.textContent}:${p.dataset.focus}`);
 const sidebar = () => screen.getByLabelText("Spaces").parentElement as HTMLElement;
 
 beforeEach(() => {
@@ -158,15 +159,33 @@ describe("App spaces", () => {
     expect(fireEvent.keyDown(settings, { key: "Tab" })).toBe(true);
   });
 
+  it("focuses the pane actually shown after split off, a space switch or a removal", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c", { spaceId: "sp-2" })], [work, pro]));
+    fireEvent.click(screen.getByText("toggle split"));
+    fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
+    fireEvent.click(screen.getByText("toggle split"));
+    expect(focusOf()).toEqual(["a:1"]);
+
+    fireEvent.click(screen.getByTitle("Pro (Alt+2)"));
+    expect(focusOf()).toEqual(["b:1"]);
+
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "b" } as ServerEvent);
+    expect(focusOf()).toEqual(["c:1"]);
+  });
+
   it("in split mode focuses only the picked pane and sends Tab to the terminal last typed in", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
     fireEvent.click(screen.getByText("toggle split"));
-    const focusOf = () => screen.getAllByTestId("pane").map((p) => `${p.textContent}:${p.dataset.autofocus}`);
+    expect(focusOf()).toEqual(["a:0", "b:null"]);
     fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
-    expect(focusOf()).toEqual(["a:false", "b:true"]);
+    expect(focusOf()).toEqual(["a:null", "b:1"]);
     fireEvent.click(within(sidebar()).getByText("a"));
-    expect(focusOf()).toEqual(["a:true", "b:false"]);
+    expect(focusOf()).toEqual(["a:2", "b:null"]);
+    // Picking the same pane again asks for focus again.
+    fireEvent.click(within(sidebar()).getByText("a"));
+    expect(focusOf()).toEqual(["a:3", "b:null"]);
 
     screen.getByLabelText("b input").focus();
     const chip = within(sidebar()).getAllByRole("button")[0];

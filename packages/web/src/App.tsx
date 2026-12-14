@@ -119,8 +119,8 @@ export function App() {
   const [nav, setNav] = useState<NavMode>("workspace");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
-  // The pane the user last picked; only it takes focus, so mounting the other split pane does not steal it.
-  const [focusId, setFocusId] = useState<string | null>(null);
+  // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
+  const [focusPick, setFocusPick] = useState<{ id: string | null; n: number }>({ id: null, n: 0 });
   const lastTerminalInput = useRef<HTMLElement | null>(null);
   const [splitMode, setSplitMode] = useState(false);
   const [opsDrawerOpen, setOpsDrawerOpen] = useState(false);
@@ -287,9 +287,10 @@ export function App() {
     return () => document.removeEventListener("focusin", onFocusIn);
   }, []);
 
+  const pickFocus = (id: string) => setFocusPick((p) => ({ id, n: p.n + 1 }));
   const showWorkspace = (id: string) => {
     setActiveId(id);
-    setFocusId(id);
+    pickFocus(id);
   };
 
   // Keyboard shortcuts (cmux / awak style)
@@ -352,7 +353,7 @@ export function App() {
     setNav("workspace");
     if (asSecondary && splitMode) {
       setSecondaryId(w.id);
-      setFocusId(w.id);
+      pickFocus(w.id);
     } else {
       showWorkspace(w.id);
     }
@@ -393,6 +394,11 @@ export function App() {
     workspaces.find((w) => w.id === secondaryId) ??
     visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
     null;
+  // Focus follows the picked pane while it is on screen, else the primary pane actually shown.
+  const focusTargetId =
+    focusPick.id !== null && (focusPick.id === activeWs?.id || (splitMode && focusPick.id === secondaryWs?.id))
+      ? focusPick.id
+      : (activeWs?.id ?? null);
 
   const openNewWorkspace = () => {
     setNewSpace(currentSpaceId ?? "");
@@ -460,7 +466,7 @@ export function App() {
     return ws.backend === "chat" ? (
       <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
     ) : (
-      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} autoFocus={ws.id === (focusId ?? activeId)} />
+      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} focusRequest={ws.id === focusTargetId ? focusPick.n : null} />
     );
   };
 
