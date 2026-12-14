@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   CrewJob,
   CrewMember,
@@ -31,6 +31,7 @@ import { EngineSelect, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { HerdrImportDialog } from "./components/HerdrImportDialog";
+import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
@@ -50,9 +51,16 @@ import {
 } from "./spaceView";
 import { MemoryView } from "./components/MemoryView";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { hasOverlayTitleBar, isDesktop, onOpenSettings } from "./updater";
+import {
+  CLOSE_WORKSPACE_EVENT,
+  NEW_WORKSPACE_EVENT,
+  hasOverlayTitleBar,
+  isDesktop,
+  onMenuEvent,
+  onOpenSettings,
+} from "./updater";
 import { SettingsView } from "./components/SettingsView";
-import { useEscape } from "./escape";
+import { closeTopOverlay, useEscape } from "./escape";
 
 type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
 
@@ -110,6 +118,7 @@ export function App() {
   // New workspace modal
   const [showNew, setShowNew] = useState(false);
   const [showHerdr, setShowHerdr] = useState(false);
+  const [showBg, setShowBg] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEngine, setNewEngine] = useEngineChoice(accounts, defaultAccount);
   const [newBackend, setNewBackend] = useState<RuntimeBackend>("tmux");
@@ -144,6 +153,25 @@ export function App() {
     return () => {
       cancelled = true;
       unlisten?.();
+    };
+  }, []);
+
+  // File menu ⌘T / ⌘W; the ref keeps the once-registered listeners on this render's state.
+  const menuActions = useRef({ newWorkspace: () => {}, closeActive: () => {} });
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const stops: Array<() => void> = [];
+    let cancelled = false;
+    const subscribe = (event: string, run: () => void) =>
+      onMenuEvent(event, run).then(
+        (stop) => (cancelled ? stop() : stops.push(stop)),
+        (err: unknown) => console.warn(JSON.stringify({ component: "menu", event: "listen_failed", menuEvent: event, error: String(err) }))
+      );
+    void subscribe(NEW_WORKSPACE_EVENT, () => menuActions.current.newWorkspace());
+    void subscribe(CLOSE_WORKSPACE_EVENT, () => menuActions.current.closeActive());
+    return () => {
+      cancelled = true;
+      stops.forEach((stop) => stop());
     };
   }, []);
 
@@ -349,6 +377,35 @@ export function App() {
     });
   };
 
+  const pushToast = (toast: Omit<NotificationToast, "timestamp">, ttlMs = 5000) => {
+    setToasts((prev) => [{ ...toast, timestamp: Date.now() }, ...prev].slice(0, 4));
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
+  };
+
+  // ⌘W closes what Escape would (popups, then views); closing an agent takes a second press within 3 s, since it stops the agent.
+  const closeArmed = useRef<{ id: string; at: number } | null>(null);
+  const closeActive = () => {
+    if (closeTopOverlay() || !activeWs) return;
+    const armed = closeArmed.current;
+    if (armed?.id === activeWs.id && Date.now() - armed.at < 3000) {
+      closeArmed.current = null;
+      api.deleteWorkspace(activeWs.id).catch((err: unknown) =>
+        pushToast({ id: `close-${activeWs.id}-${Date.now()}`, title: "Could not close workspace", body: err instanceof Error ? err.message : String(err), level: "error" })
+      );
+      return;
+    }
+    closeArmed.current = { id: activeWs.id, at: Date.now() };
+    pushToast({
+      id: `close-armed-${activeWs.id}-${Date.now()}`,
+      title: `Press ⌘W again to close ${activeWs.title ?? activeWs.name}`,
+      body: "Closing a workspace stops its agent.",
+      level: "warning",
+    }, 3000);
+  };
+  useEffect(() => {
+    menuActions.current = { newWorkspace: openNewWorkspace, closeActive };
+  });
+
   const reviewCount = jobs.filter((j) => j.status === "review").length;
 
   const renderWorkspacePane = (ws: Workspace | null) => {
@@ -362,6 +419,7 @@ export function App() {
             openWorkspace(created);
           }}
           onImportHerdr={() => setShowHerdr(true)}
+          onAttachBackground={() => setShowBg(true)}
         />
       );
     }
@@ -388,9 +446,6 @@ export function App() {
           <div data-tauri-drag-region className="flex items-center gap-2">
             <img src="/icon-192.png" alt="Nakhoda" className="h-5 w-5 rounded" />
             <span className="text-sm font-bold tracking-tight text-slate-100">nakhoda</span>
-            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-indigo-300">
-              harness
-            </span>
           </div>
           <button
             onClick={openNewWorkspace}
@@ -603,6 +658,8 @@ export function App() {
         />
       )}
 
+      {showBg && <BackgroundAgentsDialog onClose={() => setShowBg(false)} onOpenWorkspace={(id) => openWorkspace(id)} />}
+
       {/* New Workspace Modal */}
       {showNew && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -618,6 +675,15 @@ export function App() {
                   className="text-[11px] text-indigo-300 hover:text-indigo-200"
                 >
                   Import from Herdr…
+                </button>
+                <button
+                  onClick={() => {
+                    setShowNew(false);
+                    setShowBg(true);
+                  }}
+                  className="text-[11px] text-indigo-300 hover:text-indigo-200"
+                >
+                  Attach background…
                 </button>
                 <button onClick={() => setShowNew(false)} title="Close (Esc)" aria-label="Close" className="text-slate-400">
                   <X className="h-4 w-4" />

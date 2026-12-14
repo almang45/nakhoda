@@ -80,6 +80,16 @@ export async function onOpenSettings(listener: () => void): Promise<() => void> 
   return listen(OPEN_SETTINGS_EVENT, () => listener());
 }
 
+// Must match NEW_WORKSPACE_EVENT and CLOSE_WORKSPACE_EVENT in src-tauri/src/lib.rs (File menu ⌘T / ⌘W).
+export const NEW_WORKSPACE_EVENT = "nakhoda://new-workspace";
+export const CLOSE_WORKSPACE_EVENT = "nakhoda://close-workspace";
+
+/** Subscribes to a native menu event; returns the unsubscribe function. */
+export async function onMenuEvent(event: string, listener: () => void): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen(event, () => listener());
+}
+
 /** Desktop app version, or null in the browser. */
 export async function desktopVersion(): Promise<string | null> {
   if (!isDesktop()) return null;
