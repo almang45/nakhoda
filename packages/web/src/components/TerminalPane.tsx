@@ -8,7 +8,7 @@ import { Columns2, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } fro
 import { api, getWsBase } from "../api";
 import { wsProtocols } from "../auth";
 import { findKeyHandler, isMacPlatform } from "../terminalSearch";
-import { terminalLinkActivator } from "../terminalLinks";
+import { linkTargetTooltip, terminalLinkActivator } from "../terminalLinks";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { TerminalSearchBar } from "./TerminalSearchBar";
@@ -48,7 +48,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       lineHeight: 1.25,
       cursorBlink: true,
       // OSC 8 hyperlinks (what Claude Code prints); the default handler relies on window.open, which the desktop webview ignores.
-      linkHandler: { activate: activateLink, allowNonHttpProtocols: false },
+      linkHandler: { activate: activateLink, ...linkTargetTooltip(el) },
       theme: {
         background: "#0b0e14",
         foreground: "#e2e8f0",
