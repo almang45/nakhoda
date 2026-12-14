@@ -44,5 +44,6 @@ describe("CrewBoard job cards", () => {
     fireEvent.click(links[0]);
     expect(onOpen).toHaveBeenCalledWith("ws-live");
     expect(screen.getByText("Chat closed")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /Send Back/ })).toHaveLength(1);
   });
 });

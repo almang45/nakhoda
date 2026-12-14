@@ -4,21 +4,30 @@ interface CommandIo {
   log: (line: string) => void;
 }
 
-const JOB_USAGE = "Usage: nakhoda job add <title> <instructions> [--crew ID] [--worktree]";
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree]";
 
 /** Handles `nakhoda job add ...`; returns false for any other command. */
 export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string): Promise<boolean> {
   if (argv[0] !== "job" || argv[1] !== "add") return false;
-  const title = argv[2];
-  // A flag in the title slot used to become a real job handed to a crew member.
-  if (!title?.trim() || title.startsWith("-")) throw new Error(`Missing <title> for job add\n${JOB_USAGE}`);
+  const args = argv.slice(2);
+  if (args.some((a) => a === "-h" || a === "--help")) {
+    io.log(JOB_USAGE);
+    return true;
+  }
+  // A flag in a positional slot used to become a real job, or its instructions, handed to the wrong crew member.
+  const [title, ...rest] = args;
+  if (!title?.trim() || title.startsWith("--")) throw new Error(`Missing <title> for job add\n${JOB_USAGE}`);
 
-  const instructions = argv[3] || "";
+  const hasInstructions = rest[0] !== undefined && !rest[0].startsWith("--");
+  const instructions = hasInstructions ? rest[0] : "";
   let crewId: string | undefined;
   let worktree = false;
-  for (let i = 4; i < argv.length; i++) {
-    if (argv[i] === "--crew" && argv[i + 1]) crewId = argv[++i];
-    else if (argv[i] === "--worktree") worktree = true;
+  for (let i = hasInstructions ? 1 : 0; i < rest.length; i++) {
+    if (rest[i] === "--crew") {
+      crewId = rest[++i];
+      if (!crewId || crewId.startsWith("-")) throw new Error(`--crew needs an ID\n${JOB_USAGE}`);
+    } else if (rest[i] === "--worktree") worktree = true;
+    else throw new Error(`Unknown argument: ${rest[i]}\n${JOB_USAGE}`);
   }
   const job = await call("job.add", { title, instructions, crewId, cwd, worktree });
   io.log(JSON.stringify(job, null, 2));

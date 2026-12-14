@@ -311,12 +311,15 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                             >
                               <CheckCircle2 className="h-3 w-3" /> Approve
                             </button>
-                            <button
-                              onClick={() => setFeedbackFor(job.id)}
-                              className="flex-1 flex items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
-                            >
-                              <RotateCcw className="h-3 w-3" /> Send Back
-                            </button>
+                            {/* The daemon rejects send-back once the job's workspace is gone. */}
+                            {job.workspaceId && workspaceIds.has(job.workspaceId) && (
+                              <button
+                                onClick={() => setFeedbackFor(job.id)}
+                                className="flex-1 flex items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                              >
+                                <RotateCcw className="h-3 w-3" /> Send Back
+                              </button>
+                            )}
                           </div>
                           {feedbackFor === job.id && (
                             <div className="space-y-1.5">

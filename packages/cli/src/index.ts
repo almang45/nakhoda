@@ -5,6 +5,7 @@ import type { ScheduledPrompt, Space, StatusExplanation, Workspace, WorkspaceRem
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
+import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
@@ -39,7 +40,7 @@ Usage:
   nakhoda kill <target>
   nakhoda notify <message>
   nakhoda crew
-  nakhoda job add <title> <instructions> [--crew ID] [--worktree]
+  nakhoda job add <title> [instructions] [--crew ID] [--worktree]
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)
@@ -88,8 +89,7 @@ async function scheduleCommand(sub: string | undefined, target: string | undefin
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  // Help anywhere, not just first: unknown flags fall through to prompts/titles, so `new --help` spawned a workspace.
-  if (!cmd || argv.some((a) => a === "-h" || a === "--help")) {
+  if (wantsHelp(argv)) {
     usage();
     return;
   }
