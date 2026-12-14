@@ -131,7 +131,10 @@ export class TmuxBackend {
       args.push("-e", `${key}=${value}`);
     }
     // An already-running tmux server may hold the API key in its global env; env -u strips it.
-    args.push(...wrapCommandEnv(options.command, { unset }));
+    // tmux gives a new session's first process the client's PATH (the daemon's, minimal under launchd),
+    // overriding -e PATH, so the agent PATH is set again on the command itself.
+    const path = options.sessionEnv?.PATH;
+    args.push(...wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} }));
     await this.run(args);
     // -r removes the vars for panes created later (split-window) as well.
     for (const key of unset) {
