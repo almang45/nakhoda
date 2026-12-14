@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -69,6 +70,24 @@ describe("Claude background sessions", () => {
     const tmux = server.harness.tmux as unknown as MockTmux;
     expect(tmux.createSession.mock.calls[0][0].command).toEqual(["claude", "attach", "ef9e1f4f"]);
     expect((await server.harness.listBackgroundAgents()).agents[0].importedAs).toBe(ws.id);
+  });
+
+  it("serves the list and attach over HTTP and rejects bad input", async () => {
+    ops().discoverAccounts.mockResolvedValue(["gdn"]);
+    listAccountAgents.mockImplementation(async (account: string) => [row(account)]);
+    const base = `http://127.0.0.1:${(server.httpServer.address() as AddressInfo).port}`;
+    const call = (pathname: string, body?: unknown) =>
+      fetch(`${base}${pathname}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { authorization: `Bearer ${server.harness.store.getToken()}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    const list = await call("/api/claude-bg");
+    expect(list.status).toBe(200);
+    expect(((await list.json()) as { agents: unknown[] }).agents).toHaveLength(1);
+    expect((await call("/api/claude-bg/attach", { account: "gdn", id: "--help" })).status).toBe(400);
+    expect((await call("/api/claude-bg/attach", { account: "nope", id: "ef9e1f4f" })).status).toBe(400);
+    expect((await call("/api/claude-bg/attach", { account: "gdn", id: "ef9e1f4f" })).status).toBe(201);
   });
 
   it("reports a bad account as its own error and still lists the others", async () => {
