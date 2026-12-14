@@ -153,11 +153,13 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
           name: hireName.trim(),
           // An emptied role keeps the current one; the daemon refuses an empty role.
           ...(hireRole.trim() ? { role: hireRole.trim() } : {}),
-          // Only changed engine/template are sent: re-sending the template would re-copy its skills and
-          // fail outright once that template has been deleted.
           ...(editEngine === editing.engine ? {} : { engine: editEngine }),
           ...(hireCwd.trim() ? { defaultCwd: hireCwd.trim() } : {}),
-          ...((hireTemplate || null) === (editing.templateSlug ?? null) ? {} : { templateSlug: hireTemplate || null }),
+          // A template that still exists is re-sent to refresh the copied skills; a deleted one is only
+          // sent when changed, since the daemon refuses an unknown slug.
+          ...((hireTemplate || null) !== (editing.templateSlug ?? null) || templates.some((t) => t.slug === hireTemplate)
+            ? { templateSlug: hireTemplate || null }
+            : {}),
         });
         closeHire();
         return;
@@ -468,7 +470,7 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             >
               <option value="">No role template</option>
-              {hireTemplate && templates.length > 0 && !templates.some((t) => t.slug === hireTemplate) && (
+              {hireTemplate && !templates.some((t) => t.slug === hireTemplate) && (
                 <option value={hireTemplate}>Missing template: {hireTemplate}</option>
               )}
               {templates.map((t) => (

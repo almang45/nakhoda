@@ -679,7 +679,7 @@ describe("NakhodaHarness", () => {
       await expect(pending).resolves.toBeUndefined();
     });
 
-    it("removes crew only when no open job or schedule targets it, keeping its memory file", async () => {
+    it("removes crew only when no open job, workspace or schedule targets it, keeping its memory file", async () => {
       const member = await harness.hireCrew({ name: "Temp", role: "temp", engine: "agy" });
       const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
       expect(() => harness.removeCrew(member.id)).toThrow("1 open job(s)");
@@ -689,6 +689,9 @@ describe("NakhodaHarness", () => {
       expect(() => harness.removeCrew(member.id)).toThrow("schedule(s): nightly");
 
       harness.removeSchedule(sched.id);
+      harness.store.getState().workspaces.push({ id: "ws-live", name: "Temp chat", crewId: member.id } as never);
+      expect(() => harness.removeCrew(member.id)).toThrow("workspace(s): Temp chat");
+      harness.store.getState().workspaces.pop();
       expect(harness.removeCrew(member.id)).toBe(true);
       expect(harness.store.getState().crew.some((c) => c.id === member.id)).toBe(false);
       await expect(fs.access(member.memoryPath)).resolves.toBeUndefined();

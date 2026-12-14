@@ -95,6 +95,7 @@ export function TemplateEditor({ template, accounts, defaultAccount, onClose, on
             value={slug}
             onChange={(e) => setSlug(e.target.value.toLowerCase())}
             placeholder="slug (file name, e.g. pr-reviewer)"
+            aria-label="Slug"
             aria-invalid={slug !== "" && !slugValid}
             className={`${inputClass} font-mono`}
           />

@@ -1306,7 +1306,7 @@ export class NakhodaHarness {
   }
 
   /**
-   * Removes a crew member that no open job or schedule still points at. Finished jobs keep their
+   * Removes a crew member that no open job, live workspace or schedule still points at. Finished jobs keep their
    * history; the memory file stays on disk so a removal never destroys notes.
    */
   removeCrew(id: string): boolean {
@@ -1315,6 +1315,11 @@ export class NakhodaHarness {
     const openJobs = s.jobs.filter((j) => j.crewId === id && j.status !== "done" && j.status !== "failed");
     if (openJobs.length > 0) {
       throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or fail them first`);
+    }
+    // Chat workspaces rebuild persona, memory and skills from the crew member every turn.
+    const live = s.workspaces.filter((w) => w.crewId === id);
+    if (live.length > 0) {
+      throw new ValidationError(`Crew member still has workspace(s): ${live.map((w) => w.name).join(", ")}; kill them first`);
     }
     const schedules = s.schedules.filter((x) => x.targetCrewId === id);
     if (schedules.length > 0) {
@@ -1336,7 +1341,7 @@ export class NakhodaHarness {
     worktree?: boolean;
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
-    if (!member) throw new Error(`Crew member not found: ${opts.crewId}`);
+    if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
@@ -1364,7 +1369,7 @@ export class NakhodaHarness {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     const member = this.store.getState().crew.find((c) => c.id === job.crewId);
-    if (!member) throw new Error(`Crew not found: ${job.crewId}`);
+    if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
     // Crew persisted before shell was refused at hire time must not run job text as a script.
     assertCrewEngine(member.engine);
     if (job.status === "in_progress") {

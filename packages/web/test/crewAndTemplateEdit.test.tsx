@@ -83,6 +83,22 @@ describe("crew edit", () => {
     );
   });
 
+  it("re-sends an existing template so its current skills are copied again", async () => {
+    vi.mocked(api.listTemplates).mockResolvedValueOnce([template]);
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    await screen.findByRole("option", { name: "From template: PR Reviewer" });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(api.updateCrew).toHaveBeenCalledWith("crew-1", {
+        name: "Lopa",
+        role: "Reviews personal PRs",
+        defaultCwd: "/src",
+        templateSlug: "pr-reviewer",
+      })
+    );
+  });
+
   it("removes only on the second click", async () => {
     renderBoard();
     fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
