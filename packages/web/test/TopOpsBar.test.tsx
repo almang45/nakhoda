@@ -65,3 +65,32 @@ describe("EngineSelect with a default account", () => {
     expect(screen.getByRole("option", { name: "Claude (default: personal)" })).toBeTruthy();
   });
 });
+
+describe("Account Guard chip", () => {
+  const renderChip = (activeAccount: string | null) =>
+    render(
+      <TopOpsBar
+        ops={ops(null)}
+        splitMode={false}
+        onToggleSplit={vi.fn()}
+        opsDrawerOpen={false}
+        onToggleOpsDrawer={vi.fn()}
+        onOpsUpdated={vi.fn()}
+        onOpenSettings={vi.fn()}
+        activeAccount={activeAccount}
+      />
+    );
+
+  it("colours the icon with the active account and dims the others", () => {
+    renderChip("work");
+    expect(screen.getByLabelText("Active account: work").getAttribute("class")).toContain("text-sky-300");
+    expect(screen.getByText("work").parentElement?.className ?? "").not.toContain("opacity-50");
+    expect(screen.getByText("personal").parentElement?.className).toContain("opacity-50");
+  });
+
+  it("stays neutral for an account Nakhoda does not know", () => {
+    renderChip("default");
+    expect(screen.getByLabelText("No active account").getAttribute("class")).toContain("text-slate-400");
+    expect(screen.getByText("personal").parentElement?.className ?? "").not.toContain("opacity-50");
+  });
+});

@@ -22,7 +22,11 @@ interface Props {
   onOpsUpdated: (ops: OpsSnapshot) => void;
   /** The default account is set on the Settings page. */
   onOpenSettings: () => void;
+  /** Claude profile of the workspace in view (or the default when none is open); null when unknown. */
+  activeAccount?: string | null;
 }
+
+const ACCOUNT_COLORS = ["text-fuchsia-300", "text-sky-300"];
 
 export function TopOpsBar({
   ops,
@@ -32,6 +36,7 @@ export function TopOpsBar({
   onToggleOpsDrawer,
   onOpsUpdated,
   onOpenSettings,
+  activeAccount = null,
 }: Props) {
   const [infraOpen, setInfraOpen] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false);
@@ -56,6 +61,7 @@ export function TopOpsBar({
   const off = new Set(ops?.disabledMods ?? []);
   const drawerHasContent = !(off.has("worktrees") && off.has("bgJobs") && off.has("bots"));
   const defaultAccount = ops?.accountGuard.defaultAccount ?? null;
+  const activeIdx = activeAccount ? accountNames.indexOf(activeAccount) : -1;
 
   const handleSwitchKube = async (ctx: string) => {
     setBusy(true);
@@ -133,7 +139,10 @@ export function TopOpsBar({
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 hover:bg-slate-800"
         >
-          <UserCheck className="h-3.5 w-3.5 text-indigo-400" />
+          <UserCheck
+            aria-label={activeIdx >= 0 ? `Active account: ${activeAccount}` : "No active account"}
+            className={`h-3.5 w-3.5 ${activeIdx >= 0 ? ACCOUNT_COLORS[activeIdx % ACCOUNT_COLORS.length] : "text-slate-400"}`}
+          />
           <span className="font-mono text-[11px]">
             {accountNames.length === 0 ? (
               <span className="text-slate-400">accounts</span>
@@ -141,9 +150,9 @@ export function TopOpsBar({
               accountNames.map((acc, idx) => {
                 const u = ops?.accountGuard.accounts[acc];
                 return (
-                  <span key={acc}>
+                  <span key={acc} className={activeIdx >= 0 && idx !== activeIdx ? "opacity-50" : undefined}>
                     {idx > 0 && <span className="mx-1.5 text-slate-600">|</span>}
-                    <span className={idx % 2 === 0 ? "text-fuchsia-300" : "text-sky-300"}>
+                    <span className={ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length]}>
                       {acc}
                     </span>{" "}
                     {pctStr(u?.h5)}/{pctStr(u?.d7)}

@@ -626,6 +626,7 @@ export function App() {
           onToggleOpsDrawer={() => setOpsDrawerOpen((v) => !v)}
           onOpsUpdated={setOps}
           onOpenSettings={() => setNav("settings")}
+          activeAccount={nav === "workspace" && activeWs ? (activeWs.account ?? null) : defaultAccount}
         />
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
