@@ -12,8 +12,17 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch }));
 
-const { OPEN_SETTINGS_EVENT, UPDATE_CHECK_EVENT, desktopVersion, isDesktop, onOpenSettings, requestUpdateCheck, tauriUpdater } =
-  await import("../src/updater");
+const {
+  CLOSE_WORKSPACE_EVENT,
+  OPEN_SETTINGS_EVENT,
+  UPDATE_CHECK_EVENT,
+  desktopVersion,
+  isDesktop,
+  onMenuEvent,
+  onOpenSettings,
+  requestUpdateCheck,
+  tauriUpdater,
+} = await import("../src/updater");
 
 afterEach(() => {
   vi.resetAllMocks();
@@ -91,6 +100,16 @@ describe("settings page helpers", () => {
   it("requests an update check through the same event as the menus", async () => {
     await requestUpdateCheck();
     expect(emit).toHaveBeenCalledWith(UPDATE_CHECK_EVENT);
+  });
+
+  it("listens for the File menu's ⌘W", async () => {
+    const stop = vi.fn();
+    listen.mockResolvedValue(stop);
+    const listener = vi.fn();
+    expect(await onMenuEvent(CLOSE_WORKSPACE_EVENT, listener)).toBe(stop);
+    expect(listen).toHaveBeenCalledWith("nakhoda://close-workspace", expect.any(Function));
+    (listen.mock.calls[0][1] as () => void)();
+    expect(listener).toHaveBeenCalledOnce();
   });
 
   it("listens for Settings… from the native menus", async () => {

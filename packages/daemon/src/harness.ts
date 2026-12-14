@@ -24,6 +24,7 @@ import type {
   TranscriptSearchHit,
   HerdrLink,
   HerdrTerminalList,
+  BackgroundAgentList,
   Workspace,
   WorkspaceRemovalResult,
   WorkspaceWorktree,
@@ -45,11 +46,13 @@ import {
 } from "./runtime/engines.js";
 import { AgentHierarchy, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
+import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { AgentStatusService, type HookReply } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
+import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
@@ -80,6 +83,8 @@ import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 export type EventListener = (event: ServerEvent) => void;
 
 const OPS_POLL_MS = 15_000;
+// Coalesces a burst of status changes (hook events arrive in clusters) into one lamp update.
+const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
 
@@ -111,6 +116,11 @@ function maxMessagesPerWorkspace(): number {
   return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_MESSAGES;
 }
 
+// Workspace.account for plain `claude` is already "default", so attached workspaces match their list rows.
+const DEFAULT_BG_ACCOUNT = "default";
+const backgroundEngine = (account: string): AgentEngine =>
+  account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
+
 export class NakhodaHarness {
   readonly store: DataStore;
   readonly tmux = new TmuxBackend();
@@ -121,6 +131,7 @@ export class NakhodaHarness {
   skills: SkillManager;
   // Addresses being imported: the duplicate check runs before several awaits, so concurrent imports need a reservation.
   private readonly herdrImports = new Set<string>();
+  private readonly backgroundAttaches = new Set<string>();
   readonly agentStatus: AgentStatusService;
   readonly hierarchy: AgentHierarchy;
   readonly spaces: SpaceService;
@@ -131,6 +142,8 @@ export class NakhodaHarness {
   private opsCache: OpsSnapshot | null = null;
   private opsTimer: NodeJS.Timeout | null = null;
   private statusTimer: NodeJS.Timeout | null = null;
+  private andonTimer: NodeJS.Timeout | null = null;
+  private andonKey = "";
   private stopped = false;
   private serverUrl: string;
   /** `<dataDir>/bin` holding a `nakhoda` link to the desktop app's bundled CLI; prepended to agents' PATH. */
@@ -176,6 +189,17 @@ export class NakhodaHarness {
       },
     });
     this.subscribe((event) => this.hierarchy.onEvent(event));
+    // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
+    this.subscribe((event) => {
+      if (event.type !== "workspace_updated" && event.type !== "workspace_removed") return;
+      // Before the first snapshot nothing can be synced; recording the key then would skip the change for good.
+      if (!this.opsCache) return;
+      // Streamed chat messages and title changes also emit workspace_updated; only lamp changes need a sync.
+      const key = this.store.getState().workspaces.map((w) => `${w.id}:${andonLamp(w)}`).join();
+      if (key === this.andonKey) return;
+      this.andonKey = key;
+      this.scheduleAndonSync();
+    });
     this.spaces = new SpaceService({
       state: () => this.store.getState(),
       save: () => this.store.scheduleSave(),
@@ -241,6 +265,35 @@ export class NakhodaHarness {
     }, OPS_POLL_MS);
   }
 
+  private scheduleAndonSync(): void {
+    if (this.stopped || this.andonTimer || !this.opsCache) return;
+    this.andonTimer = setTimeout(() => {
+      this.andonTimer = null;
+      void this.syncAndon();
+    }, ANDON_SYNC_MS);
+  }
+
+  /** Recomputes only the lamp (and its bridge files), not the slow parts of the ops snapshot. */
+  private async syncAndon(): Promise<void> {
+    try {
+      const state = this.store.getState();
+      await this.ops.syncAndonBridge(state.workspaces, !state.settings.disabledMods.includes("andon"));
+      if (!this.opsCache || this.stopped) return;
+      const prev = this.opsCache.andon;
+      const andon = this.ops.andonState(this.store.getState().workspaces);
+      this.opsCache = { ...this.opsCache, andon };
+      const changed =
+        !prev ||
+        prev.lamp !== andon.lamp ||
+        prev.blockedCount !== andon.blockedCount ||
+        prev.workingCount !== andon.workingCount ||
+        prev.totalCount !== andon.totalCount;
+      if (changed) this.emit({ type: "ops_updated", ops: this.opsCache });
+    } catch (err) {
+      logEvent("error", "harness", "andon_sync_failed", { error: errorMessage(err) });
+    }
+  }
+
   private async pollOps(): Promise<void> {
     try {
       await this.snapshotLiveTranscripts(await this.syncExternalTerminals());
@@ -290,6 +343,7 @@ export class NakhodaHarness {
     this.scheduleRuns.stopAll();
     if (this.opsTimer) clearTimeout(this.opsTimer);
     if (this.statusTimer) clearTimeout(this.statusTimer);
+    if (this.andonTimer) clearTimeout(this.andonTimer);
     this.agentStatus.stop();
     this.chat.killAll();
   }
@@ -346,12 +400,14 @@ export class NakhodaHarness {
     };
   }
 
-  private opsSnapshot(): Promise<OpsSnapshot> {
+  private async opsSnapshot(): Promise<OpsSnapshot> {
     const state = this.store.getState();
-    return this.ops.snapshot(state.workspaces, {
+    const snap = await this.ops.snapshot(state.workspaces, {
       defaultAccount: state.settings.defaultClaudeAccount,
       disabledMods: state.settings.disabledMods,
     });
+    // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
+    return { ...snap, andon: this.ops.andonState(this.store.getState().workspaces) };
   }
 
   getSettings(): NakhodaSettings {
@@ -433,8 +489,12 @@ export class NakhodaHarness {
   }
 
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
-  private async sessionCommand(ws: Pick<Workspace, "engine" | "herdr">, contextFile: string): Promise<string[]> {
+  private async sessionCommand(
+    ws: Pick<Workspace, "engine" | "herdr" | "claudeBg">,
+    contextFile: string
+  ): Promise<string[]> {
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
+    if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
     return this.agentCommand(ws, contextFile);
   }
 
@@ -456,6 +516,85 @@ export class NakhodaHarness {
       if (!(err instanceof HerdrUnavailableError)) throw err;
       logEvent("warn", "herdr", "list_failed", { error: err.message });
       return { available: false, error: err.message, terminals: [] };
+    }
+  }
+
+  /** Claude Code background sessions of every discovered account, each marked with the workspace attached to it. */
+  async listBackgroundAgents(): Promise<BackgroundAgentList> {
+    const imported = new Map(
+      this.store
+        .getState()
+        .workspaces.filter((w) => w.claudeBg)
+        .map((w) => [`${w.account}/${w.claudeBg?.id}`, w.id] as const)
+    );
+    const result: BackgroundAgentList = { agents: [], errors: [] };
+    const accounts = await this.backgroundAccounts();
+    // async so a bad account name rejects its own entry instead of throwing out of map().
+    const lists = await Promise.allSettled(
+      accounts.map(async (account) => listAccountAgents(account, this.backgroundListEnv(account)))
+    );
+    for (const [i, settled] of lists.entries()) {
+      if (settled.status === "fulfilled") {
+        for (const a of settled.value) {
+          result.agents.push({ ...a, importedAs: imported.get(`${a.account}/${a.id}`) ?? null });
+        }
+      } else {
+        const account = accounts[i];
+        const error = errorMessage(settled.reason);
+        logEvent("warn", "claude_bg", "list_failed", { account, error });
+        result.errors.push({ account, error });
+      }
+    }
+    result.agents.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+    return result;
+  }
+
+  /** Discovered profiles, plus "default" for plain ~/.claude, which most installs have alone. */
+  private async backgroundAccounts(): Promise<string[]> {
+    const accounts = await this.ops.discoverAccounts();
+    const hasDefault = await fs
+      .stat(path.join(os.homedir(), ".claude"))
+      .then((s) => s.isDirectory())
+      .catch(() => false);
+    return hasDefault && !accounts.includes(DEFAULT_BG_ACCOUNT) ? [DEFAULT_BG_ACCOUNT, ...accounts] : accounts;
+  }
+
+  private backgroundListEnv(account: string): Record<string, string> {
+    return buildAgentEnv({
+      engine: backgroundEngine(account),
+      workspaceId: "",
+      socketPath: this.store.socketPath,
+      serverUrl: this.serverUrl,
+    });
+  }
+
+  /** Creates a tmux workspace running `claude attach <id>`; the background session keeps running when it closes. */
+  async attachBackgroundAgent(accountInput: unknown, idInput: unknown): Promise<Workspace> {
+    const id = parseBackgroundId(idInput);
+    const accounts = await this.backgroundAccounts();
+    if (typeof accountInput !== "string" || !accounts.includes(accountInput)) {
+      throw new ValidationError("account must be a discovered Claude account");
+    }
+    const account = accountInput;
+    const key = `${account}/${id}`;
+    const existing = this.store.getState().workspaces.find((w) => w.claudeBg?.id === id && w.account === account);
+    if (existing) throw new ValidationError(`Background session ${id} is already attached as "${existing.name}"`);
+    if (this.backgroundAttaches.has(key)) throw new ValidationError(`Background session ${id} is already being attached`);
+    this.backgroundAttaches.add(key);
+    try {
+      const agent = (await listAccountAgents(account, this.backgroundListEnv(account))).find((a) => a.id === id);
+      if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
+      const ws = await this.createWorkspace({
+        engine: backgroundEngine(account),
+        backend: "tmux",
+        name: agent.name ?? `bg-${id}`,
+        cwd: agent.cwd ?? undefined,
+        claudeBg: { id },
+      });
+      logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
+      return ws;
+    } finally {
+      this.backgroundAttaches.delete(key);
     }
   }
 
@@ -539,14 +678,20 @@ export class NakhodaHarness {
     herdr?: HerdrLink;
     /** Space id or name; a child always joins its parent's space. */
     space?: string;
+    /** Attach a Claude Code background session instead of starting an agent (tmux backend only). */
+    claudeBg?: { id: string };
   }): Promise<Workspace> {
     const template = opts.templateSlug ? await this.templates.require(opts.templateSlug) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
     const space = this.workspaceSpace(parent, opts.space);
-    const engine = await resolveDefaultEngine(
-      opts.engine ?? template?.engine ?? "claude",
-      settingsForSpace(this.store.getState().settings, space)
-    );
+    // An attach must keep the config dir that holds the session, so the default-account pin is skipped.
+    const engine =
+      opts.claudeBg && opts.engine
+        ? opts.engine
+        : await resolveDefaultEngine(
+            opts.engine ?? template?.engine ?? "claude",
+            settingsForSpace(this.store.getState().settings, space)
+          );
     const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
     let cwd = opts.cwd || os.homedir();
     const backend: RuntimeBackend =
@@ -581,6 +726,7 @@ export class NakhodaHarness {
       templateSlug: template?.slug,
       spaceId: space?.id ?? null,
       ...(opts.herdr ? { herdr: { address: opts.herdr.address, ...(opts.herdr.shell ? { shell: true } : {}) } } : {}),
+      ...(opts.claudeBg ? { claudeBg: { id: opts.claudeBg.id } } : {}),
       account: claudeProfileFromEngine(engine) ?? "default",
       worktree,
       createdAt: Date.now(),

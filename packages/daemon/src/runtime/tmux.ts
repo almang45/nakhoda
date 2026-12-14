@@ -53,7 +53,7 @@ export class TmuxBackend {
 
   private async run(args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
     const tmux = await this.ensureSupported();
-    const { stdout } = await execFileAsync(tmux, ["-L", this.socket, ...args], {
+    const { stdout } = await execFileAsync(tmux, ["-u", "-L", this.socket, ...args], {
       // The first command starts the nakhoda tmux server, whose global env every pane inherits.
       env: tmuxClientEnv(),
       timeout: TMUX_TIMEOUT_MS,
@@ -131,7 +131,10 @@ export class TmuxBackend {
       args.push("-e", `${key}=${value}`);
     }
     // An already-running tmux server may hold the API key in its global env; env -u strips it.
-    args.push(...wrapCommandEnv(options.command, { unset }));
+    // tmux gives a new session's first process the client's PATH (the daemon's, minimal under launchd),
+    // overriding -e PATH, so the agent PATH is set again on the command itself.
+    const path = options.sessionEnv?.PATH;
+    args.push(...wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} }));
     await this.run(args);
     // -r removes the vars for panes created later (split-window) as well.
     for (const key of unset) {

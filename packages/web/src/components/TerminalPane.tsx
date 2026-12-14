@@ -19,9 +19,11 @@ const SEARCH_HIGHLIGHT_LIMIT = 2000;
 interface Props {
   workspace: Workspace;
   onDelete?: () => void;
+  /** Non-null: take the cursor, again whenever it changes, so Tab reaches the agent's autocomplete. */
+  focusRequest?: number | null;
 }
 
-export function TerminalPane({ workspace, onDelete }: Props) {
+export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
@@ -123,6 +125,10 @@ export function TerminalPane({ workspace, onDelete }: Props) {
       term.dispose();
     };
   }, [workspace.id]);
+
+  useEffect(() => {
+    if (focusRequest !== null) termRef.current?.focus();
+  }, [focusRequest]);
 
   return (
     <div className="flex h-full flex-col bg-[#0b0e14]">

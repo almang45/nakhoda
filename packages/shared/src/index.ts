@@ -48,6 +48,8 @@ export interface Workspace {
   sessionId?: string;
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
   herdr?: HerdrLink;
+  /** Attached to a Claude Code background session (`claude attach <id>`) instead of starting an agent. */
+  claudeBg?: { id: string };
   account?: string;
   /** Parent workspace in the agent tree; null (or absent in pre-hierarchy state) for roots. */
   parentId?: string | null;
@@ -634,6 +636,26 @@ export interface HerdrTerminal {
   where: string | null;
   /** Workspace already attached to this terminal, if any. */
   importedAs: string | null;
+}
+
+/** A Claude Code background session (`claude --bg`), as `claude agents --json --all` lists it. */
+export interface BackgroundAgent {
+  id: string;
+  name: string | null;
+  cwd: string | null;
+  /** e.g. "running", "done", "stopped". */
+  state: string;
+  startedAt: number | null;
+  /** Claude profile whose config dir holds the session ("gdn" for ~/.claude-gdn). */
+  account: string;
+  /** Workspace already attached to this session, if any. */
+  importedAs: string | null;
+}
+
+export interface BackgroundAgentList {
+  agents: BackgroundAgent[];
+  /** Accounts whose `claude agents` call failed, with the reason. */
+  errors: Array<{ account: string; error: string }>;
 }
 
 export interface HerdrTerminalList {

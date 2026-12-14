@@ -10,6 +10,7 @@ import type {
   CrewMember,
   DeliveryChannelsState,
   HerdrTerminalList,
+  BackgroundAgentList,
   NakhodaSettings,
   MemoryFile,
   MemoryKind,
@@ -91,6 +92,9 @@ export const api = {
 
   listHerdrTerminals: () => req<HerdrTerminalList>("/api/herdr/terminals"),
 
+  listBackgroundAgents: () => req<BackgroundAgentList>("/api/claude-bg"),
+  attachBackgroundAgent: (account: string, id: string) =>
+    req<Workspace>("/api/claude-bg/attach", { method: "POST", body: JSON.stringify({ account, id }) }),
   importHerdrTerminal: (address: string) =>
     req<Workspace>("/api/herdr/import", { method: "POST", body: JSON.stringify({ address }) }),
 

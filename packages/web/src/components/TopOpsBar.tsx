@@ -80,7 +80,7 @@ export function TopOpsBar({
   };
 
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
+    <header data-tauri-drag-region className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
       {/* Left: Andon Lamp + Tool badges */}
       <div className="flex items-center gap-2.5 shrink-0">
         {!off.has("andon") && (

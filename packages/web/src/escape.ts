@@ -15,6 +15,13 @@ function onKeyDown(e: KeyboardEvent): void {
   stack[stack.length - 1].close();
 }
 
+/** Closes the innermost open overlay, as Escape would; false when nothing is open (⌘W then closes the workspace). */
+export function closeTopOverlay(): boolean {
+  const top = stack.at(-1);
+  top?.close();
+  return top !== undefined;
+}
+
 /**
  * Closes a view, form or popup on Escape while `active`. `underneath` puts it below everything already open,
  * for a page that should only go back once no popup is left.

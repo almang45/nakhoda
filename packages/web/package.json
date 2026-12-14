@@ -1,6 +1,6 @@
 {
   "name": "@nakhoda/web",
-  "version": "0.3.1",
+  "version": "0.3.3",
   "private": true,
   "description": "Nakhoda Web/PWA UI: React 19, Tailwind v4 and xterm.js",
   "keywords": [

@@ -57,3 +57,19 @@ describe("useEscape", () => {
     expect(b).toHaveBeenCalledOnce();
   });
 });
+
+describe("closeTopOverlay", () => {
+  it("closes the innermost overlay and reports whether one was open", async () => {
+    const { closeTopOverlay } = await import("../src/escape");
+    const page = vi.fn();
+    const dialog = vi.fn();
+    const pageHook = renderHook(() => useEscape(true, page, true));
+    const dialogHook = renderHook(() => useEscape(true, dialog));
+    expect(closeTopOverlay()).toBe(true);
+    expect(dialog).toHaveBeenCalledOnce();
+    expect(page).not.toHaveBeenCalled();
+    dialogHook.unmount();
+    pageHook.unmount();
+    expect(closeTopOverlay()).toBe(false);
+  });
+});

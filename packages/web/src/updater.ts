@@ -23,6 +23,9 @@ export interface Updater {
 
 export const isDesktop = (): boolean => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** macOS desktop draws the window controls over the page (overlay title bar), so the top bar leaves room and drags the window. */
+export const hasOverlayTitleBar = (): boolean => isDesktop() && navigator.userAgent.includes("Mac");
+
 // Imported lazily so the browser/PWA build never loads Tauri modules.
 export const tauriUpdater: Updater = {
   async enabled() {
@@ -75,6 +78,16 @@ export async function requestUpdateCheck(): Promise<void> {
 export async function onOpenSettings(listener: () => void): Promise<() => void> {
   const { listen } = await import("@tauri-apps/api/event");
   return listen(OPEN_SETTINGS_EVENT, () => listener());
+}
+
+// Must match NEW_WORKSPACE_EVENT and CLOSE_WORKSPACE_EVENT in src-tauri/src/lib.rs (File menu ⌘T / ⌘W).
+export const NEW_WORKSPACE_EVENT = "nakhoda://new-workspace";
+export const CLOSE_WORKSPACE_EVENT = "nakhoda://close-workspace";
+
+/** Subscribes to a native menu event; returns the unsubscribe function. */
+export async function onMenuEvent(event: string, listener: () => void): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen(event, () => listener());
 }
 
 /** Desktop app version, or null in the browser. */
