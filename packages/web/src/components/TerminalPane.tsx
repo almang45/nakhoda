@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { Workspace } from "@nakhoda/shared";
 import { Columns2, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { api, getWsBase } from "../api";
 import { wsProtocols } from "../auth";
 import { findKeyHandler, isMacPlatform } from "../terminalSearch";
+import { linkTargetTooltip, terminalLinkActivator } from "../terminalLinks";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { TerminalSearchBar } from "./TerminalSearchBar";
@@ -15,6 +17,7 @@ import { workspaceLabel } from "../workspaceTree";
 const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent);
 // Matches kept highlighted; past it the count reads "N+".
 const SEARCH_HIGHLIGHT_LIMIT = 2000;
+const activateLink = terminalLinkActivator(IS_MAC);
 
 interface Props {
   workspace: Workspace;
@@ -44,6 +47,8 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       fontSize: 13,
       lineHeight: 1.25,
       cursorBlink: true,
+      // OSC 8 hyperlinks (what Claude Code prints); the default handler relies on window.open, which the desktop webview ignores.
+      linkHandler: { activate: activateLink, ...linkTargetTooltip(el) },
       theme: {
         background: "#0b0e14",
         foreground: "#e2e8f0",
@@ -63,6 +68,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     term.loadAddon(fit);
     const search = new SearchAddon({ highlightLimit: SEARCH_HIGHLIGHT_LIMIT });
     term.loadAddon(search);
+    term.loadAddon(new WebLinksAddon(activateLink));
     termRef.current = term;
     searchRef.current = search;
     term.attachCustomKeyEventHandler(findKeyHandler(IS_MAC, () => setSearchOpen(true)));
