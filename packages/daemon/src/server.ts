@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import type { NotificationToast } from "@nakhoda/shared";
+import { parsePullRequestUrl, type NotificationToast } from "@nakhoda/shared";
+import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { NakhodaHarness } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
@@ -306,6 +307,13 @@ export async function startServer(options: {
 
       if (pathname === "/api/snapshot" && req.method === "GET") {
         sendJson(res, 200, await harness.getSnapshot());
+        return;
+      }
+
+      if (pathname === "/api/github/pull" && req.method === "GET") {
+        const ref = parsePullRequestUrl(url.searchParams.get("url") ?? "");
+        if (!ref) throw new ValidationError("url must be a https://github.com/<owner>/<repo>/pull/<number> link");
+        sendJson(res, 200, await fetchPullRequest(ref));
         return;
       }
 
@@ -785,6 +793,10 @@ export async function startServer(options: {
       }
       if (err instanceof SkillNotFoundError) {
         sendJson(res, 404, { error: err.message });
+        return;
+      }
+      if (err instanceof GitHubError) {
+        sendJson(res, err.status, { error: err.message });
         return;
       }
       if (err instanceof HerdrUnavailableError) {

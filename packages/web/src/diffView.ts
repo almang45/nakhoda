@@ -44,3 +44,30 @@ export function parseDiffLines(diff: string): DiffLine[] {
   }
   return lines;
 }
+
+export interface FileSection {
+  path: string;
+  /** Hunks only: the git header lines are summed up by path and counts. */
+  lines: DiffLine[];
+  additions: number;
+  deletions: number;
+}
+
+const FILE_PATH = [/^\+\+\+ b\/(.+)$/m, /^--- a\/(.+)$/m, /^diff --git a\/.+ b\/(.+)$/m];
+
+/** Splits a multi-file unified diff (`gh pr diff`, `git diff`) into one section per file. */
+export function splitFileDiffs(diff: string): FileSection[] {
+  return diff
+    .split(/^(?=diff --git )/m)
+    .filter((chunk) => chunk.startsWith("diff --git "))
+    .map((chunk) => {
+      const all = parseDiffLines(chunk);
+      const path = FILE_PATH.map((re) => re.exec(chunk)?.[1]).find((p) => p !== undefined) ?? "(unknown)";
+      return {
+        path,
+        lines: all.filter((l) => l.kind !== "meta"),
+        additions: all.filter((l) => l.kind === "add").length,
+        deletions: all.filter((l) => l.kind === "del").length,
+      };
+    });
+}

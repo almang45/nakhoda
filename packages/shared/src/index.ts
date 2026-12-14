@@ -638,3 +638,35 @@ export function isLoopbackHost(host: string): boolean {
   const bare = host.replace(/^\[|\]$/g, "");
   return bare === "localhost" || bare === "::1" || IPV4_LOOPBACK.test(bare);
 }
+
+export interface PullRequestRef {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+// GitHub owner/repo names are [A-Za-z0-9._-]; anything else is not a PR link we may hand to `gh api`.
+const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d+)(?:\/(?:files|commits|checks|changes))?\/?(?:[?#].*)?$/;
+
+/** The pull request a github.com PR URL points at, or null for any other URL. */
+export function parsePullRequestUrl(url: string): PullRequestRef | null {
+  const m = PR_URL.exec(url.trim());
+  if (!m || m[2] === "." || m[2] === "..") return null;
+  return { owner: m[1], repo: m[2], number: Number(m[3]) };
+}
+
+export interface PullRequestDiff {
+  url: string;
+  number: number;
+  title: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  author: string | null;
+  base: string;
+  head: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** Unified diff of the whole PR, as GitHub serves it. */
+  diff: string;
+}

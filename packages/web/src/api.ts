@@ -3,6 +3,7 @@ import type {
   ApprovalDecision,
   Checkpoint,
   FileDiff,
+  PullRequestDiff,
   WorkspaceChanges,
   CrewJob,
   CrewMember,
@@ -143,6 +144,8 @@ export const api = {
 
   getFileDiff: (id: string, path: string) =>
     req<FileDiff>(`/api/workspaces/${encodeURIComponent(id)}/diff?path=${encodeURIComponent(path)}`),
+
+  getPullRequest: (url: string) => req<PullRequestDiff>(`/api/github/pull?url=${encodeURIComponent(url)}`),
 
   rollback: (id: string, checkpoint: number, force = false) =>
     req<RollbackResult>(`/api/workspaces/${encodeURIComponent(id)}/rollback`, {

@@ -114,6 +114,14 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await post(`/api/workspaces/${ws.id}/checkpoints`, { label: 42 })).status).toBe(400);
   });
 
+  it("refuses anything but a github.com pull request link on /api/github/pull", async () => {
+    for (const url of ["https://github.com/o/r/issues/1", "https://github.com/o/r/pull/1;rm", ""]) {
+      const res = await api<{ error: string }>(`/api/github/pull?url=${encodeURIComponent(url)}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/pull\/<number>/);
+    }
+  });
+
   it("answers 422 with the git error when a checkpoint cannot be signed", async () => {
     const ws = (await post<Workspace>("/api/workspaces", { engine: "shell", backend: "tmux", cwd: repo })).body;
     git(repo, "config", "commit.gpgsign", "true");
