@@ -88,7 +88,8 @@ async function scheduleCommand(sub: string | undefined, target: string | undefin
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  if (!cmd || cmd === "-h" || cmd === "--help") {
+  // Help anywhere, not just first: unknown flags fall through to prompts/titles, so `new --help` spawned a workspace.
+  if (!cmd || argv.some((a) => a === "-h" || a === "--help")) {
     usage();
     return;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { JOB_USAGE, runJobCommand } from "../src/jobCommands.js";
+import { runJobCommand } from "../src/jobCommands.js";
 
 function run(argv: string[]) {
   const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => ({ id: "job-1" }));
@@ -14,14 +14,7 @@ describe("runJobCommand", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it.each(["--help", "-h"])("prints usage for %s without creating a job", async (flag) => {
-    const { call, lines, done } = run(["job", "add", flag]);
-    await expect(done).resolves.toBe(true);
-    expect(lines).toEqual([JOB_USAGE]);
-    expect(call).not.toHaveBeenCalled();
-  });
-
-  it.each([[["job", "add"]], [["job", "add", "  "]], [["job", "add", "--crew", "crew-1"]]])(
+  it.each([[["job", "add"]], [["job", "add", "  "]], [["job", "add", "--crew", "crew-1"]], [["job", "add", "--worktree"]]])(
     "rejects a missing title: %j",
     async (argv) => {
       const { call, done } = run(argv);

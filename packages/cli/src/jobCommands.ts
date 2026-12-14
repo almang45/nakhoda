@@ -4,17 +4,13 @@ interface CommandIo {
   log: (line: string) => void;
 }
 
-export const JOB_USAGE = "Usage: nakhoda job add <title> <instructions> [--crew ID] [--worktree]";
+const JOB_USAGE = "Usage: nakhoda job add <title> <instructions> [--crew ID] [--worktree]";
 
 /** Handles `nakhoda job add ...`; returns false for any other command. */
 export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string): Promise<boolean> {
   if (argv[0] !== "job" || argv[1] !== "add") return false;
   const title = argv[2];
-  if (title === "-h" || title === "--help") {
-    io.log(JOB_USAGE);
-    return true;
-  }
-  // A flag in the title slot used to become a real job (e.g. one titled "--help") handed to a crew member.
+  // A flag in the title slot used to become a real job handed to a crew member.
   if (!title?.trim() || title.startsWith("-")) throw new Error(`Missing <title> for job add\n${JOB_USAGE}`);
 
   const instructions = argv[3] || "";
