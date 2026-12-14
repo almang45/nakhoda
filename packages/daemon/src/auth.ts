@@ -34,7 +34,10 @@ const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-re
 export function isLocalRequest(req: Pick<http.IncomingMessage, "headers" | "socket">): boolean {
   const peer = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
   if (!isLoopbackHost(peer) || PROXY_HEADERS.some((h) => req.headers[h] !== undefined)) return false;
+  // shortcut: a header-less forwarder (ssh -L, socat) is indistinguishable from a local client; Origin catches browsers behind a plain proxy_pass.
   try {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !isLoopbackHost(new URL(origin).hostname)) return false;
     return isLoopbackHost(new URL(`http://${req.headers.host ?? ""}`).hostname);
   } catch {
     return false;

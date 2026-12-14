@@ -121,7 +121,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       const box = el.getBoundingClientRect();
       return {
         x: Math.max(0, Math.min(e.clientX - box.left, box.width - LINK_MENU_W)),
-        y: e.clientY - box.top + LINK_MENU_H > box.height ? e.clientY - box.top - LINK_MENU_H : e.clientY - box.top + 6,
+        y: Math.max(0, e.clientY - box.top + LINK_MENU_H > box.height ? e.clientY - box.top - LINK_MENU_H : e.clientY - box.top + 6),
       };
     };
     const links = term.registerLinkProvider({
@@ -284,7 +284,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
             role="menu"
             aria-label={`File link ${linkMenu.path}`}
             onMouseEnter={cancelHide}
-            onMouseLeave={() => scheduleHide()}
+            onMouseLeave={() => scheduleHide(linkMenu.error ? LINK_ERROR_HIDE_MS : undefined)}
             style={{ left: linkMenu.x, top: linkMenu.y }}
             className="absolute z-20 flex w-[200px] flex-col rounded border border-slate-700 bg-slate-900 p-1 text-[11px] text-slate-200 shadow-lg"
           >

@@ -4,13 +4,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { errorCode } from "./log.js";
-import { ValidationError } from "./runtime/engines.js";
+import { ValidationError, strippedEnvVars } from "./runtime/engines.js";
 import { isPathString } from "./safeFs.js";
 
 // Opening these runs code, installs something, mounts an image or follows a link to a target, so they are only ever revealed.
 // shortcut: a denylist cannot be complete; upgrade to an allowlist of document types if a bypass shows up.
 const RUNNABLE_EXT =
-  /\.(app|command|tool|terminal|desktop|jar|pkg|mpkg|workflow|wflow|scpt|scptd|applescript|fileloc|webloc|inetloc|url|mobileconfig|dmg|iso|prefpane|saver|bundle|plugin|kext|appimage|sh|bash|zsh|py|rb|pl)$/i;
+  /\.(app|command|tool|terminal|desktop|jar|pkg|mpkg|workflow|wflow|scpt|scptd|applescript|fileloc|webloc|inetloc|url|mobileconfig|dmg|iso|prefpane|saver|bundle|plugin|kext|appimage|sh|bash|zsh|py|rb|pl|exe|msi|bat|cmd|ps1|deb|rpm|flatpakref|flatpak|snap|run|jnlp)$/i;
 // An opener that has not failed by then is treated as started: xdg-open may block until the opened app exits.
 const OPENER_GRACE_MS = 1500;
 
@@ -37,9 +37,13 @@ export function openCommand(target: string, reveal: boolean, platform: NodeJS.Pl
   return ["xdg-open", [reveal ? path.dirname(target) : target]];
 }
 
-/** Judged on the resolved path: a symlink named notes.md may point at an app bundle. Any directory with an extension is treated as a bundle. */
-export function isRunnable(realTarget: string, stat: Stats): boolean {
-  if (stat.isDirectory()) return path.extname(realTarget) !== "";
+/**
+ * Judged on the resolved path: a symlink named notes.md may point at an app bundle. On macOS any directory with an
+ * extension is treated as a bundle; elsewhere opening a directory only shows it in the file manager.
+ * shortcut: filesystems that report 0777 for every file (exFAT, default SMB/NFS mounts) make every Open a Reveal; upgrade by returning the reason.
+ */
+export function isRunnable(realTarget: string, stat: Stats, platform: NodeJS.Platform = process.platform): boolean {
+  if (stat.isDirectory()) return platform === "darwin" && path.extname(realTarget) !== "";
   return RUNNABLE_EXT.test(realTarget) || (stat.mode & 0o111) !== 0;
 }
 
@@ -64,7 +68,7 @@ export interface OpenResult {
 
 export async function openPath(candidates: string[], reveal: boolean, platform = process.platform): Promise<OpenResult> {
   const { target, stat } = await firstExisting(candidates);
-  const revealed = reveal || isRunnable(target, stat);
+  const revealed = reveal || isRunnable(target, stat, platform);
   const [bin, args] = openCommand(target, revealed, platform);
   await runOpener(bin, args, OPENER_GRACE_MS);
   return { target, revealed };
@@ -73,7 +77,10 @@ export async function openPath(candidates: string[], reveal: boolean, platform =
 /** Detached, never a shell: the path comes from terminal output. A quick non-zero exit (no handler, no display) is an error. */
 export function runOpener(bin: string, args: string[], graceMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(bin, args, { detached: true, stdio: "ignore" });
+    // The opened app inherits this env (xdg-open execs it directly), so drop the daemon's own secrets as for agents.
+    const env = { ...process.env };
+    for (const key of [...strippedEnvVars(), "NAKHODA_TOKEN"]) delete env[key];
+    const child = spawn(bin, args, { detached: true, stdio: "ignore", env });
     const timer = setTimeout(() => {
       child.unref();
       resolve();

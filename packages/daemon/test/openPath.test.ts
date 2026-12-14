@@ -53,10 +53,12 @@ describe("openPath", () => {
     await fs.writeFile(doc, "# hi\n", { mode: 0o644 });
     await fs.mkdir(bundle);
     expect(isRunnable(script, await fs.stat(script))).toBe(true);
-    expect(isRunnable(bundle, await fs.stat(bundle))).toBe(true);
+    expect(isRunnable(bundle, await fs.stat(bundle), "darwin")).toBe(true);
+    expect(isRunnable(bundle, await fs.stat(bundle), "linux")).toBe(false);
     expect(isRunnable(path.join(dir, "x.fileloc"), await fs.stat(doc))).toBe(true);
     expect(isRunnable(path.join(dir, "x.command"), await fs.stat(doc))).toBe(true);
     expect(isRunnable(doc, await fs.stat(doc))).toBe(false);
+    expect(isRunnable(path.join(dir, "setup.deb"), await fs.stat(doc))).toBe(true);
   });
 
   it("refuses a missing path before running any opener", async () => {
@@ -93,9 +95,9 @@ describe("openPath symlinks and opener exit", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  it("judges a symlink by its target, so notes.md -> Payload.app is only revealed", async () => {
-    const bundle = path.join(dir, "Payload.app");
-    await fs.mkdir(bundle);
+  it("judges a symlink by its target, so notes.md -> payload.command is only revealed", async () => {
+    const bundle = path.join(dir, "payload.command");
+    await fs.writeFile(bundle, "echo hi\n", { mode: 0o644 });
     await fs.symlink(bundle, path.join(dir, "notes.md"));
     const bin = path.join(dir, "bin");
     await fs.mkdir(bin);
@@ -132,6 +134,12 @@ describe("isLocalRequest", () => {
     expect(isLocalRequest(req("127.0.0.1", { host: "127.0.0.1", "tailscale-user-login": "a@b" }))).toBe(false);
     expect(isLocalRequest(req("127.0.0.1", { host: "nakhoda.tailnet.ts.net" }))).toBe(false);
     expect(isLocalRequest(req("127.0.0.1", {}))).toBe(false);
+    expect(isLocalRequest(req("127.0.0.1", { host: "127.0.0.1:3210", origin: "https://nakhoda.example.com" }))).toBe(false);
+  });
+
+  it("accepts loopback and Tauri origins", () => {
+    expect(isLocalRequest(req("127.0.0.1", { host: "127.0.0.1:3210", origin: "tauri://localhost" }))).toBe(true);
+    expect(isLocalRequest(req("127.0.0.1", { host: "localhost:5173", origin: "http://localhost:5173" }))).toBe(true);
   });
 });
 
@@ -140,6 +148,24 @@ describe("isLoopbackHost", () => {
     for (const host of ["localhost", "127.0.0.1", "127.255.1.2", "::1", "[::1]"]) expect(isLoopbackHost(host)).toBe(true);
     for (const host of ["localhost.", "0.0.0.0", "127.foo", "127.0.0.256", "10.0.0.1", "::2"]) {
       expect(isLoopbackHost(host)).toBe(false);
+    }
+  });
+});
+
+describe("runOpener env", () => {
+  it("does not pass the daemon token or channel secrets to the opened app", async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-env-")));
+    const out = path.join(dir, "env.txt");
+    const saved = process.env.NAKHODA_TOKEN;
+    process.env.NAKHODA_TOKEN = "secret-token";
+    try {
+      await runOpener("sh", ["-c", `env > "${out}"`], 2000);
+      const env = await fs.readFile(out, "utf8");
+      expect(env).not.toContain("secret-token");
+    } finally {
+      if (saved === undefined) delete process.env.NAKHODA_TOKEN;
+      else process.env.NAKHODA_TOKEN = saved;
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 });
