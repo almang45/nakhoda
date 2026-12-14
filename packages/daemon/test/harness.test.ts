@@ -218,6 +218,19 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("ops_updated")).toHaveLength(1);
     });
 
+    it("still syncs a lamp change that arrived before the first ops snapshot", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await harness.getSnapshot();
+      await vi.advanceTimersByTimeAsync(300);
+      vi.mocked(harness.ops.syncAndonBridge).mockClear();
+
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps a lamp change made while a slow ops poll was running", async () => {
       await harness.init();
       const ws = await harness.createWorkspace({ engine: "shell", name: "term" });

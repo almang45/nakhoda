@@ -188,6 +188,8 @@ export class NakhodaHarness {
     // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
     this.subscribe((event) => {
       if (event.type !== "workspace_updated" && event.type !== "workspace_removed") return;
+      // Before the first snapshot nothing can be synced; recording the key then would skip the change for good.
+      if (!this.opsCache) return;
       // Streamed chat messages and title changes also emit workspace_updated; only lamp changes need a sync.
       const key = this.store.getState().workspaces.map((w) => `${w.id}:${andonLamp(w)}`).join();
       if (key === this.andonKey) return;
