@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, ServerEvent, Workspace } from "@nakhoda/shared";
+import type { CrewJob, OpsSnapshot, ServerEvent, Workspace } from "@nakhoda/shared";
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
@@ -235,14 +235,14 @@ describe("NakhodaHarness", () => {
       await harness.init();
       const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
       await vi.advanceTimersByTimeAsync(300);
-      let finishPoll!: (snap: unknown) => void;
+      let finishPoll!: (snap: OpsSnapshot) => void;
       vi.mocked(harness.ops.snapshot).mockImplementationOnce(() => new Promise((resolve) => (finishPoll = resolve)));
       await vi.advanceTimersByTimeAsync(15_000);
 
       ws.status = "working";
       harness.emit({ type: "workspace_updated", workspace: ws });
       await vi.advanceTimersByTimeAsync(300);
-      finishPoll({ stub: true, andon: { lamp: "green", workingCount: 0 } });
+      finishPoll({ andon: { lamp: "green", workingCount: 0 } } as OpsSnapshot);
       await vi.advanceTimersByTimeAsync(0);
 
       expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
