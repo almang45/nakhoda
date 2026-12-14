@@ -33,6 +33,7 @@ import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
+import { PathNotFoundError, openPath, resolveOpenTarget } from "./openPath.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
@@ -404,6 +405,14 @@ export async function startServer(options: {
           sendJson(res, 200, { ok: true });
           return;
         }
+        if (action === "open-path" && req.method === "POST") {
+          const ws = harness.findWorkspace(id);
+          if (!ws) throw new HttpError(404, `Workspace not found: ${id}`);
+          const body = await readBody(req);
+          await openPath(resolveOpenTarget(body.path, ws.cwd), parseOptionalBool(body.reveal, "reveal"));
+          sendJson(res, 200, { ok: true });
+          return;
+        }
         if (action === "mark-read" && req.method === "POST") {
           harness.markRead(id);
           sendJson(res, 200, { ok: true });
@@ -765,7 +774,7 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "workspace_busy" });
         return;
       }
-      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError) {
+      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError || err instanceof PathNotFoundError) {
         sendJson(res, 404, { error: err.message });
         return;
       }
