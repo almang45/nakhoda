@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Bookmark, BookmarkCheck } from "lucide-react";
 import { api } from "../api";
 
@@ -15,9 +15,14 @@ function comparable(dir: string): string {
   return dir.trim().replace(/(.)\/+$/, "$1");
 }
 
-/** Registered folders first, then recent ones not already listed. */
+/** Registered folders first, then recent ones not already listed (trailing slashes ignored). */
 export function workdirSuggestions(registered: string[], recent: string[]): string[] {
-  return [...new Set([...registered, ...recent.filter(Boolean)])];
+  return [...new Set([...registered, ...recent].map(comparable).filter(Boolean))];
+}
+
+/** Last path segment, so the folder name leads each suggestion. */
+function folderName(dir: string): string {
+  return dir.slice(dir.lastIndexOf("/") + 1) || dir;
 }
 
 /**
@@ -29,6 +34,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const [registered, setRegistered] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
 
   useEffect(() => {
     let live = true;
@@ -47,6 +54,33 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
 
   const current = comparable(value);
   const isRegistered = current !== "" && registered.includes(current);
+  const all = workdirSuggestions(registered, recent);
+  // A picked folder shows the whole list again; typed text narrows it.
+  const query = all.includes(current) ? "" : current.toLowerCase();
+  const suggestions = query ? all.filter((d) => d.toLowerCase().includes(query)) : all;
+  const expanded = open && suggestions.length > 0;
+
+  const pick = (dir: string) => {
+    onChange(dir);
+    setOpen(false);
+    setActive(-1);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      if (expanded) setActive((i) => (i + step + suggestions.length) % suggestions.length);
+      else setOpen(true);
+    } else if (e.key === "Enter" && expanded && active >= 0) {
+      e.preventDefault();
+      pick(suggestions[active]);
+    } else if (e.key === "Escape" && expanded) {
+      // Close the list only, not the dialog around it.
+      e.stopPropagation();
+      setOpen(false);
+    }
+  };
 
   const toggle = async () => {
     if (!current) return;
@@ -69,12 +103,25 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   };
 
   return (
-    <div>
+    <div className="relative">
       <div className="flex gap-1.5">
         <input
           value={value}
-          onChange={(e) => onChange(e.target.value)}
-          list={listId}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setOpen(true);
+            setActive(-1);
+          }}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onKeyDown={onKeyDown}
+          role="combobox"
+          aria-expanded={expanded}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={expanded && active >= 0 ? `${listId}-${active}` : undefined}
+          autoComplete="off"
+          spellCheck={false}
           placeholder={registered.length > 0 ? "Working directory: pick a registered one or type a path" : placeholder}
           aria-label="Working directory"
           className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-slate-100"
@@ -91,11 +138,40 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
           {isRegistered ? <BookmarkCheck className="h-4 w-4 text-indigo-300" /> : <Bookmark className="h-4 w-4" />}
         </button>
       </div>
-      <datalist id={listId}>
-        {workdirSuggestions(registered, recent).map((dir) => (
-          <option key={dir} value={dir} />
-        ))}
-      </datalist>
+      {expanded && (
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label="Working directory suggestions"
+          className="absolute inset-x-0 top-full z-10 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-700 bg-[#0b0f18] py-1 shadow-xl"
+        >
+          {suggestions.map((dir, i) => (
+            <li
+              key={dir}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              title={dir}
+              // mousedown, not click: picking must land before the input's blur closes the list.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pick(dir);
+              }}
+              onMouseEnter={() => setActive(i)}
+              className={`cursor-pointer px-3 py-1.5 ${i === active ? "bg-indigo-500/20" : ""}`}
+            >
+              <div className="flex items-center gap-1.5 text-slate-100">
+                <span className="truncate font-medium">{folderName(dir)}</span>
+                {registered.includes(dir) && <BookmarkCheck aria-label="Registered" className="h-3 w-3 shrink-0 text-indigo-300" />}
+              </div>
+              {/* rtl + ltr bdi: a long path is cut at its start, keeping the distinguishing tail visible. */}
+              <div dir="rtl" className="truncate text-left font-mono text-[11px] text-slate-400">
+                <bdi dir="ltr">{dir}</bdi>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       {error && <div className="mt-1 text-[11px] text-rose-300">{error}</div>}
     </div>
   );

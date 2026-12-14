@@ -17,11 +17,14 @@ beforeEach(() => {
   vi.mocked(api.updateSettings).mockReset();
 });
 
-const options = () => [...document.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"));
+const options = () => {
+  fireEvent.focus(screen.getByRole("combobox"));
+  return screen.queryAllByRole("option").map((o) => o.getAttribute("title"));
+};
 
 describe("workdirSuggestions", () => {
   it("lists registered folders first and drops duplicates and blanks", () => {
-    expect(workdirSuggestions(["/b", "/a"], ["/a", "", "/c"])).toEqual(["/b", "/a", "/c"]);
+    expect(workdirSuggestions(["/b", "/a"], ["/a/", "", "/c"])).toEqual(["/b", "/a", "/c"]);
   });
 });
 
@@ -36,7 +39,7 @@ describe("WorkdirInput", () => {
     vi.mocked(api.updateSettings).mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a", "/Users/me/b"], disabledMods: [] });
     const onChange = vi.fn();
     render(<WorkdirInput value="~/b" onChange={onChange} />);
-    await waitFor(() => expect(options()).toEqual(["/repo/a"]));
+    await screen.findByPlaceholderText(/pick a registered one/);
     fireEvent.click(screen.getByRole("button", { name: "Register this folder" }));
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ workdirs: ["/repo/a", "~/b"] }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith("/Users/me/b"));
@@ -62,5 +65,27 @@ describe("WorkdirInput", () => {
     render(<WorkdirInput value="  " onChange={vi.fn()} />);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Register this folder" }).disabled).toBe(true);
     expect(await screen.findByText(/Could not load registered folders: offline/)).toBeTruthy();
+  });
+
+  it("narrows suggestions to the typed text and picks one with the keyboard", async () => {
+    const onChange = vi.fn();
+    render(<WorkdirInput value="hom" onChange={onChange} recent={["/home/x", "/srv/y"]} />);
+    await waitFor(() => expect(options()).toEqual(["/home/x"]));
+    const input = screen.getByRole("combobox");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("/home/x");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("picks a suggestion with the mouse and closes on Escape", async () => {
+    const onChange = vi.fn();
+    render(<WorkdirInput value="" onChange={onChange} recent={["/home/x"]} />);
+    await waitFor(() => expect(options()).toEqual(["/repo/a", "/home/x"]));
+    fireEvent.mouseDown(screen.getByRole("option", { name: /x/ }));
+    expect(onChange).toHaveBeenCalledWith("/home/x");
+    options();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 });
