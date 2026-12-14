@@ -263,25 +263,28 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
             key={m.id}
             className="w-64 shrink-0 rounded-xl border border-slate-800 bg-[#101521] p-3"
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <span
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold text-white"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
                   style={{ backgroundColor: m.avatarColor }}
                 >
                   {m.name.slice(0, 1).toUpperCase()}
                 </span>
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-100">
                     {m.name}
                   </div>
-                  <div className="text-[10px] font-mono text-indigo-300">
+                  <div
+                    className="truncate text-[10px] font-mono text-indigo-300"
+                    title={m.templateSlug ? `${engineLabel(m.engine)} · ${m.templateSlug}` : engineLabel(m.engine)}
+                  >
                     {engineLabel(m.engine)}
                     {m.templateSlug && <span className="text-slate-500"> · {m.templateSlug}</span>}
                   </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   onClick={() => openEdit(m)}
                   title="Edit crew member"
@@ -299,7 +302,7 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                 </button>
               </div>
             </div>
-            <p className="mt-2 text-[11px] text-slate-400 line-clamp-2">{m.role}</p>
+            <p className="mt-2 text-[11px] text-slate-400 line-clamp-2" title={m.role}>{m.role}</p>
             {m.skills && m.skills.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">
                 {m.skills.map((skill) => (
