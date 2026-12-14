@@ -35,6 +35,7 @@ import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, opti
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
+import { parseCrewPatch } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
@@ -467,6 +468,20 @@ export async function startServer(options: {
           personality: (body.personality as Record<string, number>) || undefined,
         });
         sendJson(res, 201, member);
+        return;
+      }
+
+      const crewMatch = pathname.match(/^\/api\/crew\/([^/]+)$/);
+      if (crewMatch && (req.method === "PATCH" || req.method === "DELETE")) {
+        const crewId = decodeURIComponent(crewMatch[1]);
+        if (req.method === "DELETE") {
+          if (!harness.removeCrew(crewId)) throw new HttpError(404, `Crew member not found: ${crewId}`);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        const member = await harness.updateCrew(crewId, parseCrewPatch(await readBody(req)));
+        if (!member) throw new HttpError(404, `Crew member not found: ${crewId}`);
+        sendJson(res, 200, member);
         return;
       }
 

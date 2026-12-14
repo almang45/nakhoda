@@ -656,6 +656,8 @@ export function App() {
               <SettingsView ops={ops} />
             ) : nav === "memory" ? (
               <MemoryView
+                accounts={accounts}
+                defaultAccount={defaultAccount}
                 onOpenWorkspace={(id) => {
                   openWorkspace(id);
                 }}

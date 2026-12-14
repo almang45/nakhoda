@@ -121,6 +121,20 @@ describe("server error mapping", () => {
     expect(await res.json()).toMatchObject({ cron: "0 9 * * mon-fri", enabled: true });
   });
 
+  it("PATCH and DELETE /api/crew/:id edit, validate and remove crew", async () => {
+    const patch = (id: string, body: unknown) => api(`/api/crew/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+    const renamed = await patch("crew-concierge", { name: "Simaris", engine: "agy" });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ id: "crew-concierge", name: "Simaris", engine: "agy" });
+    expect((await patch("crew-concierge", { memoryPath: "/etc/passwd" })).status).toBe(400);
+    expect((await patch("crew-concierge", { templateSlug: "no-such-role" })).status).toBe(404);
+    expect((await patch("crew-missing", { name: "X" })).status).toBe(404);
+
+    expect((await api("/api/crew/crew-concierge", { method: "DELETE" })).status).toBe(200);
+    expect(server.harness.store.getState().crew).toEqual([]);
+    expect((await api("/api/crew/crew-concierge", { method: "DELETE" })).status).toBe(404);
+  });
+
   it("toggling a stored schedule with a legacy invalid cron answers 400, not 500", async () => {
     server.harness.store.getState().schedules.push({
       id: "sched-legacy",

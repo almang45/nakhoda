@@ -30,6 +30,17 @@ import type {
 } from "@nakhoda/shared";
 import { UnauthorizedError, authHeaders, markAuthorized, markUnauthorized } from "./auth";
 
+/** Fields editable via PATCH /api/crew/:id; templateSlug null detaches the template. */
+export interface CrewPatch {
+  name?: string;
+  role?: string;
+  engine?: AgentEngine;
+  defaultCwd?: string;
+  templateSlug?: string | null;
+}
+
+export type TemplateDraft = Omit<RoleTemplate, "updatedAt">;
+
 /** Fields editable via PATCH /api/schedules/:id; the daemon validates them like create. */
 export interface SchedulePatch {
   name?: string;
@@ -190,7 +201,28 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateCrew: (id: string, patch: CrewPatch) =>
+    req<CrewMember>(`/api/crew/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  removeCrew: (id: string) =>
+    req<{ ok: boolean }>(`/api/crew/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   listTemplates: () => req<RoleTemplate[]>("/api/templates"),
+
+  /** `create` POSTs a new slug; otherwise PUT replaces the whole template, so send every field. */
+  saveTemplate: (t: TemplateDraft, create: boolean) =>
+    create
+      ? req<RoleTemplate>("/api/templates", { method: "POST", body: JSON.stringify(t) })
+      : req<RoleTemplate>(`/api/templates/${encodeURIComponent(t.slug)}`, {
+          method: "PUT",
+          body: JSON.stringify(t),
+        }),
+
+  removeTemplate: (slug: string) =>
+    req<{ ok: boolean }>(`/api/templates/${encodeURIComponent(slug)}`, { method: "DELETE" }),
 
   getMemory: () => req<{ memory: MemoryFile; user: MemoryFile }>("/api/memory"),
 

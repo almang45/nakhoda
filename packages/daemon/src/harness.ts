@@ -75,6 +75,7 @@ import {
   type RunOutcome,
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
+import { applyCrewPatch, type CrewPatch } from "./crewEdit.js";
 
 export type EventListener = (event: ServerEvent) => void;
 
@@ -1286,6 +1287,40 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "crew_updated", crew: this.store.getState().crew });
     return member;
+  }
+
+  /** `patch` must come from parseCrewPatch; undefined when no member has this id. */
+  async updateCrew(id: string, patch: CrewPatch): Promise<CrewMember | undefined> {
+    const member = this.store.getState().crew.find((c) => c.id === id);
+    if (!member) return undefined;
+    const template = patch.templateSlug ? await this.templates.require(patch.templateSlug) : null;
+    if (applyCrewPatch(member, patch, template?.skills)) {
+      this.store.scheduleSave();
+      this.emit({ type: "crew_updated", crew: this.store.getState().crew });
+    }
+    return member;
+  }
+
+  /**
+   * Removes a crew member that no open job or schedule still points at. Finished jobs keep their
+   * history; the memory file stays on disk so a removal never destroys notes.
+   */
+  removeCrew(id: string): boolean {
+    const s = this.store.getState();
+    if (!s.crew.some((c) => c.id === id)) return false;
+    const openJobs = s.jobs.filter((j) => j.crewId === id && j.status !== "done" && j.status !== "failed");
+    if (openJobs.length > 0) {
+      throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or reassign them first`);
+    }
+    const schedules = s.schedules.filter((x) => x.targetCrewId === id);
+    if (schedules.length > 0) {
+      throw new ValidationError(`Crew member is the target of schedule(s): ${schedules.map((x) => x.name).join(", ")}`);
+    }
+    s.crew = s.crew.filter((c) => c.id !== id);
+    this.store.scheduleSave();
+    this.emit({ type: "crew_updated", crew: s.crew });
+    logEvent("info", "crew", "removed", { crewId: id });
+    return true;
   }
 
   async addJob(opts: {
