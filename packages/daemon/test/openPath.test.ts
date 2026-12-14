@@ -59,6 +59,7 @@ describe("openPath", () => {
     expect(isRunnable(path.join(dir, "x.command"), await fs.stat(doc))).toBe(true);
     expect(isRunnable(doc, await fs.stat(doc))).toBe(false);
     expect(isRunnable(path.join(dir, "setup.deb"), await fs.stat(doc))).toBe(true);
+    expect(isRunnable(path.join(dir, "flow.shortcut"), await fs.stat(doc))).toBe(true);
   });
 
   it("refuses a missing path before running any opener", async () => {

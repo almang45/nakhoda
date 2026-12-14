@@ -47,6 +47,12 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
   const [searchOpen, setSearchOpen] = useState(false);
   const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // While the pointer rests on the menu nothing hides it; leaving starts the timer.
+  const overMenu = useRef(false);
+  // An unmounted menu fires no mouseleave, so reset when it closes.
+  useEffect(() => {
+    if (!linkMenu) overMenu.current = false;
+  }, [linkMenu]);
   // The pane is reused across workspaces; a reply for the previous one must not surface over the new terminal.
   const currentWorkspace = useRef(workspace.id);
   useEffect(() => {
@@ -73,7 +79,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
           if (currentWorkspace.current !== requestedFor) return;
           // Re-show the menu even if it closed meanwhile (Cmd-click, slow daemon) so the failure is never silent.
           setLinkMenu((m) => ({ ...(m?.path === path ? m : { path, ...at }), error: err instanceof Error ? err.message : String(err) }));
-          scheduleHide(LINK_ERROR_HIDE_MS);
+          if (!overMenu.current) scheduleHide(LINK_ERROR_HIDE_MS);
         }
       );
     },
@@ -283,8 +289,14 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
           <div
             role="menu"
             aria-label={`File link ${linkMenu.path}`}
-            onMouseEnter={cancelHide}
-            onMouseLeave={() => scheduleHide(linkMenu.error ? LINK_ERROR_HIDE_MS : undefined)}
+            onMouseEnter={() => {
+              overMenu.current = true;
+              cancelHide();
+            }}
+            onMouseLeave={() => {
+              overMenu.current = false;
+              scheduleHide(linkMenu.error ? LINK_ERROR_HIDE_MS : undefined);
+            }}
             style={{ left: linkMenu.x, top: linkMenu.y }}
             className="absolute z-20 flex w-[200px] flex-col rounded border border-slate-700 bg-slate-900 p-1 text-[11px] text-slate-200 shadow-lg"
           >

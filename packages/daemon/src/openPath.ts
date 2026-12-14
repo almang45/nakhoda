@@ -10,7 +10,7 @@ import { isPathString } from "./safeFs.js";
 // Opening these runs code, installs something, mounts an image or follows a link to a target, so they are only ever revealed.
 // shortcut: a denylist cannot be complete; upgrade to an allowlist of document types if a bypass shows up.
 const RUNNABLE_EXT =
-  /\.(app|command|tool|terminal|desktop|jar|pkg|mpkg|workflow|wflow|scpt|scptd|applescript|fileloc|webloc|inetloc|url|mobileconfig|dmg|iso|prefpane|saver|bundle|plugin|kext|appimage|sh|bash|zsh|py|rb|pl|exe|msi|bat|cmd|ps1|deb|rpm|flatpakref|flatpak|snap|run|jnlp)$/i;
+  /\.(app|command|tool|terminal|desktop|jar|pkg|mpkg|workflow|wflow|scpt|scptd|applescript|fileloc|webloc|inetloc|url|mobileconfig|dmg|iso|prefpane|saver|bundle|plugin|kext|appimage|sh|bash|zsh|py|rb|pl|exe|msi|bat|cmd|ps1|deb|rpm|flatpakref|flatpak|snap|run|jnlp|shortcut|action|caction|term|ymp)$/i;
 // An opener that has not failed by then is treated as started: xdg-open may block until the opened app exits.
 const OPENER_GRACE_MS = 1500;
 
