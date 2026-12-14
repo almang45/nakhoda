@@ -63,7 +63,7 @@ describe("terminal links", () => {
   it("logs only the origin when opening fails, never the token-bearing query", async () => {
     asDesktop();
     invoke.mockRejectedValue(new Error("scope denied"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     terminalLinkActivator(true)(click({ metaKey: true }), "https://bucket.example/obj?X-Amz-Signature=secret");
     await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
     const logged = String(warn.mock.calls[0][0]);
