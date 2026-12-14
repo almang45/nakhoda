@@ -5,11 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { errorCode } from "./log.js";
 import { ValidationError } from "./runtime/engines.js";
+import { isPathString } from "./safeFs.js";
 
-// Terminal text, not a file body: anything longer is not a path a person clicked.
-const MAX_PATH_CHARS = 4096;
-// Opening these runs code (macOS bundles/scripts, Linux launchers), so they are only ever revealed.
-const RUNNABLE_EXT = /\.(app|command|tool|terminal|desktop|jar|pkg|mpkg|workflow|scpt|applescript)$/i;
+// Opening these runs code, installs something, mounts an image or follows a link to a target, so they are only ever revealed.
+// shortcut: a denylist cannot be complete; upgrade to an allowlist of document types if a bypass shows up.
+const RUNNABLE_EXT =
+  /\.(app|command|tool|terminal|desktop|jar|pkg|mpkg|workflow|wflow|scpt|scptd|applescript|fileloc|webloc|inetloc|url|mobileconfig|dmg|iso|prefpane|saver|bundle|plugin|kext|appimage|sh|bash|zsh|py|rb|pl)$/i;
+// An opener that has not failed by then is treated as started: xdg-open may block until the opened app exits.
+const OPENER_GRACE_MS = 1500;
 
 export class PathNotFoundError extends Error {}
 
@@ -18,7 +21,7 @@ export class PathNotFoundError extends Error {}
  * shortcut: relative paths resolve against the workspace's start cwd, not the agent's current one after a `cd`; upgrade by tracking the tmux pane cwd.
  */
 export function resolveOpenTargets(raw: unknown, cwd: string, home = os.homedir()): string[] {
-  if (typeof raw !== "string" || !raw.trim() || raw.length > MAX_PATH_CHARS || raw.includes("\0")) {
+  if (!isPathString(raw) || !raw.trim()) {
     throw new ValidationError("path must be a non-empty string");
   }
   const resolve = (text: string) =>
@@ -34,13 +37,17 @@ export function openCommand(target: string, reveal: boolean, platform: NodeJS.Pl
   return ["xdg-open", [reveal ? path.dirname(target) : target]];
 }
 
-export function isRunnable(target: string, stat: Stats): boolean {
-  return RUNNABLE_EXT.test(target) || (stat.isFile() && (stat.mode & 0o111) !== 0);
+/** Judged on the resolved path: a symlink named notes.md may point at an app bundle. Any directory with an extension is treated as a bundle. */
+export function isRunnable(realTarget: string, stat: Stats): boolean {
+  if (stat.isDirectory()) return path.extname(realTarget) !== "";
+  return RUNNABLE_EXT.test(realTarget) || (stat.mode & 0o111) !== 0;
 }
 
+/** The first candidate that exists, with symlinks resolved so the checked path is the opened one. */
 async function firstExisting(candidates: string[]): Promise<{ target: string; stat: Stats }> {
-  for (const target of candidates) {
+  for (const candidate of candidates) {
     try {
+      const target = await fs.realpath(candidate);
       return { target, stat: await fs.stat(target) };
     } catch (err) {
       if (errorCode(err) !== "ENOENT" && errorCode(err) !== "ENOTDIR") throw err;
@@ -59,14 +66,26 @@ export async function openPath(candidates: string[], reveal: boolean, platform =
   const { target, stat } = await firstExisting(candidates);
   const revealed = reveal || isRunnable(target, stat);
   const [bin, args] = openCommand(target, revealed, platform);
-  // Detached, never a shell: xdg-open can block until the opened app exits, and the path comes from terminal output.
-  await new Promise<void>((resolve, reject) => {
+  await runOpener(bin, args, OPENER_GRACE_MS);
+  return { target, revealed };
+}
+
+/** Detached, never a shell: the path comes from terminal output. A quick non-zero exit (no handler, no display) is an error. */
+export function runOpener(bin: string, args: string[], graceMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const child = spawn(bin, args, { detached: true, stdio: "ignore" });
-    child.once("error", reject);
-    child.once("spawn", () => {
+    const timer = setTimeout(() => {
       child.unref();
       resolve();
+    }, graceMs);
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`${bin} failed (${signal ?? `exit ${code}`})`));
     });
   });
-  return { target, revealed };
 }

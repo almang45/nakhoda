@@ -21,7 +21,7 @@ const SEARCH_HIGHLIGHT_LIMIT = 2000;
 const LINK_MENU_HIDE_MS = 250;
 // An error must stay readable after the pointer has moved on.
 const LINK_ERROR_HIDE_MS = 5000;
-// Rough menu box, used to keep it inside the pane near the right and bottom edges.
+// Menu box (its width is fixed in the className), used to keep it inside the pane near the right and bottom edges.
 const LINK_MENU_W = 200;
 const LINK_MENU_H = 90;
 const LINKS_ENABLED = typeof window !== "undefined" && canOpenLocally(window.location.hostname, isDesktop());
@@ -47,6 +47,11 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
   const [searchOpen, setSearchOpen] = useState(false);
   const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The pane is reused across workspaces; a reply for the previous one must not surface over the new terminal.
+  const currentWorkspace = useRef(workspace.id);
+  useEffect(() => {
+    currentWorkspace.current = workspace.id;
+  }, [workspace.id]);
 
   const cancelHide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
@@ -61,9 +66,11 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
   );
   const openLink = useCallback(
     (path: string, reveal: boolean, at: { x: number; y: number }) => {
-      api.openPath(workspace.id, path, reveal).then(
+      const requestedFor = workspace.id;
+      api.openPath(requestedFor, path, reveal).then(
         () => setLinkMenu((m) => (m?.path === path ? null : m)),
         (err: unknown) => {
+          if (currentWorkspace.current !== requestedFor) return;
           // Re-show the menu even if it closed meanwhile (Cmd-click, slow daemon) so the failure is never silent.
           setLinkMenu((m) => ({ ...(m?.path === path ? m : { path, ...at }), error: err instanceof Error ? err.message : String(err) }));
           scheduleHide(LINK_ERROR_HIDE_MS);
@@ -279,7 +286,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
             onMouseEnter={cancelHide}
             onMouseLeave={() => scheduleHide()}
             style={{ left: linkMenu.x, top: linkMenu.y }}
-            className="absolute z-20 flex max-w-sm flex-col rounded border border-slate-700 bg-slate-900 p-1 text-[11px] text-slate-200 shadow-lg"
+            className="absolute z-20 flex w-[200px] flex-col rounded border border-slate-700 bg-slate-900 p-1 text-[11px] text-slate-200 shadow-lg"
           >
             <button
               role="menuitem"
@@ -296,7 +303,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
             >
               <FolderOpen className="h-3 w-3" /> {revealLabel(IS_MAC)}
             </button>
-            {linkMenu.error && <span className="px-2 py-1 text-rose-300">{linkMenu.error}</span>}
+            {linkMenu.error && <span className="break-words px-2 py-1 text-rose-300">{linkMenu.error}</span>}
           </div>
         )}
       </div>

@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PathNotFoundError, isRunnable, openCommand, openPath, resolveOpenTargets } from "../src/openPath.js";
+import { isLocalRequest, isLoopbackHost } from "../src/auth.js";
+import { PathNotFoundError, isRunnable, openCommand, openPath, resolveOpenTargets, runOpener } from "../src/openPath.js";
 import { ValidationError } from "../src/runtime/engines.js";
 
 describe("resolveOpenTargets", () => {
@@ -37,7 +38,7 @@ describe("openPath", () => {
   let dir: string;
 
   beforeEach(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-open-"));
+    dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-open-")));
   });
 
   afterEach(async () => {
@@ -53,6 +54,7 @@ describe("openPath", () => {
     await fs.mkdir(bundle);
     expect(isRunnable(script, await fs.stat(script))).toBe(true);
     expect(isRunnable(bundle, await fs.stat(bundle))).toBe(true);
+    expect(isRunnable(path.join(dir, "x.fileloc"), await fs.stat(doc))).toBe(true);
     expect(isRunnable(path.join(dir, "x.command"), await fs.stat(doc))).toBe(true);
     expect(isRunnable(doc, await fs.stat(doc))).toBe(false);
   });
@@ -76,6 +78,68 @@ describe("openPath", () => {
       expect(await openPath([script, path.join(dir, "run")], false, "linux")).toEqual({ target: script, revealed: true });
     } finally {
       process.env.PATH = oldPath;
+    }
+  });
+});
+
+describe("openPath symlinks and opener exit", () => {
+  let dir: string;
+
+  beforeEach(async () => {
+    dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-open-")));
+  });
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("judges a symlink by its target, so notes.md -> Payload.app is only revealed", async () => {
+    const bundle = path.join(dir, "Payload.app");
+    await fs.mkdir(bundle);
+    await fs.symlink(bundle, path.join(dir, "notes.md"));
+    const bin = path.join(dir, "bin");
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, "xdg-open"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath ?? ""}`;
+    try {
+      expect(await openPath([path.join(dir, "notes.md")], false, "linux")).toEqual({ target: bundle, revealed: true });
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+
+  it("rejects an opener that exits non-zero within the grace period and resolves one that exits 0", async () => {
+    await expect(runOpener("false", [], 1000)).rejects.toThrow(/exit 1/);
+    await expect(runOpener("true", [], 1000)).resolves.toBeUndefined();
+    await expect(runOpener("sleep", ["5"], 50)).resolves.toBeUndefined();
+  });
+});
+
+describe("isLocalRequest", () => {
+  const req = (remoteAddress: string, headers: Record<string, string>) =>
+    ({ socket: { remoteAddress }, headers }) as unknown as Parameters<typeof isLocalRequest>[0];
+
+  it("accepts loopback peers with a loopback Host, IPv4-mapped included", () => {
+    expect(isLocalRequest(req("127.0.0.1", { host: "127.0.0.1:3210" }))).toBe(true);
+    expect(isLocalRequest(req("::ffff:127.0.0.1", { host: "localhost:5173" }))).toBe(true);
+    expect(isLocalRequest(req("::1", { host: "[::1]:3210" }))).toBe(true);
+  });
+
+  it("rejects remote peers, proxied requests and non-loopback Host headers", () => {
+    expect(isLocalRequest(req("100.64.0.7", { host: "127.0.0.1:3210" }))).toBe(false);
+    expect(isLocalRequest(req("127.0.0.1", { host: "127.0.0.1:3210", "x-forwarded-for": "100.64.0.7" }))).toBe(false);
+    expect(isLocalRequest(req("127.0.0.1", { host: "127.0.0.1", "tailscale-user-login": "a@b" }))).toBe(false);
+    expect(isLocalRequest(req("127.0.0.1", { host: "nakhoda.tailnet.ts.net" }))).toBe(false);
+    expect(isLocalRequest(req("127.0.0.1", {}))).toBe(false);
+  });
+});
+
+describe("isLoopbackHost", () => {
+  it("matches localhost, 127.0.0.0/8 and ::1 only", () => {
+    for (const host of ["localhost", "127.0.0.1", "127.255.1.2", "::1", "[::1]"]) expect(isLoopbackHost(host)).toBe(true);
+    for (const host of ["localhost.", "0.0.0.0", "127.foo", "127.0.0.256", "10.0.0.1", "::2"]) {
+      expect(isLoopbackHost(host)).toBe(false);
     }
   });
 });

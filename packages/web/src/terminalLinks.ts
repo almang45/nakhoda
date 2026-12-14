@@ -1,3 +1,5 @@
+import { isLoopbackHost } from "@nakhoda/shared";
+
 export interface PathMatch {
   /** 0-based index of the first character. */
   start: number;
@@ -35,5 +37,5 @@ export function revealLabel(mac: boolean): string {
 
 /** The daemon refuses remote clients, so links are offered only where the click and the screen are the same machine. */
 export function canOpenLocally(hostname: string, desktop: boolean): boolean {
-  return desktop || hostname === "localhost" || hostname === "::1" || hostname === "[::1]" || hostname.startsWith("127.");
+  return desktop || isLoopbackHost(hostname);
 }
