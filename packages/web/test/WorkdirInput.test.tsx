@@ -88,4 +88,35 @@ describe("WorkdirInput", () => {
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     expect(screen.queryByRole("listbox")).toBeNull();
   });
+
+  it("starts ArrowUp at the last suggestion and lists the listbox in aria-controls only while open", async () => {
+    const onChange = vi.fn();
+    render(<WorkdirInput value="" onChange={onChange} recent={["/home/x", "/srv/y"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    expect(input.getAttribute("aria-controls")).toBeNull();
+    fireEvent.focus(input);
+    expect(input.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("/srv/y");
+  });
+
+  it("ignores Enter when the highlighted suggestion has gone", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<WorkdirInput value="" onChange={onChange} recent={["/home/x", "/srv/y"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    rerender(<WorkdirInput value="" onChange={onChange} recent={["/home/x"]} />);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps the list open when the list itself is pressed", async () => {
+    render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
+    await waitFor(() => expect(options()).toEqual(["/repo/a", "/home/x"]));
+    expect(fireEvent.mouseDown(screen.getByRole("listbox"))).toBe(false);
+  });
 });

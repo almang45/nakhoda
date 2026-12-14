@@ -59,26 +59,39 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const query = all.includes(current) ? "" : current.toLowerCase();
   const suggestions = query ? all.filter((d) => d.toLowerCase().includes(query)) : all;
   const expanded = open && suggestions.length > 0;
+  // The list can shrink under a highlight (settings load, workspaces come and go), so never trust a stale index.
+  const highlighted = expanded && active < suggestions.length ? active : -1;
+
+  const close = () => {
+    setOpen(false);
+    setActive(-1);
+  };
 
   const pick = (dir: string) => {
     onChange(dir);
-    setOpen(false);
-    setActive(-1);
+    close();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
-      if (expanded) setActive((i) => (i + step + suggestions.length) % suggestions.length);
-      else setOpen(true);
-    } else if (e.key === "Enter" && expanded && active >= 0) {
+      const n = suggestions.length;
+      if (!expanded) {
+        setOpen(true);
+      } else if (highlighted >= 0) {
+        setActive((highlighted + step + n) % n);
+      } else {
+        // From no highlight, Down starts at the first row and Up at the last.
+        setActive(step > 0 ? 0 : n - 1);
+      }
+    } else if (e.key === "Enter" && highlighted >= 0) {
       e.preventDefault();
-      pick(suggestions[active]);
+      pick(suggestions[highlighted]);
     } else if (e.key === "Escape" && expanded) {
       // Close the list only, not the dialog around it.
       e.stopPropagation();
-      setOpen(false);
+      close();
     }
   };
 
@@ -113,13 +126,13 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
             setActive(-1);
           }}
           onFocus={() => setOpen(true)}
-          onBlur={() => setOpen(false)}
+          onBlur={close}
           onKeyDown={onKeyDown}
           role="combobox"
           aria-expanded={expanded}
-          aria-controls={listId}
+          aria-controls={expanded ? listId : undefined}
           aria-autocomplete="list"
-          aria-activedescendant={expanded && active >= 0 ? `${listId}-${active}` : undefined}
+          aria-activedescendant={highlighted >= 0 ? `${listId}-${highlighted}` : undefined}
           autoComplete="off"
           spellCheck={false}
           placeholder={registered.length > 0 ? "Working directory: pick a registered one or type a path" : placeholder}
@@ -143,6 +156,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
           id={listId}
           role="listbox"
           aria-label="Working directory suggestions"
+          // Keeps focus in the input when the scrollbar or padding is pressed, so the list stays open.
+          onMouseDown={(e) => e.preventDefault()}
           className="absolute inset-x-0 top-full z-10 mt-1 max-h-60 overflow-y-auto rounded-lg border border-slate-700 bg-[#0b0f18] py-1 shadow-xl"
         >
           {suggestions.map((dir, i) => (
@@ -150,7 +165,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
               key={dir}
               id={`${listId}-${i}`}
               role="option"
-              aria-selected={i === active}
+              aria-selected={i === highlighted}
               title={dir}
               // mousedown, not click: picking must land before the input's blur closes the list.
               onMouseDown={(e) => {
@@ -158,7 +173,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
                 pick(dir);
               }}
               onMouseEnter={() => setActive(i)}
-              className={`cursor-pointer px-3 py-1.5 ${i === active ? "bg-indigo-500/20" : ""}`}
+              className={`cursor-pointer px-3 py-1.5 ${i === highlighted ? "bg-indigo-500/20" : ""}`}
             >
               <div className="flex items-center gap-1.5 text-slate-100">
                 <span className="truncate font-medium">{folderName(dir)}</span>
