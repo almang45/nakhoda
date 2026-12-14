@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,6 +22,21 @@ beforeEach(() => {
   vi.mocked(api.getSettings).mockReset().mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a"], disabledMods: [] });
   vi.mocked(api.updateSettings).mockReset();
 });
+
+/** The input as a real form drives it: its value follows onChange. */
+function Controlled({ onChange, recent }: Readonly<{ onChange: (v: string) => void; recent: string[] }>) {
+  const [value, setValue] = useState("");
+  return (
+    <WorkdirInput
+      value={value}
+      onChange={(v) => {
+        setValue(v);
+        onChange(v);
+      }}
+      recent={recent}
+    />
+  );
+}
 
 const options = () => {
   fireEvent.focus(screen.getByRole("combobox"));
@@ -74,12 +90,14 @@ describe("WorkdirInput", () => {
 
   it("narrows suggestions to the typed text and picks one with the keyboard", async () => {
     const onChange = vi.fn();
-    render(<WorkdirInput value="hom" onChange={onChange} recent={["/home/x", "/srv/y"]} />);
-    await waitFor(() => expect(options()).toEqual(["/home/x"]));
+    render(<Controlled onChange={onChange} recent={["/home/x", "/srv/y"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
     const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "hom" } });
+    expect(screen.getAllByRole("option").map((o) => o.getAttribute("title"))).toEqual(["/home/x"]);
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(onChange).toHaveBeenCalledWith("/home/x");
+    expect(onChange).toHaveBeenLastCalledWith("/home/x");
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
@@ -211,5 +229,39 @@ describe("WorkdirInput", () => {
     expect(row.getAttribute("aria-selected")).toBe("false");
     fireEvent.mouseMove(row);
     expect(row.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("narrows to a typed exact match, and shows every folder again after a pick", async () => {
+    render(<Controlled onChange={vi.fn()} recent={["/home/x", "/home/x2"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "/home/x2" } });
+    expect(screen.getAllByRole("option").map((o) => o.getAttribute("title"))).toEqual(["/home/x2"]);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.click(input);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  });
+
+  it("leaves arrows to the caret when nothing matches", async () => {
+    render(<Controlled onChange={vi.fn()} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "/nowhere" } });
+    expect(fireEvent.keyDown(input, { key: "ArrowDown" })).toBe(true);
+  });
+
+  it("does not reopen the list when focus comes back from another app", async () => {
+    render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    fireEvent.blur(input);
+    hasFocus.mockRestore();
+    fireEvent.focus(input);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeTruthy();
   });
 });

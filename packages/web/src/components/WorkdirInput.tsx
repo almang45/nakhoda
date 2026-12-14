@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Bookmark, BookmarkCheck } from "lucide-react";
 import { api } from "../api";
 import { useEscape } from "../escape";
@@ -38,6 +38,10 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const [open, setOpen] = useState(false);
   // The highlighted folder, not its row: the list changes under it as settings load and workspaces come and go.
   const [active, setActive] = useState<string | null>(null);
+  // Only text typed since the list opened narrows it, so a typed exact match still filters and a picked one shows all.
+  const [typed, setTyped] = useState(false);
+  // Set when focus left for another app, so the focus coming back doesn't reopen the list by itself.
+  const leftWindow = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -57,8 +61,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const current = comparable(value);
   const isRegistered = current !== "" && registered.includes(current);
   const all = workdirSuggestions(registered, recent);
-  // A picked folder shows the whole list again; typed text narrows it.
-  const query = all.includes(current) ? "" : current.toLowerCase();
+  const query = typed ? current.toLowerCase() : "";
   const suggestions = query ? all.filter((d) => d.toLowerCase().includes(query)) : all;
   const expanded = open && suggestions.length > 0;
   const highlighted = expanded && active !== null ? suggestions.indexOf(active) : -1;
@@ -66,6 +69,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const close = () => {
     setOpen(false);
     setActive(null);
+    setTyped(false);
   };
   // Through the shared overlay stack, so Escape and ⌘W close the list before the dialog around it.
   useEscape(expanded, close);
@@ -86,10 +90,11 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     // Modified arrows are caret moves (⌘↑) or app shortcuts (Alt+↑ switches workspace), not list navigation.
     if (e.altKey || e.metaKey || e.ctrlKey) return;
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const n = suggestions.length;
+    // With nothing to suggest, arrows keep their caret meaning.
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0) {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
-      const n = suggestions.length;
       if (!expanded) {
         setOpen(true);
       } else if (highlighted >= 0) {
@@ -133,11 +138,18 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
             onChange(e.target.value);
             setOpen(true);
             setActive(null);
+            setTyped(true);
           }}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            if (!leftWindow.current) setOpen(true);
+            leftWindow.current = false;
+          }}
           // Focus doesn't fire again on a click after Escape or a pick, so a click reopens the list too.
           onClick={() => setOpen(true)}
-          onBlur={close}
+          onBlur={() => {
+            leftWindow.current = !document.hasFocus();
+            close();
+          }}
           onKeyDown={onKeyDown}
           role="combobox"
           aria-expanded={expanded}
