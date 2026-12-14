@@ -109,6 +109,11 @@ function maxMessagesPerWorkspace(): number {
   return Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_MESSAGES;
 }
 
+// Workspace.account for plain `claude` is already "default", so attached workspaces match their list rows.
+const DEFAULT_BG_ACCOUNT = "default";
+const backgroundEngine = (account: string): AgentEngine =>
+  account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
+
 export class NakhodaHarness {
   readonly store: DataStore;
   readonly tmux = new TmuxBackend();
@@ -119,6 +124,7 @@ export class NakhodaHarness {
   skills: SkillManager;
   // Addresses being imported: the duplicate check runs before several awaits, so concurrent imports need a reservation.
   private readonly herdrImports = new Set<string>();
+  private readonly backgroundAttaches = new Set<string>();
   readonly agentStatus: AgentStatusService;
   readonly hierarchy: AgentHierarchy;
   readonly spaces: SpaceService;
@@ -469,9 +475,10 @@ export class NakhodaHarness {
         .map((w) => [`${w.account}/${w.claudeBg?.id}`, w.id] as const)
     );
     const result: BackgroundAgentList = { agents: [], errors: [] };
-    const accounts = await this.ops.discoverAccounts();
+    const accounts = await this.backgroundAccounts();
+    // async so a bad account name rejects its own entry instead of throwing out of map().
     const lists = await Promise.allSettled(
-      accounts.map((account) => listAccountAgents(account, this.backgroundListEnv(account)))
+      accounts.map(async (account) => listAccountAgents(account, this.backgroundListEnv(account)))
     );
     for (const [i, settled] of lists.entries()) {
       if (settled.status === "fulfilled") {
@@ -489,9 +496,19 @@ export class NakhodaHarness {
     return result;
   }
 
+  /** Discovered profiles, plus "default" for plain ~/.claude, which most installs have alone. */
+  private async backgroundAccounts(): Promise<string[]> {
+    const accounts = await this.ops.discoverAccounts();
+    const hasDefault = await fs
+      .stat(path.join(os.homedir(), ".claude"))
+      .then((s) => s.isDirectory())
+      .catch(() => false);
+    return hasDefault && !accounts.includes(DEFAULT_BG_ACCOUNT) ? [DEFAULT_BG_ACCOUNT, ...accounts] : accounts;
+  }
+
   private backgroundListEnv(account: string): Record<string, string> {
     return buildAgentEnv({
-      engine: `claude:${account}`,
+      engine: backgroundEngine(account),
       workspaceId: "",
       socketPath: this.store.socketPath,
       serverUrl: this.serverUrl,
@@ -501,24 +518,31 @@ export class NakhodaHarness {
   /** Creates a tmux workspace running `claude attach <id>`; the background session keeps running when it closes. */
   async attachBackgroundAgent(accountInput: unknown, idInput: unknown): Promise<Workspace> {
     const id = parseBackgroundId(idInput);
-    const accounts = await this.ops.discoverAccounts();
+    const accounts = await this.backgroundAccounts();
     if (typeof accountInput !== "string" || !accounts.includes(accountInput)) {
       throw new ValidationError("account must be a discovered Claude account");
     }
     const account = accountInput;
+    const key = `${account}/${id}`;
     const existing = this.store.getState().workspaces.find((w) => w.claudeBg?.id === id && w.account === account);
     if (existing) throw new ValidationError(`Background session ${id} is already attached as "${existing.name}"`);
-    const agent = (await listAccountAgents(account, this.backgroundListEnv(account))).find((a) => a.id === id);
-    if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
-    const ws = await this.createWorkspace({
-      engine: `claude:${account}`,
-      backend: "tmux",
-      name: agent.name ?? `bg-${id}`,
-      cwd: agent.cwd ?? undefined,
-      claudeBg: { id },
-    });
-    logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
-    return ws;
+    if (this.backgroundAttaches.has(key)) throw new ValidationError(`Background session ${id} is already being attached`);
+    this.backgroundAttaches.add(key);
+    try {
+      const agent = (await listAccountAgents(account, this.backgroundListEnv(account))).find((a) => a.id === id);
+      if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
+      const ws = await this.createWorkspace({
+        engine: backgroundEngine(account),
+        backend: "tmux",
+        name: agent.name ?? `bg-${id}`,
+        cwd: agent.cwd ?? undefined,
+        claudeBg: { id },
+      });
+      logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
+      return ws;
+    } finally {
+      this.backgroundAttaches.delete(key);
+    }
   }
 
   /** Creates a tmux workspace running `hc attach <address>`; the Herdr terminal itself is never modified. */
@@ -607,10 +631,14 @@ export class NakhodaHarness {
     const template = opts.templateSlug ? await this.templates.require(opts.templateSlug) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
     const space = this.workspaceSpace(parent, opts.space);
-    const engine = await resolveDefaultEngine(
-      opts.engine ?? template?.engine ?? "claude",
-      settingsForSpace(this.store.getState().settings, space)
-    );
+    // An attach must keep the config dir that holds the session, so the default-account pin is skipped.
+    const engine =
+      opts.claudeBg && opts.engine
+        ? opts.engine
+        : await resolveDefaultEngine(
+            opts.engine ?? template?.engine ?? "claude",
+            settingsForSpace(this.store.getState().settings, space)
+          );
     const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
     let cwd = opts.cwd || os.homedir();
     const backend: RuntimeBackend =

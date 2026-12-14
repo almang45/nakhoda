@@ -60,7 +60,7 @@ import {
   onOpenSettings,
 } from "./updater";
 import { SettingsView } from "./components/SettingsView";
-import { useEscape } from "./escape";
+import { closeTopOverlay, useEscape } from "./escape";
 
 type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
 
@@ -382,16 +382,10 @@ export function App() {
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
   };
 
-  // ⌘W closes the innermost thing open; closing an agent takes a second press within 3 s, since it stops the agent.
+  // ⌘W closes what Escape would (popups, then views); closing an agent takes a second press within 3 s, since it stops the agent.
   const closeArmed = useRef<{ id: string; at: number } | null>(null);
   const closeActive = () => {
-    if (showNew) return setShowNew(false);
-    if (showHerdr) return setShowHerdr(false);
-    if (showBg) return setShowBg(false);
-    if (editingSpace !== undefined) return setEditingSpace(undefined);
-    if (opsDrawerOpen) return setOpsDrawerOpen(false);
-    if (nav !== "workspace") return setNav("workspace");
-    if (!activeWs) return;
+    if (closeTopOverlay() || !activeWs) return;
     const armed = closeArmed.current;
     if (armed?.id === activeWs.id && Date.now() - armed.at < 3000) {
       closeArmed.current = null;
