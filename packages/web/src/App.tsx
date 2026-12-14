@@ -102,6 +102,7 @@ export function App() {
     () => filterBySpace(workspaces, spaceFilter, spaces),
     [workspaces, spaceFilter, spaces]
   );
+  const workspaceIds = useMemo(() => new Set(workspaces.map((w) => w.id)), [workspaces]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
   // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
   const treeRows = useMemo(() => {
@@ -642,6 +643,7 @@ export function App() {
               <CrewBoard
                 crew={crew}
                 jobs={jobs}
+                workspaceIds={workspaceIds}
                 accounts={accounts}
                 defaultAccount={defaultAccount}
                 onOpenWorkspace={(id) => {

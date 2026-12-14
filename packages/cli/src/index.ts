@@ -4,6 +4,8 @@ import path from "node:path";
 import type { ScheduledPrompt, Space, StatusExplanation, Workspace, WorkspaceRemovalResult } from "@nakhoda/shared";
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
+import { runJobCommand } from "./jobCommands.js";
+import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
@@ -38,7 +40,7 @@ Usage:
   nakhoda kill <target>
   nakhoda notify <message>
   nakhoda crew
-  nakhoda job add <title> <instructions> [--crew ID] [--worktree]
+  nakhoda job add <title> [instructions] [--crew ID] [--worktree]
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)
@@ -87,7 +89,7 @@ async function scheduleCommand(sub: string | undefined, target: string | undefin
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  if (!cmd || cmd === "-h" || cmd === "--help") {
+  if (wantsHelp(argv)) {
     usage();
     return;
   }
@@ -133,6 +135,11 @@ async function main(): Promise<void> {
       else if (a === "--outlive-parent") outliveParent = true;
       else if (a === "--worktree") worktree = true;
       else if (a === "--space" && argv[i + 1]) space = argv[++i];
+      // Help after other flags (new --name x --help) must not become the prompt; once prompt words start it is text.
+      else if ((a === "-h" || a === "--help") && rest.length === 0) {
+        usage();
+        return;
+      }
       else rest.push(a);
     }
     if (parent && noParent) throw new Error("--parent and --no-parent are mutually exclusive");
@@ -274,26 +281,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (cmd === "job" && argv[1] === "add") {
-    const title = argv[2];
-    const instructions = argv[3] || "";
-    let crewId: string | undefined;
-    let worktree = false;
-    for (let i = 4; i < argv.length; i++) {
-      if (argv[i] === "--crew" && argv[i + 1]) crewId = argv[++i];
-      else if (argv[i] === "--worktree") worktree = true;
-    }
-    const job = await callSocket("job.add", {
-      title,
-      instructions,
-      crewId,
-      cwd: process.cwd(),
-      worktree,
-    });
-    console.log(JSON.stringify(job, null, 2));
-    return;
-  }
-
+  if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
   if (await runKnowledgeCommand(argv, callSocket)) return;
   if (await runSpaceCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "schedule") {
