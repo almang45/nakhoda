@@ -64,9 +64,11 @@ import { closeTopOverlay, useEscape } from "./escape";
 
 type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
 
-/** Focus left on the page or a sidebar control; Tab there would only walk the sidebar's buttons. */
-function isSidebarOrBody(target: EventTarget | null): boolean {
-  return target === document.body || (target instanceof Element && target.closest("[data-sidebar]") !== null);
+const TERMINAL_INPUT = "main .xterm-helper-textarea";
+
+/** Tab on a sidebar control would only walk the sidebar's buttons. */
+function isInSidebar(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-sidebar]") !== null;
 }
 
 function UnauthorizedScreen() {
@@ -117,6 +119,9 @@ export function App() {
   const [nav, setNav] = useState<NavMode>("workspace");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
+  // The pane the user last picked; only it takes focus, so mounting the other split pane does not steal it.
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const lastTerminalInput = useRef<HTMLElement | null>(null);
   const [splitMode, setSplitMode] = useState(false);
   const [opsDrawerOpen, setOpsDrawerOpen] = useState(false);
 
@@ -274,20 +279,37 @@ export function App() {
 
   useEffect(() => requestOsNotifyPermissionOnFirstGesture(), []);
 
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && e.target.matches(TERMINAL_INPUT)) lastTerminalInput.current = e.target;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  const showWorkspace = (id: string) => {
+    setActiveId(id);
+    setFocusId(id);
+  };
+
   // Keyboard shortcuts (cmux / awak style)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && isSidebarOrBody(e.target)) {
-        // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal.
-        e.preventDefault();
-        document.querySelector<HTMLElement>("main .xterm-helper-textarea")?.focus();
+      if (e.key === "Tab" && !e.shiftKey && isInSidebar(e.target)) {
+        // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
+        const last = lastTerminalInput.current;
+        const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
+        if (input) {
+          e.preventDefault();
+          input.focus();
+        }
       } else if (e.altKey && e.key.toLowerCase() === "u") {
         e.preventDefault();
         // Urgent work in another space is still urgent: jump there, switching the filter if needed.
         const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
         if (urgent) {
           if (!visibleWorkspaces.includes(urgent)) setSpaceFilter(filterFor(urgent, spaces));
-          setActiveId(urgent.id);
+          showWorkspace(urgent.id);
           setNav("workspace");
           api.markRead(urgent.id);
         }
@@ -306,7 +328,7 @@ export function App() {
         const delta = e.key === "ArrowUp" ? -1 : 1;
         const next = treeRows[(idx + delta + treeRows.length) % treeRows.length]?.workspace;
         if (next) {
-          setActiveId(next.id);
+          showWorkspace(next.id);
           setNav("workspace");
         }
       }
@@ -322,7 +344,7 @@ export function App() {
       const home = filterFor(w, spaces);
       if (home !== spaceFilter) setSpaceFilter(home);
     }
-    setActiveId(typeof target === "string" ? target : target.id);
+    showWorkspace(typeof target === "string" ? target : target.id);
     setNav("workspace");
   };
 
@@ -330,8 +352,9 @@ export function App() {
     setNav("workspace");
     if (asSecondary && splitMode) {
       setSecondaryId(w.id);
+      setFocusId(w.id);
     } else {
-      setActiveId(w.id);
+      showWorkspace(w.id);
     }
     if (w.unread > 0 || w.needsAttention) {
       api.markRead(w.id).catch(() => {});
@@ -437,7 +460,7 @@ export function App() {
     return ws.backend === "chat" ? (
       <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
     ) : (
-      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} />
+      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} autoFocus={ws.id === (focusId ?? activeId)} />
     );
   };
 

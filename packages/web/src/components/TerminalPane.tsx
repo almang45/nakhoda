@@ -19,9 +19,11 @@ const SEARCH_HIGHLIGHT_LIMIT = 2000;
 interface Props {
   workspace: Workspace;
   onDelete?: () => void;
+  /** Take the cursor when shown or picked again, so Tab reaches the agent's autocomplete. */
+  autoFocus?: boolean;
 }
 
-export function TerminalPane({ workspace, onDelete }: Props) {
+export function TerminalPane({ workspace, onDelete, autoFocus = false }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
@@ -66,8 +68,6 @@ export function TerminalPane({ workspace, onDelete }: Props) {
     term.attachCustomKeyEventHandler(findKeyHandler(IS_MAC, () => setSearchOpen(true)));
     term.open(el);
     fit.fit();
-    // Opening a session puts the cursor in it, so Tab reaches the agent's autocomplete.
-    term.focus();
 
     const ws = new WebSocket(
       `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id)}`,
@@ -125,6 +125,10 @@ export function TerminalPane({ workspace, onDelete }: Props) {
       term.dispose();
     };
   }, [workspace.id]);
+
+  useEffect(() => {
+    if (autoFocus) termRef.current?.focus();
+  }, [autoFocus]);
 
   return (
     <div className="flex h-full flex-col bg-[#0b0e14]">

@@ -27,17 +27,21 @@ vi.mock("../src/osNotify", () => ({
   maybeOsNotify: vi.fn(),
   requestOsNotifyPermissionOnFirstGesture: () => () => undefined,
 }));
-vi.mock("../src/components/TopOpsBar", () => ({ TopOpsBar: () => null }));
+vi.mock("../src/components/TopOpsBar", () => ({
+  TopOpsBar: ({ onToggleSplit }: { onToggleSplit: () => void }) => <button onClick={onToggleSplit}>toggle split</button>,
+}));
 vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
 vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => null }));
 vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
 vi.mock("../src/components/TerminalPane", () => ({
-  TerminalPane: ({ workspace }: { workspace: Workspace }) => (
+  TerminalPane: ({ workspace, autoFocus }: { workspace: Workspace; autoFocus?: boolean }) => (
     <div>
-      <div data-testid="pane">{workspace.name}</div>
-      <textarea aria-label="terminal input" className="xterm-helper-textarea" />
+      <div data-testid="pane" data-autofocus={String(autoFocus)}>
+        {workspace.name}
+      </div>
+      <textarea aria-label={`${workspace.name} input`} className="xterm-helper-textarea" />
     </div>
   ),
 }));
@@ -141,7 +145,34 @@ describe("App spaces", () => {
     const chip = within(sidebar()).getAllByRole("button")[0];
     chip.focus();
     expect(fireEvent.keyDown(chip, { key: "Tab" })).toBe(false);
-    expect(document.activeElement).toBe(screen.getByLabelText("terminal input"));
+    expect(document.activeElement).toBe(screen.getByLabelText("a input"));
+  });
+
+  it("leaves Tab alone when there is no terminal, focus is not in the sidebar, or with Shift", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    const settings = screen.getByRole("button", { name: "Settings" });
+    expect(fireEvent.keyDown(settings, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
+    fireEvent.click(settings);
+    expect(fireEvent.keyDown(settings, { key: "Tab" })).toBe(true);
+  });
+
+  it("in split mode focuses only the picked pane and sends Tab to the terminal last typed in", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    fireEvent.click(screen.getByText("toggle split"));
+    const focusOf = () => screen.getAllByTestId("pane").map((p) => `${p.textContent}:${p.dataset.autofocus}`);
+    fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
+    expect(focusOf()).toEqual(["a:false", "b:true"]);
+    fireEvent.click(within(sidebar()).getByText("a"));
+    expect(focusOf()).toEqual(["a:true", "b:false"]);
+
+    screen.getByLabelText("b input").focus();
+    const chip = within(sidebar()).getAllByRole("button")[0];
+    chip.focus();
+    expect(fireEvent.keyDown(chip, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(screen.getByLabelText("b input"));
   });
 
   it("jumps to urgent work in another space with Alt+U", () => {
