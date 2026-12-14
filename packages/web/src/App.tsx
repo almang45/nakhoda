@@ -50,7 +50,7 @@ import {
 } from "./spaceView";
 import { MemoryView } from "./components/MemoryView";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { isDesktop, onOpenSettings } from "./updater";
+import { hasOverlayTitleBar, isDesktop, onOpenSettings } from "./updater";
 import { SettingsView } from "./components/SettingsView";
 import { useEscape } from "./escape";
 
@@ -380,8 +380,11 @@ export function App() {
       {/* Left cmux-style Vertical Sidebar */}
       <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
         {/* Brand */}
-        <div className="flex h-11 items-center justify-between border-b border-slate-800/90 px-3.5">
-          <div className="flex items-center gap-2">
+        <div
+          data-tauri-drag-region
+          className={`flex h-11 items-center justify-between border-b border-slate-800/90 px-3.5 ${hasOverlayTitleBar() ? "pl-[78px]" : ""}`}
+        >
+          <div data-tauri-drag-region className="flex items-center gap-2">
             <img src="/icon-192.png" alt="Nakhoda" className="h-5 w-5 rounded" />
             <span className="text-sm font-bold tracking-tight text-slate-100">nakhoda</span>
             <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-indigo-300">

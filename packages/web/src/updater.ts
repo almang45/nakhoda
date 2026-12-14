@@ -23,6 +23,9 @@ export interface Updater {
 
 export const isDesktop = (): boolean => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** macOS desktop draws the window controls over the page (overlay title bar), so the top bar leaves room and drags the window. */
+export const hasOverlayTitleBar = (): boolean => isDesktop() && navigator.userAgent.includes("Mac");
+
 // Imported lazily so the browser/PWA build never loads Tauri modules.
 export const tauriUpdater: Updater = {
   async enabled() {
