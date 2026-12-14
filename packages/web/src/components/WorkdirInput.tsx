@@ -38,7 +38,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const [open, setOpen] = useState(false);
   // The highlighted folder, not its row: the list changes under it as settings load and workspaces come and go.
   const [active, setActive] = useState<string | null>(null);
-  // Only text typed since the list opened narrows it, so a typed exact match still filters and a picked one shows all.
+  // Typed text narrows the list until a pick, so a typed exact match still filters and a picked folder shows all.
   const [typed, setTyped] = useState(false);
   // Set when focus left for another app, so the focus coming back doesn't reopen the list by itself.
   const leftWindow = useRef(false);
@@ -69,7 +69,6 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const close = () => {
     setOpen(false);
     setActive(null);
-    setTyped(false);
   };
   // Through the shared overlay stack, so Escape and ⌘W close the list before the dialog around it.
   useEscape(expanded, close);
@@ -81,6 +80,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
 
   const pick = (dir: string) => {
     onChange(dir);
+    setTyped(false);
     close();
   };
 
@@ -88,8 +88,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
     // Enter or an arrow that an input method (IME) is using to compose text is not meant for the list.
     // WebKit (Safari, the macOS app) sends the confirming Enter after compositionend, marked only by keyCode 229.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-    // Modified arrows are caret moves (⌘↑) or app shortcuts (Alt+↑ switches workspace), not list navigation.
-    if (e.altKey || e.metaKey || e.ctrlKey) return;
+    // Modified arrows are caret moves (⌘↑), selections (Shift+↑) or app shortcuts (Alt+↑ switches workspace), not list navigation.
+    if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
     const n = suggestions.length;
     // With nothing to suggest, arrows keep their caret meaning.
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && n > 0) {
@@ -140,8 +140,9 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
             setActive(null);
             setTyped(true);
           }}
-          onFocus={() => {
-            if (!leftWindow.current) setOpen(true);
+          onFocus={(e) => {
+            // relatedTarget is the field focus came from, so Tab in from another field opens the list even after an app switch.
+            if (!leftWindow.current || e.relatedTarget) setOpen(true);
             leftWindow.current = false;
           }}
           // Focus doesn't fire again on a click after Escape or a pick, so a click reopens the list too.
@@ -193,7 +194,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
               // mousedown, not click: picking must land before the input's blur closes the list.
               onMouseDown={(e) => {
                 e.preventDefault();
-                pick(dir);
+                // Primary button only: a right-click (context menu) must not pick.
+                if (e.button === 0) pick(dir);
               }}
               // mousemove, not mouseenter: rows scrolling under a still pointer must not steal the keyboard's highlight.
               onMouseMove={() => setActive(dir)}

@@ -205,6 +205,7 @@ describe("WorkdirInput", () => {
     fireEvent.focus(input);
     fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
     fireEvent.keyDown(input, { key: "ArrowDown", metaKey: true });
+    fireEvent.keyDown(input, { key: "ArrowDown", shiftKey: true });
     expect(input.getAttribute("aria-activedescendant")).toBeNull();
   });
 
@@ -262,6 +263,38 @@ describe("WorkdirInput", () => {
     fireEvent.focus(input);
     expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+  });
+
+  it("opens on Tab from another field even after an app switch", async () => {
+    render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    fireEvent.blur(input);
+    hasFocus.mockRestore();
+    fireEvent.focus(input, { relatedTarget: document.body });
+    expect(screen.getByRole("listbox")).toBeTruthy();
+  });
+
+  it("keeps typed text filtering after Escape", async () => {
+    render(<Controlled onChange={vi.fn()} recent={["/home/x", "/srv/y"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.change(input, { target: { value: "hom" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    fireEvent.click(input);
+    expect(screen.getAllByRole("option").map((o) => o.getAttribute("title"))).toEqual(["/home/x"]);
+  });
+
+  it("does not pick a row on right-click", async () => {
+    const onChange = vi.fn();
+    render(<WorkdirInput value="" onChange={onChange} recent={["/home/x"]} />);
+    await waitFor(() => expect(options()).toEqual(["/repo/a", "/home/x"]));
+    fireEvent.mouseDown(screen.getByRole("option", { name: /x/ }), { button: 2 });
+    expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole("listbox")).toBeTruthy();
   });
 });
