@@ -34,7 +34,12 @@ vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: (
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
 vi.mock("../src/components/TerminalPane", () => ({
-  TerminalPane: ({ workspace }: { workspace: Workspace }) => <div data-testid="pane">{workspace.name}</div>,
+  TerminalPane: ({ workspace }: { workspace: Workspace }) => (
+    <div>
+      <div data-testid="pane">{workspace.name}</div>
+      <textarea aria-label="terminal input" className="xterm-helper-textarea" />
+    </div>
+  ),
 }));
 vi.mock("../src/components/ChatPane", () => ({ ChatPane: () => null }));
 vi.mock("../src/components/WelcomeScreen", () => ({
@@ -126,6 +131,17 @@ describe("App spaces", () => {
     expect(screen.getByTestId("pane").textContent).toBe("b");
     fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
     expect(screen.getByTestId("pane").textContent).toBe("a");
+  });
+
+  it("sends Tab from the sidebar to the terminal instead of walking focus", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    const row = within(sidebar()).getByText("a").closest("button") as HTMLButtonElement;
+    expect(row.tabIndex).toBe(-1);
+    const chip = within(sidebar()).getAllByRole("button")[0];
+    chip.focus();
+    expect(fireEvent.keyDown(chip, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(screen.getByLabelText("terminal input"));
   });
 
   it("jumps to urgent work in another space with Alt+U", () => {

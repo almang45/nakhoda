@@ -64,6 +64,11 @@ import { closeTopOverlay, useEscape } from "./escape";
 
 type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
 
+/** Focus left on the page or a sidebar control; Tab there would only walk the sidebar's buttons. */
+function isSidebarOrBody(target: EventTarget | null): boolean {
+  return target === document.body || (target instanceof Element && target.closest("[data-sidebar]") !== null);
+}
+
 function UnauthorizedScreen() {
   return (
     // No top bar here, so the whole background moves the window under the macOS overlay title bar.
@@ -272,7 +277,11 @@ export function App() {
   // Keyboard shortcuts (cmux / awak style)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.key.toLowerCase() === "u") {
+      if (e.key === "Tab" && isSidebarOrBody(e.target)) {
+        // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal.
+        e.preventDefault();
+        document.querySelector<HTMLElement>("main .xterm-helper-textarea")?.focus();
+      } else if (e.altKey && e.key.toLowerCase() === "u") {
         e.preventDefault();
         // Urgent work in another space is still urgent: jump there, switching the filter if needed.
         const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
@@ -437,7 +446,7 @@ export function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#090b10] text-slate-100">
       {/* Left cmux-style Vertical Sidebar */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
+      <aside data-sidebar className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
         {/* Brand */}
         <div
           data-tauri-drag-region
