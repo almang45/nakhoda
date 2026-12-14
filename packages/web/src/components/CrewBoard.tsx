@@ -17,12 +17,14 @@ interface Props {
   crew: CrewMember[];
   jobs: CrewJob[];
   onOpenWorkspace: (workspaceId: string) => void;
+  /** Ids of workspaces that still exist; a job keeps its workspaceId after that workspace is removed. */
+  workspaceIds: ReadonlySet<string>;
   /** Claude profiles the daemon discovered; each becomes a "Claude (<name>)" engine choice. */
   accounts: string[];
   defaultAccount: string | null;
 }
 
-export function CrewBoard({ crew, jobs, onOpenWorkspace, accounts, defaultAccount }: Props) {
+export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts, defaultAccount }: Props) {
   const [showHire, setShowHire] = useState(false);
   const [showNewJob, setShowNewJob] = useState(false);
   const [memoryCrew, setMemoryCrew] = useState<CrewMember | null>(null);
@@ -287,14 +289,17 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, accounts, defaultAccoun
                       </p>
                       <div className="flex items-center justify-between text-[10px] text-slate-500">
                         <span>{owner?.name ?? "Crew"}</span>
-                        {job.workspaceId && (
-                          <button
-                            onClick={() => onOpenWorkspace(job.workspaceId!)}
-                            className="text-indigo-400 hover:underline"
-                          >
-                            Open chat →
-                          </button>
-                        )}
+                        {job.workspaceId &&
+                          (workspaceIds.has(job.workspaceId) ? (
+                            <button
+                              onClick={() => onOpenWorkspace(job.workspaceId!)}
+                              className="text-indigo-400 hover:underline"
+                            >
+                              Open chat →
+                            </button>
+                          ) : (
+                            <span title="This job's workspace was removed">Chat closed</span>
+                          ))}
                       </div>
 
                       {job.status === "review" && (
@@ -306,12 +311,15 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, accounts, defaultAccoun
                             >
                               <CheckCircle2 className="h-3 w-3" /> Approve
                             </button>
-                            <button
-                              onClick={() => setFeedbackFor(job.id)}
-                              className="flex-1 flex items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
-                            >
-                              <RotateCcw className="h-3 w-3" /> Send Back
-                            </button>
+                            {/* The daemon rejects send-back once the job's workspace is gone. */}
+                            {job.workspaceId && workspaceIds.has(job.workspaceId) && (
+                              <button
+                                onClick={() => setFeedbackFor(job.id)}
+                                className="flex-1 flex items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                              >
+                                <RotateCcw className="h-3 w-3" /> Send Back
+                              </button>
+                            )}
                           </div>
                           {feedbackFor === job.id && (
                             <div className="space-y-1.5">
