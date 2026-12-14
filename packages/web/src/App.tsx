@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CrewJob,
   CrewMember,
@@ -287,11 +287,14 @@ export function App() {
     return () => document.removeEventListener("focusin", onFocusIn);
   }, []);
 
-  const pickFocus = (id: string) => setFocusPick((p) => ({ id, n: p.n + 1 }));
-  const showWorkspace = (id: string) => {
-    setActiveId(id);
-    pickFocus(id);
-  };
+  const pickFocus = useCallback((id: string) => setFocusPick((p) => ({ id, n: p.n + 1 })), []);
+  const showWorkspace = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      pickFocus(id);
+    },
+    [pickFocus]
+  );
 
   // Keyboard shortcuts (cmux / awak style)
   useEffect(() => {
@@ -336,7 +339,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId]);
+  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId, showWorkspace]);
 
   /** Shows a workspace, switching the space filter when it lives in another space. */
   const openWorkspace = (target: Workspace | string) => {

@@ -170,7 +170,7 @@ describe("App spaces", () => {
     fireEvent.click(screen.getByTitle("Pro (Alt+2)"));
     expect(focusOf()).toEqual(["b:1"]);
 
-    FakeSocket.last?.emit({ type: "workspace_removed", id: "b" } as ServerEvent);
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "b" });
     expect(focusOf()).toEqual(["c:1"]);
   });
 
