@@ -7,7 +7,8 @@ import { Columns2, ExternalLink, FolderOpen, Rows2, Search, Square, Terminal as 
 import { api, getWsBase } from "../api";
 import { wsProtocols } from "../auth";
 import { findKeyHandler, isMacPlatform } from "../terminalSearch";
-import { findPathLinks, revealLabel } from "../terminalLinks";
+import { canOpenLocally, findPathLinks, revealLabel } from "../terminalLinks";
+import { isDesktop } from "../updater";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { TerminalSearchBar } from "./TerminalSearchBar";
@@ -18,6 +19,12 @@ const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userA
 const SEARCH_HIGHLIGHT_LIMIT = 2000;
 // Grace period to move the pointer from a link onto its menu.
 const LINK_MENU_HIDE_MS = 250;
+// An error must stay readable after the pointer has moved on.
+const LINK_ERROR_HIDE_MS = 5000;
+// Rough menu box, used to keep it inside the pane near the right and bottom edges.
+const LINK_MENU_W = 200;
+const LINK_MENU_H = 90;
+const LINKS_ENABLED = typeof window !== "undefined" && canOpenLocally(window.location.hostname, isDesktop());
 
 interface LinkMenu {
   path: string;
@@ -45,19 +52,25 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = null;
   }, []);
-  const scheduleHide = useCallback(() => {
-    cancelHide();
-    hideTimer.current = setTimeout(() => setLinkMenu(null), LINK_MENU_HIDE_MS);
-  }, [cancelHide]);
+  const scheduleHide = useCallback(
+    (ms = LINK_MENU_HIDE_MS) => {
+      cancelHide();
+      hideTimer.current = setTimeout(() => setLinkMenu(null), ms);
+    },
+    [cancelHide]
+  );
   const openLink = useCallback(
-    (path: string, reveal: boolean) => {
+    (path: string, reveal: boolean, at: { x: number; y: number }) => {
       api.openPath(workspace.id, path, reveal).then(
-        () => setLinkMenu(null),
-        (err: unknown) =>
-          setLinkMenu((m) => (m && m.path === path ? { ...m, error: err instanceof Error ? err.message : String(err) } : m))
+        () => setLinkMenu((m) => (m?.path === path ? null : m)),
+        (err: unknown) => {
+          // Re-show the menu even if it closed meanwhile (Cmd-click, slow daemon) so the failure is never silent.
+          setLinkMenu((m) => ({ ...(m?.path === path ? m : { path, ...at }), error: err instanceof Error ? err.message : String(err) }));
+          scheduleHide(LINK_ERROR_HIDE_MS);
+        }
       );
     },
-    [workspace.id]
+    [workspace.id, scheduleHide]
   );
 
   const getSearch = useCallback(() => searchRef.current, []);
@@ -97,8 +110,19 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     termRef.current = term;
     searchRef.current = search;
     term.attachCustomKeyEventHandler(findKeyHandler(IS_MAC, () => setSearchOpen(true)));
+    const pointAt = (e: MouseEvent) => {
+      const box = el.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(e.clientX - box.left, box.width - LINK_MENU_W)),
+        y: e.clientY - box.top + LINK_MENU_H > box.height ? e.clientY - box.top - LINK_MENU_H : e.clientY - box.top + 6,
+      };
+    };
     const links = term.registerLinkProvider({
       provideLinks(y, callback) {
+        if (!LINKS_ENABLED) {
+          callback(undefined);
+          return;
+        }
         // shortcut: string offsets map 1:1 to cells, so wide (CJK/emoji) chars earlier on the line shift the range; wrapped paths are not joined.
         const text = term.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
         callback(
@@ -107,14 +131,13 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
             text: m.text,
             // Cmd/Ctrl-click opens directly; a plain click stays a terminal click.
             activate: (e, path) => {
-              if (e.metaKey || e.ctrlKey) openLink(path, false);
+              if (e.metaKey || e.ctrlKey) openLink(path, false, pointAt(e));
             },
             hover: (e, path) => {
               cancelHide();
-              const box = el.getBoundingClientRect();
-              setLinkMenu({ path, x: e.clientX - box.left, y: e.clientY - box.top });
+              setLinkMenu({ path, ...pointAt(e) });
             },
-            leave: scheduleHide,
+            leave: () => scheduleHide(),
           }))
         );
       },
@@ -254,21 +277,21 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
             role="menu"
             aria-label={`File link ${linkMenu.path}`}
             onMouseEnter={cancelHide}
-            onMouseLeave={scheduleHide}
-            style={{ left: linkMenu.x, top: linkMenu.y + 6 }}
+            onMouseLeave={() => scheduleHide()}
+            style={{ left: linkMenu.x, top: linkMenu.y }}
             className="absolute z-20 flex max-w-sm flex-col rounded border border-slate-700 bg-slate-900 p-1 text-[11px] text-slate-200 shadow-lg"
           >
             <button
               role="menuitem"
-              onClick={() => openLink(linkMenu.path, false)}
-              title={`Open with the default app (${IS_MAC ? "⌘" : "Ctrl"}-click)`}
+              onClick={() => openLink(linkMenu.path, false, linkMenu)}
+              title={`Open with the default app on this machine (${IS_MAC ? "⌘" : "Ctrl"}-click); scripts and apps are revealed instead`}
               className="flex items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-slate-700"
             >
               <ExternalLink className="h-3 w-3" /> Open
             </button>
             <button
               role="menuitem"
-              onClick={() => openLink(linkMenu.path, true)}
+              onClick={() => openLink(linkMenu.path, true, linkMenu)}
               className="flex items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-slate-700"
             >
               <FolderOpen className="h-3 w-3" /> {revealLabel(IS_MAC)}

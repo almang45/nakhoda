@@ -151,7 +151,7 @@ export const api = {
     }),
 
   openPath: (id: string, path: string, reveal: boolean) =>
-    req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/open-path`, {
+    req<{ target: string; revealed: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/open-path`, {
       method: "POST",
       body: JSON.stringify({ path, reveal }),
     }),
