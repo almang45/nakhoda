@@ -293,6 +293,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
         {linkMenu && (
           <div
             role="menu"
+            tabIndex={-1}
             aria-label={`File link ${linkMenu.path}`}
             onMouseEnter={() => {
               overMenu.current = true;

@@ -65,11 +65,22 @@ const PATH_CHAR = String.raw`[\w.\-/@+~%]`;
 // and git's a/ b/ diff prefixes are skipped because they never name a real file.
 const PATH_RE = new RegExp(
   String.raw`(?<=^|[\s"'\x60(\[<=])` +
-    String.raw`(?:(?:~|\.{1,2})?/${PATH_CHAR}+|(?![ab]/)[\w.\-@+]+/${PATH_CHAR}*\.\w+)` +
+    String.raw`(?:(?:~|\.{1,2})?/${PATH_CHAR}+|(?![ab]/)[\w.\-@+]+/${PATH_CHAR}+)` +
     String.raw`(?::\d+){0,2}`,
   "g"
 );
 const TRAILING_PUNCT = /[.,;:!?)\]>'"\x60]+$/;
+
+function isBareRelative(text: string): boolean {
+  return !text.startsWith("/") && !text.startsWith("~") && !text.startsWith("./") && !text.startsWith("../");
+}
+
+// Checked outside the regex: an extension pattern after a greedy path class backtracks on long lines.
+function hasExtension(text: string): boolean {
+  const base = text.replace(/(?::\d+){1,2}$/, "").split("/").pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  return dot > 0 && dot < base.length - 1;
+}
 
 /** File paths in one terminal line, trailing sentence punctuation dropped. */
 export function findPathLinks(line: string): PathMatch[] {
@@ -77,7 +88,7 @@ export function findPathLinks(line: string): PathMatch[] {
   for (const m of line.matchAll(PATH_RE)) {
     const text = m[0].replace(TRAILING_PUNCT, "");
     // A lone "/" or "~/" names nothing worth opening.
-    if (!/[\w]/.test(text)) continue;
+    if (!/\w/.test(text) || (isBareRelative(text) && !hasExtension(text))) continue;
     out.push({ start: m.index, end: m.index + text.length, text });
   }
   return out;
