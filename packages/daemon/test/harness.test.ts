@@ -193,6 +193,29 @@ describe("NakhodaHarness", () => {
       expect(harness.ops.snapshot).toHaveBeenCalledTimes(3);
     });
 
+    it("relights the andon lamp on a status change without waiting for the ops poll", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      await vi.advanceTimersByTimeAsync(300);
+      vi.mocked(harness.ops.syncAndonBridge).mockClear();
+      events.length = 0;
+      const snapshots = vi.mocked(harness.ops.snapshot).mock.calls.length;
+
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+      expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
+      expect(harness.ops.snapshot).toHaveBeenCalledTimes(snapshots);
+
+      // Same counts: bridge files are rewritten but clients get no redundant push.
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(eventsOf("ops_updated")).toHaveLength(1);
+    });
+
     it("kills leftover herdr viewer sessions at startup", async () => {
       const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);

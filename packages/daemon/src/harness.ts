@@ -78,6 +78,8 @@ import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 export type EventListener = (event: ServerEvent) => void;
 
 const OPS_POLL_MS = 15_000;
+// Coalesces a burst of status changes (hook events arrive in clusters) into one lamp update.
+const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
 
@@ -135,6 +137,7 @@ export class NakhodaHarness {
   private opsCache: OpsSnapshot | null = null;
   private opsTimer: NodeJS.Timeout | null = null;
   private statusTimer: NodeJS.Timeout | null = null;
+  private andonTimer: NodeJS.Timeout | null = null;
   private stopped = false;
   private serverUrl: string;
   /** `<dataDir>/bin` holding a `nakhoda` link to the desktop app's bundled CLI; prepended to agents' PATH. */
@@ -180,6 +183,10 @@ export class NakhodaHarness {
       },
     });
     this.subscribe((event) => this.hierarchy.onEvent(event));
+    // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
+    this.subscribe((event) => {
+      if (event.type === "workspace_updated" || event.type === "workspace_removed") this.scheduleAndonSync();
+    });
     this.spaces = new SpaceService({
       state: () => this.store.getState(),
       save: () => this.store.scheduleSave(),
@@ -245,6 +252,34 @@ export class NakhodaHarness {
     }, OPS_POLL_MS);
   }
 
+  private scheduleAndonSync(): void {
+    if (this.stopped || this.andonTimer || !this.opsCache) return;
+    this.andonTimer = setTimeout(() => {
+      this.andonTimer = null;
+      void this.syncAndon();
+    }, ANDON_SYNC_MS);
+  }
+
+  /** Recomputes only the lamp (and its bridge files), not the slow parts of the ops snapshot. */
+  private async syncAndon(): Promise<void> {
+    try {
+      const state = this.store.getState();
+      const andon = await this.ops.syncAndonBridge(state.workspaces, !state.settings.disabledMods.includes("andon"));
+      const prev = this.opsCache?.andon;
+      if (!this.opsCache || this.stopped) return;
+      this.opsCache = { ...this.opsCache, andon };
+      const changed =
+        !prev ||
+        prev.lamp !== andon.lamp ||
+        prev.blockedCount !== andon.blockedCount ||
+        prev.workingCount !== andon.workingCount ||
+        prev.totalCount !== andon.totalCount;
+      if (changed) this.emit({ type: "ops_updated", ops: this.opsCache });
+    } catch (err) {
+      logEvent("error", "harness", "andon_sync_failed", { error: errorMessage(err) });
+    }
+  }
+
   private async pollOps(): Promise<void> {
     try {
       await this.snapshotLiveTranscripts(await this.syncExternalTerminals());
@@ -293,6 +328,7 @@ export class NakhodaHarness {
     this.scheduleRuns.stopAll();
     if (this.opsTimer) clearTimeout(this.opsTimer);
     if (this.statusTimer) clearTimeout(this.statusTimer);
+    if (this.andonTimer) clearTimeout(this.andonTimer);
     this.agentStatus.stop();
     this.chat.killAll();
   }

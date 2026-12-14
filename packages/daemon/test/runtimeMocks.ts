@@ -75,4 +75,8 @@ export class MockOpsManager {
   snapshot = vi.fn(async (_workspaces: unknown): Promise<unknown> => ({ stub: true }));
   readWorktrees = vi.fn(async (_force?: boolean): Promise<unknown[]> => []);
   discoverAccounts = vi.fn(async (): Promise<string[]> => []);
+  syncAndonBridge = vi.fn(async (workspaces: Array<{ status: string }>) => {
+    const workingCount = workspaces.filter((w) => w.status === "working").length;
+    return { lamp: workingCount ? "yellow" : "green", blockedCount: 0, workingCount, totalCount: workspaces.length, bridgeDir: "" };
+  });
 }
