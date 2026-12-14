@@ -12,6 +12,7 @@ import type {
   CrewJob,
   CrewMember,
   AgentPersonality,
+  ChatPermissionMode,
   NotificationToast,
   OpsSnapshot,
   RuntimeBackend,
@@ -27,9 +28,11 @@ import type {
   WorkspaceRemovalResult,
   WorkspaceWorktree,
 } from "@nakhoda/shared";
+import { CHAT_PERMISSION_MODES } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
-import { ChatBusyError, ChatRunner } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, type PermissionReply } from "./runtime/chatRunner.js";
+import { permissionReply } from "./agentStatus/chatApprovals.js";
 import { applyPaneTitles } from "./runtime/paneTitle.js";
 import {
   buildAgentEnv,
@@ -37,6 +40,7 @@ import {
   assertCrewEngine,
   claudeProfileFromEngine,
   engineCommand,
+  isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
 import { AgentHierarchy, hierarchyPromptNote } from "./hierarchy.js";
@@ -258,7 +262,8 @@ export class NakhodaHarness {
         delete ws.pendingApprovals;
         changed = true;
       }
-      if (ws.backend === "chat" && ws.status === "working") {
+      // A chat blocked on a prompt lost that prompt with the old daemon, so it is idle too.
+      if (ws.backend === "chat" && (ws.status === "working" || ws.status === "blocked")) {
         ws.status = "idle";
         ws.activity = "Interrupted (daemon restarted)";
         changed = true;
@@ -695,6 +700,8 @@ export class NakhodaHarness {
           systemPrompt,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
           cliBinDir: this.cliBinDir,
+          permissionMode: ws.permissionMode,
+          onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
           onMessage: (msg) => {
@@ -804,6 +811,40 @@ export class NakhodaHarness {
     }
     const n = opts?.lastN ?? 10;
     return { messages: ws.messages.slice(-n) };
+  }
+
+  /** One chat permission prompt: asks in the web UI, then maps the answer to Claude's control response. */
+  private async answerChatPrompt(
+    ws: Workspace,
+    toolName: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<PermissionReply> {
+    const outcome = await this.agentStatus.requestChatDecision(ws, toolName, input, signal);
+    // An approved plan leaves plan mode for the rest of the session; later turns must not start in it again.
+    if (toolName === "ExitPlanMode" && outcome.kind === "decided" && outcome.decision !== "deny" && ws.permissionMode === "plan") {
+      ws.permissionMode = undefined;
+      this.emit({ type: "workspace_updated", workspace: ws });
+      this.store.scheduleSave();
+    }
+    return permissionReply(toolName, input, outcome);
+  }
+
+  /** Chat workspaces on a Claude engine: the permission mode later turns start in. */
+  setPermissionMode(idOrName: string, mode: unknown): Workspace {
+    const ws = this.findWorkspace(idOrName);
+    if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    if (ws.backend !== "chat" || !isClaudeEngine(ws.engine)) {
+      throw new ValidationError("permission modes apply to Claude chat workspaces only");
+    }
+    if (typeof mode !== "string" || !(CHAT_PERMISSION_MODES as readonly string[]).includes(mode)) {
+      throw new ValidationError(`mode must be one of ${CHAT_PERMISSION_MODES.join(", ")}`);
+    }
+    ws.permissionMode = mode === "default" ? undefined : (mode as ChatPermissionMode);
+    ws.updatedAt = Date.now();
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.store.scheduleSave();
+    return ws;
   }
 
   async interruptWorkspace(idOrName: string): Promise<void> {

@@ -1,6 +1,8 @@
 import type {
   AgentEngine,
   ApprovalDecision,
+  ApprovalDecisionBody,
+  ChatPermissionMode,
   Checkpoint,
   FileDiff,
   WorkspaceChanges,
@@ -154,11 +156,22 @@ export const api = {
   explainWorkspace: (id: string) =>
     req<StatusExplanation>(`/api/workspaces/${encodeURIComponent(id)}/explain`),
 
-  decideApproval: (workspaceId: string, approvalId: string, decision: ApprovalDecision) =>
+  decideApproval: (
+    workspaceId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    extras: Omit<ApprovalDecisionBody, "decision"> = {}
+  ) =>
     req<{ ok: boolean }>(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/approvals/${encodeURIComponent(approvalId)}`,
-      { method: "POST", body: JSON.stringify({ decision }) }
+      { method: "POST", body: JSON.stringify({ decision, ...extras }) }
     ),
+
+  setPermissionMode: (workspaceId: string, mode: ChatPermissionMode) =>
+    req<Workspace>(`/api/workspaces/${encodeURIComponent(workspaceId)}/permission-mode`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
 
   splitTmux: (id: string, direction: "h" | "v") =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/split`, {
