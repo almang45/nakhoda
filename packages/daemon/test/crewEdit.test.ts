@@ -56,6 +56,8 @@ describe("parseCrewPatch", () => {
     [{ defaultCwd: "relative/dir" }, "absolute path"],
     [{ avatarColor: "red" }, "#rrggbb"],
     [{ personality: { humor: 9 } }, "integer 1-5"],
+    [{ personality: null }, "at least one trait"],
+    [{ name: "X", personality: {} }, "at least one trait"],
     [{ templateSlug: "../x" }, "template slug"],
   ])("rejects %j", (body, message) => {
     expect(() => parseCrewPatch(body)).toThrow(ValidationError);

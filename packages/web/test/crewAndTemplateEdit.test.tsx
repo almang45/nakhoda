@@ -61,8 +61,25 @@ describe("crew edit", () => {
         role: "Reviews personal PRs",
         engine: "claude:personal",
         defaultCwd: "/src",
-        templateSlug: "pr-reviewer",
       })
+    );
+  });
+
+  it("keeps a plain-claude engine and a deleted template untouched on rename", async () => {
+    render(
+      <CrewBoard
+        crew={[{ ...member, engine: "claude", templateSlug: "deleted-role" }]}
+        jobs={[]}
+        onOpenWorkspace={vi.fn()}
+        accounts={["personal", "work"]}
+        defaultAccount="work"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    fireEvent.change(screen.getByDisplayValue("Lopa"), { target: { value: "Simaris" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(api.updateCrew).toHaveBeenCalledWith("crew-1", { name: "Simaris", role: "Reviews personal PRs", defaultCwd: "/src" })
     );
   });
 

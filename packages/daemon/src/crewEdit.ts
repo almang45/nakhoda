@@ -61,7 +61,8 @@ export function parseCrewPatch(body: Record<string, unknown>): CrewPatch {
   }
   if (body.personality !== undefined) {
     const personality = validatePersonality(body.personality);
-    if (personality) patch.personality = personality;
+    if (!personality) throw new ValidationError("personality must set at least one trait");
+    patch.personality = personality;
   }
   if (body.templateSlug !== undefined) {
     patch.templateSlug = body.templateSlug === null || body.templateSlug === "" ? null : assertTemplateSlug(body.templateSlug);

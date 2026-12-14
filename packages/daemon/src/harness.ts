@@ -1291,12 +1291,16 @@ export class NakhodaHarness {
 
   /** `patch` must come from parseCrewPatch; undefined when no member has this id. */
   async updateCrew(id: string, patch: CrewPatch): Promise<CrewMember | undefined> {
-    const member = this.store.getState().crew.find((c) => c.id === id);
-    if (!member) return undefined;
+    const find = () => this.store.getState().crew.find((c) => c.id === id);
+    if (!find()) return undefined;
     const template = patch.templateSlug ? await this.templates.require(patch.templateSlug) : null;
+    // Looked up again after the await: a DELETE in between must not be answered with an edit.
+    const member = find();
+    if (!member) return undefined;
     if (applyCrewPatch(member, patch, template?.skills)) {
       this.store.scheduleSave();
       this.emit({ type: "crew_updated", crew: this.store.getState().crew });
+      logEvent("info", "crew", "updated", { crewId: id, fields: Object.keys(patch) });
     }
     return member;
   }
@@ -1310,7 +1314,7 @@ export class NakhodaHarness {
     if (!s.crew.some((c) => c.id === id)) return false;
     const openJobs = s.jobs.filter((j) => j.crewId === id && j.status !== "done" && j.status !== "failed");
     if (openJobs.length > 0) {
-      throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or reassign them first`);
+      throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or fail them first`);
     }
     const schedules = s.schedules.filter((x) => x.targetCrewId === id);
     if (schedules.length > 0) {

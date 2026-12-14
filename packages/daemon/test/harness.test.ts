@@ -672,6 +672,13 @@ describe("NakhodaHarness", () => {
       await expect(harness.updateCrew("crew-missing", { name: "X" })).resolves.toBeUndefined();
     });
 
+    it("does not report an edit of a member removed while its template was loading", async () => {
+      const member = await harness.hireCrew({ name: "Gone", role: "temp", engine: "agy" });
+      const pending = harness.updateCrew(member.id, { templateSlug: "reviewer" });
+      expect(harness.removeCrew(member.id)).toBe(true);
+      await expect(pending).resolves.toBeUndefined();
+    });
+
     it("removes crew only when no open job or schedule targets it, keeping its memory file", async () => {
       const member = await harness.hireCrew({ name: "Temp", role: "temp", engine: "agy" });
       const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
