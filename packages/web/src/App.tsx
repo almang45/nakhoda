@@ -58,7 +58,8 @@ type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
 
 function UnauthorizedScreen() {
   return (
-    <div className="flex h-screen flex-col items-center justify-center bg-[#090b10] p-6 text-center">
+    // No top bar here, so the whole background moves the window under the macOS overlay title bar.
+    <div data-tauri-drag-region className="flex h-screen flex-col items-center justify-center bg-[#090b10] p-6 text-center">
       <div className="mb-4 flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border border-slate-700/80 shadow-lg">
         <img src="/icon-192.png" alt="Nakhoda" className="h-full w-full object-cover" />
       </div>
