@@ -258,62 +258,65 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
 
       {/* Crew Roster Strip */}
       <div className="flex gap-3 overflow-x-auto pb-3 mb-4 shrink-0">
-        {crew.map((m) => (
-          <div
-            key={m.id}
-            className="w-64 shrink-0 rounded-xl border border-slate-800 bg-[#101521] p-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                  style={{ backgroundColor: m.avatarColor }}
-                >
-                  {m.name.slice(0, 1).toUpperCase()}
-                </span>
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold text-slate-100">
-                    {m.name}
-                  </div>
-                  <div
-                    className="truncate text-[10px] font-mono text-indigo-300"
-                    title={m.templateSlug ? `${engineLabel(m.engine)} · ${m.templateSlug}` : engineLabel(m.engine)}
+        {crew.map((m) => {
+          const engineText = engineLabel(m.engine);
+          return (
+            <div
+              key={m.id}
+              className="w-64 shrink-0 rounded-xl border border-slate-800 bg-[#101521] p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
+                    style={{ backgroundColor: m.avatarColor }}
                   >
-                    {engineLabel(m.engine)}
-                    {m.templateSlug && <span className="text-slate-500"> · {m.templateSlug}</span>}
+                    {m.name.slice(0, 1).toUpperCase()}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-slate-100" title={m.name}>
+                      {m.name}
+                    </div>
+                    <div
+                      className="truncate text-[10px] font-mono text-indigo-300"
+                      title={m.templateSlug ? `${engineText} · ${m.templateSlug}` : engineText}
+                    >
+                      {engineText}
+                      {m.templateSlug && <span className="text-slate-500"> · {m.templateSlug}</span>}
+                    </div>
                   </div>
                 </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    onClick={() => openEdit(m)}
+                    title="Edit crew member"
+                    aria-label={`Edit ${m.name}`}
+                    className="rounded border border-slate-700 bg-slate-800/80 p-1 text-slate-300 hover:bg-slate-700"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    onClick={() => openMemory(m)}
+                    title="Edit Crew Memory"
+                    className="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-700 flex items-center gap-1"
+                  >
+                    <FileText className="h-3 w-3" /> Memory
+                  </button>
+                </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  onClick={() => openEdit(m)}
-                  title="Edit crew member"
-                  aria-label={`Edit ${m.name}`}
-                  className="rounded border border-slate-700 bg-slate-800/80 p-1 text-slate-300 hover:bg-slate-700"
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-                <button
-                  onClick={() => openMemory(m)}
-                  title="Edit Crew Memory"
-                  className="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-700 flex items-center gap-1"
-                >
-                  <FileText className="h-3 w-3" /> Memory
-                </button>
-              </div>
+              <p className="mt-2 text-[11px] text-slate-400 line-clamp-2" title={m.role}>{m.role}</p>
+              {m.skills && m.skills.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {m.skills.map((skill) => (
+                    <span key={skill} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
-            <p className="mt-2 text-[11px] text-slate-400 line-clamp-2" title={m.role}>{m.role}</p>
-            {m.skills && m.skills.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1">
-                {m.skills.map((skill) => (
-                  <span key={skill} className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[9px] text-slate-300">
-                    {skill}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {crewError && (
