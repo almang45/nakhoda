@@ -82,7 +82,10 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // Enter or an arrow that an input method (IME) is using to compose text is not meant for the list.
-    if (e.nativeEvent.isComposing) return;
+    // WebKit (Safari, the macOS app) sends the confirming Enter after compositionend, marked only by keyCode 229.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    // Modified arrows are caret moves (⌘↑) or app shortcuts (Alt+↑ switches workspace), not list navigation.
+    if (e.altKey || e.metaKey || e.ctrlKey) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
@@ -132,6 +135,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
             setActive(null);
           }}
           onFocus={() => setOpen(true)}
+          // Focus doesn't fire again on a click after Escape or a pick, so a click reopens the list too.
+          onClick={() => setOpen(true)}
           onBlur={close}
           onKeyDown={onKeyDown}
           role="combobox"
@@ -178,7 +183,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
                 e.preventDefault();
                 pick(dir);
               }}
-              onMouseEnter={() => setActive(dir)}
+              // mousemove, not mouseenter: rows scrolling under a still pointer must not steal the keyboard's highlight.
+              onMouseMove={() => setActive(dir)}
               className={`cursor-pointer px-3 py-1.5 ${i === highlighted ? "bg-indigo-500/20" : ""}`}
             >
               <div className="flex items-center gap-1.5 text-slate-100">

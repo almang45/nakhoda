@@ -12,7 +12,11 @@ const { api } = await import("../src/api");
 const { WorkdirInput, workdirSuggestions } = await import("../src/components/WorkdirInput");
 const { closeTopOverlay } = await import("../src/escape");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // jsdom has no scrollIntoView; drop the stub one test installs so the component's guard stays tested.
+  delete (Element.prototype as Partial<Element>).scrollIntoView;
+});
 beforeEach(() => {
   vi.mocked(api.getSettings).mockReset().mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a"], disabledMods: [] });
   vi.mocked(api.updateSettings).mockReset();
@@ -152,6 +156,7 @@ describe("WorkdirInput", () => {
     fireEvent.focus(input);
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -172,5 +177,39 @@ describe("WorkdirInput", () => {
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
     expect(dialog).not.toHaveBeenCalled();
+  });
+
+  it("leaves modified arrows to the caret and app shortcuts", async () => {
+    const onChange = vi.fn();
+    render(<WorkdirInput value="" onChange={onChange} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowDown", altKey: true });
+    fireEvent.keyDown(input, { key: "ArrowDown", metaKey: true });
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+  });
+
+  it("reopens the list on a click after Escape", async () => {
+    render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    fireEvent.click(input);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+  });
+
+  it("moves the highlight with the pointer only when it moves", async () => {
+    render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    const row = screen.getByRole("option", { name: /x/ });
+    fireEvent.mouseEnter(row);
+    expect(row.getAttribute("aria-selected")).toBe("false");
+    fireEvent.mouseMove(row);
+    expect(row.getAttribute("aria-selected")).toBe("true");
   });
 });
