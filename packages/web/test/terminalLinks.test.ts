@@ -1,7 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { linkTargetTooltip, openableUrl, terminalLinkActivator } from "../src/terminalLinks";
+import { linkTargetTooltip, openableUrl, openExternal, terminalLinkActivator } from "../src/terminalLinks";
 
-afterEach(() => vi.restoreAllMocks());
+const invoke = vi.fn();
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  invoke.mockReset();
+  delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+});
+
+const asDesktop = () => ((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {});
 
 const click = (init: MouseEventInit = {}) => new MouseEvent("click", init);
 const PR = "https://github.com/almang45/nakhoda/pull/1#discussion_r1";
@@ -41,5 +50,24 @@ describe("terminal links", () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     terminalLinkActivator(true)(click({ metaKey: true }), "file:///etc/passwd");
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("on desktop hands the normalized link to the shell plugin instead of window.open", async () => {
+    asDesktop();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await openExternal("HTTPS://GitHub.com/x");
+    expect(invoke).toHaveBeenCalledWith("plugin:shell|open", { path: "https://github.com/x" });
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("logs only the origin when opening fails, never the token-bearing query", async () => {
+    asDesktop();
+    invoke.mockRejectedValue(new Error("scope denied"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    terminalLinkActivator(true)(click({ metaKey: true }), "https://bucket.example/obj?X-Amz-Signature=secret");
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    const logged = String(warn.mock.calls[0][0]);
+    expect(JSON.parse(logged)).toMatchObject({ event: "open_link_failed", origin: "https://bucket.example" });
+    expect(logged).not.toContain("secret");
   });
 });
