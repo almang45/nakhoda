@@ -4,6 +4,7 @@ import path from "node:path";
 import type { ScheduledPrompt, Space, StatusExplanation, Workspace, WorkspaceRemovalResult } from "@nakhoda/shared";
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
+import { runJobCommand } from "./jobCommands.js";
 import { resolveCliSocketPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
@@ -274,26 +275,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (cmd === "job" && argv[1] === "add") {
-    const title = argv[2];
-    const instructions = argv[3] || "";
-    let crewId: string | undefined;
-    let worktree = false;
-    for (let i = 4; i < argv.length; i++) {
-      if (argv[i] === "--crew" && argv[i + 1]) crewId = argv[++i];
-      else if (argv[i] === "--worktree") worktree = true;
-    }
-    const job = await callSocket("job.add", {
-      title,
-      instructions,
-      crewId,
-      cwd: process.cwd(),
-      worktree,
-    });
-    console.log(JSON.stringify(job, null, 2));
-    return;
-  }
-
+  if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
   if (await runKnowledgeCommand(argv, callSocket)) return;
   if (await runSpaceCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "schedule") {
