@@ -55,6 +55,13 @@ describe("OpsManager built-in mods", () => {
     expect(await fs.readdir(andonDir)).toEqual(["other-tool.json"]);
   });
 
+  it("serializes overlapping bridge syncs so neither loses files", async () => {
+    const ops = new OpsManager();
+    const ws2 = { ...ws, id: "ws-2", status: "idle" } as Workspace;
+    await Promise.all([ops.syncAndonBridge([ws]), ops.syncAndonBridge([ws, ws2]), ops.syncAndonBridge([ws, ws2])]);
+    expect((await fs.readdir(andonDir)).sort()).toEqual(["nakhoda-ws-1.json", "nakhoda-ws-2.json"]);
+  });
+
   it("andon off does not create the bridge directory", async () => {
     await new OpsManager().syncAndonBridge([ws], false);
     await expect(fs.stat(andonDir)).rejects.toThrow();

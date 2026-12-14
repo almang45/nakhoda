@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, ServerEvent, Workspace } from "@nakhoda/shared";
+import type { CrewJob, OpsSnapshot, ServerEvent, Workspace } from "@nakhoda/shared";
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
@@ -191,6 +191,61 @@ describe("NakhodaHarness", () => {
       // The poll reschedules itself after a failure.
       await vi.advanceTimersByTimeAsync(15_000);
       expect(harness.ops.snapshot).toHaveBeenCalledTimes(3);
+    });
+
+    it("relights the andon lamp on a status change without waiting for the ops poll", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      await vi.advanceTimersByTimeAsync(300);
+      vi.mocked(harness.ops.syncAndonBridge).mockClear();
+      events.length = 0;
+      const snapshots = vi.mocked(harness.ops.snapshot).mock.calls.length;
+
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+      expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
+      expect(harness.ops.snapshot).toHaveBeenCalledTimes(snapshots);
+
+      // Updates that leave every lamp alone (streamed chat messages, titles) write no bridge files.
+      ws.activity = "Using Bash…";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+      expect(eventsOf("ops_updated")).toHaveLength(1);
+    });
+
+    it("still syncs a lamp change that arrived before the first ops snapshot", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await harness.getSnapshot();
+      await vi.advanceTimersByTimeAsync(300);
+      vi.mocked(harness.ops.syncAndonBridge).mockClear();
+
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a lamp change made while a slow ops poll was running", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      await vi.advanceTimersByTimeAsync(300);
+      let finishPoll!: (snap: OpsSnapshot) => void;
+      vi.mocked(harness.ops.snapshot).mockImplementationOnce(() => new Promise((resolve) => (finishPoll = resolve)));
+      await vi.advanceTimersByTimeAsync(15_000);
+
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      finishPoll({ andon: { lamp: "green", workingCount: 0 } } as OpsSnapshot);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
     });
 
     it("kills leftover herdr viewer sessions at startup", async () => {
