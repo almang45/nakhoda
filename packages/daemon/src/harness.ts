@@ -23,6 +23,7 @@ import type {
   TranscriptSearchHit,
   HerdrLink,
   HerdrTerminalList,
+  BackgroundAgentList,
   Workspace,
   WorkspaceRemovalResult,
   WorkspaceWorktree,
@@ -46,6 +47,7 @@ import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { AgentStatusService, type HookReply } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
+import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
@@ -428,8 +430,12 @@ export class NakhodaHarness {
   }
 
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
-  private async sessionCommand(ws: Pick<Workspace, "engine" | "herdr">, contextFile: string): Promise<string[]> {
+  private async sessionCommand(
+    ws: Pick<Workspace, "engine" | "herdr" | "claudeBg">,
+    contextFile: string
+  ): Promise<string[]> {
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
+    if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
     return this.agentCommand(ws, contextFile);
   }
 
@@ -452,6 +458,67 @@ export class NakhodaHarness {
       logEvent("warn", "herdr", "list_failed", { error: err.message });
       return { available: false, error: err.message, terminals: [] };
     }
+  }
+
+  /** Claude Code background sessions of every discovered account, each marked with the workspace attached to it. */
+  async listBackgroundAgents(): Promise<BackgroundAgentList> {
+    const imported = new Map(
+      this.store
+        .getState()
+        .workspaces.filter((w) => w.claudeBg)
+        .map((w) => [`${w.account}/${w.claudeBg?.id}`, w.id] as const)
+    );
+    const result: BackgroundAgentList = { agents: [], errors: [] };
+    const accounts = await this.ops.discoverAccounts();
+    const lists = await Promise.allSettled(
+      accounts.map((account) => listAccountAgents(account, this.backgroundListEnv(account)))
+    );
+    for (const [i, settled] of lists.entries()) {
+      if (settled.status === "fulfilled") {
+        for (const a of settled.value) {
+          result.agents.push({ ...a, importedAs: imported.get(`${a.account}/${a.id}`) ?? null });
+        }
+      } else {
+        const account = accounts[i];
+        const error = errorMessage(settled.reason);
+        logEvent("warn", "claude_bg", "list_failed", { account, error });
+        result.errors.push({ account, error });
+      }
+    }
+    result.agents.sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+    return result;
+  }
+
+  private backgroundListEnv(account: string): Record<string, string> {
+    return buildAgentEnv({
+      engine: `claude:${account}`,
+      workspaceId: "",
+      socketPath: this.store.socketPath,
+      serverUrl: this.serverUrl,
+    });
+  }
+
+  /** Creates a tmux workspace running `claude attach <id>`; the background session keeps running when it closes. */
+  async attachBackgroundAgent(accountInput: unknown, idInput: unknown): Promise<Workspace> {
+    const id = parseBackgroundId(idInput);
+    const accounts = await this.ops.discoverAccounts();
+    if (typeof accountInput !== "string" || !accounts.includes(accountInput)) {
+      throw new ValidationError("account must be a discovered Claude account");
+    }
+    const account = accountInput;
+    const existing = this.store.getState().workspaces.find((w) => w.claudeBg?.id === id && w.account === account);
+    if (existing) throw new ValidationError(`Background session ${id} is already attached as "${existing.name}"`);
+    const agent = (await listAccountAgents(account, this.backgroundListEnv(account))).find((a) => a.id === id);
+    if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
+    const ws = await this.createWorkspace({
+      engine: `claude:${account}`,
+      backend: "tmux",
+      name: agent.name ?? `bg-${id}`,
+      cwd: agent.cwd ?? undefined,
+      claudeBg: { id },
+    });
+    logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
+    return ws;
   }
 
   /** Creates a tmux workspace running `hc attach <address>`; the Herdr terminal itself is never modified. */
@@ -534,6 +601,8 @@ export class NakhodaHarness {
     herdr?: HerdrLink;
     /** Space id or name; a child always joins its parent's space. */
     space?: string;
+    /** Attach a Claude Code background session instead of starting an agent (tmux backend only). */
+    claudeBg?: { id: string };
   }): Promise<Workspace> {
     const template = opts.templateSlug ? await this.templates.require(opts.templateSlug) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
@@ -576,6 +645,7 @@ export class NakhodaHarness {
       templateSlug: template?.slug,
       spaceId: space?.id ?? null,
       ...(opts.herdr ? { herdr: { address: opts.herdr.address, ...(opts.herdr.shell ? { shell: true } : {}) } } : {}),
+      ...(opts.claudeBg ? { claudeBg: { id: opts.claudeBg.id } } : {}),
       account: claudeProfileFromEngine(engine) ?? "default",
       worktree,
       createdAt: Date.now(),

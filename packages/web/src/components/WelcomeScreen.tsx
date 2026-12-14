@@ -9,6 +9,8 @@ interface Props {
   onCreate: (engine: AgentEngine, backend: RuntimeBackend) => Promise<void>;
   /** Opens the Herdr import dialog; the button is hidden when absent. */
   onImportHerdr?: () => void;
+  /** Opens the Claude background sessions dialog; the button is hidden when absent. */
+  onAttachBackground?: () => void;
 }
 
 interface Launcher {
@@ -42,7 +44,13 @@ export function welcomeLaunchers(account: string): Launcher[] {
   ];
 }
 
-export function WelcomeScreen({ accounts, defaultAccount = null, onCreate, onImportHerdr }: Readonly<Props>) {
+export function WelcomeScreen({
+  accounts,
+  defaultAccount = null,
+  onCreate,
+  onImportHerdr,
+  onAttachBackground,
+}: Readonly<Props>) {
   const [picked, setPicked] = useState("");
   // Unpicked, or a profile that dropped out of discovery: the default account, else the first profile ("" without any).
   const fallback = defaultAccount && accounts.includes(defaultAccount) ? defaultAccount : (accounts[0] ?? "");
@@ -103,6 +111,15 @@ export function WelcomeScreen({ accounts, defaultAccount = null, onCreate, onImp
             className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-800"
           >
             Import from Herdr…
+          </button>
+        )}
+        {onAttachBackground && (
+          <button
+            onClick={onAttachBackground}
+            title="Open a Claude Code background session (claude --bg) in a tmux workspace"
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-800"
+          >
+            Attach background session…
           </button>
         )}
       </div>

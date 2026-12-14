@@ -605,6 +605,17 @@ export async function startServer(options: {
         return;
       }
 
+      if (pathname === "/api/claude-bg" && req.method === "GET") {
+        sendJson(res, 200, await harness.listBackgroundAgents());
+        return;
+      }
+
+      if (pathname === "/api/claude-bg/attach" && req.method === "POST") {
+        const body = await readBody(req);
+        sendJson(res, 201, await harness.attachBackgroundAgent(body.account, body.id));
+        return;
+      }
+
       if (pathname === "/api/skills" && req.method === "GET") {
         sendJson(res, 200, await discoverSkills(harness.store.dataDir));
         return;
