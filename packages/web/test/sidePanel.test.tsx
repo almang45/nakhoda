@@ -156,7 +156,7 @@ describe("ChatPane side panel", () => {
 
     rerender(<ChatPane workspace={{ ...busy, status: "idle", messages: [] } as unknown as Workspace} />);
     expect(screen.getByText(/Send a prompt below/)).toBeTruthy();
-    const box = screen.getByPlaceholderText(/Message agent/) as HTMLTextAreaElement;
+    const box = screen.getByPlaceholderText<HTMLTextAreaElement>(/Message agent/);
     fireEvent.change(box, { target: { value: "do it" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith("ws-1", "do it"));

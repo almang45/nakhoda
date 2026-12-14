@@ -37,8 +37,8 @@ vi.mock("../src/updater", async (importOriginal) => ({
 vi.mock("../src/api", () => ({ api: { getPullRequest: vi.fn() } }));
 
 globalThis.ResizeObserver = class {
-  observe() {}
-  disconnect() {}
+  observe = vi.fn();
+  disconnect = vi.fn();
 } as unknown as typeof ResizeObserver;
 
 const { SidePanel } = await import("../src/components/SidePanel");
