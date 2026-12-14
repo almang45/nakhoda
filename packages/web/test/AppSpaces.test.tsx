@@ -29,6 +29,7 @@ vi.mock("../src/osNotify", () => ({
 }));
 vi.mock("../src/components/TopOpsBar", () => ({
   TopOpsBar: ({ onToggleSplit }: { onToggleSplit: () => void }) => <button onClick={onToggleSplit}>toggle split</button>,
+  workspaceAccount: () => null,
 }));
 vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
 vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => null }));

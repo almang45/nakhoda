@@ -206,7 +206,7 @@ export class OpsManager {
 
     const activeFromEnv = process.env.CLAUDE_CONFIG_DIR
       ? path.basename(process.env.CLAUDE_CONFIG_DIR).replace(/^\.?claude-?/, "")
-      : discovered[0] || "default";
+      : "default"; // no env: plain `claude` runs on ~/.claude, not on a discovered profile
 
     return {
       accounts,
