@@ -2,31 +2,32 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import type {
-  AgentEngine,
-  NakhodaSettings,
-  ChatMessage,
-  Checkpoint,
-  FileDiff,
-  WorkspaceChanges,
-  CrewJob,
-  CrewMember,
-  AgentPersonality,
-  NotificationToast,
-  OpsSnapshot,
-  RuntimeBackend,
-  ScheduleNotifyOn,
-  ScheduledPrompt,
-  RollbackResult,
-  ServerEvent,
-  Space,
-  TranscriptSearchHit,
-  HerdrLink,
-  HerdrTerminalList,
-  BackgroundAgentList,
-  Workspace,
-  WorkspaceRemovalResult,
-  WorkspaceWorktree,
+import {
+  type AgentEngine,
+  type NakhodaSettings,
+  type ChatMessage,
+  type Checkpoint,
+  type FileDiff,
+  type WorkspaceChanges,
+  type CrewJob,
+  type CrewMember,
+  type AgentPersonality,
+  type NotificationToast,
+  type OpsSnapshot,
+  type RuntimeBackend,
+  type ScheduleNotifyOn,
+  type ScheduledPrompt,
+  type RollbackResult,
+  type ServerEvent,
+  type Space,
+  type TranscriptSearchHit,
+  type HerdrLink,
+  type HerdrTerminalList,
+  type BackgroundAgentList,
+  type Workspace,
+  type WorkspaceRemovalResult,
+  type WorkspaceWorktree,
+  workspaceLabel,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
@@ -864,7 +865,7 @@ export class NakhodaHarness {
           },
           onComplete: (finalText) => {
             this.notify(
-              `${ws.name} finished`,
+              `${workspaceLabel(ws)} finished`,
               finalText.slice(0, 120) || "Turn complete",
               "success",
               ws.id
@@ -874,7 +875,7 @@ export class NakhodaHarness {
             resolve(finalText);
           },
           onInterrupted: (partialText) => {
-            this.notify(`${ws.name} interrupted`, "Turn stopped before completion", "warning", ws.id);
+            this.notify(`${workspaceLabel(ws)} interrupted`, "Turn stopped before completion", "warning", ws.id);
             this.emit({ type: "workspace_updated", workspace: ws });
             this.store.scheduleSave();
             this.failJob(ws, "Interrupted before completion.");
@@ -888,7 +889,7 @@ export class NakhodaHarness {
               content: `Error: ${err}`,
               timestamp: Date.now(),
             });
-            this.notify(`${ws.name} error`, err.slice(0, 140), "error", ws.id);
+            this.notify(`${workspaceLabel(ws)} error`, err.slice(0, 140), "error", ws.id);
             this.emit({ type: "workspace_updated", workspace: ws });
             this.store.scheduleSave();
             this.failJob(ws, `Error: ${err}`);
@@ -1044,7 +1045,7 @@ export class NakhodaHarness {
 
     const worktreeInUse = Boolean(ws.worktree) && state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path);
     const warning = await releaseWorkspaceGit(ws, { worktreeInUse });
-    if (warning) this.notify(`${ws.name}: worktree kept`, warning, "warning");
+    if (warning) this.notify(`${workspaceLabel(ws)}: worktree kept`, warning, "warning");
     if (ws.worktree) this.refreshWorktreeBoard();
     return warning;
   }
@@ -1072,7 +1073,7 @@ export class NakhodaHarness {
     });
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
-    this.notify(`${ws.name}: checkpoint failed`, res.error.slice(0, 200), "warning", ws.id);
+    this.notify(`${workspaceLabel(ws)}: checkpoint failed`, res.error.slice(0, 200), "warning", ws.id);
   }
 
   private refreshWorktreeBoard(): void {
@@ -1125,7 +1126,7 @@ export class NakhodaHarness {
     ws.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
-    this.notify(`${ws.name} rolled back`, `Restored checkpoint #${result.restored.id}; undo with #${result.preRollback.id}.`, "success", ws.id);
+    this.notify(`${workspaceLabel(ws)} rolled back`, `Restored checkpoint #${result.restored.id}; undo with #${result.preRollback.id}.`, "success", ws.id);
     return result;
   }
 

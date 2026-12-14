@@ -101,6 +101,13 @@ describe("AgentStatusService", () => {
       expect(service.usesHooks(ws)).toBe(true);
     });
 
+    it("names the workspace by the session title the agent set", async () => {
+      ws.title = "fix notification names";
+      await hook("UserPromptSubmit");
+      await hook("Stop");
+      expect(notify).toHaveBeenLastCalledWith("fix notification names finished", "Turn finished", "success", ws.id);
+    });
+
     it("leaves chat completion notifications to the chat runner", async () => {
       ws.backend = "chat";
       ws.status = "working";

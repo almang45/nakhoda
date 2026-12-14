@@ -1,9 +1,10 @@
-import type {
-  NotificationToast,
-  StatusExplanation,
-  StatusSource,
-  Workspace,
-  WorkspaceStatus,
+import {
+  type NotificationToast,
+  type StatusExplanation,
+  type StatusSource,
+  type Workspace,
+  type WorkspaceStatus,
+  workspaceLabel,
 } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { ValidationError, isClaudeEngine } from "../runtime/engines.js";
@@ -110,14 +111,14 @@ export class AgentStatusService {
   private onTransition(ws: Workspace, previous: WorkspaceStatus, change: StatusChange): void {
     if (change.status === "blocked") {
       ws.needsAttention = true;
-      this.deps.notify(`${ws.name} needs you`, change.detail ?? change.activity, "warning", ws.id);
+      this.deps.notify(`${workspaceLabel(ws)} needs you`, change.detail ?? change.activity, "warning", ws.id);
       return;
     }
     if (previous === "blocked") ws.needsAttention = false;
     // Chat turns already announce completion from the runner; a second toast would be noise.
     if (change.status === "done" && ws.backend !== "chat") {
       ws.unread += 1;
-      this.deps.notify(`${ws.name} finished`, change.activity, "success", ws.id);
+      this.deps.notify(`${workspaceLabel(ws)} finished`, change.activity, "success", ws.id);
     }
   }
 
