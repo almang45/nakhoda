@@ -82,16 +82,20 @@ describe("Account Guard chip", () => {
     );
   const dimmed = (acc: string) => screen.getByText(acc).parentElement?.className?.includes("opacity-50") ?? false;
 
-  it("colours the icon with the active account and dims the others", () => {
+  it("puts the icon on the active account, in its colour, and dims the others", () => {
     renderChip(["work"]);
-    expect(screen.getByLabelText("Active account: work").getAttribute("class")).toContain("text-sky-300");
+    const icon = screen.getByLabelText("Active account: work");
+    expect(icon.getAttribute("class")).toContain("text-sky-300");
+    expect(icon.nextElementSibling?.textContent).toBe("work");
+    expect(screen.queryByLabelText(/Active account: personal/)).toBeNull();
     expect(dimmed("work")).toBe(false);
     expect(dimmed("personal")).toBe(true);
   });
 
   it("keeps both split panes' accounts lit", () => {
     renderChip(["personal", "work"]);
-    expect(screen.getByLabelText("Active account: personal, work")).toBeTruthy();
+    expect(screen.getByLabelText("Active account: personal")).toBeTruthy();
+    expect(screen.getByLabelText("Active account: work")).toBeTruthy();
     expect(dimmed("personal") || dimmed("work")).toBe(false);
   });
 
