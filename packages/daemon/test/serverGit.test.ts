@@ -20,6 +20,7 @@ vi.mock("../src/ops/index.js", async () => ({
 }));
 
 const { startServer } = await import("../src/server.js");
+const { capDiff } = await import("../src/github/pullRequest.js");
 
 type Server = Awaited<ReturnType<typeof startServer>>;
 
@@ -39,6 +40,16 @@ function socketCommand(socketPath: string, cmd: string, args: Record<string, unk
     });
   });
 }
+
+describe("capDiff", () => {
+  it("keeps small diffs and cuts large ones back to a whole file", () => {
+    const one = "diff --git a/a b/a\n+1\n";
+    const two = "diff --git a/b b/b\n+2\n";
+    expect(capDiff(one + two, 1000)).toEqual({ diff: one + two, truncated: false });
+    expect(capDiff(one + two, one.length + 3)).toEqual({ diff: one, truncated: true });
+    expect(capDiff(one, 5)).toEqual({ diff: "", truncated: true });
+  });
+});
 
 describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
   let tmp: string;

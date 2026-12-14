@@ -667,6 +667,7 @@ export interface PullRequestDiff {
   additions: number;
   deletions: number;
   changedFiles: number;
-  /** Unified diff of the whole PR, as GitHub serves it. */
+  /** Unified diff of the PR as GitHub serves it, cut at a file boundary when too large to render. */
   diff: string;
+  truncated: boolean;
 }

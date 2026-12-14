@@ -15,6 +15,7 @@ import { api } from "../api";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
+import { isDesktop, isPlainClick } from "../updater";
 
 interface Props {
   workspace: Workspace;
@@ -54,7 +55,8 @@ export function ChatPane({ workspace, onDelete }: Props) {
   // Agent links must never navigate the app's own webview away: open them beside the chat instead.
   const onTranscriptClick = (e: MouseEvent) => {
     const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
-    if (!link) return;
+    // In a browser tab, Cmd/Ctrl-click keeps its usual "open in new tab".
+    if (!link || (!isDesktop() && !isPlainClick(e))) return;
     const href = link.getAttribute("href") ?? "";
     if (href.startsWith("#")) return;
     e.preventDefault();

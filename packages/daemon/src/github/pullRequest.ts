@@ -5,6 +5,8 @@ import { whichBin } from "../runtime/engines.js";
 
 const GH_TIMEOUT_MS = 30_000;
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+// Past this a rendered diff stalls the webview; the full PR is one click away on GitHub.
+export const MAX_DIFF_CHARS = 2 * 1024 * 1024;
 
 /** A PR could not be loaded; status is the HTTP status the route answers with. */
 export class GitHubError extends Error {
@@ -25,18 +27,25 @@ interface PullJson {
   merged: boolean;
   draft?: boolean;
   user?: { login?: string } | null;
-  base: { ref: string };
-  head: { label?: string; ref: string };
+  base: { ref: string; repo: { full_name: string } };
+  head: { label?: string; ref: string; repo?: { full_name: string } | null };
   additions: number;
   deletions: number;
   changed_files: number;
 }
 
-function gh(bin: string, args: readonly string[]): Promise<string> {
+/** Cuts a diff over `max` characters back to the last whole file, so no hunk is shown half-way. */
+export function capDiff(diff: string, max = MAX_DIFF_CHARS): { diff: string; truncated: boolean } {
+  if (diff.length <= max) return { diff, truncated: false };
+  const cut = diff.lastIndexOf("\ndiff --git ", max);
+  return { diff: cut > 0 ? diff.slice(0, cut + 1) : "", truncated: true };
+}
+
+function gh(bin: string, endpoint: string, args: readonly string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       bin,
-      [...args],
+      ["api", ...args, endpoint],
       {
         timeout: GH_TIMEOUT_MS,
         maxBuffer: MAX_BUFFER_BYTES,
@@ -44,8 +53,13 @@ function gh(bin: string, args: readonly string[]): Promise<string> {
         env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" },
       },
       (err, stdout, stderr) => {
-        if (err) reject(new GitHubError(502, `gh ${args.slice(0, 2).join(" ")} failed: ${stderr.trim() || err.message}`));
-        else resolve(stdout);
+        if (!err) {
+          resolve(stdout);
+          return;
+        }
+        const detail = stderr.trim() || err.message;
+        // A deleted PR and a private repo this gh login cannot see both come back as 404.
+        reject(new GitHubError(/HTTP 404|Not Found/.test(detail) ? 404 : 502, `gh api ${endpoint} failed: ${detail}`));
       }
     );
   });
@@ -58,8 +72,8 @@ export async function fetchPullRequest(ref: PullRequestRef): Promise<PullRequest
   const endpoint = `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`;
   const started = Date.now();
   const [metaRaw, diff] = await Promise.all([
-    gh(bin, ["api", endpoint]),
-    gh(bin, ["api", "-H", "Accept: application/vnd.github.diff", endpoint]),
+    gh(bin, endpoint, []),
+    gh(bin, endpoint, ["-H", "Accept: application/vnd.github.diff"]),
   ]);
   let pr: PullJson;
   try {
@@ -76,11 +90,11 @@ export async function fetchPullRequest(ref: PullRequestRef): Promise<PullRequest
     draft: Boolean(pr.draft),
     author: pr.user?.login ?? null,
     base: pr.base.ref,
-    // GitHub names the head "owner:branch" only when it comes from a fork.
-    head: pr.head.label && !pr.head.label.startsWith(`${ref.owner}:`) ? pr.head.label : pr.head.ref,
+    // A fork's branch is shown as "owner:branch"; a deleted fork has no repo left.
+    head: pr.head.repo?.full_name === pr.base.repo.full_name ? pr.head.ref : (pr.head.label ?? pr.head.ref),
     additions: pr.additions,
     deletions: pr.deletions,
     changedFiles: pr.changed_files,
-    diff,
+    ...capDiff(diff),
   };
 }

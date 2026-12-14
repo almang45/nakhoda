@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 interface Entry {
   close: () => void;
@@ -6,6 +6,16 @@ interface Entry {
 
 // Open overlays, innermost last: Escape closes only the top one.
 const stack: Entry[] = [];
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function changed(): void {
+  for (const listener of listeners) listener();
+}
 
 function onKeyDown(e: KeyboardEvent): void {
   if (e.key !== "Escape" || e.defaultPrevented || stack.length === 0) return;
@@ -26,8 +36,9 @@ export function closeTopOverlay(): boolean {
  * Closes a view, form or popup on Escape while `active`. `underneath` puts it below everything already open,
  * for a page that should only go back once no popup is left.
  */
-export function useEscape(active: boolean, onClose: () => void, underneath = false): void {
+export function useEscape(active: boolean, onClose: () => void, underneath = false): boolean {
   const latest = useRef(onClose);
+  const mine = useRef<Entry | null>(null);
   useEffect(() => {
     latest.current = onClose;
   });
@@ -37,9 +48,15 @@ export function useEscape(active: boolean, onClose: () => void, underneath = fal
     if (stack.length === 0) window.addEventListener("keydown", onKeyDown);
     if (underneath) stack.unshift(entry);
     else stack.push(entry);
+    mine.current = entry;
+    changed();
     return () => {
       stack.splice(stack.indexOf(entry), 1);
+      mine.current = null;
       if (stack.length === 0) window.removeEventListener("keydown", onKeyDown);
+      changed();
     };
   }, [active, underneath]);
+  // True while this view is the innermost one open: nothing has been opened over it.
+  return useSyncExternalStore(subscribe, () => mine.current !== null && stack.at(-1) === mine.current);
 }

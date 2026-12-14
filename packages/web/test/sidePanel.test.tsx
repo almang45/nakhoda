@@ -13,13 +13,14 @@ const pr: PullRequestDiff = {
   title: "fix: things",
   state: "open",
   draft: false,
-  author: "almang45",
+  author: "octocat",
   base: "main",
   head: "fix/things",
   additions: 1,
   deletions: 2,
   changedFiles: 3,
   diff: prDiff,
+  truncated: true,
 };
 
 vi.mock("../src/api", () => ({
@@ -41,7 +42,7 @@ afterEach(() => {
 
 describe("link routing", () => {
   it("recognises only github.com pull request links", () => {
-    expect(parsePullRequestUrl("https://github.com/almang45/nakhoda/pull/81#pullrequestreview-1")).toEqual({ owner: "almang45", repo: "nakhoda", number: 81 });
+    expect(parsePullRequestUrl("https://github.com/acme/repo/pull/81#pullrequestreview-1")).toEqual({ owner: "acme", repo: "repo", number: 81 });
     expect(parsePullRequestUrl("https://github.com/o/r.js/pull/3/files")).toEqual({ owner: "o", repo: "r.js", number: 3 });
     for (const url of ["https://github.com/o/r/issues/1", "http://github.com/o/r/pull/1", "https://github.com/o/../pull/1", "https://evil.com/o/r/pull/1", "https://github.com/o/r/pull/1x"]) {
       expect(parsePullRequestUrl(url)).toBeNull();
@@ -64,6 +65,13 @@ describe("splitFileDiffs", () => {
       ["gone.txt", 0, 1, 2],
       ["logo.png", 0, 0, 0],
     ]);
+  });
+
+  it("reads paths git ends with a tab or C-quotes", () => {
+    const spaced = "diff --git a/my file.ts b/my file.ts\n--- a/my file.ts\t\n+++ b/my file.ts\t\n@@ -1 +1 @@\n-a\n+b\n";
+    const quoted = 'diff --git "a/caf\\303\\251.md" "b/caf\\303\\251.md"\n--- "a/caf\\303\\251.md"\n+++ "b/caf\\303\\251.md"\n@@ -1 +1 @@\n-a\n+b\n';
+    const added = "diff --git a/new.ts b/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1 @@\n+x\n";
+    expect(splitFileDiffs(spaced + quoted + added).map((f) => f.path)).toEqual(["my file.ts", "café.md", "new.ts"]);
   });
 });
 
@@ -88,11 +96,32 @@ describe("ChatPane side panel", () => {
     expect(api.getPullRequest).toHaveBeenCalledWith("https://github.com/o/r/pull/7");
     expect(screen.getByText("+new")).toBeTruthy();
     expect(screen.getByText("gone.txt")).toBeTruthy();
+    expect(screen.getByText(/Diff truncated/)).toBeTruthy();
 
     fireEvent.click(screen.getByTitle("Open the GitHub page"));
     expect(screen.getByTitle("Browser").getAttribute("src")).toBe("https://github.com/o/r/pull/7");
     fireEvent.click(screen.getByLabelText("Close side panel"));
     expect(screen.queryByLabelText("Side panel")).toBeNull();
+  });
+
+  it("leaves modifier clicks to the browser in a web tab", () => {
+    render(<ChatPane workspace={workspace} />);
+    const link = screen.getByText("docs");
+    expect(fireEvent.click(link, { metaKey: true })).toBe(true);
+    expect(screen.queryByLabelText("Side panel")).toBeNull();
+  });
+
+  it("collapses very long files until they are opened", async () => {
+    const body = Array.from({ length: 450 }, (_, i) => `+line ${i}`).join("\n");
+    vi.mocked(api.getPullRequest).mockResolvedValueOnce({ ...pr, truncated: false, diff: `diff --git a/big.ts b/big.ts\n--- a/big.ts\n+++ b/big.ts\n@@ -0,0 +1,450 @@\n${body}\n` });
+    render(<ChatPane workspace={workspace} />);
+    fireEvent.click(screen.getByText("#7"));
+    await waitFor(() => expect(screen.getByText("big.ts")).toBeTruthy());
+    expect(screen.queryByText("+line 0")).toBeNull();
+    const details = screen.getByText("big.ts").closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
+    expect(screen.getByText("+line 0")).toBeTruthy();
   });
 
   it("opens other links in the browser pane and shows PR load errors", async () => {

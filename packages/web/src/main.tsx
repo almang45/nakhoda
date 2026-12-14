@@ -3,13 +3,15 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import { App } from "./App";
 import { captureTokenFromUrl } from "./auth";
+import { isDesktop, isPlainClick } from "./updater";
 
 // Before first render, so the token leaves the address bar before anything can read or log it.
 captureTokenFromUrl();
 
-// Any link left unhandled (approval plans, future markdown) must not navigate the app away: there is no back button.
+// The desktop app has no back button: a link left unhandled (approval plans) must not navigate it away.
 document.addEventListener("click", (e) => {
-  const link = !e.defaultPrevented && e.target instanceof Element ? e.target.closest("a[href]") : null;
+  if (!isDesktop() || e.defaultPrevented || !isPlainClick(e)) return;
+  const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
   if (link instanceof HTMLAnchorElement && link.target !== "_blank" && link.origin !== window.location.origin) e.preventDefault();
 });
 

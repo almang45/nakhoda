@@ -5,7 +5,7 @@ import { Webview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ChevronDown, ExternalLink, FileDiff as FileDiffIcon, Globe, GitPullRequest, RefreshCw, X } from "lucide-react";
 import { api } from "../api";
-import { splitFileDiffs } from "../diffView";
+import { splitFileDiffs, type FileSection } from "../diffView";
 import { useEscape } from "../escape";
 import { isDesktop } from "../updater";
 import { DiffLines } from "./ChangesPanel";
@@ -16,6 +16,35 @@ export type SideView = { kind: "pr" | "web"; url: string };
 export function sideViewFor(href: string): SideView | null {
   if (parsePullRequestUrl(href)) return { kind: "pr", url: href };
   return /^https?:\/\//i.test(href) ? { kind: "web", url: href } : null;
+}
+
+// Files longer than this start collapsed; their lines only reach the DOM once expanded.
+const COLLAPSE_OVER_LINES = 400;
+
+function FileCard({ file }: { file: FileSection }) {
+  const [open, setOpen] = useState(file.lines.length <= COLLAPSE_OVER_LINES);
+  return (
+    <details
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      className="group overflow-hidden rounded-md border border-slate-800"
+    >
+      <summary className="sticky top-0 z-10 flex cursor-pointer items-center gap-2 border-b border-slate-800 bg-[#121722] px-3 py-1.5 text-xs">
+        <ChevronDown className="h-3.5 w-3.5 text-slate-500 -rotate-90 transition-transform group-open:rotate-0" />
+        <span className="min-w-0 flex-1 truncate font-mono text-slate-200" title={file.path}>{file.path}</span>
+        <span className="font-mono">
+          <span className="text-emerald-400">+{file.additions}</span> <span className="text-rose-400">-{file.deletions}</span>
+        </span>
+      </summary>
+      {open && (
+        <div className="overflow-x-auto">
+          <div className="min-w-full w-max font-mono text-[11.5px] leading-5">
+            {file.lines.length > 0 ? <DiffLines lines={file.lines} /> : <p className="px-3 py-2 text-slate-500">Binary, renamed or mode-only change.</p>}
+          </div>
+        </div>
+      )}
+    </details>
+  );
 }
 
 const STATE_BADGE: Record<PullRequestDiff["state"], string> = {
@@ -66,30 +95,22 @@ function PrDiffView({ url }: { url: string }) {
       </div>
       <div className="space-y-3 p-3">
         {files.length === 0 && <p className="text-xs text-slate-500">No textual changes.</p>}
-        {files.map((f) => (
-          <details key={f.path} open className="group overflow-hidden rounded-md border border-slate-800">
-            <summary className="sticky top-0 z-10 flex cursor-pointer items-center gap-2 border-b border-slate-800 bg-[#121722] px-3 py-1.5 text-xs">
-              <ChevronDown className="h-3.5 w-3.5 text-slate-500 -rotate-90 transition-transform group-open:rotate-0" />
-              <span className="min-w-0 flex-1 truncate font-mono text-slate-200" title={f.path}>{f.path}</span>
-              <span className="font-mono">
-                <span className="text-emerald-400">+{f.additions}</span> <span className="text-rose-400">-{f.deletions}</span>
-              </span>
-            </summary>
-            <div className="overflow-x-auto">
-              <div className="min-w-full w-max font-mono text-[11.5px] leading-5">
-                {f.lines.length > 0 ? <DiffLines lines={f.lines} /> : <p className="px-3 py-2 text-slate-500">Binary, renamed or mode-only change.</p>}
-              </div>
-            </div>
-          </details>
+        {files.map((f, i) => (
+          // Index key: two unparseable paths can share "(unknown)", and the list is replaced whole.
+          <FileCard key={i} file={f} />
         ))}
+        {pr.truncated && (
+          <p className="text-xs text-amber-300">Diff truncated: too large to show here. Use Page for the rest.</p>
+        )}
       </div>
     </div>
   );
 }
 
 /** Desktop: a native child webview laid over this slot, since most sites refuse to be framed. */
-function NativeBrowser({ url }: { url: string }) {
+function NativeBrowser({ url, hidden }: { url: string; hidden: boolean }) {
   const slot = useRef<HTMLDivElement | null>(null);
+  const native = useRef<{ view: Webview; created: Promise<boolean> } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -103,7 +124,15 @@ function NativeBrowser({ url }: { url: string }) {
       width: r.width,
       height: r.height,
     });
-    void view.once("tauri://error", (e) => setError(`Could not open the browser view: ${String(e.payload)}`));
+    // once() registers synchronously, so neither event can be missed.
+    const created = new Promise<boolean>((resolve) => {
+      void view.once("tauri://created", () => resolve(true));
+      void view.once("tauri://error", (e) => {
+        setError(`Could not open the browser view: ${String(e.payload)}`);
+        resolve(false);
+      });
+    });
+    native.current = { view, created };
     const place = () => {
       const b = el.getBoundingClientRect();
       // Rejections only mean the view is already gone (closed or failed to create).
@@ -116,9 +145,22 @@ function NativeBrowser({ url }: { url: string }) {
     return () => {
       ro.disconnect();
       window.removeEventListener("resize", place);
-      view.close().catch(() => undefined);
+      native.current = null;
+      // Closing before creation settles fails with "webview not found" and would orphan the view.
+      void created.then((ok) => {
+        if (ok) view.close().catch(() => undefined);
+      });
     };
   }, [url]);
+
+  // A native view is drawn above all HTML, so it must step aside for drawers and dialogs opened over it.
+  useEffect(() => {
+    const current = native.current;
+    if (!current) return;
+    void current.created.then((ok) => {
+      if (ok) (hidden ? current.view.hide() : current.view.show()).catch(() => undefined);
+    });
+  }, [hidden]);
 
   return (
     <div ref={slot} className="relative min-h-0 flex-1 bg-white">
@@ -148,7 +190,7 @@ interface Props {
 /** Right-hand pane beside a chat: a GitHub-style PR diff, or a browser for any other link. */
 export function SidePanel({ view, onChange, onClose }: Props) {
   const [reloadKey, setReloadKey] = useState(0);
-  useEscape(true, onClose);
+  const onTop = useEscape(true, onClose);
   const isPr = parsePullRequestUrl(view.url) !== null;
   const desktop = isDesktop();
   // Remounting on reload or a new link resets the view's state and recreates the page.
@@ -184,7 +226,7 @@ export function SidePanel({ view, onChange, onClose }: Props) {
       {view.kind === "pr" ? (
         <PrDiffView key={key} url={view.url} />
       ) : desktop ? (
-        <NativeBrowser key={key} url={view.url} />
+        <NativeBrowser key={key} url={view.url} hidden={!onTop} />
       ) : (
         <FramedBrowser key={key} url={view.url} />
       )}
