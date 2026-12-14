@@ -10,6 +10,7 @@ vi.mock("../src/api", () => ({
 
 const { api } = await import("../src/api");
 const { WorkdirInput, workdirSuggestions } = await import("../src/components/WorkdirInput");
+const { closeTopOverlay } = await import("../src/escape");
 
 afterEach(cleanup);
 beforeEach(() => {
@@ -118,5 +119,58 @@ describe("WorkdirInput", () => {
     render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
     await waitFor(() => expect(options()).toEqual(["/repo/a", "/home/x"]));
     expect(fireEvent.mouseDown(screen.getByRole("listbox"))).toBe(false);
+  });
+
+  it("keeps the highlight on the same folder when the list reorders", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<WorkdirInput value="" onChange={onChange} recent={["/home/x", "/srv/y"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    rerender(<WorkdirInput value="" onChange={onChange} recent={["/srv/y", "/home/x"]} />);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange).toHaveBeenCalledWith("/srv/y");
+  });
+
+  it("scrolls the highlighted suggestion into view", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    render(<WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+  });
+
+  it("leaves Enter to an input method that is composing text", async () => {
+    const onChange = vi.fn();
+    render(<WorkdirInput value="" onChange={onChange} recent={["/home/x"]} />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    const input = screen.getByRole("combobox");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("closes only the list, not what is under it, on Escape or ⌘W", async () => {
+    const dialog = vi.fn();
+    const { useEscape } = await import("../src/escape");
+    function Dialog() {
+      useEscape(true, dialog);
+      return <WorkdirInput value="" onChange={vi.fn()} recent={["/home/x"]} />;
+    }
+    render(<Dialog />);
+    await screen.findByPlaceholderText(/pick a registered one/);
+    fireEvent.focus(screen.getByRole("combobox"));
+    expect(closeTopOverlay()).toBe(true);
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(dialog).not.toHaveBeenCalled();
+    fireEvent.focus(screen.getByRole("combobox"));
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(dialog).not.toHaveBeenCalled();
   });
 });

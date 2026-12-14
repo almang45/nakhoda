@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Bookmark, BookmarkCheck } from "lucide-react";
 import { api } from "../api";
+import { useEscape } from "../escape";
 
 interface Props {
   value: string;
@@ -35,7 +36,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(-1);
+  // The highlighted folder, not its row: the list changes under it as settings load and workspaces come and go.
+  const [active, setActive] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -59,13 +61,19 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   const query = all.includes(current) ? "" : current.toLowerCase();
   const suggestions = query ? all.filter((d) => d.toLowerCase().includes(query)) : all;
   const expanded = open && suggestions.length > 0;
-  // The list can shrink under a highlight (settings load, workspaces come and go), so never trust a stale index.
-  const highlighted = expanded && active < suggestions.length ? active : -1;
+  const highlighted = expanded && active !== null ? suggestions.indexOf(active) : -1;
 
   const close = () => {
     setOpen(false);
-    setActive(-1);
+    setActive(null);
   };
+  // Through the shared overlay stack, so Escape and ⌘W close the list before the dialog around it.
+  useEscape(expanded, close);
+
+  useEffect(() => {
+    // Optional call: jsdom has no scrollIntoView.
+    if (highlighted >= 0) document.getElementById(`${listId}-${highlighted}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [highlighted, listId]);
 
   const pick = (dir: string) => {
     onChange(dir);
@@ -73,6 +81,8 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // Enter or an arrow that an input method (IME) is using to compose text is not meant for the list.
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
@@ -80,18 +90,14 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
       if (!expanded) {
         setOpen(true);
       } else if (highlighted >= 0) {
-        setActive((highlighted + step + n) % n);
+        setActive(suggestions[(highlighted + step + n) % n]);
       } else {
         // From no highlight, Down starts at the first row and Up at the last.
-        setActive(step > 0 ? 0 : n - 1);
+        setActive(suggestions[step > 0 ? 0 : n - 1]);
       }
     } else if (e.key === "Enter" && highlighted >= 0) {
       e.preventDefault();
       pick(suggestions[highlighted]);
-    } else if (e.key === "Escape" && expanded) {
-      // Close the list only, not the dialog around it.
-      e.stopPropagation();
-      close();
     }
   };
 
@@ -123,7 +129,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
           onChange={(e) => {
             onChange(e.target.value);
             setOpen(true);
-            setActive(-1);
+            setActive(null);
           }}
           onFocus={() => setOpen(true)}
           onBlur={close}
@@ -172,7 +178,7 @@ export function WorkdirInput({ value, onChange, recent = [], placeholder = "Work
                 e.preventDefault();
                 pick(dir);
               }}
-              onMouseEnter={() => setActive(i)}
+              onMouseEnter={() => setActive(dir)}
               className={`cursor-pointer px-3 py-1.5 ${i === highlighted ? "bg-indigo-500/20" : ""}`}
             >
               <div className="flex items-center gap-1.5 text-slate-100">
