@@ -135,6 +135,11 @@ async function main(): Promise<void> {
       else if (a === "--outlive-parent") outliveParent = true;
       else if (a === "--worktree") worktree = true;
       else if (a === "--space" && argv[i + 1]) space = argv[++i];
+      // Help after other flags (new --name x --help) must not become the prompt; once prompt words start it is text.
+      else if ((a === "-h" || a === "--help") && rest.length === 0) {
+        usage();
+        return;
+      }
       else rest.push(a);
     }
     if (parent && noParent) throw new Error("--parent and --no-parent are mutually exclusive");
