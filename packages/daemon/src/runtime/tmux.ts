@@ -53,7 +53,7 @@ export class TmuxBackend {
 
   private async run(args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
     const tmux = await this.ensureSupported();
-    const { stdout } = await execFileAsync(tmux, ["-L", this.socket, ...args], {
+    const { stdout } = await execFileAsync(tmux, ["-u", "-L", this.socket, ...args], {
       // The first command starts the nakhoda tmux server, whose global env every pane inherits.
       env: tmuxClientEnv(),
       timeout: TMUX_TIMEOUT_MS,
