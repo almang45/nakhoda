@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { api, getWsBase } from "./api";
 import { UnauthorizedError, getToken, markUnauthorized, useAuthState, wsProtocols } from "./auth";
-import { TopOpsBar } from "./components/TopOpsBar";
+import { TopOpsBar, workspaceAccount } from "./components/TopOpsBar";
 import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewBoard } from "./components/CrewBoard";
@@ -403,6 +403,13 @@ export function App() {
       ? focusPick.id
       : (activeWs?.id ?? null);
 
+  const daemonAccount = ops?.accountGuard.activeAccount ?? null;
+  // The chip follows the panes on screen; off the workspace view it shows where new launches go.
+  const shownWs = (nav === "workspace" ? [activeWs, splitMode ? secondaryWs : null] : []).filter((w): w is Workspace => !!w);
+  const activeAccounts = (
+    shownWs.length > 0 ? shownWs.map((w) => workspaceAccount(w, daemonAccount)) : [defaultAccount ?? daemonAccount]
+  ).filter((a): a is string => !!a);
+
   const openNewWorkspace = () => {
     setNewSpace(currentSpaceId ?? "");
     setShowNew(true);
@@ -626,6 +633,7 @@ export function App() {
           onToggleOpsDrawer={() => setOpsDrawerOpen((v) => !v)}
           onOpsUpdated={setOps}
           onOpenSettings={() => setNav("settings")}
+          activeAccounts={activeAccounts}
         />
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
