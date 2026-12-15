@@ -174,6 +174,10 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     const crew = server.harness.store.getState().crew[0];
     const job = await sock("job.add", { title: "Sock job", instructions: "x", crewId: crew.id, cwd: repo, worktree: true });
     expect((job.data as CrewJob).worktree).toBe(true);
+
+    const noFeedback = await sock("job.send_back", { jobId: (job.data as CrewJob).id, feedback: " " });
+    expect(noFeedback.error).toMatch(/feedback is required/);
+    expect((await sock("job.send_back", { jobId: "job-missing", feedback: "x" })).error).toMatch(/Job not found/);
   });
 
   it("serves uncommitted changes and per-file diffs over HTTP and the control socket", async () => {

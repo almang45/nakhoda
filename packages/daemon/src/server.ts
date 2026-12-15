@@ -1172,6 +1172,8 @@ async function handleSocketCommand(
         cwd: typeof args.cwd === "string" ? args.cwd : undefined,
         worktree: parseOptionalBool(args.worktree, "worktree"),
       });
+    case "job.send_back":
+      return harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""));
     case "schedule.list":
       return harness.store.getState().schedules;
     case "schedule.pause":
