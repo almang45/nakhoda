@@ -184,6 +184,11 @@ export function isSkillFolderName(name: string): boolean {
   return SKILL_FOLDER_PATTERN.test(name);
 }
 
+/** What the UI and notifications call a workspace: the session name its agent set, else its own name. */
+export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
+  return w.title ?? w.name;
+}
+
 /** Whether skills can be managed from the UI: skillshare's CLI, plus Nakhoda's own skills folder. */
 export interface SkillManagerState {
   skillshare: boolean;
