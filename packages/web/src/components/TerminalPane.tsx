@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { Workspace } from "@nakhoda/shared";
 import { Columns2, ExternalLink, FolderOpen, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
@@ -103,6 +104,8 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       fontSize: 13,
       lineHeight: 1.25,
       cursorBlink: true,
+      // Needed by term.unicode, which the Unicode 11 widths below rely on.
+      allowProposedApi: true,
       // OSC 8 hyperlinks (what Claude Code prints); the default handler relies on window.open, which the desktop webview ignores.
       linkHandler: { activate: activateLink, ...linkTargetTooltip(el) },
       theme: {
@@ -125,6 +128,9 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     const search = new SearchAddon({ highlightLimit: SEARCH_HIGHLIGHT_LIMIT });
     term.loadAddon(search);
     term.loadAddon(new WebLinksAddon(activateLink));
+    // tmux and Claude Code count emoji such as ✅ as two cells; xterm's default Unicode 6 table counts one, so painted rows clip them and shift.
+    term.loadAddon(new Unicode11Addon());
+    term.unicode.activeVersion = "11";
     termRef.current = term;
     searchRef.current = search;
     term.attachCustomKeyEventHandler(findKeyHandler(IS_MAC, () => setSearchOpen(true)));

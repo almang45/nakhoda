@@ -6,6 +6,7 @@ import type { Workspace } from "@nakhoda/shared";
 const term = vi.hoisted(() => ({
   line: "",
   provider: null as ILinkProvider | null,
+  unicode: null as { activeVersion: string } | null,
 }));
 
 vi.mock("@xterm/xterm", () => ({
@@ -14,6 +15,10 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     buffer = { active: { getLine: () => ({ translateToString: () => term.line }) } };
     loadAddon = vi.fn();
+    unicode = { activeVersion: "6" };
+    constructor() {
+      term.unicode = this.unicode;
+    }
     attachCustomKeyEventHandler = vi.fn();
     open = vi.fn();
     focus = vi.fn();
@@ -32,6 +37,7 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = vi.fn(); } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 vi.mock("../src/api", () => ({
   api: { openPath: vi.fn(), splitTmux: vi.fn(), interruptWorkspace: vi.fn() },
   getWsBase: () => "ws://localhost",
@@ -79,6 +85,13 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.mocked(api.openPath).mockReset();
+});
+
+describe("TerminalPane widths", () => {
+  it("counts emoji as two cells, like tmux and Claude Code", () => {
+    render(<TerminalPane workspace={workspace} />);
+    expect(term.unicode?.activeVersion).toBe("11");
+  });
 });
 
 describe("TerminalPane file links", () => {
