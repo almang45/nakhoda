@@ -61,6 +61,17 @@ function Harness() {
   );
 }
 
+function SplitHarness() {
+  const [right, setRight] = useState(false);
+  return (
+    <>
+      <button onClick={() => setRight(true)}>open right</button>
+      <SidePanel view={{ kind: "web", url: "https://left.example/" }} onChange={() => undefined} onClose={() => undefined} />
+      {right && <SidePanel view={{ kind: "web", url: "https://right.example/" }} onChange={() => undefined} onClose={() => undefined} />}
+    </>
+  );
+}
+
 const flush = () => act(async () => undefined);
 
 afterEach(() => {
@@ -105,5 +116,17 @@ describe("desktop browser pane", () => {
     fireEvent.click(screen.getByLabelText("Close side panel"));
     await flush();
     expect(second.close).not.toHaveBeenCalled();
+  });
+
+  it("keeps a split-view browser visible when the other chat opens one", async () => {
+    render(<SplitHarness />);
+    const left = FakeWebview.all[0];
+    await left.emit("tauri://created");
+    fireEvent.click(screen.getByText("open right"));
+    const right = FakeWebview.all[1];
+    await right.emit("tauri://created");
+    await flush();
+    expect(left.hide).not.toHaveBeenCalled();
+    expect(right.hide).not.toHaveBeenCalled();
   });
 });

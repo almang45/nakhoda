@@ -157,9 +157,14 @@ function NativeBrowser({ url, hidden }: { url: string; hidden: boolean }) {
   useEffect(() => {
     const current = native.current;
     if (!current) return;
+    // Only the latest state applies: the first render reads "covered" before the escape entry exists.
+    let stale = false;
     void current.created.then((ok) => {
-      if (ok) (hidden ? current.view.hide() : current.view.show()).catch(() => undefined);
+      if (ok && !stale) (hidden ? current.view.hide() : current.view.show()).catch(() => undefined);
     });
+    return () => {
+      stale = true;
+    };
   }, [hidden]);
 
   return (
@@ -190,7 +195,7 @@ interface Props {
 /** Right-hand pane beside a chat: a GitHub-style PR diff, or a browser for any other link. */
 export function SidePanel({ view, onChange, onClose }: Props) {
   const [reloadKey, setReloadKey] = useState(0);
-  const onTop = useEscape(true, onClose);
+  const onTop = useEscape(true, onClose, false, true);
   const isPr = parsePullRequestUrl(view.url) !== null;
   const desktop = isDesktop();
   // Remounting on reload or a new link resets the view's state and recreates the page.
