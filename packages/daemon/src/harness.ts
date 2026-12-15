@@ -75,6 +75,7 @@ import {
   type RunOutcome,
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
+import { applyCrewPatch, type CrewPatch } from "./crewEdit.js";
 
 export type EventListener = (event: ServerEvent) => void;
 
@@ -1288,6 +1289,49 @@ export class NakhodaHarness {
     return member;
   }
 
+  /** `patch` must come from parseCrewPatch; undefined when no member has this id. */
+  async updateCrew(id: string, patch: CrewPatch): Promise<CrewMember | undefined> {
+    const find = () => this.store.getState().crew.find((c) => c.id === id);
+    if (!find()) return undefined;
+    const template = patch.templateSlug ? await this.templates.require(patch.templateSlug) : null;
+    // Looked up again after the await: a DELETE in between must not be answered with an edit.
+    const member = find();
+    if (!member) return undefined;
+    if (applyCrewPatch(member, patch, template?.skills)) {
+      this.store.scheduleSave();
+      this.emit({ type: "crew_updated", crew: this.store.getState().crew });
+      logEvent("info", "crew", "updated", { crewId: id, fields: Object.keys(patch) });
+    }
+    return member;
+  }
+
+  /**
+   * Removes a crew member that no open job, live workspace or schedule still points at. Finished jobs keep their
+   * history; the memory file stays on disk so a removal never destroys notes.
+   */
+  removeCrew(id: string): boolean {
+    const s = this.store.getState();
+    if (!s.crew.some((c) => c.id === id)) return false;
+    const openJobs = s.jobs.filter((j) => j.crewId === id && j.status !== "done" && j.status !== "failed");
+    if (openJobs.length > 0) {
+      throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or fail them first`);
+    }
+    // Chat workspaces rebuild persona, memory and skills from the crew member every turn.
+    const live = s.workspaces.filter((w) => w.crewId === id);
+    if (live.length > 0) {
+      throw new ValidationError(`Crew member still has workspace(s): ${live.map((w) => w.name).join(", ")}; kill them first`);
+    }
+    const schedules = s.schedules.filter((x) => x.targetCrewId === id);
+    if (schedules.length > 0) {
+      throw new ValidationError(`Crew member is the target of schedule(s): ${schedules.map((x) => x.name).join(", ")}`);
+    }
+    s.crew = s.crew.filter((c) => c.id !== id);
+    this.store.scheduleSave();
+    this.emit({ type: "crew_updated", crew: s.crew });
+    logEvent("info", "crew", "removed", { crewId: id });
+    return true;
+  }
+
   async addJob(opts: {
     title: string;
     instructions: string;
@@ -1297,7 +1341,7 @@ export class NakhodaHarness {
     worktree?: boolean;
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
-    if (!member) throw new Error(`Crew member not found: ${opts.crewId}`);
+    if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
@@ -1325,7 +1369,7 @@ export class NakhodaHarness {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     const member = this.store.getState().crew.find((c) => c.id === job.crewId);
-    if (!member) throw new Error(`Crew not found: ${job.crewId}`);
+    if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
     // Crew persisted before shell was refused at hire time must not run job text as a script.
     assertCrewEngine(member.engine);
     if (job.status === "in_progress") {

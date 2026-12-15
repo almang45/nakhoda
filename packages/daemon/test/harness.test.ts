@@ -26,6 +26,7 @@ const { ScheduleBusyError } = await import("../src/scheduleRuns.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
 const { ContextFiles } = await import("../src/agentContext.js");
+const { TemplateNotFoundError } = await import("../src/templates.js");
 
 type Harness = InstanceType<typeof NakhodaHarness>;
 
@@ -652,6 +653,49 @@ describe("NakhodaHarness", () => {
       const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", autoStart: false });
       job.crewId = "crew-gone";
       await expect(harness.startJob(job.id)).rejects.toThrow("Crew not found: crew-gone");
+    });
+
+    it("edits a crew member, taking skills from a new template and dropping them on detach", async () => {
+      const member = await harness.hireCrew({ name: "Ops", role: "ops", engine: "agy" });
+      const reviewer = await harness.templates.require("reviewer");
+
+      const updated = await harness.updateCrew(member.id, { name: "Simaris", engine: "claude:personal", templateSlug: "reviewer" });
+      expect(updated).toMatchObject({ name: "Simaris", engine: "claude:personal", templateSlug: "reviewer", skills: reviewer.skills });
+      expect(updated?.memoryPath).toBe(member.memoryPath);
+      expect(eventsOf("crew_updated").at(-1)?.crew).toContainEqual(updated);
+
+      await harness.updateCrew(member.id, { templateSlug: null });
+      expect(member.templateSlug).toBeUndefined();
+      expect(member.skills).toBeUndefined();
+
+      await expect(harness.updateCrew(member.id, { templateSlug: "no-such-role" })).rejects.toThrow(TemplateNotFoundError);
+      await expect(harness.updateCrew("crew-missing", { name: "X" })).resolves.toBeUndefined();
+    });
+
+    it("does not report an edit of a member removed while its template was loading", async () => {
+      const member = await harness.hireCrew({ name: "Gone", role: "temp", engine: "agy" });
+      const pending = harness.updateCrew(member.id, { templateSlug: "reviewer" });
+      expect(harness.removeCrew(member.id)).toBe(true);
+      await expect(pending).resolves.toBeUndefined();
+    });
+
+    it("removes crew only when no open job, workspace or schedule targets it, keeping its memory file", async () => {
+      const member = await harness.hireCrew({ name: "Temp", role: "temp", engine: "agy" });
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+      expect(() => harness.removeCrew(member.id)).toThrow("1 open job(s)");
+
+      job.status = "done";
+      const sched = harness.addSchedule({ name: "nightly", cron: "0 3 * * *", prompt: "p", engine: "agy", targetCrewId: member.id });
+      expect(() => harness.removeCrew(member.id)).toThrow("schedule(s): nightly");
+
+      harness.removeSchedule(sched.id);
+      harness.store.getState().workspaces.push({ id: "ws-live", name: "Temp chat", crewId: member.id } as never);
+      expect(() => harness.removeCrew(member.id)).toThrow("workspace(s): Temp chat");
+      harness.store.getState().workspaces.pop();
+      expect(harness.removeCrew(member.id)).toBe(true);
+      expect(harness.store.getState().crew.some((c) => c.id === member.id)).toBe(false);
+      await expect(fs.access(member.memoryPath)).resolves.toBeUndefined();
+      expect(harness.removeCrew(member.id)).toBe(false);
     });
   });
 

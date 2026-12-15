@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useEscape } from "../escape";
-import type { CrewJob, CrewMember, RoleTemplate } from "@nakhoda/shared";
+import type { AgentEngine, CrewJob, CrewMember, RoleTemplate } from "@nakhoda/shared";
 import {
   CheckCircle2,
   FileText,
+  Pencil,
   Plus,
   RotateCcw,
   Users,
@@ -43,6 +44,13 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
   const [hireEngine, setHireEngine] = useEngineChoice(accounts, defaultAccount);
   const [hireCwd, setHireCwd] = useState("");
   const [hireTemplate, setHireTemplate] = useState("");
+  // The hire modal doubles as the edit form; non-null while editing this member.
+  const [editing, setEditing] = useState<CrewMember | null>(null);
+  // Plain state, not useEngineChoice: that hook turns a saved plain `claude` into a concrete profile.
+  const [editEngine, setEditEngine] = useState<AgentEngine>("claude");
+  const formEngine = editing ? editEngine : hireEngine;
+  const setFormEngine = editing ? setEditEngine : setHireEngine;
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
   const [crewError, setCrewError] = useState<string | null>(null);
 
@@ -88,7 +96,29 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     setMemoryCrew(null);
     setMemoryLoading(false);
   };
-  useEscape(showHire, () => setShowHire(false));
+  const closeHire = () => {
+    setShowHire(false);
+    setEditing(null);
+    setConfirmRemove(false);
+    setHireEngine(null);
+    setHireName("");
+    setHireRole("");
+    setHireCwd("");
+    setHireTemplate("");
+  };
+
+  const openEdit = (m: CrewMember) => {
+    setEditing(m);
+    setHireName(m.name);
+    setHireRole(m.role);
+    setEditEngine(m.engine);
+    setHireCwd(m.defaultCwd);
+    setHireTemplate(m.templateSlug ?? "");
+    setConfirmRemove(false);
+    setShowHire(true);
+  };
+
+  useEscape(showHire, closeHire);
   useEscape(showNewJob, () => setShowNewJob(false));
   useEscape(memoryCrew !== null, closeMemory);
 
@@ -118,6 +148,22 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     if (!hireName.trim()) return;
     setCrewError(null);
     try {
+      if (editing) {
+        await api.updateCrew(editing.id, {
+          name: hireName.trim(),
+          // An emptied role keeps the current one; the daemon refuses an empty role.
+          ...(hireRole.trim() ? { role: hireRole.trim() } : {}),
+          ...(editEngine === editing.engine ? {} : { engine: editEngine }),
+          ...(hireCwd.trim() ? { defaultCwd: hireCwd.trim() } : {}),
+          // A template that still exists is re-sent to refresh the copied skills; a deleted one is only
+          // sent when changed, since the daemon refuses an unknown slug.
+          ...((hireTemplate || null) !== (editing.templateSlug ?? null) || templates.some((t) => t.slug === hireTemplate)
+            ? { templateSlug: hireTemplate || null }
+            : {}),
+        });
+        closeHire();
+        return;
+      }
       await api.hireCrew({
         name: hireName.trim(),
         // Empty lets the daemon take the template's description as the role.
@@ -130,20 +176,35 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
       setCrewError(err instanceof Error ? err.message : String(err));
       return;
     }
-    setHireName("");
-    setHireRole("");
-    setHireTemplate("");
-    setShowHire(false);
+    closeHire();
+  };
+
+  const handleRemove = async () => {
+    if (!editing) return;
+    if (!confirmRemove) {
+      setConfirmRemove(true);
+      return;
+    }
+    setCrewError(null);
+    try {
+      await api.removeCrew(editing.id);
+      closeHire();
+    } catch (err) {
+      setCrewError(err instanceof Error ? err.message : String(err));
+      setConfirmRemove(false);
+    }
   };
 
   const handleAddJob = async () => {
-    if (!jobTitle.trim() || !(jobCrewId || crew[0]?.id)) return;
+    // A removed member's id can linger in the form state; fall back to the first one shown.
+    const crewId = crew.some((c) => c.id === jobCrewId) ? jobCrewId : crew[0]?.id;
+    if (!jobTitle.trim() || !crewId) return;
     setJobFormError(null);
     try {
       await api.addJob({
         title: jobTitle.trim(),
         instructions: jobInstructions.trim(),
-        crewId: jobCrewId || crew[0].id,
+        crewId,
         worktree: jobWorktree || undefined,
       });
     } catch (err) {
@@ -220,13 +281,23 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                   </div>
                 </div>
               </div>
-              <button
-                onClick={() => openMemory(m)}
-                title="Edit Crew Memory"
-                className="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-700 flex items-center gap-1"
-              >
-                <FileText className="h-3 w-3" /> Memory
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => openEdit(m)}
+                  title="Edit crew member"
+                  aria-label={`Edit ${m.name}`}
+                  className="rounded border border-slate-700 bg-slate-800/80 p-1 text-slate-300 hover:bg-slate-700"
+                >
+                  <Pencil className="h-3 w-3" />
+                </button>
+                <button
+                  onClick={() => openMemory(m)}
+                  title="Edit Crew Memory"
+                  className="rounded border border-slate-700 bg-slate-800/80 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-700 flex items-center gap-1"
+                >
+                  <FileText className="h-3 w-3" /> Memory
+                </button>
+              </div>
             </div>
             <p className="mt-2 text-[11px] text-slate-400 line-clamp-2">{m.role}</p>
             {m.skills && m.skills.length > 0 && (
@@ -350,7 +421,8 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                         </div>
                       )}
 
-                      {job.status === "failed" && (
+                      {/* A removed owner cannot run the job again. */}
+                      {job.status === "failed" && owner && (
                         <div className="pt-1.5 border-t border-slate-800">
                           <button
                             onClick={() => runJobAction(() => api.startJob(job.id))}
@@ -374,8 +446,10 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">Hire Crew Member</h2>
-              <button onClick={() => setShowHire(false)} className="text-slate-400">
+              <h2 className="text-sm font-semibold text-slate-100">
+                {editing ? `Edit ${editing.name}` : "Hire Crew Member"}
+              </h2>
+              <button onClick={closeHire} className="text-slate-400" aria-label="Close">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -391,11 +465,14 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                 setHireTemplate(e.target.value);
                 const t = templates.find((x) => x.slug === e.target.value);
                 // Shell templates are for workspaces; crew job text must never run as a script.
-                if (t && t.engine !== "shell") setHireEngine(t.engine);
+                if (t && t.engine !== "shell") setFormEngine(t.engine);
               }}
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             >
               <option value="">No role template</option>
+              {hireTemplate && !templates.some((t) => t.slug === hireTemplate) && (
+                <option value={hireTemplate}>Missing template: {hireTemplate}</option>
+              )}
               {templates.map((t) => (
                 <option key={t.slug} value={t.slug}>
                   From template: {t.name}
@@ -415,8 +492,8 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
             />
             <EngineSelect
               defaultAccount={defaultAccount}
-              value={hireEngine}
-              onChange={setHireEngine}
+              value={formEngine}
+              onChange={setFormEngine}
               accounts={accounts}
               ariaLabel="Engine"
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
@@ -426,8 +503,16 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
               onClick={handleHire}
               className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500"
             >
-              Hire Crew Member
+              {editing ? "Save Changes" : "Hire Crew Member"}
             </button>
+            {editing && (
+              <button
+                onClick={() => void handleRemove()}
+                className="w-full rounded-lg border border-rose-500/40 py-2 font-semibold text-rose-300 hover:bg-rose-500/20"
+              >
+                {confirmRemove ? `Click again to remove ${editing.name} (memory file is kept)` : "Remove Crew Member"}
+              </button>
+            )}
           </div>
         </div>
       )}
