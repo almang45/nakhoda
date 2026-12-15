@@ -79,10 +79,10 @@ Windows is not supported: terminals and agent sessions run on tmux (>= 3.2, cont
 
 ### Cutting a release
 
-1. Bump `version` in `src-tauri/tauri.conf.json` (and `src-tauri/Cargo.toml`) and merge to `main`.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (the tag must equal `v` + the app version), or run **Actions → Release Desktop Apps (macOS + Linux, Tauri v2)** manually.
-3. The workflow creates **one draft** release. Each build job (macOS universal, Linux x86_64, Linux aarch64) uploads its bundles and `.sig` updater signatures to it. A final job then builds `latest.json` once from those signatures. It requires `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and `linux-aarch64-deb`, plus `linux-x86_64-deb` when that `.deb` signature exists, and fails if any required platform is missing. If it fails, re-run the failed build job, then the assemble job.
-4. Review the draft and publish it. Installed apps only see the update once the release is published.
+1. Bump every version field (root and `packages/*/package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `nakhoda-desktop` in `src-tauri/Cargo.lock`) in a `chore: release vX.Y.Z` PR to the release branch (`release/0.3.x` for 0.3 patches) and merge it.
+2. Tag the merge commit with a signed tag and push it: `git tag -s v0.3.5 -m "Nakhoda v0.3.5" origin/release/0.3.x && git push origin v0.3.5` (the tag must equal `v` + the app version), or run **Actions → Release Desktop Apps (macOS + Linux, Tauri v2)** manually.
+3. The workflow creates **one draft** release, with a changelog of the PRs merged since the previous `v*` tag on that branch. Each build job (macOS universal, Linux x86_64, Linux aarch64) uploads its bundles and `.sig` updater signatures to it. A final job then builds `latest.json` once from those signatures. It requires `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and `linux-aarch64-deb`, plus `linux-x86_64-deb` when that `.deb` signature exists, and fails if any required platform is missing. If it fails, re-run the failed build job, then the assemble job.
+4. Review the draft and publish it. Installed apps only see the update once the release is published. `latest.json` copies the release notes when the assemble job runs, so after editing the notes, re-run **Assemble latest.json** to update the notes the in-app updater shows.
 
 ### Local desktop dev
 

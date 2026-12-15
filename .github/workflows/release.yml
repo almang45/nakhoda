@@ -90,6 +90,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
+          # Full history and tags, without blobs, so the changelog can find the previous release tag.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Resolve version and verify tag
         id: version
@@ -133,6 +136,20 @@ jobs:
           - macOS: if this build is not signed and notarized, Gatekeeper blocks the first launch. Right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/Nakhoda.app`.
           - Linux: AppImage needs FUSE 2 (`libfuse2` / `libfuse2t64`), or run it with `--appimage-extract-and-run`. Linux builds have not yet been smoke-tested on real hardware.
           BODY
+            # The changelog goes in before the draft exists: assemble-updater-manifest copies this body into latest.json.
+            # First parent of the release commit, so the tag on GITHUB_SHA itself is never its own previous tag.
+            previous_tag="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2> /dev/null || true)"
+            if [ -n "${previous_tag}" ]; then
+              printf '\n' >> "${body_file}"
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+                -f tag_name="${TAG}" \
+                -f target_commitish="${GITHUB_SHA}" \
+                -f previous_tag_name="${previous_tag}" \
+                --jq '.body' >> "${body_file}"
+              echo "Changelog generated since ${previous_tag}"
+            else
+              echo "::warning title=No changelog::No v* tag before ${GITHUB_SHA}; the release body has no changelog."
+            fi
             release_id="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="${TAG}" \
               -f target_commitish="${GITHUB_SHA}" \
