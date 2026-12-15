@@ -153,6 +153,7 @@ export function TopOpsBar({
             ) : (
               accountNames.map((acc, idx) => {
                 const u = ops?.accountGuard.accounts[acc];
+                const color = ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length];
                 return (
                   <span key={acc} className={active.length > 0 && !active.includes(acc) ? "opacity-50" : undefined}>
                     {idx > 0 && <span className="mx-1.5 text-slate-600">|</span>}
@@ -160,10 +161,10 @@ export function TopOpsBar({
                     {active.includes(acc) && (
                       <UserCheck
                         aria-label={`Active account: ${acc}`}
-                        className={`mr-1 inline h-3.5 w-3.5 align-[-3px] ${ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length]}`}
+                        className={`mr-1 inline h-3.5 w-3.5 align-[-3px] ${color}`}
                       />
                     )}
-                    <span className={ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length]}>
+                    <span className={color}>
                       {acc}
                     </span>{" "}
                     {pctStr(u?.h5)}/{pctStr(u?.d7)}

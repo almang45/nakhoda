@@ -1019,7 +1019,7 @@ export class NakhodaHarness {
     const warnings: string[] = [];
     await this.hierarchy.removeTree(ws, async (w) => {
       const warning = await this.removeSingleWorkspace(w);
-      if (warning) warnings.push(w.id === ws.id ? warning : `${w.name}: ${warning}`);
+      if (warning) warnings.push(w.id === ws.id ? warning : `${workspaceLabel(w)}: ${warning}`);
     });
     return warnings.length > 0 ? { ok: true, warning: warnings.join("; ") } : { ok: true };
   }
