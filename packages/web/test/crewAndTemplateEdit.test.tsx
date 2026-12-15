@@ -47,7 +47,7 @@ afterEach(cleanup);
 
 describe("crew edit", () => {
   const renderBoard = () =>
-    render(<CrewBoard crew={[member]} jobs={[]} onOpenWorkspace={vi.fn()} accounts={["personal", "work"]} defaultAccount={null} />);
+    render(<CrewBoard crew={[member]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} accounts={["personal", "work"]} defaultAccount={null} />);
 
   it("renames and moves a member to another account", async () => {
     renderBoard();
@@ -71,6 +71,7 @@ describe("crew edit", () => {
         crew={[{ ...member, engine: "claude", templateSlug: "deleted-role" }]}
         jobs={[]}
         onOpenWorkspace={vi.fn()}
+        workspaceIds={new Set()}
         accounts={["personal", "work"]}
         defaultAccount="work"
       />
