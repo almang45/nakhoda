@@ -485,6 +485,56 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("workspace_updated")).toHaveLength(1);
     });
 
+    it("relaunches a dead Claude session with --resume and its context wrapper", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws, "resume");
+      const command = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command;
+      expect(command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+      expect(command.at(-1)).toBe(`--resume=${ws.sessionId}`);
+    });
+
+    it("refuses to resume with a session id that is not a UUID", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "--dangerously-skip-permissions";
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+    });
+
+    it("refuses to resume a workspace with no recorded Claude session", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+      expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+    });
+
+    it("relaunches a dead agent session as a plain shell on request, labelled as a shell", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws, "shell");
+      const command = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command;
+      expect(command).toHaveLength(1);
+      expect(command[0]).not.toContain("claude");
+      expect(ws.activity).toBe("tmux · shell");
+    });
+
+    it("leaves a dead resumable Claude session for the user to choose instead of starting afresh", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+
+      await expect(harness.ensureTerminalSession(ws)).resolves.toEqual({
+        sessionName: ws.externalRef,
+        created: false,
+        ended: true,
+      });
+      expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      await expect(harness.ensureTerminalSession(ws, "agent")).resolves.toMatchObject({ created: true });
+      expect(vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command.join(" ")).not.toContain("--resume");
+    });
+
     it("leaves a live tmux session alone without rebuilding its context file", async () => {
       const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
       vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);

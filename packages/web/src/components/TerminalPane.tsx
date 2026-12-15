@@ -4,8 +4,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import type { Workspace } from "@nakhoda/shared";
-import { Columns2, ExternalLink, FolderOpen, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import type { TerminalLaunch, Workspace } from "@nakhoda/shared";
+import { Columns2, ExternalLink, FolderOpen, History, Play, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { api, getWsBase } from "../api";
 import { wsProtocols } from "../auth";
 import { findKeyHandler, isMacPlatform } from "../terminalSearch";
@@ -15,6 +15,7 @@ import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { TerminalSearchBar } from "./TerminalSearchBar";
 import { workspaceLabel } from "../workspaceTree";
+import { NO_RELAUNCH, launchFor, nextRelaunch, terminalQuery } from "../terminalRelaunch";
 
 const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent);
 // Matches kept highlighted; past it the count reads "N+".
@@ -48,6 +49,13 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [relaunchReq, setRelaunchReq] = useState(NO_RELAUNCH);
+  const launch = launchFor(relaunchReq, workspace.id);
+  const attachKey = `${workspace.id}:${relaunchReq.n}`;
+  // Set when this attach's session ended or could not start, so the relaunch choices show again.
+  const [endedKey, setEndedKey] = useState<string | null>(null);
+  const ended = endedKey === attachKey;
+  const relaunch = (next: TerminalLaunch) => setRelaunchReq((r) => nextRelaunch(r, workspace.id, next));
   const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // While the pointer rests on the menu nothing hides it; leaving starts the timer.
@@ -170,7 +178,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     fit.fit();
 
     const ws = new WebSocket(
-      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id)}`,
+      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id)}${terminalQuery(launch)}`,
       wsProtocols()
     );
 
@@ -194,13 +202,18 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
         } else if (msg.type === "exit") {
           const how = msg.reason ?? (msg.signal ? `exited with signal ${msg.signal}` : `exited with code ${msg.code ?? 0}`);
           term.writeln(`\r\n\x1b[90m[${how}]\x1b[0m`);
+          setEndedKey(attachKey);
         } else if (msg.type === "error") {
           term.writeln(`\r\n\x1b[31m[terminal error: ${msg.message ?? "unknown"}]\x1b[0m`);
+          setEndedKey(attachKey);
         }
       } catch {
         // ignore
       }
     };
+
+    // Any close the cleanup below did not cause (daemon gone, attach refused) leaves the choices on screen.
+    ws.onclose = () => setEndedKey(attachKey);
 
     const disp = term.onData((data) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -222,12 +235,13 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       links.dispose();
       cancelHide();
       setLinkMenu(null);
+      ws.onclose = null;
       ws.close();
       termRef.current = null;
       searchRef.current = null;
       term.dispose();
     };
-  }, [workspace.id, openLink, cancelHide, scheduleHide]);
+  }, [workspace.id, launch, attachKey, openLink, cancelHide, scheduleHide]);
 
   useEffect(() => {
     if (focusRequest !== null) termRef.current?.focus();
@@ -331,6 +345,44 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
           </div>
         )}
       </div>
+      {ended && workspace.backend === "tmux" && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-xs">
+          <span className="mr-1 text-slate-400">Session ended.</span>
+          {workspace.sessionId && !workspace.herdr && (
+            <button
+              onClick={() => relaunch("resume")}
+              title={`claude --resume ${workspace.sessionId}`}
+              className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
+            >
+              <History className="h-3 w-3" /> Resume
+            </button>
+          )}
+          <button
+            onClick={() => relaunch("agent")}
+            title={workspace.herdr ? "Attach to the Herdr terminal again" : `Start a new ${workspace.engine} session`}
+            className="flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+          >
+            <Play className="h-3 w-3" /> {workspace.herdr ? "Reattach" : "New session"}
+          </button>
+          {workspace.engine !== "shell" && (
+            <button
+              onClick={() => relaunch("shell")}
+              title="Open a login shell in the workspace folder (no status hooks)"
+              className="flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+            >
+              <TerminalIcon className="h-3 w-3" /> Shell
+            </button>
+          )}
+          {onDelete && (
+            <button
+              onClick={onDelete}
+              className="flex items-center gap-1 rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300 hover:bg-rose-500/20"
+            >
+              <Trash2 className="h-3 w-3" /> Close
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

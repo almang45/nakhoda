@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { parsePullRequestUrl, type NotificationToast } from "@nakhoda/shared";
+import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { NakhodaHarness } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
@@ -151,8 +151,14 @@ function applyCors(res: http.ServerResponse, origin: string): void {
   res.setHeader("Access-Control-Max-Age", "600");
 }
 
-function rejectUpgrade(socket: Duplex, status: 401 | 403 | 404): void {
-  const text = { 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
+/** `?launch=` of a terminal socket; absent means "auto", anything unknown is null (rejected). */
+export function parseTerminalLaunch(value: string | null): TerminalLaunch | null {
+  if (value === null) return "auto";
+  return (TERMINAL_LAUNCHES as readonly string[]).includes(value) ? (value as TerminalLaunch) : null;
+}
+
+function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
+  const text = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
   socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
@@ -860,7 +866,8 @@ export async function startServer(options: {
 
   const attachTerminal = async (
     ws: WebSocket,
-    wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>
+    wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>,
+    launch: TerminalLaunch
   ): Promise<void> => {
     // The browser sends its size the moment the socket opens; hold frames until the bridge listens.
     const early: RawData[] = [];
@@ -870,10 +877,15 @@ export async function startServer(options: {
     ws.on("message", hold);
     try {
       const tmuxBin = await harness.tmux.ensureSupported();
-      const { sessionName } = await harness.ensureTerminalSession(wsModel);
+      const { sessionName, ended } = await harness.ensureTerminalSession(wsModel, launch);
 
       // The client may have gone away while the session was being prepared.
       if (ws.readyState !== ws.OPEN) return;
+      if (ended) {
+        ws.send(JSON.stringify({ type: "exit", code: 0, reason: "session ended" }));
+        ws.close(1000, "session ended");
+        return;
+      }
       const bridge = attachTmuxControl(ws, {
         tmuxBin,
         socketName: harness.tmux.getSocketName(),
@@ -933,9 +945,15 @@ export async function startServer(options: {
         rejectUpgrade(socket, 404);
         return;
       }
+      // Only consulted when the session is dead: picks how it is relaunched (agent, resume, shell).
+      const launch = parseTerminalLaunch(url.searchParams.get("launch"));
+      if (!launch) {
+        rejectUpgrade(socket, 400);
+        return;
+      }
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        attachTerminal(ws, wsModel).catch((err: unknown) => {
+        attachTerminal(ws, wsModel, launch).catch((err: unknown) => {
           const reason =
             err instanceof TmuxUnsupportedError
               ? "tmux_unsupported"

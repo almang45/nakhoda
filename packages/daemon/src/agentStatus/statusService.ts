@@ -20,6 +20,13 @@ export interface HookReply {
   decision?: { behavior: "allow" } | { behavior: "deny"; message: string };
 }
 
+// Claude session ids are UUIDs; anything else (e.g. "--dangerously-skip-permissions") must never reach `--resume`.
+const RESUMABLE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isResumableSessionId(id: string | undefined): id is string {
+  return id !== undefined && RESUMABLE_SESSION_ID.test(id);
+}
+
 export interface AgentStatusDeps {
   findWorkspace: (id: string) => Workspace | undefined;
   /** Broadcast the workspace and schedule a state save. */
@@ -129,6 +136,14 @@ export class AgentStatusService {
     if (!ws || ws.id !== evt.workspaceId) throw new ValidationError(`unknown workspace: ${evt.workspaceId}`);
     this.lastHookAt.set(ws.id, Date.now());
     if (evt.event === "SessionEnd") this.approvals.forgetSession(ws.id);
+    // Remembered so an ended tmux session can be relaunched with `--resume`; chat turns set it from their stream.
+    // Not from SessionEnd: after /clear it can land after the new SessionStart and bring back the cleared id.
+    const sessionChanged =
+      ws.backend === "tmux" &&
+      evt.event !== "SessionEnd" &&
+      isResumableSessionId(evt.sessionId) &&
+      ws.sessionId !== evt.sessionId;
+    if (sessionChanged) ws.sessionId = evt.sessionId;
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
@@ -140,6 +155,7 @@ export class AgentStatusService {
     if (evt.event === "PermissionRequest" && change) return this.awaitApproval(ws, evt, change, source, signal);
     // Informational events leave the status and its recorded source untouched.
     if (change) this.transition(ws, change, source);
+    else if (sessionChanged) this.deps.publish(ws);
     return {};
   }
 

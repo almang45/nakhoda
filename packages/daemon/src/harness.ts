@@ -20,6 +20,7 @@ import {
   type RollbackResult,
   type ServerEvent,
   type Space,
+  type TerminalLaunch,
   type TranscriptSearchHit,
   type HerdrLink,
   type HerdrTerminalList,
@@ -39,6 +40,7 @@ import {
   assertCrewEngine,
   claudeProfileFromEngine,
   engineCommand,
+  isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
 import { AgentHierarchy, hierarchyPromptNote } from "./hierarchy.js";
@@ -46,7 +48,7 @@ import { OpsManager } from "./ops/index.js";
 import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
-import { AgentStatusService, type HookReply } from "./agentStatus/statusService.js";
+import { AgentStatusService, isResumableSessionId, type HookReply } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
@@ -495,6 +497,17 @@ export class NakhodaHarness {
     return this.agentCommand(ws, contextFile);
   }
 
+  /** Command for a session being recreated: the agent, the agent resuming its last Claude session, or a shell. */
+  private async relaunchCommand(ws: Workspace, contextFile: string, launch: TerminalLaunch): Promise<string[]> {
+    if (launch === "shell") return engineCommand("shell");
+    if (launch !== "resume" || ws.herdr) return this.sessionCommand(ws, contextFile);
+    // Re-checked here: persisted state is not trusted to have come through the hook validation.
+    if (!isClaudeEngine(ws.engine) || !isResumableSessionId(ws.sessionId)) {
+      throw new ValidationError("This workspace has no Claude session to resume");
+    }
+    return this.agentCommand(ws, contextFile, [`--resume=${ws.sessionId}`]);
+  }
+
   /** Live Herdr terminals, each marked with the workspace already attached to it. */
   async listHerdrTerminals(): Promise<HerdrTerminalList> {
     try {
@@ -623,9 +636,10 @@ export class NakhodaHarness {
   }
 
   /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
-  private agentCommand(ws: Pick<Workspace, "engine">, contextFile: string): string[] {
+  private agentCommand(ws: Pick<Workspace, "engine">, contextFile: string, extraArgs: string[] = []): string[] {
     const command = engineCommand(ws.engine, { claudeSettingsPath: this.agentStatus.claudeSettingsPath });
-    return withContextFile(ws.engine, command, contextFile);
+    // The context wrapper appends its flag after these, so extra args reach the agent intact.
+    return withContextFile(ws.engine, [...command, ...extraArgs], contextFile);
   }
 
   /** A child inherits its parent's space; naming a different one is an error rather than a silent override. */
@@ -974,7 +988,10 @@ export class NakhodaHarness {
    * Every terminal is a tmux session streamed over control mode: make sure it exists before attaching.
    * A tmux workspace whose session died (or never got one) is given a fresh one under its stable name.
    */
-  async ensureTerminalSession(ws: Workspace): Promise<{ sessionName: string; created: boolean }> {
+  async ensureTerminalSession(
+    ws: Workspace,
+    launch: TerminalLaunch = "auto"
+  ): Promise<{ sessionName: string; created: boolean; ended?: true }> {
     if (ws.backend === "chat") {
       throw new ValidationError("Chat workspaces have no terminal; open them in the chat view");
     }
@@ -992,18 +1009,22 @@ export class NakhodaHarness {
     let created = false;
     // A live session already read its context; only a (re)created one needs it rebuilt from current memory.
     if (!(await this.tmux.hasSession(sessionName))) {
+      // A fresh agent would overwrite the recorded session id, losing the conversation: let the user choose.
+      if (launch === "auto" && !ws.herdr && isClaudeEngine(ws.engine) && isResumableSessionId(ws.sessionId)) {
+        return { sessionName, created: false, ended: true };
+      }
       const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(ws));
       created = await this.tmux.ensureSession({
         sessionName,
         cwd,
-        command: await this.sessionCommand(ws, contextFile),
+        command: await this.relaunchCommand(ws, contextFile, launch),
         sessionEnv: sessionEnv(agentEnv),
       });
     }
     if (created || ws.externalRef !== sessionName) {
       logEvent("info", "harness", "terminal_session_created", { workspaceId: ws.id, session: sessionName });
       ws.externalRef = sessionName;
-      ws.activity = `tmux · ${ws.engine}`;
+      ws.activity = `tmux · ${launch === "shell" ? "shell" : ws.engine}`;
       ws.updatedAt = Date.now();
       this.hierarchy.markSessionStarted(ws.id);
       this.store.scheduleSave();
