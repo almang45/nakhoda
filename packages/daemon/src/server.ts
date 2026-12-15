@@ -33,10 +33,13 @@ import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
+import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
+import { isPathString } from "./safeFs.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
   buildAllowedOrigins,
+  isLocalRequest,
   isLoopbackHost,
   logAuthRejection,
   loginUrl,
@@ -116,11 +119,9 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
-const MAX_PATH_LENGTH = 4096;
-
 /** A repo-relative path, kept verbatim: file names may start or end with spaces. */
 function parseDiffPath(value: unknown): string {
-  if (typeof value !== "string" || value === "" || value.length > MAX_PATH_LENGTH || value.includes("\0")) {
+  if (!isPathString(value)) {
     throw new ValidationError("path must be a non-empty repository-relative path");
   }
   return value;
@@ -402,6 +403,28 @@ export async function startServer(options: {
         if (action === "interrupt" && req.method === "POST") {
           await harness.interruptWorkspace(id);
           sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (action === "open-path" && req.method === "POST") {
+          // It opens on the daemon host, so a click from another device (Tailscale bind or a local proxy) must not reach an unattended screen.
+          if (!isLocalRequest(req)) throw new HttpError(403, "Opening files is only allowed from this machine");
+          const ws = harness.findWorkspace(id);
+          if (!ws) throw new HttpError(404, `Workspace not found: ${id}`);
+          const body = await readBody(req);
+          const reveal = parseOptionalBool(body.reveal, "reveal");
+          try {
+            const result = await openPath(resolveOpenTargets(body.path, ws.cwd), reveal);
+            logEvent("info", "open-path", "opened", { workspace: id, ...result, requestedReveal: reveal });
+            sendJson(res, 200, result);
+          } catch (err) {
+            logEvent("warn", "open-path", "open_failed", {
+              workspace: id,
+              path: typeof body.path === "string" ? body.path.slice(0, 256) : typeof body.path,
+              reveal,
+              error: errorMessage(err),
+            });
+            throw err;
+          }
           return;
         }
         if (action === "mark-read" && req.method === "POST") {
@@ -765,7 +788,7 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "workspace_busy" });
         return;
       }
-      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError) {
+      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError || err instanceof PathNotFoundError) {
         sendJson(res, 404, { error: err.message });
         return;
       }

@@ -150,6 +150,12 @@ export const api = {
       method: "POST",
     }),
 
+  openPath: (id: string, path: string, reveal: boolean) =>
+    req<{ target: string; revealed: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/open-path`, {
+      method: "POST",
+      body: JSON.stringify({ path, reveal }),
+    }),
+
   markRead: (id: string) =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/mark-read`, {
       method: "POST",

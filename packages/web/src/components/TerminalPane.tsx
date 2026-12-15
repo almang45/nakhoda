@@ -4,11 +4,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import type { Workspace } from "@nakhoda/shared";
-import { Columns2, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
+import { Columns2, ExternalLink, FolderOpen, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { api, getWsBase } from "../api";
 import { wsProtocols } from "../auth";
 import { findKeyHandler, isMacPlatform } from "../terminalSearch";
-import { linkTargetTooltip, terminalLinkActivator } from "../terminalLinks";
+import { canOpenLocally, findPathLinks, isLinkClick, linkTargetTooltip, revealLabel, terminalLinkActivator } from "../terminalLinks";
+import { isDesktop } from "../updater";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { TerminalSearchBar } from "./TerminalSearchBar";
@@ -18,6 +19,21 @@ const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userA
 // Matches kept highlighted; past it the count reads "N+".
 const SEARCH_HIGHLIGHT_LIMIT = 2000;
 const activateLink = terminalLinkActivator(IS_MAC);
+// Grace period to move the pointer from a link onto its menu.
+const LINK_MENU_HIDE_MS = 250;
+// An error must stay readable after the pointer has moved on.
+const LINK_ERROR_HIDE_MS = 5000;
+// Menu box (its width is fixed in the className), used to keep it inside the pane near the right and bottom edges.
+const LINK_MENU_W = 200;
+const LINK_MENU_H = 90;
+const LINKS_ENABLED = typeof window !== "undefined" && canOpenLocally(window.location.hostname, isDesktop());
+
+interface LinkMenu {
+  path: string;
+  x: number;
+  y: number;
+  error?: string;
+}
 
 interface Props {
   workspace: Workspace;
@@ -31,6 +47,46 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
   const termRef = useRef<Terminal | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // While the pointer rests on the menu nothing hides it; leaving starts the timer.
+  const overMenu = useRef(false);
+  // An unmounted menu fires no mouseleave, so reset when it closes.
+  useEffect(() => {
+    if (!linkMenu) overMenu.current = false;
+  }, [linkMenu]);
+  // The pane is reused across workspaces; a reply for the previous one must not surface over the new terminal.
+  const currentWorkspace = useRef(workspace.id);
+  useEffect(() => {
+    currentWorkspace.current = workspace.id;
+  }, [workspace.id]);
+
+  const cancelHide = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = null;
+  }, []);
+  const scheduleHide = useCallback(
+    (ms = LINK_MENU_HIDE_MS) => {
+      cancelHide();
+      hideTimer.current = setTimeout(() => setLinkMenu(null), ms);
+    },
+    [cancelHide]
+  );
+  const openLink = useCallback(
+    (path: string, reveal: boolean, at: { x: number; y: number }) => {
+      const requestedFor = workspace.id;
+      api.openPath(requestedFor, path, reveal).then(
+        () => setLinkMenu((m) => (m?.path === path ? null : m)),
+        (err: unknown) => {
+          if (currentWorkspace.current !== requestedFor) return;
+          // Re-show the menu even if it closed meanwhile (Cmd-click, slow daemon) so the failure is never silent.
+          setLinkMenu((m) => ({ ...(m?.path === path ? m : { path, ...at }), error: err instanceof Error ? err.message : String(err) }));
+          if (!overMenu.current) scheduleHide(LINK_ERROR_HIDE_MS);
+        }
+      );
+    },
+    [workspace.id, scheduleHide]
+  );
 
   const getSearch = useCallback(() => searchRef.current, []);
   const closeSearch = useCallback(() => {
@@ -72,6 +128,38 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     termRef.current = term;
     searchRef.current = search;
     term.attachCustomKeyEventHandler(findKeyHandler(IS_MAC, () => setSearchOpen(true)));
+    const pointAt = (e: MouseEvent) => {
+      const box = el.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(e.clientX - box.left, box.width - LINK_MENU_W)),
+        y: Math.max(0, e.clientY - box.top + LINK_MENU_H > box.height ? e.clientY - box.top - LINK_MENU_H : e.clientY - box.top + 6),
+      };
+    };
+    const links = term.registerLinkProvider({
+      provideLinks(y, callback) {
+        if (!LINKS_ENABLED) {
+          callback(undefined);
+          return;
+        }
+        // shortcut: string offsets map 1:1 to cells, so wide (CJK/emoji) chars earlier on the line shift the range; wrapped paths are not joined.
+        const text = term.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
+        callback(
+          findPathLinks(text).map((m) => ({
+            range: { start: { x: m.start + 1, y }, end: { x: m.end, y } },
+            text: m.text,
+            // Cmd/Ctrl-click opens directly; a plain click stays a terminal click.
+            activate: (e, path) => {
+              if (isLinkClick(e, IS_MAC)) openLink(path, false, pointAt(e));
+            },
+            hover: (e, path) => {
+              cancelHide();
+              setLinkMenu({ path, ...pointAt(e) });
+            },
+            leave: () => scheduleHide(),
+          }))
+        );
+      },
+    });
     term.open(el);
     fit.fit();
 
@@ -125,12 +213,15 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     return () => {
       ro.disconnect();
       disp.dispose();
+      links.dispose();
+      cancelHide();
+      setLinkMenu(null);
       ws.close();
       termRef.current = null;
       searchRef.current = null;
       term.dispose();
     };
-  }, [workspace.id]);
+  }, [workspace.id, openLink, cancelHide, scheduleHide]);
 
   useEffect(() => {
     if (focusRequest !== null) termRef.current?.focus();
@@ -197,7 +288,43 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
         </div>
       </div>
       {searchOpen && <TerminalSearchBar getTarget={getSearch} onClose={closeSearch} />}
-      <div ref={containerRef} className="flex-1 min-h-0 p-2" />
+      <div className="relative flex-1 min-h-0">
+        <div ref={containerRef} className="h-full p-2" />
+        {linkMenu && (
+          <div
+            role="menu"
+            tabIndex={-1}
+            aria-label={`File link ${linkMenu.path}`}
+            onMouseEnter={() => {
+              overMenu.current = true;
+              cancelHide();
+            }}
+            onMouseLeave={() => {
+              overMenu.current = false;
+              scheduleHide(linkMenu.error ? LINK_ERROR_HIDE_MS : undefined);
+            }}
+            style={{ left: linkMenu.x, top: linkMenu.y }}
+            className="absolute z-20 flex w-[200px] flex-col rounded border border-slate-700 bg-slate-900 p-1 text-[11px] text-slate-200 shadow-lg"
+          >
+            <button
+              role="menuitem"
+              onClick={() => openLink(linkMenu.path, false, linkMenu)}
+              title={`Open with the default app on this machine (${IS_MAC ? "⌘" : "Ctrl"}-click); scripts and apps are revealed instead`}
+              className="flex items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-slate-700"
+            >
+              <ExternalLink className="h-3 w-3" /> Open
+            </button>
+            <button
+              role="menuitem"
+              onClick={() => openLink(linkMenu.path, true, linkMenu)}
+              className="flex items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-slate-700"
+            >
+              <FolderOpen className="h-3 w-3" /> {revealLabel(IS_MAC)}
+            </button>
+            {linkMenu.error && <span className="break-words px-2 py-1 text-rose-300">{linkMenu.error}</span>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

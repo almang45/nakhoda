@@ -630,3 +630,11 @@ export interface HerdrTerminalList {
   error?: string;
   terminals: HerdrTerminal[];
 }
+
+const IPV4_LOOPBACK = /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
+/** True for localhost, 127.0.0.0/8 and ::1 (brackets allowed). Browser-safe: shared by the daemon and the web UI. */
+export function isLoopbackHost(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/g, "");
+  return bare === "localhost" || bare === "::1" || IPV4_LOOPBACK.test(bare);
+}
