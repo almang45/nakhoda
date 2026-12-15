@@ -107,6 +107,7 @@ node packages/cli/dist/index.js read reviewer --screen
 node packages/cli/dist/index.js explain reviewer   # status, its source (hook event / screen rule) and since when
 node packages/cli/dist/index.js notify "Build & tests passed"
 node packages/cli/dist/index.js job add "Fix auth bug" "Check token refresh" --crew crew-concierge
+node packages/cli/dist/index.js job send-back job-1a2b3c4d "Re-review at the new head"   # same workspace, keeps context
 node packages/cli/dist/index.js ops
 node packages/cli/dist/index.js new --name fixer --worktree --cwd ~/repo   # isolated git worktree
 node packages/cli/dist/index.js checkpoint fixer "before refactor"

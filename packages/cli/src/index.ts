@@ -41,6 +41,8 @@ Usage:
   nakhoda notify <message>
   nakhoda crew
   nakhoda job add <title> [instructions] [--crew ID] [--worktree]
+  nakhoda job send-back <job-id> <feedback>
+                            follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)

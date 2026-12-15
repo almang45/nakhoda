@@ -75,4 +75,29 @@ describe("runJobCommand", () => {
       worktree: false,
     });
   });
+
+  it("sends feedback back to the job's workspace", async () => {
+    const { call, lines, done } = run(["job", "send-back", "job-1", "re-review", "at", "abc123"]);
+    await expect(done).resolves.toBe(true);
+    expect(call).toHaveBeenCalledWith("job.send_back", { jobId: "job-1", feedback: "re-review at abc123" });
+    expect(lines[0]).toContain("job-1");
+  });
+
+  it.each([
+    [["job", "send-back"], /Missing <job-id>/],
+    [["job", "send-back", "--feedback"], /Missing <job-id>/],
+    [["job", "send-back", "job-1"], /Missing <feedback>/],
+    [["job", "send-back", "job-1", "  "], /Missing <feedback>/],
+  ])("rejects send-back %j", async (argv, message) => {
+    const { call, done } = run(argv);
+    await expect(done).rejects.toThrow(message);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("prints send-back usage", async () => {
+    const { call, lines, done } = run(["job", "send-back", "--help"]);
+    await expect(done).resolves.toBe(true);
+    expect(lines[0]).toMatch(/^Usage: nakhoda job send-back/);
+    expect(call).not.toHaveBeenCalled();
+  });
 });

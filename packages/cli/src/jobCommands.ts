@@ -5,10 +5,13 @@ interface CommandIo {
 }
 
 const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree]";
+const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 
-/** Handles `nakhoda job add ...`; returns false for any other command. */
+/** Handles `nakhoda job add|send-back ...`; returns false for any other command. */
 export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string): Promise<boolean> {
-  if (argv[0] !== "job" || argv[1] !== "add") return false;
+  if (argv[0] !== "job") return false;
+  if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io);
+  if (argv[1] !== "add") return false;
   const args = argv.slice(2);
   if (args.some((a) => a === "-h" || a === "--help")) {
     io.log(JOB_USAGE);
@@ -30,6 +33,21 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
     else throw new Error(`Unknown argument: ${rest[i]}\n${JOB_USAGE}`);
   }
   const job = await call("job.add", { title, instructions, crewId, cwd, worktree });
+  io.log(JSON.stringify(job, null, 2));
+  return true;
+}
+
+// Follow-up work goes to the job's existing workspace, so the crew member keeps its context.
+async function sendBack(args: string[], call: SocketCall, io: CommandIo): Promise<boolean> {
+  if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) {
+    io.log(SEND_BACK_USAGE);
+    return true;
+  }
+  const [jobId, ...rest] = args;
+  if (!jobId?.trim() || jobId.startsWith("-")) throw new Error(`Missing <job-id> for job send-back\n${SEND_BACK_USAGE}`);
+  const feedback = rest.join(" ").trim();
+  if (!feedback) throw new Error(`Missing <feedback> for job send-back\n${SEND_BACK_USAGE}`);
+  const job = await call("job.send_back", { jobId, feedback });
   io.log(JSON.stringify(job, null, 2));
   return true;
 }
