@@ -98,6 +98,15 @@ describe("NakhodaHarness git worktrees & checkpoints", { timeout: 30_000 }, () =
     expect(await listCheckpoints(repo, dirty.id)).toHaveLength(1);
   });
 
+  it("names a kept child worktree by its session title in the parent's removal warning", async () => {
+    const parent = await harness.createWorkspace({ name: "boss", engine: "shell", backend: "tmux", cwd: repo });
+    const child = await harness.createWorkspace({ name: "kid", engine: "shell", backend: "tmux", cwd: repo, worktree: true, parent: parent.id });
+    harness.store.getState().workspaces.find((w) => w.id === child.id)!.title = "fix login";
+    await fs.writeFile(path.join(child.cwd, "wip.txt"), "wip\n");
+    const res = await harness.removeWorkspace(parent.id);
+    expect(res.warning).toMatch(/^fix login: Kept worktree .*uncommitted/);
+  });
+
   it("deletes checkpoint refs of a removed non-worktree workspace", async () => {
     const ws = await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: repo });
     await harness.checkpointWorkspace(ws.id, "one");
