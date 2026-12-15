@@ -69,7 +69,6 @@ export function TopOpsBar({
   const drawerHasContent = !(off.has("worktrees") && off.has("bgJobs") && off.has("bots"));
   const defaultAccount = ops?.accountGuard.defaultAccount ?? null;
   const active = accountNames.filter((a) => activeAccounts.includes(a));
-  const activeIdx = active.length > 0 ? accountNames.indexOf(active[0]) : -1;
 
   const handleSwitchKube = async (ctx: string) => {
     setBusy(true);
@@ -147,10 +146,7 @@ export function TopOpsBar({
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 hover:bg-slate-800"
         >
-          <UserCheck
-            aria-label={active.length > 0 ? `Active account: ${active.join(", ")}` : "No active account"}
-            className={`h-3.5 w-3.5 ${activeIdx >= 0 ? ACCOUNT_COLORS[activeIdx % ACCOUNT_COLORS.length] : "text-slate-400"}`}
-          />
+          {active.length === 0 && <UserCheck aria-label="No active account" className="h-3.5 w-3.5 text-slate-400" />}
           <span className="font-mono text-[11px]">
             {accountNames.length === 0 ? (
               <span className="text-slate-400">accounts</span>
@@ -160,6 +156,13 @@ export function TopOpsBar({
                 return (
                   <span key={acc} className={active.length > 0 && !active.includes(acc) ? "opacity-50" : undefined}>
                     {idx > 0 && <span className="mx-1.5 text-slate-600">|</span>}
+                    {/* The icon sits on the account it marks, not at the chip's start where it reads as the first one. */}
+                    {active.includes(acc) && (
+                      <UserCheck
+                        aria-label={`Active account: ${acc}`}
+                        className={`mr-1 inline h-3.5 w-3.5 align-[-3px] ${ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length]}`}
+                      />
+                    )}
                     <span className={ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length]}>
                       {acc}
                     </span>{" "}
