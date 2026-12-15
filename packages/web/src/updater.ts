@@ -23,6 +23,10 @@ export interface Updater {
 
 export const isDesktop = (): boolean => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** A primary click without modifiers: Cmd/Ctrl/Shift/middle-click are the browser's own "open elsewhere". */
+export const isPlainClick = (e: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">): boolean =>
+  e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
 /** macOS desktop draws the window controls over the page (overlay title bar), so the top bar leaves room and drags the window. */
 export const hasOverlayTitleBar = (): boolean => isDesktop() && navigator.userAgent.includes("Mac");
 
