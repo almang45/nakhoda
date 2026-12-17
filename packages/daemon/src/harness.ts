@@ -78,6 +78,7 @@ import {
   ContextFiles,
   assembleAgentContext,
   contextChangedPointer,
+  contextReadGrant,
   contextPointer,
   prependContext,
   withContextFile,
@@ -217,6 +218,10 @@ export class NakhodaHarness {
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
     this.contextFiles = new ContextFiles(path.join(this.store.dataDir, "context"));
+    // Workspace ids are rule-safe, so the data dir alone decides; chats then get no context-change pointers.
+    if (!contextReadGrant(this.contextFiles.pathFor("probe"))) {
+      logEvent("warn", "harness", "context_file_not_grantable", { dir: this.contextFiles.dir });
+    }
     this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
@@ -951,8 +956,10 @@ export class NakhodaHarness {
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
     const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
     const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
-    // A context missing a part that failed to read is no change to point to; the next full read decides.
-    const changed = frozen !== undefined && !read.degraded && frozen.latest !== context;
+    const readGrant = claudeChat ? contextReadGrant(this.contextFiles.pathFor(ws.id)) : undefined;
+    // No change to point to: a context missing a part that failed to read (the next full read decides), or
+    // a file the chat may not read (latest stays, so the change is not counted as delivered).
+    const changed = frozen !== undefined && readGrant !== undefined && !read.degraded && frozen.latest !== context;
     // Written before the busy check, so the await stays outside the check-to-runTurn window.
     const changedFile = changed ? await this.contextFiles.write(ws.id, context) : undefined;
     const systemPrompt = frozen?.prompt ?? context;
@@ -1026,7 +1033,7 @@ export class NakhodaHarness {
           socketPath: this.store.socketPath,
           serverUrl: this.serverUrl,
           systemPrompt,
-          contextFile: this.contextFiles.pathFor(ws.id),
+          readGrant,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
           claudeMcpConfigPath: this.mapMcpConfigPath(),
           cliBinDir: this.cliBinDir,
@@ -1401,19 +1408,26 @@ export class NakhodaHarness {
   async appendOwnMemory(kind: MemoryKind, text: unknown, idOrName: string): Promise<MemoryFile> {
     const ws = this.findWorkspace(idOrName);
     const entry = ws ? this.chatContexts.get(ws.id) : undefined;
-    const before = ws && entry ? await this.ownContext(ws) : undefined;
+    // Captured before any await: a turn ending meanwhile changes them, and then nothing may be marked.
+    const known = entry ? { pending: entry.pending, latest: entry.latest } : undefined;
+    // The note is best effort: no failure in it may cost the append itself.
+    const before = ws && entry ? await this.ownContext(ws).catch((err: unknown) => this.ownContextFailed(ws, err)) : undefined;
     const file = await this.memory.append(kind, text, idOrName);
-    if (!ws || !entry || before === undefined || before !== (entry.pending ?? entry.latest)) return file;
-    // The append succeeded: a failure past this point only costs the chat one redundant pointer.
-    try {
-      const after = await this.ownContext(ws);
-      if (after === undefined) return file;
-      if (entry.pending === undefined) entry.latest = after;
-      else entry.pending = after;
-    } catch (err) {
-      logEvent("warn", "harness", "own_context_note_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    if (!ws || !entry || !known || before === undefined || before !== (known.pending ?? known.latest)) return file;
+    const after = await this.ownContext(ws).catch((err: unknown) => this.ownContextFailed(ws, err));
+    // shortcut: another chat's append landing between ours and this read is marked known too; closing that
+    // needs memory.append to hand back the context it produced. One-in-a-race, so left as is.
+    if (after === undefined || this.chatContexts.get(ws.id) !== entry || entry.pending !== known.pending || entry.latest !== known.latest) {
+      return file;
     }
+    if (entry.pending === undefined) entry.latest = after;
+    else entry.pending = after;
     return file;
+  }
+
+  private ownContextFailed(ws: Workspace, err: unknown): undefined {
+    logEvent("warn", "harness", "own_context_note_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    return undefined;
   }
 
   /** The workspace's context, or undefined when a part failed to read. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contextReadGrant } from "../src/runtime/chatRunner.js";
+import { contextReadGrant } from "../src/agentContext.js";
 
 describe("contextReadGrant", () => {
   it("grants reading one absolute file", () => {

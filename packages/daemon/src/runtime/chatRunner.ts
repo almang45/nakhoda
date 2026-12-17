@@ -1,10 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
-import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, Workspace } from "@nakhoda/shared";
 import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
-import { logEvent } from "../log.js";
 
 export interface ChatTurnCallbacks {
   onMessage: (msg: ChatMessage) => void;
@@ -24,17 +22,6 @@ export class ChatBusyError extends Error {
 }
 
 const MAX_STDERR_CHARS = 64 * 1024;
-/** Characters with a meaning in a Claude permission rule: a path holding them could widen or break the rule. */
-const RULE_SPECIAL = /[()*?[\]{}\\]/;
-
-/**
- * Claude's permission to read this one file (`//` = absolute path), or undefined for a path a rule cannot
- * hold safely. `=` form: --allowedTools is variadic and would swallow the arguments after it.
- */
-export function contextReadGrant(contextFile: string): string | undefined {
-  return path.isAbsolute(contextFile) && !RULE_SPECIAL.test(contextFile) ? `--allowedTools=Read(/${contextFile})` : undefined;
-}
-
 interface ActiveTurn {
   child: ChildProcess;
   interrupted: boolean;
@@ -100,8 +87,8 @@ export class ChatRunner {
       socketPath: string;
       serverUrl: string;
       systemPrompt?: string;
-      /** This chat's context file: it is pointed to on a context change and lies outside the workspace cwd. */
-      contextFile?: string;
+      /** `--allowedTools` permission to read this chat's context file (outside the cwd), from contextReadGrant. */
+      readGrant?: string;
       /** Nakhoda hook settings for `claude --settings`; absent when hooks are off. */
       claudeSettingsPath?: string | null;
       /** MCP config with the project map server; absent when the setting is off. */
@@ -127,12 +114,7 @@ export class ChatRunner {
 
     if (isClaudeEngine(workspace.engine)) {
       bin = "claude";
-      // This one file only, not the folder holding other workspaces' context.
-      const readGrant = opts.contextFile ? contextReadGrant(opts.contextFile) : undefined;
-      if (opts.contextFile && !readGrant) {
-        logEvent("warn", "chat", "context_file_not_granted", { workspaceId: workspace.id, contextFile: opts.contextFile });
-      }
-      args = claudeChatArgs(prompt, workspace.sessionId, { ...opts, readGrant });
+      args = claudeChatArgs(prompt, workspace.sessionId, opts);
     } else if (workspace.engine === "agy") {
       bin = "agy";
       args = ["-p", prompt];

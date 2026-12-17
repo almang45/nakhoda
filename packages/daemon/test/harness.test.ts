@@ -445,7 +445,7 @@ describe("NakhodaHarness", () => {
       const file = /from (.*\.md)\./.exec(second.prompt)![1];
       expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
       // The file lies outside the chat's cwd: Claude may read it only through its own allow rule.
-      expect(file).toBe((second.opts as { contextFile?: string }).contextFile);
+      expect((second.opts as { readGrant?: string }).readGrant).toBe(`--allowedTools=Read(/${file})`);
       const third = await turn("three", 3);
       expect(third.prompt).toBe("three");
       expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);
@@ -527,6 +527,58 @@ describe("NakhodaHarness", () => {
       expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
       await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
       lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("sends no pointer, and keeps the change pending, when the context file cannot be granted", async () => {
+      const h = new NakhodaHarness({ dataDir: path.join(dir, "data (old)"), serverUrl: "http://127.0.0.1:0" });
+      await h.store.init();
+      try {
+        const turns = (h.chat as unknown as MockChatRunner).turns;
+        const ws = await h.createWorkspace({ engine: "claude" });
+        await h.sendMessage(ws.id, "one");
+        turns.at(-1)!.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        turns.at(-1)!.cb.onComplete("ok");
+        await h.memory.append("MEMORY", "change nobody can read", "test");
+        await h.sendMessage(ws.id, "two");
+        expect(turns.at(-1)!.prompt).toBe("two");
+        expect((turns.at(-1)!.opts as { readGrant?: string }).readGrant).toBeUndefined();
+        await expect(fs.access(path.join(dir, "data (old)", "context", `${ws.id}.md`))).rejects.toThrow();
+      } finally {
+        await h.store.flush();
+        h.stop();
+      }
+    });
+
+    it("saves a chat's own memory append even when reading its context fails", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      vi.spyOn(harness, "buildAgentContext").mockRejectedValueOnce(new Error("boom"));
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "kept anyway", fromWorkspace: ws.id });
+      expect((await harness.memory.read("MEMORY")).content).toContain("kept anyway");
+    });
+
+    it("marks nothing known when the turn fails while an own append re-reads the context", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      const real = harness.buildAgentContext.bind(harness);
+      let calls = 0;
+      vi.spyOn(harness, "buildAgentContext").mockImplementation(async (w, r) => {
+        if (++calls === 2) lastTurn().cb.onError("api error");
+        return real(w, r);
+      });
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      vi.mocked(harness.buildAgentContext).mockRestore();
       await harness.sendMessage(ws.id, "three");
       expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
     });
