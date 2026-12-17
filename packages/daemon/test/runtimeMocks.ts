@@ -75,10 +75,10 @@ export class MockOpsManager {
   snapshot = vi.fn(async (_workspaces: unknown): Promise<unknown> => ({ stub: true }));
   readWorktrees = vi.fn(async (_force?: boolean): Promise<unknown[]> => []);
   discoverAccounts = vi.fn(async (): Promise<string[]> => []);
-  readAccountGuard = vi.fn(async (_defaultAccount?: string | null) => ({
-    accounts: {} as Record<string, unknown>,
+  readAccountGuard = vi.fn(async (_defaultAccount?: string | null): Promise<import("@nakhoda/shared").AccountGuardState> => ({
+    accounts: {},
     activeAccount: "",
-    availableAccounts: [] as string[],
+    availableAccounts: [],
     migrationAvailable: false,
     defaultAccount: null,
   }));
