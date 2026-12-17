@@ -1,6 +1,8 @@
 import type { AccountGuardState, AgentEngine, CrewMember } from "@nakhoda/shared";
 import { ValidationError, claudeProfileFromEngine, isClaudeEngine } from "./runtime/engines.js";
 
+export class OverCapError extends ValidationError {}
+
 const STALE_S = 15 * 60;
 
 export function crewEngines(member: Pick<CrewMember, "engine" | "engines">): AgentEngine[] {
@@ -29,7 +31,8 @@ export function pickCrewEngine(
     const profile = isClaudeEngine(engine) ? (claudeProfileFromEngine(engine) ?? guard.defaultAccount) : null;
     const win = profile ? guard.accounts[profile] : undefined;
     if (!win) {
-      (profile ? unknown : known).push(engine); // agy: no quota data to wait for
+      // agy has no quota to wait for; a profile-less plain `claude` has no data, so it ranks as unknown.
+      (isClaudeEngine(engine) ? unknown : known).push(engine);
       continue;
     }
     const overH5 = win.h5 !== null && win.h5 >= win.cap;
@@ -45,5 +48,5 @@ export function pickCrewEngine(
   const chosen = known[0] ?? unknown[0];
   if (chosen) return chosen;
   const earliest = resets.length ? formatReset(Math.min(...resets)) : "unknown";
-  throw new ValidationError(`all profiles over cap; earliest reset ${earliest}`);
+  throw new OverCapError(`all profiles over cap; earliest reset ${earliest}`);
 }

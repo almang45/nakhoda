@@ -44,9 +44,9 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, acceptsNotes, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
-import { crewEngines, pickCrewEngine } from "./crewEngine.js";
+import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
@@ -1500,8 +1500,12 @@ export class NakhodaHarness {
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
-    const parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
+    let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
     if (opts.parent && !parent) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
+    if (parent && !acceptsNotes(parent)) {
+      logEvent("warn", "harness", "job_parent_cannot_receive", { parentId: parent.id });
+      parent = undefined;
+    }
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
@@ -1521,7 +1525,12 @@ export class NakhodaHarness {
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
 
     if (opts.autoStart !== false) {
-      await this.startJob(job.id);
+      try {
+        await this.startJob(job.id);
+      } catch (err) {
+        // The job is already persisted; throwing would make a retry create a duplicate.
+        if (!(err instanceof OverCapError)) throw err;
+      }
     }
     return job;
   }
@@ -1539,16 +1548,25 @@ export class NakhodaHarness {
       engine = await this.pickEngineFor(member);
     } catch (err) {
       // Over cap is a wait, not a failure: the job keeps its status and can be started again later.
-      job.resultSummary = errorMessage(err).slice(0, 800);
-      job.updatedAt = Date.now();
-      this.store.scheduleSave();
-      this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+      if (err instanceof OverCapError && job.status === "todo") {
+        job.resultSummary = err.message.slice(0, 800);
+        job.updatedAt = Date.now();
+        this.store.scheduleSave();
+        this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+      }
       throw err;
     }
     let parent = job.parentId;
-    if (parent && !this.findWorkspace(parent)) {
-      logEvent("warn", "harness", "job_parent_gone", { jobId: job.id, parentId: parent });
-      parent = undefined;
+    if (parent) {
+      // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
+      try {
+        const found = this.hierarchy.resolveParent(parent);
+        if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
+      } catch (err) {
+        if (!(err instanceof HierarchyError)) throw err;
+        logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
+        parent = undefined;
+      }
     }
 
     job.status = "in_progress";

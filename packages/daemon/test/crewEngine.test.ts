@@ -48,6 +48,12 @@ describe("pickCrewEngine", () => {
     expect(() => pickCrewEngine(member(["claude:a"]), guard({ a: win({ h5: null, d7: 99 }) }), NOW)).toThrow(ValidationError);
   });
 
+  it("ranks plain claude without a default profile as unknown, after fresh and before nothing", () => {
+    const g = guard({ b: win(), c: win({ updated: NOW / 1000 - 16 * 60 }) });
+    expect(pickCrewEngine(member(["claude", "claude:b"]), g, NOW)).toBe("claude:b");
+    expect(pickCrewEngine(member(["claude:c", "claude"]), g, NOW)).toBe("claude:c");
+  });
+
   it("always allows agy", () => {
     expect(pickCrewEngine(member(["claude:a", "agy"]), guard({ a: win({ h5: 99 }) }), NOW)).toBe("agy");
   });

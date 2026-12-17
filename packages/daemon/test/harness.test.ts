@@ -848,6 +848,23 @@ describe("NakhodaHarness", () => {
         expect(job.parentId).toBeUndefined();
       });
 
+      it("runs unparented when the parent is at the child cap", async () => {
+        vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+        const parent = await boss();
+        await harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: dir, parent: parent.id });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+        vi.unstubAllEnvs();
+      });
+
+      it("drops a shell parent at addJob", async () => {
+        const sh = await harness.createWorkspace({ engine: "shell", backend: "tmux", name: "sh", cwd: dir });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id });
+        expect(job.parentId).toBeUndefined();
+        expect(job.status).toBe("in_progress");
+      });
+
       it("keeps the parent when a job is sent back", async () => {
         const parent = await boss();
         const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
@@ -883,6 +900,25 @@ describe("NakhodaHarness", () => {
         expect(job.status).toBe("todo");
         expect(job.resultSummary).toBe(`all profiles over cap; earliest reset ${new Date(1_800_000_000_000).toISOString()}`);
         expect(job.workspaceId).toBeUndefined();
+      });
+
+      it("addJob returns the todo job instead of throwing when over cap", async () => {
+        guard({ a: window({ h5: 95 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.status).toBe("todo");
+        expect(job.resultSummary).toMatch(/^all profiles over cap/);
+        expect(harness.store.getState().jobs.filter((j) => j.crewId === member.id)).toHaveLength(1);
+      });
+
+      it("does not overwrite a failed job's summary when started while over cap", async () => {
+        guard({ a: window({ h5: 95 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        job.status = "failed";
+        job.resultSummary = "Error: boom";
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job).toMatchObject({ status: "failed", resultSummary: "Error: boom" });
       });
 
       it("still runs a legacy engine-only member", async () => {

@@ -75,6 +75,15 @@ describe("crew edit", () => {
     );
   });
 
+  it("refuses a duplicate fallback engine", () => {
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add fallback engine" }));
+    const row = screen.getByLabelText("Fallback engine 1") as HTMLSelectElement;
+    fireEvent.change(row, { target: { value: "claude:work" } });
+    expect(row.value).toBe("claude:personal");
+  });
+
   it("keeps a plain-claude engine and a deleted template untouched on rename", async () => {
     render(
       <CrewBoard

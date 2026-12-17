@@ -58,7 +58,10 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
   // Ordered allowlist (preference order); the first entry is the member's `engine`.
   const [editEngines, setEditEngines] = useState<AgentEngine[]>(["claude"]);
   const formEngine = editing ? editEngines[0] : hireEngine;
-  const setFormEngine = editing ? (e: AgentEngine) => setEditEngines((l) => [e, ...l.slice(1)]) : setHireEngine;
+  // A pick already used at another position is ignored: the daemon refuses duplicates.
+  const setEngineAt = (i: number, e: AgentEngine) =>
+    setEditEngines((l) => (l.some((x, j) => j !== i && x === e) ? l : l.map((x, j) => (j === i ? e : x))));
+  const setFormEngine = editing ? (e: AgentEngine) => setEngineAt(0, e) : setHireEngine;
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
   const [crewError, setCrewError] = useState<string | null>(null);
@@ -524,11 +527,11 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                   Engines in order of preference; a profile over its quota cap is skipped.
                 </p>
                 {editEngines.slice(1).map((e, i) => (
-                  <div key={e} className="flex gap-2">
+                  <div key={`fallback-${i}`} className="flex gap-2">
                     <EngineSelect
                       defaultAccount={defaultAccount}
                       value={e}
-                      onChange={(next) => setEditEngines((l) => l.map((x, j) => (j === i + 1 ? next : x)))}
+                      onChange={(next) => setEngineAt(i + 1, next)}
                       accounts={accounts}
                       ariaLabel={`Fallback engine ${i + 1}`}
                       className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
