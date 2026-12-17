@@ -6,6 +6,7 @@ export interface CrewPatch {
   name?: string;
   role?: string;
   engine?: AgentEngine;
+  engines?: AgentEngine[];
   defaultCwd?: string;
   avatarColor?: string;
   personality?: Partial<AgentPersonality>;
@@ -17,6 +18,7 @@ const EDITABLE_FIELDS: ReadonlySet<string> = new Set([
   "name",
   "role",
   "engine",
+  "engines",
   "defaultCwd",
   "avatarColor",
   "personality",
@@ -25,7 +27,17 @@ const EDITABLE_FIELDS: ReadonlySet<string> = new Set([
 const MAX_NAME_CHARS = 80;
 const MAX_ROLE_CHARS = 500;
 const MAX_PATH_CHARS = 4096;
+const MAX_ENGINES = 16;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+/** Ordered, non-empty, duplicate-free allowlist of crew engines (shell refused). */
+export function parseCrewEngines(raw: unknown): AgentEngine[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new ValidationError("engines must be a non-empty array");
+  if (raw.length > MAX_ENGINES) throw new ValidationError(`engines must have at most ${MAX_ENGINES} entries`);
+  const engines = raw.map((e) => assertCrewEngine(parseEngine(e === "" ? null : e)));
+  if (new Set(engines).size !== engines.length) throw new ValidationError("engines must not contain duplicates");
+  return engines;
+}
 
 function nonEmptyText(raw: unknown, field: string, max: number): string {
   if (typeof raw !== "string" || raw.trim() === "") throw new ValidationError(`${field} must be a non-empty string`);
@@ -48,6 +60,7 @@ export function parseCrewPatch(body: Record<string, unknown>): CrewPatch {
     if (body.engine === null || body.engine === "") throw new ValidationError("engine must not be empty");
     patch.engine = assertCrewEngine(parseEngine(body.engine));
   }
+  if (body.engines !== undefined) patch.engines = parseCrewEngines(body.engines);
   if (body.defaultCwd !== undefined) {
     const cwd = nonEmptyText(body.defaultCwd, "defaultCwd", MAX_PATH_CHARS);
     if (!cwd.startsWith("/")) throw new ValidationError("defaultCwd must be an absolute path");
@@ -79,7 +92,14 @@ export function applyCrewPatch(member: CrewMember, patch: CrewPatch, templateSki
   const before = JSON.stringify(member);
   if (patch.name !== undefined) member.name = patch.name;
   if (patch.role !== undefined) member.role = patch.role;
-  if (patch.engine !== undefined) member.engine = patch.engine;
+  if (patch.engines !== undefined) {
+    member.engines = patch.engines;
+    member.engine = patch.engines[0];
+  } else if (patch.engine !== undefined) {
+    member.engine = patch.engine;
+    // An old client picking one engine replaces the allowlist rather than being overridden by it.
+    if (member.engines) member.engines = [patch.engine];
+  }
   if (patch.defaultCwd !== undefined) member.defaultCwd = patch.defaultCwd;
   if (patch.avatarColor !== undefined) member.avatarColor = patch.avatarColor;
   if (patch.personality !== undefined) member.personality = { ...member.personality, ...patch.personality };

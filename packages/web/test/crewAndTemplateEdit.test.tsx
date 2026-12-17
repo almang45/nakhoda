@@ -65,6 +65,16 @@ describe("crew edit", () => {
     );
   });
 
+  it("saves an ordered engines list with a fallback", async () => {
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add fallback engine" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(api.updateCrew).toHaveBeenCalledWith("crew-1", expect.objectContaining({ engines: ["claude:work", "claude:personal"] }))
+    );
+  });
+
   it("keeps a plain-claude engine and a deleted template untouched on rename", async () => {
     render(
       <CrewBoard

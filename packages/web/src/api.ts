@@ -36,6 +36,7 @@ export interface CrewPatch {
   name?: string;
   role?: string;
   engine?: AgentEngine;
+  engines?: AgentEngine[];
   defaultCwd?: string;
   templateSlug?: string | null;
 }

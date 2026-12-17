@@ -4,11 +4,11 @@ interface CommandIo {
   log: (line: string) => void;
 }
 
-const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree]";
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 
 /** Handles `nakhoda job add|send-back ...`; returns false for any other command. */
-export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string): Promise<boolean> {
+export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string, fromWorkspace = process.env.NAKHODA_WORKSPACE): Promise<boolean> {
   if (argv[0] !== "job") return false;
   if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io);
   if (argv[1] !== "add") return false;
@@ -25,14 +25,23 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   const instructions = hasInstructions ? rest[0] : "";
   let crewId: string | undefined;
   let worktree = false;
+  let parent: string | undefined;
+  let noParent = false;
   for (let i = hasInstructions ? 1 : 0; i < rest.length; i++) {
     if (rest[i] === "--crew") {
       crewId = rest[++i];
       if (!crewId || crewId.startsWith("-")) throw new Error(`--crew needs an ID\n${JOB_USAGE}`);
     } else if (rest[i] === "--worktree") worktree = true;
+    else if (rest[i] === "--parent") {
+      parent = rest[++i];
+      if (!parent || parent.startsWith("-")) throw new Error(`--parent needs a workspace\n${JOB_USAGE}`);
+    } else if (rest[i] === "--no-parent") noParent = true;
     else throw new Error(`Unknown argument: ${rest[i]}\n${JOB_USAGE}`);
   }
-  const job = await call("job.add", { title, instructions, crewId, cwd, worktree });
+  if (parent && noParent) throw new Error("--parent and --no-parent are mutually exclusive");
+  // Same default as `nakhoda new`: the workspace that hands the job off gets the result.
+  if (!parent && !noParent) parent = fromWorkspace || undefined;
+  const job = await call("job.add", { title, instructions, crewId, cwd, worktree, parent });
   io.log(JSON.stringify(job, null, 2));
   return true;
 }

@@ -118,7 +118,10 @@ export interface CrewMember {
   name: string;
   role: string;
   avatarColor: string;
+  /** Always engines[0] when `engines` is set, for clients that predate it. */
   engine: AgentEngine;
+  /** Ordered allowlist of engines (order = preference); absent on legacy members, which mean [engine]. */
+  engines?: AgentEngine[];
   defaultCwd: string;
   personality: AgentPersonality;
   memoryPath: string;
@@ -140,6 +143,10 @@ export interface CrewJob {
   cwd: string;
   status: JobStatus;
   workspaceId?: string;
+  /** Workspace that handed the job off; the result is reported back to it. */
+  parentId?: string;
+  /** Engine the job's workspace last started on (audit). */
+  engine?: AgentEngine;
   feedback?: string;
   resultSummary?: string;
   /** Run the job in its own git worktree (see WorkspaceWorktree). */

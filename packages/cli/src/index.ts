@@ -40,7 +40,7 @@ Usage:
   nakhoda kill <target>
   nakhoda notify <message>
   nakhoda crew
-  nakhoda job add <title> [instructions] [--crew ID] [--worktree]
+  nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
