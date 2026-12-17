@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -83,6 +84,110 @@ describe("NakhodaHarness", () => {
     vi.useRealTimers();
     await Promise.allSettled(inflightSaves);
     await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  /** What the pane wrapper writes when the agent, or the shell after it, exits. */
+  const mark = async (ws: Workspace, phase: "shell" | "closed"): Promise<void> => {
+    await fs.mkdir(path.join(dir, "panes"), { recursive: true });
+    await fs.writeFile(path.join(dir, "panes", ws.id), phase);
+  };
+
+  describe("exited panes", () => {
+    const session = (ws: Workspace) => ({ name: ws.externalRef!, currentCommand: "bash", activity: 0 });
+    const live = (...list: Workspace[]): void => {
+      vi.mocked(harness.tmux.listSessions).mockResolvedValue(list.map(session) as never);
+    };
+    const poll = (): Promise<void> => (harness as unknown as { pollAgentStatus(): Promise<void> }).pollAgentStatus();
+
+    it("refuses prompts for an agent that left a shell behind, even before the poll notices", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await mark(ws, "shell");
+      await expect(harness.sendMessage(ws.id, "rm -rf build")).rejects.toThrow(/plain shell/);
+      expect(harness.tmux.sendText).not.toHaveBeenCalled();
+      expect(ws.messages).toHaveLength(0);
+    });
+
+    it("reports the agent as exited while its shell stays open", async () => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss", cwd: dir });
+      const kid = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: boss.id, cwd: dir });
+      const wait = harness.hierarchy.waitChildren(boss.id, "all");
+      await mark(kid, "shell");
+      live(boss, kid);
+      await poll();
+      await poll();
+      expect(kid).toMatchObject({ agentExited: true, status: "idle" });
+      await expect(wait).resolves.toMatchObject({ timedOut: false, children: [{ outcome: "exited" }] });
+      await vi.waitFor(() => expect(harness.tmux.sendText).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(harness.tmux.sendText).mock.calls[0][1]).toContain("status: exited · agent exited");
+      expect(harness.findWorkspace(kid.id)).toBeDefined();
+    });
+
+    it("closes the workspace once its shell was exited", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      await mark(ws, "closed");
+      live(ws);
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeDefined();
+      live();
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeUndefined();
+      await expect(fs.stat(path.join(dir, "panes", ws.id))).rejects.toThrow(/ENOENT/);
+    });
+
+    it("never removes a workspace that is being relaunched, nor launches one that was closed", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      await mark(ws, "closed");
+      let alive = false;
+      live();
+      vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
+      vi.mocked(harness.tmux.ensureSession).mockImplementation(async () => (alive = true));
+      await Promise.all([harness.ensureTerminalSession(ws, "agent"), poll()]);
+      expect(harness.findWorkspace(ws.id)).toBe(ws);
+
+      alive = false;
+      await mark(ws, "closed");
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeUndefined();
+      await expect(harness.ensureTerminalSession(ws, "agent")).rejects.toThrow(/was closed/);
+      expect(alive).toBe(false);
+    });
+
+    it("keeps every workspace when tmux dies, since nobody exited those shells", async () => {
+      const raw = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      const agent = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await mark(agent, "shell");
+      live();
+      await poll();
+      expect(harness.store.getState().workspaces.map((w) => w.id)).toEqual(expect.arrayContaining([raw.id, agent.id]));
+    });
+
+    it.each<[string, (ws: Workspace) => unknown]>([
+      ["a job", (ws) => (ws.jobId = "job-1")],
+      ["a crew member", (ws) => (ws.crewId = "crew-1")],
+      ["a worktree", (ws) => (ws.worktree = { path: "/x", branch: "b", repoRoot: "/r" } as Workspace["worktree"])],
+      ["children", (ws) => harness.createWorkspace({ engine: "shell", parent: ws.id, cwd: dir })],
+      [
+        "a schedule",
+        (ws) => harness.addSchedule({ name: "s", cron: "0 9 * * *", prompt: "p", engine: "claude", targetWorkspaceId: ws.id }),
+      ],
+      [
+        "checkpoints",
+        async (ws) => {
+          const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", ...args]);
+          git("init", "-q");
+          git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x");
+          git("update-ref", `refs/nakhoda/checkpoints/${ws.id}/1`, "HEAD");
+        },
+      ],
+    ])("keeps an exited workspace that has %s, and does not restart it on a plain attach", async (_what, arrange) => {
+      const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      await arrange(ws);
+      await mark(ws, "closed");
+      live();
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeDefined();
+      await expect(harness.ensureTerminalSession(ws)).resolves.toMatchObject({ ended: true });
+    });
   });
 
   it("never touches the real data dir", () => {
@@ -483,6 +588,111 @@ describe("NakhodaHarness", () => {
         sessionEnv: expect.objectContaining({ NAKHODA_WORKSPACE: ws.id }),
       });
       expect(eventsOf("workspace_updated")).toHaveLength(1);
+    });
+
+    it("relaunches a dead Claude session with --resume and its context wrapper", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws, "resume");
+      const command = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command;
+      expect(command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+      expect(command.at(-1)).toBe(`--resume=${ws.sessionId}`);
+    });
+
+    it("refuses to resume with a session id that is not a UUID", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "--dangerously-skip-permissions";
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+    });
+
+    it("refuses to resume a workspace with no recorded Claude session", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+      expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+    });
+
+    it("relaunches a dead agent session as a plain shell on request, labelled as a shell", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws, "shell");
+      const command = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command;
+      expect(command.join(" ")).not.toContain("claude");
+      expect(ws.agentExited).toBe(true);
+      expect(ws.activity).toBe("tmux · shell");
+    });
+
+    it("replaces the shell an exited agent left behind when asked to resume, but not on a plain attach", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      await mark(ws, "shell");
+      let alive = true;
+      vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
+      vi.mocked(harness.tmux.killSession).mockImplementation(async () => void (alive = false));
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws);
+      expect(harness.tmux.killSession).not.toHaveBeenCalled();
+      await harness.ensureTerminalSession(ws, "resume");
+      expect(harness.tmux.killSession).toHaveBeenCalledWith(ws.externalRef);
+      expect(ws.agentExited).toBeUndefined();
+      await expect(harness.sendMessage(ws.id, "go on")).resolves.toBeDefined();
+    });
+
+    it("keeps refusing prompts when the old shell survives the kill", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await mark(ws, "shell");
+      vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
+      await expect(harness.ensureTerminalSession(ws, "agent")).rejects.toThrow(/old shell/);
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/plain shell/);
+    });
+
+    it("does not let a concurrent attach clear the marker of a shell that was just started", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      let alive = false;
+      vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
+      vi.mocked(harness.tmux.ensureSession).mockImplementation(async () => {
+        const created = !alive;
+        alive = true;
+        return created;
+      });
+      await Promise.all([harness.ensureTerminalSession(ws, "shell"), harness.ensureTerminalSession(ws)]);
+      expect(ws.agentExited).toBe(true);
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/plain shell/);
+    });
+
+    it("reports a send that tmux refused because the agent exited after the check", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.sendText).mockResolvedValue(false);
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/plain shell/);
+      expect(ws.status).not.toBe("working");
+    });
+
+    it("never kills a live agent on a relaunch request, nor the shell when the relaunch is refused", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
+      await harness.ensureTerminalSession(ws, "agent");
+      await mark(ws, "shell");
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+      expect(harness.tmux.killSession).not.toHaveBeenCalled();
+    });
+
+    it("leaves a dead resumable Claude session for the user to choose instead of starting afresh", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+
+      await expect(harness.ensureTerminalSession(ws)).resolves.toEqual({
+        sessionName: ws.externalRef,
+        created: false,
+        ended: true,
+      });
+      expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      await expect(harness.ensureTerminalSession(ws, "agent")).resolves.toMatchObject({ created: true });
+      expect(vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command.join(" ")).not.toContain("--resume");
     });
 
     it("leaves a live tmux session alone without rebuilding its context file", async () => {

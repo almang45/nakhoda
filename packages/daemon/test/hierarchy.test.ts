@@ -110,8 +110,8 @@ describe("agent hierarchy", () => {
       const opts = vi.mocked(harness.tmux.createSession).mock.calls[1][0];
       expect(opts.sessionEnv).toMatchObject({ NAKHODA_PARENT: parent.id, NAKHODA_WORKSPACE: child.id });
       // Claude reads its context (which carries the tree note) through the --append-system-prompt wrapper.
-      expect(opts.command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-      expect(await fs.readFile(opts.command[4], "utf8")).toContain("nakhoda report");
+      const agent = opts.command.slice(opts.command.indexOf("nakhoda-context"));
+      expect(await fs.readFile(agent[1], "utf8")).toContain("nakhoda report");
       expect(vi.mocked(harness.tmux.createSession).mock.calls[0][0].sessionEnv).not.toHaveProperty("NAKHODA_PARENT");
     });
 

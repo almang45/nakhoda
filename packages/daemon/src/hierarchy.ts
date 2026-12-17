@@ -26,9 +26,9 @@ const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 type NotableStatus = Extract<WorkspaceStatus, "blocked" | "done" | "error">;
 const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked", "done", "error"]);
 
-/** A shell parent would run a note as a command, so only agent engines receive notes and reports. */
+/** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
 function acceptsNotes(parent: Workspace): boolean {
-  return parent.engine !== "shell";
+  return parent.engine !== "shell" && !parent.agentExited;
 }
 
 function isNotable(status: WorkspaceStatus): status is NotableStatus {
@@ -409,6 +409,12 @@ export class AgentHierarchy {
     this.liveness.set(id, true);
   }
 
+  /** The agent is gone although its pane lives on as a shell. */
+  agentExited(ws: Workspace): void {
+    this.noteExited(ws, "agent exited");
+    this.evaluateWaiters();
+  }
+
   /** tmux sessions can die without Nakhoda removing the workspace; treat that as the child exiting. */
   observeTmuxLiveness(liveSessions: ReadonlySet<string>): void {
     let changed = false;
@@ -420,7 +426,8 @@ export class AgentHierarchy {
       this.liveness.set(ws.id, alive);
       changed = true;
       // Workspaces loaded from disk have no record yet: their first observation is a baseline, not an exit.
-      if (prev === true && !alive) this.noteExited(ws, "session ended");
+      // An agent that left a shell behind was already reported when it exited.
+      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended");
     }
     if (changed) this.evaluateWaiters();
   }
@@ -476,7 +483,7 @@ export class AgentHierarchy {
 
   private outcomeOf(id: string): ChildOutcome | null {
     const ws = this.byId(id);
-    if (!ws || this.liveness.get(id) === false) return "exited";
+    if (!ws || ws.agentExited || this.liveness.get(id) === false) return "exited";
     if (ws.status === "done" || ws.status === "error") return ws.status;
     return null;
   }

@@ -21,7 +21,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 - **Multi-Backend Multiplexer**:
   - **Tmux** (`tmux -L nakhoda`) persistent sessions & horizontal/vertical splits, streamed to `xterm.js` through a tmux control-mode client (`tmux -C`). Sessions survive page reloads and daemon restarts.
   - **Structured Chat Stream** (`claude -p --output-format stream-json --verbose` with `--resume`, tool call accordions, token & cost tracking).
-- **Cmux-Style Workspace UI**: Vertical sidebar with live status dots (`working`, `blocked`, `done`, `idle`, `error`), orange notification rings, unread counters, side-by-side Split View, rows labeled with the session name the agent sets as its terminal title (Claude Code's session title, also through Herdr; the workspace name stays on hover), and keyboard shortcuts (`Alt+U` jump to urgent, `Alt+↑/↓` navigate; in the macOS app `⌘T` opens Launch Agent / Terminal and `⌘W` closes the open dialog or view, or the active workspace on a second press within 3 s).
+- **Cmux-Style Workspace UI**: Vertical sidebar with live status dots (`working`, `blocked`, `done`, `idle`, `error`), orange notification rings, unread counters, side-by-side Split View, rows labeled with the session name the agent sets as its terminal title (Claude Code's session title, also through Herdr; the workspace name stays on hover; a raw shell is labeled with the program in its foreground, and Claude started by hand in it with Claude's session title), and keyboard shortcuts (`Alt+U` jump to urgent, `Alt+↑/↓` navigate; in the macOS app `⌘T` opens Launch Agent / Terminal and `⌘W` closes the open dialog or view, or the active workspace on a second press within 3 s).
 - **Spaces**: Group workspaces (e.g. Work / Personal) as chips above the sidebar list: `All` shows one section per space, a space chip shows only its workspaces, and each chip counts its workspaces and marks the ones that need you. `Alt+0` is All, `Alt+1`…`Alt+9` the spaces in order; `Alt+U` jumps to urgent work in any space. A space can pin plain `claude` to an account (its workspaces start on `claude:<account>`, overriding the global default). Right-click a workspace to move it (with its children); children always live in their root's space. Deleting a space moves its workspaces to *No space*. Herdr imports land in a space named after their Herdr space, created on first use. See [Spaces](#spaces).
 - **Registered working directories**: the Launch and Hire Crew forms suggest registered folders, then the folders of existing workspaces, and still take any typed path. The bookmark button beside the field registers or removes the typed folder (`settings.workdirs` in `state.json`, via `PATCH /api/settings {"workdirs": [...]}`; absolute paths or `~/…`, at most 50, each must exist when added). Esc closes the Launch form.
 - **Settings page** (sidebar, or **Settings…** / ⌘, in the macOS app menu and the tray): app version and **Check for updates** (desktop), the default Claude account, registered working directories (add, reorder, remove), and **Mods**: switch the built-in Andon bridge, Infra chip, Background jobs, Bots and Worktrees board on or off (`settings.disabledMods`; a mod that is off is not polled, and the Andon bridge removes its files). User-installed mods are planned for 0.4 (`docs/design/mods.md`).
@@ -148,8 +148,8 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
 - `nakhoda new` inside a workspace (`NAKHODA_WORKSPACE` set) creates a child of it; `--parent <target>` picks one
   explicitly and `--no-parent` opts out. Trees are capped at `NAKHODA_MAX_TREE_DEPTH` levels (default 4, root
   included) and `NAKHODA_MAX_CHILDREN` children per parent (default 10).
-- When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed or
-  tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
+- When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed,
+  agent exited to its shell, or tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
   to a chat parent that is mid-turn are queued and delivered together when its turn ends. After a parent is
   interrupted, its notes are held until a new turn is started by other means (e.g. you send it a message) and go
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
@@ -259,6 +259,15 @@ Each browser terminal attaches a `tmux -C` control client over plain pipes — n
 addon. On connect the daemon replays the pane with `capture-pane` (last 1000 lines plus cursor and
 terminal modes), then streams `%output`; keystrokes go in as `send-keys -H` byte batches and resizes
 as `refresh-client -C`. Closing the tab or stopping the daemon only detaches the control client.
+
+**When the agent exits**, its pane drops to your shell in the same folder, and the pane offers **Resume** (Claude) and
+**New session**, which replace that shell. Until then the agent counts as exited and prompts to it (`nakhoda send`,
+jobs, schedules, notes) are refused, because the shell would run them as commands. A `claude` you start by hand in
+that shell has no status hooks and still receives no prompts; use the buttons instead. **Exiting the shell** closes the
+workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a
+schedule stays, with **Restart**/**New session** and **Close**. A killed session or tmux server never closes workspaces.
+Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
+their old behaviour until they are relaunched.
 
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.

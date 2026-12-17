@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
+import { AGENT_EXITED_OPTION } from "./paneLifecycle.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
 import { errorMessage, logEvent } from "../log.js";
 
@@ -27,6 +28,16 @@ function versionAtLeast(actual: readonly [number, number], min: readonly [number
 /** tmux session names cannot contain ':' or '.', and nakhoda keeps them shell- and log-friendly. */
 export function sanitizeSessionName(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+}
+
+const SEND_REFUSED = "nakhoda-send-refused";
+
+/**
+ * Literal string for tmux's command parser. Besides the quote itself, a raw newline is special even inside single
+ * quotes (the parser drops the next line's indentation and "# " lines), so newlines go in as "\n" escapes.
+ */
+export function tmuxQuote(text: string): string {
+  return `'${text.replaceAll("'", `'"'"'`).replaceAll("\n", `'"\\n"'`)}'`;
 }
 
 export interface TmuxSessionInfo {
@@ -152,11 +163,20 @@ export class TmuxBackend {
     await this.run(args);
   }
 
-  async sendText(sessionName: string, text: string, pressEnter = true): Promise<void> {
-    await this.run(["send-keys", "-t", sessionName, "-l", text]);
-    if (pressEnter) {
-      await this.run(["send-keys", "-t", sessionName, "Enter"]);
-    }
+  /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
+  async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
+    const target = tmuxQuote(sessionName);
+    const enter = pressEnter ? ` ; send-keys -t ${target} Enter` : "";
+    const out = await this.run([
+      "if-shell",
+      "-F",
+      "-t",
+      sessionName,
+      `#{${AGENT_EXITED_OPTION}}`,
+      `display-message -p ${SEND_REFUSED}`,
+      `send-keys -t ${target} -l -- ${tmuxQuote(text)}${enter}`,
+    ]);
+    return !out.includes(SEND_REFUSED);
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {

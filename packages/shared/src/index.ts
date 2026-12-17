@@ -8,6 +8,13 @@ export type RuntimeBackend = "tmux" | "chat";
 
 export type WorkspaceStatus = "idle" | "working" | "blocked" | "done" | "error";
 
+/**
+ * What a dead tmux session is relaunched with. "auto" (the default attach) starts the agent, unless a Claude
+ * session could be resumed: then the user chooses. "agent" starts it afresh, "resume" runs `--resume`, "shell" a shell.
+ */
+export const TERMINAL_LAUNCHES = ["auto", "agent", "resume", "shell"] as const;
+export type TerminalLaunch = (typeof TERMINAL_LAUNCHES)[number];
+
 export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
@@ -46,6 +53,8 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** The agent exited and its pane is a plain shell now: prompts are refused until the agent is relaunched. */
+  agentExited?: boolean;
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
   herdr?: HerdrLink;
   /** Attached to a Claude Code background session (`claude attach <id>`) instead of starting an agent. */

@@ -8,6 +8,7 @@ import {
 } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { ValidationError, isClaudeEngine } from "../runtime/engines.js";
+import { foregroundProgram } from "../runtime/paneTitle.js";
 import type { TmuxSessionInfo } from "../runtime/tmux.js";
 import { ApprovalBroker, approvalKey } from "./approvals.js";
 import { prepareClaudeHooks } from "./claudeHooks.js";
@@ -18,6 +19,13 @@ import { mapHookEvent, type StatusChange } from "./statusMapping.js";
 /** What `nakhoda hook PermissionRequest` prints back to Claude; an empty object means "no decision". */
 export interface HookReply {
   decision?: { behavior: "allow" } | { behavior: "deny"; message: string };
+}
+
+// Claude session ids are UUIDs; anything else (e.g. "--dangerously-skip-permissions") must never reach `--resume`.
+const RESUMABLE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isResumableSessionId(id: string | undefined): id is string {
+  return id !== undefined && RESUMABLE_SESSION_ID.test(id);
 }
 
 export interface AgentStatusDeps {
@@ -129,6 +137,14 @@ export class AgentStatusService {
     if (!ws || ws.id !== evt.workspaceId) throw new ValidationError(`unknown workspace: ${evt.workspaceId}`);
     this.lastHookAt.set(ws.id, Date.now());
     if (evt.event === "SessionEnd") this.approvals.forgetSession(ws.id);
+    // Remembered so an ended tmux session can be relaunched with `--resume`; chat turns set it from their stream.
+    // Not from SessionEnd: after /clear it can land after the new SessionStart and bring back the cleared id.
+    const sessionChanged =
+      ws.backend === "tmux" &&
+      evt.event !== "SessionEnd" &&
+      isResumableSessionId(evt.sessionId) &&
+      ws.sessionId !== evt.sessionId;
+    if (sessionChanged) ws.sessionId = evt.sessionId;
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
@@ -140,6 +156,7 @@ export class AgentStatusService {
     if (evt.event === "PermissionRequest" && change) return this.awaitApproval(ws, evt, change, source, signal);
     // Informational events leave the status and its recorded source untouched.
     if (change) this.transition(ws, change, source);
+    else if (sessionChanged) this.deps.publish(ws);
     return {};
   }
 
@@ -242,9 +259,14 @@ export class AgentStatusService {
   ): Promise<void> {
     const byName = new Map(sessions.map((s) => [s.name, s]));
     for (const ws of workspaces) {
-      if (ws.backend !== "tmux" || !ws.externalRef) continue;
+      // Screen rules describe the agent; they mean nothing for the shell it left behind.
+      if (ws.backend !== "tmux" || !ws.externalRef || ws.agentExited) continue;
       const live = byName.get(ws.externalRef);
-      if (!live || live.activity <= 0 || now - live.activity < SCREEN_QUIET_MS) continue;
+      if (!live || live.activity <= 0) continue;
+      // Claude Code started by hand in a raw shell has no hooks, so its screen is judged like a Claude workspace's.
+      const claudeInShell = ws.engine === "shell" && foregroundProgram(live.currentCommand) === "claude";
+      const quiet = now - live.activity >= SCREEN_QUIET_MS;
+      if (!quiet && !claudeInShell) continue;
       const hookDriven = this.usesHooks(ws);
       if (hookDriven && !this.isHookStale(ws, live.activity, now)) continue;
       if (this.screenJudgedAt.get(ws.id) === live.activity) continue;
@@ -256,9 +278,11 @@ export class AgentStatusService {
         logEvent("warn", "status", "screen_capture_failed", { workspaceId: ws.id, error: errorMessage(err) });
         continue;
       }
-      this.screenJudgedAt.set(ws.id, live.activity);
-      const match = evaluateScreenRules(ws.engine, screen, live.currentCommand);
+      const match = evaluateScreenRules(claudeInShell ? "claude" : ws.engine, screen, live.currentCommand);
       let status = match.status;
+      // A running turn repaints constantly and is never quiet; a half-drawn frame can hide its hint, but not fake it.
+      if (!quiet && status !== "working") continue;
+      this.screenJudgedAt.set(ws.id, live.activity);
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
       if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
       if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;

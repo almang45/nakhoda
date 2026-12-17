@@ -70,6 +70,36 @@ describe("AgentStatusService", () => {
   });
 
   describe("hooks", () => {
+    it("records a tmux workspace's Claude session id so it can be resumed, publishing once", async () => {
+      const id = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      await hook("Notification", { notification_type: "auth_success", session_id: id });
+      expect(ws.sessionId).toBe(id);
+      expect(publish).toHaveBeenCalledTimes(1);
+
+      await hook("Notification", { notification_type: "auth_success", session_id: id });
+      expect(publish).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores a session id that is not a UUID, so it can never become a claude flag", async () => {
+      await hook("Notification", { notification_type: "auth_success", session_id: "--dangerously-skip-permissions" });
+      expect(ws.sessionId).toBeUndefined();
+      expect(publish).not.toHaveBeenCalled();
+    });
+
+    it("keeps the new session id when the cleared session's SessionEnd arrives late", async () => {
+      const cleared = "11111111-1111-4111-8111-111111111111";
+      const current = "22222222-2222-4222-8222-222222222222";
+      await hook("SessionStart", { source: "clear", session_id: current });
+      await hook("SessionEnd", { reason: "clear", session_id: cleared });
+      expect(ws.sessionId).toBe(current);
+    });
+
+    it("leaves a chat workspace's session id to the chat runner", async () => {
+      ws.backend = "chat";
+      await hook("Notification", { notification_type: "auth_success", session_id: "77daff52-58fa-4ac8-aaea-16e6c46071b3" });
+      expect(ws.sessionId).toBeUndefined();
+    });
+
     it("rejects hooks for unknown workspaces, even by name", async () => {
       await expect(
         service.handleHook({ workspace: "ws-ffffffff", event: "Stop", payload: {} })
@@ -275,6 +305,27 @@ describe("AgentStatusService", () => {
       expect(ws).toMatchObject({ status: "idle", statusSource: { kind: "screen", rule: "shell:prompt" } });
       await service.pollScreens(workspaces, sessions, capture, now + 5000);
       expect(capture).toHaveBeenCalledTimes(1);
+    });
+
+    it("follows Claude Code started by hand in a raw shell from its screen", async () => {
+      ws.engine = "shell";
+      const now = Date.now();
+      const poll = (activity: number, screen: string) => {
+        capture.mockResolvedValue(screen);
+        const session = { name: "jd-00aaaa", windows: 1, attached: false, activity, cwd: "", currentCommand: "2.1.348" };
+        return service.pollScreens(workspaces, [session], capture, now);
+      };
+      // Sitting at its prompt is not work, although it holds the terminal.
+      await poll(now - 5000, "❯ ");
+      expect(ws.status).toBe("idle");
+      // A running turn repaints all the time, so it must be seen without waiting for quiet.
+      await poll(now - 100, "❯ \n auto mode on · esc to interrupt");
+      expect(ws.status).toBe("working");
+      // A half-drawn frame does not end the turn; a quiet screen does.
+      await poll(now - 50, "❯ ");
+      expect(ws.status).toBe("working");
+      await poll(now - 2000, "❯ ");
+      expect(ws.status).toBe("done");
     });
 
     it("waits for output to go quiet", async () => {

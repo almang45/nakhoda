@@ -428,3 +428,14 @@ describe("server error mapping", () => {
     });
   });
 });
+
+describe("parseTerminalLaunch", () => {
+  it("defaults to the agent, accepts known launches and rejects anything else", async () => {
+    const { parseTerminalLaunch } = await import("../src/server.js");
+    expect(parseTerminalLaunch(null)).toBe("auto");
+    expect(parseTerminalLaunch("agent")).toBe("agent");
+    expect(parseTerminalLaunch("resume")).toBe("resume");
+    expect(parseTerminalLaunch("shell")).toBe("shell");
+    expect(parseTerminalLaunch("rm -rf")).toBeNull();
+  });
+});
