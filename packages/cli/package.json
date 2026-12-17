@@ -30,6 +30,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@nakhoda/map": "workspace:*",
     "@nakhoda/shared": "workspace:*"
   },
   "devDependencies": {

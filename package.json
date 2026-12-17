@@ -33,7 +33,7 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --parallel --filter @nakhoda/daemon --filter @nakhoda/web dev",
-    "build": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/web build && pnpm --filter @nakhoda/daemon build && pnpm --filter @nakhoda/cli build",
+    "build": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/map build && pnpm --filter @nakhoda/web build && pnpm --filter @nakhoda/daemon build && pnpm --filter @nakhoda/cli build",
     "start": "node packages/daemon/dist/index.js",
     "typecheck": "pnpm -r typecheck",
     "tauri:dev": "tauri dev",
@@ -43,7 +43,7 @@
     "test": "pnpm -r --if-present test"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13.0"
   },
   "packageManager": "pnpm@10.29.3",
   "devDependencies": {

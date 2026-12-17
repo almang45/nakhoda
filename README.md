@@ -43,7 +43,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 
 ## Quick Start
 
-Requirements: **macOS or Linux** (Windows is not supported), Node.js >= 20, and **tmux >= 3.2** on `PATH` (every terminal workspace is a tmux session).
+Requirements: **macOS or Linux** (Windows is not supported), Node.js >= 22.13 (the project map uses the built-in `node:sqlite`), and **tmux >= 3.2** on `PATH` (every terminal workspace is a tmux session).
 
 ```bash
 pnpm install
@@ -190,6 +190,8 @@ The frontmatter is a strict YAML subset (scalars, quoted strings, `[flow, lists]
 **Memory**: `<data dir>/memory/MEMORY.md` and `USER.md`, 8 KB each (enforced on write and on injection). Agents add entries with `nakhoda memory append <MEMORY|USER> <text>` (one bullet, ≤ 1 KiB, refused when the file is full). REST: `GET /api/memory`, `GET/PUT /api/memory/<MEMORY|USER>`, `POST /api/memory/<kind>/append`.
 
 **Context injection**: Claude gets the assembled context (harness/CLI notes, role body, skills, crew persona + crew memory, MEMORY.md, USER.md; ≤ 48 KiB) via `--append-system-prompt`. Chat turns pass it directly; tmux sessions read it from a `0600` file in `<data dir>/context/` because tmux rejects commands over ~16 KiB. `agy` has no system-prompt flag: chat turns prepend the context to every prompt (`agy -p` is stateless), tmux sessions get a one-line pointer to the context file in front of the initial prompt. Shell workspaces get no injection (their prompt is a command). The context file is rebuilt from current memory whenever a tmux session is (re)created, not on every attach.
+
+**Project map**: `nakhoda map build|stats|find|outline|uses|tree` keeps one disposable SQLite index per repository (`<data dir>/maps/<repo>-<hash>.db`) of symbols, references and imports for TypeScript/JavaScript, Java, Go and Python, built with tree-sitter (WASM grammars, no native addon). It works without the daemon, ignores hidden folders, `node_modules`/`target`/`build`/`dist` and `.gitignore`d paths, indexes at most 20,000 files, and updates incrementally from `git diff` + `git status` (a full walk once a day or outside git). `uses` lists callers that can see the definition (same file, import, same package) first and the remaining name matches under "by name only". Delete the `.db` any time; it is rebuilt. `NAKHODA_MAP_WASM_DIR` points at a folder with `tree-sitter.wasm` and the `tree-sitter-<lang>.wasm` grammars when `node_modules` is not available (compiled sidecar).
 
 **Transcripts**: on kill, a tmux workspace's whole scrollback (`capture-pane -J -S -`) is saved to `<data dir>/transcripts/<workspace-id>.txt` (ANSI stripped, newest 256 KiB, oldest files pruned beyond 300), plus a throttled snapshot every ~2 min while a session produces output, so sessions that exit on their own still leave a transcript. Chat history is saved on removal and searched live from state until then. `GET /api/search?q=…&n=N` / `nakhoda search` rank by distinct query words matched, then exact phrase, then frequency, newest first on ties.
 

@@ -6,7 +6,8 @@ import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
 import { wantsHelp } from "./help.js";
-import { resolveCliSocketPaths } from "@nakhoda/shared/paths";
+import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
+import { runMapCommand } from "./mapCommands.js";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
@@ -54,6 +55,8 @@ Usage:
   nakhoda template list | show <slug>
   nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> <text>
   nakhoda search <query> [-n N]
+  nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
+                            symbol index of the current repo (--root DIR, --json); works without the daemon
   nakhoda login-url          print the Web UI login URL (contains the API token)
   nakhoda hook <event>       internal: Claude Code hook entry point (reads hook JSON on stdin)
 `);
@@ -290,6 +293,7 @@ async function main(): Promise<void> {
   }
 
   if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
+  if (await runMapCommand(argv, consoleIo, process.cwd(), resolveNakhodaPaths().dataDir)) return;
   if (await runKnowledgeCommand(argv, callSocket)) return;
   if (await runSpaceCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "schedule") {

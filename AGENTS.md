@@ -50,6 +50,7 @@ nakhoda/
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move
 │   │       ├── spaceRoutes.ts   # REST + socket handlers for spaces
 │   │       └── store.ts         # Persistent JSON state & memory files (data dir, see README)
+│   ├── map/                     # @nakhoda/map — per-repo SQLite symbol index (node:sqlite + web-tree-sitter): lang.ts (extractors), indexer.ts (git-aware incremental update), resolve.ts (imports), query.ts (capped answers)
 │   ├── cli/                     # @nakhoda/cli — `nakhoda` CLI client talking over the Unix control socket
 │   └── web/                     # @nakhoda/web — React 19 + Vite + Tailwind v4 + xterm.js PWA
 └── AGENTS.md
@@ -107,6 +108,7 @@ nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space>
 nakhoda template list | show <slug>
 nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> "<fact>"
 nakhoda search "<query>" [-n N]
+nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]   # symbol index of the current repo; works without the daemon
 ```
 
 Child agents additionally get `NAKHODA_PARENT`. The parent/child tree lives in `packages/daemon/src/hierarchy.ts` (`AgentHierarchy`): it validates parents (exists, no cycles, `NAKHODA_MAX_TREE_DEPTH` default 4 levels, `NAKHODA_MAX_CHILDREN` default 10), turns `workspace_updated`/`workspace_removed` events into debounced `[from <child>] status: …` notes (opt-out `--no-notify`; never to `shell` parents; held after the parent is interrupted until its next turn ends), owns `wait --children` waiters (aborted on socket disconnect) and the cascade kill (`--outlive-parent` children re-parent to null). It never detects status itself. Persisted `parentId` is normalized on load (absent/dangling/cyclic → `null`).
@@ -126,6 +128,7 @@ Every agent Nakhoda launches receives a context built by `packages/daemon/src/ag
   - `NAKHODA_MAX_CHECKPOINTS`: checkpoint refs kept per workspace (default 20)
   - Checkpoint commits honour the repo's `commit.gpgsign`/signing config; run the daemon with the signing agent reachable (e.g. `SSH_AUTH_SOCK`). Signing failures fail the checkpoint, never fall back to unsigned.
   - `NAKHODA_SSH_AUTH_SOCK`: absolute path to an SSH agent unix socket (e.g. 1Password's) that only the daemon's git commands use as `SSH_AUTH_SOCK` (`git/sshAuthSock.ts`, read once at startup; invalid values are logged and ignored, never fatal). It is stripped from agent envs; agents keep their inherited `SSH_AUTH_SOCK`.
+  - `NAKHODA_MAP_WASM_DIR`: folder with `tree-sitter.wasm` + `tree-sitter-<lang>.wasm` for the project map; default is the installed `tree-sitter-wasms` package, then `map-wasm/` next to the executable (a bun-compiled sidecar has no `node_modules`)
   - `NAKHODA_TMUX_SOCKET`: dedicated tmux socket name (default `nakhoda`)
   - `NAKHODA_TOKEN`: pin the HTTP/WS bearer token instead of `$NAKHODA_DATA/token` (32-256 chars of `[A-Za-z0-9._~-]`)
   - `NAKHODA_ALLOWED_ORIGINS`: comma-separated extra browser origins allowed for CORS and WebSocket upgrades
