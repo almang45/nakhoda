@@ -444,8 +444,8 @@ describe("NakhodaHarness", () => {
       expect(ws.messages.find((m) => m.role === "user" && m.content.startsWith("two"))?.content).toBe("two");
       const file = /from (.*\.md)\./.exec(second.prompt)![1];
       expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
-      // The file lies outside the chat's cwd: Claude may only read it through --add-dir.
-      expect(path.dirname(file)).toBe((second.opts as { contextDir?: string }).contextDir);
+      // The file lies outside the chat's cwd: Claude may read it only through its own allow rule.
+      expect(file).toBe((second.opts as { contextFile?: string }).contextFile);
       const third = await turn("three", 3);
       expect(third.prompt).toBe("three");
       expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);

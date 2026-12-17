@@ -1023,7 +1023,7 @@ export class NakhodaHarness {
           socketPath: this.store.socketPath,
           serverUrl: this.serverUrl,
           systemPrompt,
-          contextDir: this.contextFiles.dir,
+          contextFile: this.contextFiles.pathFor(ws.id),
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
           claudeMcpConfigPath: this.mapMcpConfigPath(),
           cliBinDir: this.cliBinDir,
