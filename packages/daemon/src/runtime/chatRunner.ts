@@ -48,11 +48,13 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
 export function claudeChatArgs(
   prompt: string,
   sessionId: string | undefined,
-  opts: { systemPrompt?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
+  opts: { systemPrompt?: string; contextDir?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
 ): string[] {
   const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
   if (sessionId) args.push("--resume", sessionId);
   if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
+  // On every turn: Claude lists added dirs in its system prompt, so adding it only with a pointer would break the cache.
+  if (opts.contextDir) args.push("--add-dir", opts.contextDir);
   args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
   return args;
 }
@@ -87,6 +89,8 @@ export class ChatRunner {
       socketPath: string;
       serverUrl: string;
       systemPrompt?: string;
+      /** Context files' folder: chats are pointed to theirs, and it lies outside the workspace cwd. */
+      contextDir?: string;
       /** Nakhoda hook settings for `claude --settings`; absent when hooks are off. */
       claudeSettingsPath?: string | null;
       /** MCP config with the project map server; absent when the setting is off. */

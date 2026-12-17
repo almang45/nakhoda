@@ -444,6 +444,8 @@ describe("NakhodaHarness", () => {
       expect(ws.messages.find((m) => m.role === "user" && m.content.startsWith("two"))?.content).toBe("two");
       const file = /from (.*\.md)\./.exec(second.prompt)![1];
       expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
+      // The file lies outside the chat's cwd: Claude may only read it through --add-dir.
+      expect(path.dirname(file)).toBe((second.opts as { contextDir?: string }).contextDir);
       const third = await turn("three", 3);
       expect(third.prompt).toBe("three");
       expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);
@@ -463,6 +465,40 @@ describe("NakhodaHarness", () => {
       lastTurn().cb.onComplete("ok");
       await harness.sendMessage(ws.id, "four");
       expect(lastTurn().prompt).toBe("four");
+    });
+
+    it("does not point to a context that is only missing a part that failed to read", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "real change", "test");
+      vi.spyOn(harness.memory, "readForInjection").mockRejectedValueOnce(new Error("EIO"));
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toBe("two");
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed.*\n\nthree$/);
+    });
+
+    it("does not point a chat to its own memory append, even one made mid-turn", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const [mine, other] = [await harness.createWorkspace({ engine: "claude" }), await harness.createWorkspace({ engine: "claude" })];
+      for (const ws of [mine, other]) {
+        await harness.sendMessage(ws.id, "one");
+        lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        lastTurn().cb.onComplete("ok");
+      }
+      await harness.memory.append("MEMORY", "change by someone else", "test");
+      await harness.sendMessage(mine.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my own note", fromWorkspace: mine.id });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(mine.id, "three");
+      expect(lastTurn().prompt).toBe("three");
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(other.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
     });
 
     it("rebuilds the system prompt every turn when NAKHODA_CONTEXT_SNAPSHOT=0", async () => {

@@ -942,17 +942,23 @@ export class NakhodaHarness {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
-    const context = ws.backend === "chat" ? await this.buildAgentContext(ws) : "";
+    const read = { degraded: false };
+    const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read) : "";
     // A resumed Claude session keeps the system prompt it began with: any change to it re-bills the whole
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
     const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
     const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
-    const changedFile = frozen && frozen.latest !== context ? await this.contextFiles.write(ws.id, context) : undefined;
+    // A context missing a part that failed to read is no change to point to; the next full read decides.
+    const changed = frozen !== undefined && !read.degraded && frozen.latest !== context;
+    // Written before the busy check, so the await stays outside the check-to-runTurn window.
+    const changedFile = changed ? await this.contextFiles.write(ws.id, context) : undefined;
+    const latestBefore = frozen?.latest;
     const systemPrompt = frozen?.prompt ?? context;
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
-    if (!frozen && claudeChat) this.chatContexts.set(ws.id, { prompt: context, latest: context });
+    // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
+    if (!frozen && claudeChat) this.chatContexts.set(ws.id, { prompt: context, latest: read.degraded ? "" : context });
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
@@ -1017,6 +1023,7 @@ export class NakhodaHarness {
           socketPath: this.store.socketPath,
           serverUrl: this.serverUrl,
           systemPrompt,
+          contextDir: this.contextFiles.dir,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
           claudeMcpConfigPath: this.mapMcpConfigPath(),
           cliBinDir: this.cliBinDir,
@@ -1042,7 +1049,8 @@ export class NakhodaHarness {
             this.store.scheduleSave();
           },
           onComplete: (finalText) => {
-            if (frozen) frozen.latest = context;
+            // Unless the chat's own memory append moved latest on during the turn (noteOwnContextChange).
+            if (frozen && changed && frozen.latest === latestBefore) frozen.latest = context;
             this.notify(
               `${workspaceLabel(ws)} finished`,
               finalText.slice(0, 120) || "Turn complete",
@@ -1379,7 +1387,24 @@ export class NakhodaHarness {
   // ---- Agent context, memory & transcripts ----
 
   /** The context injected into every agent turn/session; unreadable pieces are logged and left out. */
-  async buildAgentContext(ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">): Promise<string> {
+  /**
+   * A chat's own `nakhoda memory append` is no news to it: mark the result as already seen, so its next
+   * turn carries no pointer to a change it made itself. Other chats still get theirs.
+   */
+  async noteOwnContextChange(idOrName: string): Promise<void> {
+    const ws = this.findWorkspace(idOrName);
+    const entry = ws ? this.chatContexts.get(ws.id) : undefined;
+    if (!ws || !entry) return;
+    const read = { degraded: false };
+    const context = await this.buildAgentContext(ws, read);
+    if (!read.degraded) entry.latest = context;
+  }
+
+  /** `report.degraded` is set when a part failed to read and was left out. */
+  async buildAgentContext(
+    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">,
+    report?: { degraded: boolean }
+  ): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
     const slug = ws.templateSlug ?? member?.templateSlug;
     const optional = async <T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> => {
@@ -1387,6 +1412,7 @@ export class NakhodaHarness {
         return await read();
       } catch (err) {
         logEvent("warn", "harness", "context_part_unavailable", { workspaceId: ws.id, part: what, error: errorMessage(err) });
+        if (report) report.degraded = true;
         return fallback;
       }
     };
