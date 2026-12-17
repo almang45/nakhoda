@@ -945,15 +945,14 @@ export class NakhodaHarness {
     const context = ws.backend === "chat" ? await this.buildAgentContext(ws) : "";
     // A resumed Claude session keeps the system prompt it began with: any change to it re-bills the whole
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
-    const frozen = ws.backend === "chat" && isClaudeEngine(ws.engine) && contextSnapshotEnabled() && ws.sessionId
-      ? this.chatContexts.get(ws.id)
-      : undefined;
+    const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
+    const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
     const changedFile = frozen && frozen.latest !== context ? await this.contextFiles.write(ws.id, context) : undefined;
     const systemPrompt = frozen?.prompt ?? context;
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
-    if (frozen) frozen.latest = context;
-    else if (ws.backend === "chat" && isClaudeEngine(ws.engine)) this.chatContexts.set(ws.id, { prompt: context, latest: context });
+    // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
+    if (!frozen && claudeChat) this.chatContexts.set(ws.id, { prompt: context, latest: context });
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
@@ -1043,6 +1042,7 @@ export class NakhodaHarness {
             this.store.scheduleSave();
           },
           onComplete: (finalText) => {
+            if (frozen) frozen.latest = context;
             this.notify(
               `${workspaceLabel(ws)} finished`,
               finalText.slice(0, 120) || "Turn complete",

@@ -449,6 +449,22 @@ describe("NakhodaHarness", () => {
       expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);
     });
 
+    it("points to a changed context again when the turn that carried the pointer failed", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact from elsewhere", "test");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed.*\n\ntwo$/);
+      lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed.*\n\nthree$/);
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "four");
+      expect(lastTurn().prompt).toBe("four");
+    });
+
     it("rebuilds the system prompt every turn when NAKHODA_CONTEXT_SNAPSHOT=0", async () => {
       vi.stubEnv("NAKHODA_CONTEXT_SNAPSHOT", "0");
       try {
