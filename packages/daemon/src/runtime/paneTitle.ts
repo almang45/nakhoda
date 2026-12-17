@@ -7,6 +7,11 @@ const PLACEHOLDER_TITLES = new Set(["claude code", "claude"]);
 // A raw shell sitting at its prompt: its workspace keeps its own name.
 const SHELLS = new Set(["bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh", "nu", "login"]);
 
+/** The foreground command as people know it: Claude Code sets its process title to its version ("2.1.348"). */
+export function foregroundProgram(command: string): string {
+  return /^\d+\.\d+\.\d+$/.test(command) ? "claude" : command;
+}
+
 /** What a raw shell's tab shows: the program running in its foreground (like Herdr), or null at the prompt. */
 export function shellForegroundTitle(command: string | undefined): string | null {
   const name = command?.trim().replace(/^-/, "").split("/").pop();
@@ -58,7 +63,11 @@ export function applyPaneTitles(
     if (ws.engine === "shell" && ws.herdr?.shell) continue;
     if (ws.engine === "shell" && !ws.herdr) {
       if (!session) continue;
-      const title = shellForegroundTitle(session.currentCommand) ?? undefined;
+      // Claude Code started by hand names its session in the pane title, like a Claude workspace does.
+      const title =
+        foregroundProgram(session.currentCommand ?? "") === "claude"
+          ? (cleanPaneTitle(session.title, hosts) ?? ws.title ?? "claude")
+          : (shellForegroundTitle(session.currentCommand) ?? undefined);
       if (title === ws.title) continue;
       ws.title = title;
       changed.push(ws);

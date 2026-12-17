@@ -66,6 +66,20 @@ describe("applyPaneTitles", () => {
     expect(shell.title).toBeUndefined();
   });
 
+  it("names a raw shell running Claude Code after its session, not its version", () => {
+    const shell = ws("s", { engine: "shell" });
+    const poll = (title: string, currentCommand = "2.1.348") =>
+      applyPaneTitles([shell], [{ name: "jd-s", title, currentCommand }], hosts);
+    poll("✳ Claude Code");
+    expect(shell.title).toBe("claude");
+    poll("✳ Fix login");
+    expect(shell.title).toBe("Fix login");
+    // A placeholder between turns keeps the last real name.
+    expect(poll("✳ Claude Code")).toEqual([]);
+    poll("✳ Fix login", "bash");
+    expect(shell.title).toBeUndefined();
+  });
+
   it("keeps a raw shell's own name but titles a Herdr import of an agent", () => {
     const shell = ws("s", { engine: "shell" });
     const herdrShell = ws("z", { engine: "shell", herdr: { address: "t5", shell: true } });

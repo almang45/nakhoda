@@ -8,6 +8,7 @@ import {
 } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { ValidationError, isClaudeEngine } from "../runtime/engines.js";
+import { foregroundProgram } from "../runtime/paneTitle.js";
 import type { TmuxSessionInfo } from "../runtime/tmux.js";
 import { ApprovalBroker, approvalKey } from "./approvals.js";
 import { prepareClaudeHooks } from "./claudeHooks.js";
@@ -261,7 +262,11 @@ export class AgentStatusService {
       // Screen rules describe the agent; they mean nothing for the shell it left behind.
       if (ws.backend !== "tmux" || !ws.externalRef || ws.agentExited) continue;
       const live = byName.get(ws.externalRef);
-      if (!live || live.activity <= 0 || now - live.activity < SCREEN_QUIET_MS) continue;
+      if (!live || live.activity <= 0) continue;
+      // Claude Code started by hand in a raw shell has no hooks, so its screen is judged like a Claude workspace's.
+      const claudeInShell = ws.engine === "shell" && foregroundProgram(live.currentCommand) === "claude";
+      const quiet = now - live.activity >= SCREEN_QUIET_MS;
+      if (!quiet && !claudeInShell) continue;
       const hookDriven = this.usesHooks(ws);
       if (hookDriven && !this.isHookStale(ws, live.activity, now)) continue;
       if (this.screenJudgedAt.get(ws.id) === live.activity) continue;
@@ -273,9 +278,11 @@ export class AgentStatusService {
         logEvent("warn", "status", "screen_capture_failed", { workspaceId: ws.id, error: errorMessage(err) });
         continue;
       }
-      this.screenJudgedAt.set(ws.id, live.activity);
-      const match = evaluateScreenRules(ws.engine, screen, live.currentCommand);
+      const match = evaluateScreenRules(claudeInShell ? "claude" : ws.engine, screen, live.currentCommand);
       let status = match.status;
+      // A running turn repaints constantly and is never quiet; a half-drawn frame can hide its hint, but not fake it.
+      if (!quiet && status !== "working") continue;
+      this.screenJudgedAt.set(ws.id, live.activity);
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
       if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
       if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;

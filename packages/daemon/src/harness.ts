@@ -34,7 +34,7 @@ import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner } from "./runtime/chatRunner.js";
-import { applyPaneTitles } from "./runtime/paneTitle.js";
+import { applyPaneTitles, foregroundProgram } from "./runtime/paneTitle.js";
 import {
   buildAgentEnv,
   ValidationError,
@@ -534,7 +534,7 @@ export class NakhodaHarness {
         const live = tmuxByName.get(w.externalRef);
         if (live) {
           const label = w.agentExited ? "Agent exited" : "tmux";
-          const nextActivity = live.currentCommand ? `${label} · ${live.currentCommand}` : "tmux session";
+          const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
           // Hook activity ("Using Bash…") and a blocked reason are more useful than the foreground command.
           if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.status !== "blocked") {
             w.activity = nextActivity;

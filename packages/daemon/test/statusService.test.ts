@@ -307,6 +307,27 @@ describe("AgentStatusService", () => {
       expect(capture).toHaveBeenCalledTimes(1);
     });
 
+    it("follows Claude Code started by hand in a raw shell from its screen", async () => {
+      ws.engine = "shell";
+      const now = Date.now();
+      const poll = (activity: number, screen: string) => {
+        capture.mockResolvedValue(screen);
+        const session = { name: "jd-00aaaa", windows: 1, attached: false, activity, cwd: "", currentCommand: "2.1.348" };
+        return service.pollScreens(workspaces, [session], capture, now);
+      };
+      // Sitting at its prompt is not work, although it holds the terminal.
+      await poll(now - 5000, "❯ ");
+      expect(ws.status).toBe("idle");
+      // A running turn repaints all the time, so it must be seen without waiting for quiet.
+      await poll(now - 100, "❯ \n auto mode on · esc to interrupt");
+      expect(ws.status).toBe("working");
+      // A half-drawn frame does not end the turn; a quiet screen does.
+      await poll(now - 50, "❯ ");
+      expect(ws.status).toBe("working");
+      await poll(now - 2000, "❯ ");
+      expect(ws.status).toBe("done");
+    });
+
     it("waits for output to go quiet", async () => {
       ws.engine = "agy";
       const now = Date.now();
