@@ -79,7 +79,7 @@ describe("crew edit", () => {
     renderBoard();
     fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
     fireEvent.click(screen.getByRole("button", { name: "+ Add fallback engine" }));
-    const row = screen.getByLabelText("Fallback engine 1") as HTMLSelectElement;
+    const row = screen.getByLabelText<HTMLSelectElement>("Fallback engine 1");
     fireEvent.change(row, { target: { value: "claude:work" } });
     expect(row.value).toBe("claude:personal");
   });
