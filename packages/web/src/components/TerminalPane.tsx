@@ -55,6 +55,9 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
   // Set when this attach's session ended or could not start, so the relaunch choices show again.
   const [endedKey, setEndedKey] = useState<string | null>(null);
   const ended = endedKey === attachKey;
+  // Attaching again (pane reused, effect re-run) must not repeat a relaunch: that would kill the shell now running.
+  const spentRelaunch = useRef(0);
+  const attached = workspace.herdr || workspace.claudeBg;
   const relaunch = (next: TerminalLaunch) => setRelaunchReq((r) => nextRelaunch(r, workspace.id, next));
   const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -178,11 +181,12 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     fit.fit();
 
     const ws = new WebSocket(
-      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id)}${terminalQuery(launch)}`,
+      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id)}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
       wsProtocols()
     );
 
     ws.onopen = () => {
+      spentRelaunch.current = relaunchReq.n;
       fit.fit();
       ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
@@ -241,7 +245,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       searchRef.current = null;
       term.dispose();
     };
-  }, [workspace.id, launch, attachKey, openLink, cancelHide, scheduleHide]);
+  }, [workspace.id, launch, relaunchReq.n, attachKey, openLink, cancelHide, scheduleHide]);
 
   useEffect(() => {
     if (focusRequest !== null) termRef.current?.focus();
@@ -345,10 +349,10 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
           </div>
         )}
       </div>
-      {ended && workspace.backend === "tmux" && (
+      {(ended || workspace.agentExited) && workspace.backend === "tmux" && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-xs">
-          <span className="mr-1 text-slate-400">Session ended.</span>
-          {workspace.sessionId && !workspace.herdr && (
+          <span className="mr-1 text-slate-400">{ended ? "Session ended." : "Agent exited; this is a shell."}</span>
+          {workspace.sessionId && !attached && (
             <button
               onClick={() => relaunch("resume")}
               title={`claude --resume ${workspace.sessionId}`}
@@ -359,12 +363,12 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
           )}
           <button
             onClick={() => relaunch("agent")}
-            title={workspace.herdr ? "Attach to the Herdr terminal again" : `Start a new ${workspace.engine} session`}
+            title={attached ? "Attach to the running terminal again" : `Start a new ${workspace.engine} session`}
             className="flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
           >
-            <Play className="h-3 w-3" /> {workspace.herdr ? "Reattach" : "New session"}
+            <Play className="h-3 w-3" /> {attached ? "Reattach" : workspace.engine === "shell" ? "Restart" : "New session"}
           </button>
-          {workspace.engine !== "shell" && (
+          {ended && workspace.engine !== "shell" && (
             <button
               onClick={() => relaunch("shell")}
               title="Open a login shell in the workspace folder (no status hooks)"

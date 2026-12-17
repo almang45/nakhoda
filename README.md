@@ -148,8 +148,8 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
 - `nakhoda new` inside a workspace (`NAKHODA_WORKSPACE` set) creates a child of it; `--parent <target>` picks one
   explicitly and `--no-parent` opts out. Trees are capped at `NAKHODA_MAX_TREE_DEPTH` levels (default 4, root
   included) and `NAKHODA_MAX_CHILDREN` children per parent (default 10).
-- When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed or
-  tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
+- When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed,
+  agent exited to its shell, or tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
   to a chat parent that is mid-turn are queued and delivered together when its turn ends. After a parent is
   interrupted, its notes are held until a new turn is started by other means (e.g. you send it a message) and go
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
@@ -259,6 +259,15 @@ Each browser terminal attaches a `tmux -C` control client over plain pipes — n
 addon. On connect the daemon replays the pane with `capture-pane` (last 1000 lines plus cursor and
 terminal modes), then streams `%output`; keystrokes go in as `send-keys -H` byte batches and resizes
 as `refresh-client -C`. Closing the tab or stopping the daemon only detaches the control client.
+
+**When the agent exits**, its pane drops to your shell in the same folder, and the pane offers **Resume** (Claude) and
+**New session**, which replace that shell. Until then the agent counts as exited and prompts to it (`nakhoda send`,
+jobs, schedules, notes) are refused, because the shell would run them as commands. A `claude` you start by hand in
+that shell has no status hooks and still receives no prompts; use the buttons instead. **Exiting the shell** closes the
+workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a
+schedule stays, with **Restart**/**New session** and **Close**. A killed session or tmux server never closes workspaces.
+Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
+their old behaviour until they are relaunched.
 
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.

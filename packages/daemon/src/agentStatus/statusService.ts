@@ -258,7 +258,8 @@ export class AgentStatusService {
   ): Promise<void> {
     const byName = new Map(sessions.map((s) => [s.name, s]));
     for (const ws of workspaces) {
-      if (ws.backend !== "tmux" || !ws.externalRef) continue;
+      // Screen rules describe the agent; they mean nothing for the shell it left behind.
+      if (ws.backend !== "tmux" || !ws.externalRef || ws.agentExited) continue;
       const live = byName.get(ws.externalRef);
       if (!live || live.activity <= 0 || now - live.activity < SCREEN_QUIET_MS) continue;
       const hookDriven = this.usesHooks(ws);

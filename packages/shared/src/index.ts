@@ -53,6 +53,8 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** The agent exited and its pane is a plain shell now: prompts are refused until the agent is relaunched. */
+  agentExited?: boolean;
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
   herdr?: HerdrLink;
   /** Attached to a Claude Code background session (`claude attach <id>`) instead of starting an agent. */

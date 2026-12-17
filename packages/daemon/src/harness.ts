@@ -32,6 +32,7 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
+import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner } from "./runtime/chatRunner.js";
 import { applyPaneTitles } from "./runtime/paneTitle.js";
 import {
@@ -56,7 +57,7 @@ import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, p
 import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
-import { removeNakhodaWorktree } from "./git/worktree.js";
+import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
@@ -152,6 +153,9 @@ export class NakhodaHarness {
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
   private readonly contextFiles: ContextFiles;
+  private readonly paneMarkers: PaneMarkers;
+  /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
+  private readonly keptAfterExit = new Set<string>();
   private readonly transcriptSnapshotAt = new Map<string, number>();
 
   constructor(options: { dataDir?: string; serverUrl: string }) {
@@ -170,6 +174,7 @@ export class NakhodaHarness {
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
     this.contextFiles = new ContextFiles(path.join(this.store.dataDir, "context"));
+    this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
       async (sched) => {
@@ -241,6 +246,7 @@ export class NakhodaHarness {
     try {
       const sessions = await this.tmux.listSessions();
       this.syncPaneTitles(sessions);
+      await this.syncPaneExits(sessions);
       // -S 0: the visible pane only; the rules look at what the user would see right now.
       await this.agentStatus.pollScreens(this.store.getState().workspaces, sessions, (name) =>
         this.tmux.captureScreen(name, 0)
@@ -248,6 +254,62 @@ export class NakhodaHarness {
     } catch (err) {
       logEvent("error", "harness", "status_poll_failed", { error: errorMessage(err) });
     }
+  }
+
+  /** Follows panes whose agent exited into a shell, and closes workspaces whose shell was exited. */
+  private async syncPaneExits(sessions: TmuxSessionInfo[]): Promise<void> {
+    const live = new Set(sessions.map((s) => s.name));
+    for (const ws of [...this.store.getState().workspaces]) {
+      if (ws.backend !== "tmux" || !ws.externalRef) continue;
+      try {
+        const phase = this.paneMarkers.read(ws.id);
+        if (!phase) continue;
+        if (ws.engine !== "shell" && !ws.agentExited) await this.markAgentExited(ws);
+        if (phase === "closed" && !live.has(ws.externalRef)) await this.closeExited(ws);
+      } catch (err) {
+        logEvent("warn", "harness", "pane_exit_sync_failed", { workspaceId: ws.id, error: errorMessage(err) });
+      }
+    }
+  }
+
+  private async markAgentExited(ws: Workspace): Promise<void> {
+    ws.agentExited = true;
+    this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Agent exited" }, "agent exited to a shell");
+    this.store.scheduleSave();
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.hierarchy.agentExited(ws);
+    // The next throttled snapshot may come too late if the shell is exited right away.
+    await this.saveTranscript(ws);
+  }
+
+  private async closeExited(ws: Workspace): Promise<void> {
+    if (this.keptAfterExit.has(ws.id)) return;
+    const reason = await this.keepReason(ws);
+    if (reason) {
+      this.keptAfterExit.add(ws.id);
+      logEvent("info", "harness", "exited_workspace_kept", { workspaceId: ws.id, reason });
+      return;
+    }
+    // Relaunched while git was being asked: the marker is gone or the session is back.
+    if (this.paneMarkers.read(ws.id) !== "closed" || (await this.tmux.hasSession(ws.externalRef ?? ""))) return;
+    logEvent("info", "harness", "exited_workspace_closed", { workspaceId: ws.id });
+    await this.removeWorkspace(ws.id);
+  }
+
+  /** What removing this workspace would destroy or break beyond its own pane; null when nothing. */
+  private async keepReason(ws: Workspace): Promise<string | null> {
+    const { workspaces, schedules } = this.store.getState();
+    if (ws.jobId || ws.crewId) return "crew";
+    if (ws.worktree) return "worktree";
+    if (workspaces.some((w) => w.parentId === ws.id)) return "children";
+    if (schedules.some((s) => s.targetWorkspaceId && this.findWorkspace(s.targetWorkspaceId)?.id === ws.id)) return "schedule";
+    try {
+      if ((await gitTopLevel(ws.cwd)) && (await listCheckpoints(ws.cwd, ws.id)).length > 0) return "checkpoints";
+    } catch (err) {
+      logEvent("warn", "harness", "checkpoint_lookup_failed", { workspaceId: ws.id, error: errorMessage(err) });
+      return "checkpoints unknown";
+    }
+    return null;
   }
 
   private syncPaneTitles(sessions: TmuxSessionInfo[]): void {
@@ -462,9 +524,8 @@ export class NakhodaHarness {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
         if (live) {
-          const nextActivity = live.currentCommand
-            ? `tmux · ${live.currentCommand}`
-            : "tmux session";
+          const label = w.agentExited ? "Agent exited" : "tmux";
+          const nextActivity = live.currentCommand ? `${label} · ${live.currentCommand}` : "tmux session";
           // Hook activity ("Using Bash…") and a blocked reason are more useful than the foreground command.
           if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.status !== "blocked") {
             w.activity = nextActivity;
@@ -489,23 +550,30 @@ export class NakhodaHarness {
 
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
   private async sessionCommand(
-    ws: Pick<Workspace, "engine" | "herdr" | "claudeBg">,
+    ws: Pick<Workspace, "id" | "engine" | "herdr" | "claudeBg">,
     contextFile: string
   ): Promise<string[]> {
+    // Attached terminals keep running elsewhere: detaching ends the pane, so the user can reattach.
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
     if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
-    return this.agentCommand(ws, contextFile);
+    return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile));
+  }
+
+  /** Runs the agent, then a shell in the same pane; no agent means a raw shell. */
+  private paneCommand(workspaceId: string, agent: string[] = []): string[] {
+    const [shell] = engineCommand("shell");
+    return paneCommand(this.paneMarkers.fileFor(workspaceId), shell, agent);
   }
 
   /** Command for a session being recreated: the agent, the agent resuming its last Claude session, or a shell. */
   private async relaunchCommand(ws: Workspace, contextFile: string, launch: TerminalLaunch): Promise<string[]> {
-    if (launch === "shell") return engineCommand("shell");
+    if (launch === "shell") return this.paneCommand(ws.id);
     if (launch !== "resume" || ws.herdr) return this.sessionCommand(ws, contextFile);
     // Re-checked here: persisted state is not trusted to have come through the hook validation.
     if (!isClaudeEngine(ws.engine) || !isResumableSessionId(ws.sessionId)) {
       throw new ValidationError("This workspace has no Claude session to resume");
     }
-    return this.agentCommand(ws, contextFile, [`--resume=${ws.sessionId}`]);
+    return this.paneCommand(ws.id, this.agentCommand(ws, contextFile, [`--resume=${ws.sessionId}`]));
   }
 
   /** Live Herdr terminals, each marked with the workspace already attached to it. */
@@ -763,6 +831,7 @@ export class NakhodaHarness {
       const sessionName = tmuxSessionNameFor(id);
       const contextFile = await this.contextFiles.write(id, await this.buildAgentContext(ws));
       try {
+        await this.paneMarkers.reset(id);
         await this.tmux.createSession({
           sessionName,
           cwd,
@@ -818,6 +887,10 @@ export class NakhodaHarness {
     const systemPrompt = ws.backend === "chat" ? await this.buildAgentContext(ws) : "";
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
+    // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
+    if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
+      throw new AgentExitedError(workspaceLabel(ws));
+    }
 
     const formatted = opts?.fromWorkspace
       ? `[from ${opts.fromWorkspace}] ${text}`
@@ -1008,16 +1081,32 @@ export class NakhodaHarness {
     const sessionName = ws.externalRef || tmuxSessionNameFor(ws.id);
     let created = false;
     // A live session already read its context; only a (re)created one needs it rebuilt from current memory.
-    if (!(await this.tmux.hasSession(sessionName))) {
+    let alive = await this.tmux.hasSession(sessionName);
+    const phase = this.paneMarkers.read(ws.id);
+    if (alive && phase && ws.engine !== "shell" && (launch === "agent" || launch === "resume")) {
+      // Built first, so a launch that is refused leaves the shell running.
+      await this.relaunchCommand(ws, this.contextFiles.pathFor(ws.id), launch);
+      await this.saveTranscript(ws);
+      await this.tmux.killSession(sessionName);
+      alive = false;
+    }
+    if (!alive) {
+      // The user exited this pane on purpose; looking at it must not start it again.
+      if (launch === "auto" && phase === "closed") return { sessionName, created: false, ended: true };
       // A fresh agent would overwrite the recorded session id, losing the conversation: let the user choose.
       if (launch === "auto" && !ws.herdr && isClaudeEngine(ws.engine) && isResumableSessionId(ws.sessionId)) {
         return { sessionName, created: false, ended: true };
       }
       const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(ws));
+      const command = await this.relaunchCommand(ws, contextFile, launch);
+      const asShell = launch === "shell" && ws.engine !== "shell";
+      await this.paneMarkers.reset(ws.id, asShell ? "shell" : null);
+      ws.agentExited = asShell || undefined;
+      this.keptAfterExit.delete(ws.id);
       created = await this.tmux.ensureSession({
         sessionName,
         cwd,
-        command: await this.relaunchCommand(ws, contextFile, launch),
+        command,
         sessionEnv: sessionEnv(agentEnv),
       });
     }
@@ -1059,6 +1148,10 @@ export class NakhodaHarness {
     await this.contextFiles.remove(ws.id).catch((err: unknown) => {
       logEvent("warn", "harness", "context_file_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
     });
+    await this.paneMarkers.remove(ws.id).catch((err: unknown) => {
+      logEvent("warn", "harness", "pane_marker_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    });
+    this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
     const state = this.store.getState();
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
