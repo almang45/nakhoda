@@ -145,6 +145,10 @@ export interface CrewJob {
   workspaceId?: string;
   /** Workspace that handed the job off; the result is reported back to it. */
   parentId?: string;
+  /** Set while a todo job waits (e.g. every profile over cap); cleared when it starts. */
+  waitingReason?: string;
+  /** Epoch ms of the earliest quota reset while waiting; absent when unknown. */
+  blockedUntil?: number;
   /** Engine the job's workspace last started on (audit). */
   engine?: AgentEngine;
   feedback?: string;

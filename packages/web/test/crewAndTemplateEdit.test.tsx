@@ -84,6 +84,15 @@ describe("crew edit", () => {
     expect(row.value).toBe("claude:personal");
   });
 
+  it("disables Add fallback once every engine is used", () => {
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    const add = screen.getByRole("button", { name: "+ Add fallback engine" }) as HTMLButtonElement;
+    fireEvent.click(add); // claude:work, claude:personal
+    fireEvent.click(add); // agy
+    expect(add.disabled).toBe(true);
+  });
+
   it("keeps a plain-claude engine and a deleted template untouched on rename", async () => {
     render(
       <CrewBoard

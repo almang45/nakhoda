@@ -28,9 +28,9 @@ interface Props {
 const crewEngineList = (m: CrewMember): AgentEngine[] => (m.engines?.length ? m.engines : [m.engine]);
 
 /** A profile (or agy) the list does not hold yet; duplicates are refused by the daemon. */
-function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine {
+function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine | null {
   const all: AgentEngine[] = [...accounts.map((a): AgentEngine => `claude:${a}`), "agy"];
-  return all.find((e) => !used.includes(e)) ?? "agy";
+  return all.find((e) => !used.includes(e)) ?? null;
 }
 
 export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts, defaultAccount }: Props) {
@@ -548,8 +548,12 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                 ))}
                 <button
                   type="button"
-                  onClick={() => setEditEngines((l) => [...l, nextUnusedEngine(l, accounts)])}
-                  className="text-xs text-indigo-300 hover:text-indigo-200"
+                  disabled={nextUnusedEngine(editEngines, accounts) === null}
+                  onClick={() => {
+                    const next = nextUnusedEngine(editEngines, accounts);
+                    if (next) setEditEngines((l) => [...l, next]);
+                  }}
+                  className="text-xs text-indigo-300 hover:text-indigo-200 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   + Add fallback engine
                 </button>

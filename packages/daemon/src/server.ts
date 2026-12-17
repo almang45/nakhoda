@@ -536,6 +536,7 @@ export async function startServer(options: {
           autoStart: body.autoStart !== false,
           worktree: parseOptionalBool(body.worktree, "worktree"),
           parent: optionalString(body.parent),
+          parentImplicit: body.parentImplicit === true,
         });
         sendJson(res, 201, job);
         return;
@@ -1192,6 +1193,7 @@ async function handleSocketCommand(
         cwd: typeof args.cwd === "string" ? args.cwd : undefined,
         worktree: parseOptionalBool(args.worktree, "worktree"),
         parent: optionalString(args.parent),
+        parentImplicit: args.parentImplicit === true,
       });
     case "job.send_back":
       return harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""));

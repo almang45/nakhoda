@@ -774,7 +774,7 @@ export class NakhodaHarness {
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
     const space = this.workspaceSpace(parent, opts.space);
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
-    if (crewMember) opts = { ...opts, engine: await this.pickEngineFor(crewMember) };
+    if (crewMember) opts = { ...opts, engine: await this.pickEngineFor(crewMember, space) };
     // An attach must keep the config dir that holds the session, so the default-account pin is skipped.
     const engine =
       opts.claudeBg && opts.engine
@@ -1481,10 +1481,12 @@ export class NakhodaHarness {
   }
 
   /** Allowlist order, minus profiles over their quota cap (see pickCrewEngine). */
-  private async pickEngineFor(member: CrewMember): Promise<AgentEngine> {
+  private async pickEngineFor(member: CrewMember, space: Space | null = null): Promise<AgentEngine> {
     // Crew persisted before shell was refused at hire time must not run job text as a script.
     for (const e of crewEngines(member)) assertCrewEngine(e);
-    const guard = await this.ops.readAccountGuard(this.store.getState().settings.defaultClaudeAccount ?? null);
+    // Same account rule as createWorkspace, so plain `claude` is checked on the profile it will run on.
+    const { defaultClaudeAccount } = settingsForSpace(this.store.getState().settings, space);
+    const guard = await this.ops.readAccountGuard(defaultClaudeAccount ?? null);
     return pickCrewEngine(member, guard);
   }
 
@@ -1497,11 +1499,16 @@ export class NakhodaHarness {
     worktree?: boolean;
     /** Workspace id or name that gets the result reported back. */
     parent?: string;
+    /** The parent was defaulted by the client (CLI: NAKHODA_WORKSPACE); a stale one is dropped, not an error. */
+    parentImplicit?: boolean;
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
     let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
-    if (opts.parent && !parent) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
+    if (opts.parent && !parent) {
+      if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
+      logEvent("warn", "harness", "job_implicit_parent_gone", { parent: opts.parent });
+    }
     if (parent && !acceptsNotes(parent)) {
       logEvent("warn", "harness", "job_parent_cannot_receive", { parentId: parent.id });
       parent = undefined;
@@ -1543,35 +1550,44 @@ export class NakhodaHarness {
     if (job.status === "in_progress") {
       throw new ValidationError(`Job ${job.id} is already in progress`);
     }
-    let engine: AgentEngine;
-    try {
-      engine = await this.pickEngineFor(member);
-    } catch (err) {
-      // Over cap is a wait, not a failure: the job keeps its status and can be started again later.
-      if (err instanceof OverCapError && job.status === "todo") {
-        job.resultSummary = err.message.slice(0, 800);
-        job.updatedAt = Date.now();
-        this.store.scheduleSave();
-        this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
-      }
-      throw err;
-    }
-    let parent = job.parentId;
-    if (parent) {
-      // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
-      try {
-        const found = this.hierarchy.resolveParent(parent);
-        if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
-      } catch (err) {
-        if (!(err instanceof HierarchyError)) throw err;
-        logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
-        parent = undefined;
-      }
-    }
-
+    // Claimed before the first await: a concurrent start must see in_progress and be refused.
+    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil };
     job.status = "in_progress";
     job.resultSummary = undefined;
+    job.waitingReason = undefined;
+    job.blockedUntil = undefined;
     job.updatedAt = Date.now();
+    let engine: AgentEngine;
+    let parent = job.parentId;
+    let space: Space | null = null;
+    try {
+      if (parent) {
+        // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
+        try {
+          const found = this.hierarchy.resolveParent(parent);
+          if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
+          space = this.workspaceSpace(found, undefined);
+        } catch (err) {
+          if (!(err instanceof HierarchyError)) throw err;
+          logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
+          parent = undefined;
+        }
+      }
+      engine = await this.pickEngineFor(member, space);
+    } catch (err) {
+      Object.assign(job, prev);
+      // Over cap is a wait, not a failure: the job stays todo, visibly, and can be started again later.
+      if (err instanceof OverCapError && prev.status === "todo") {
+        job.resultSummary = err.message.slice(0, 800);
+        job.waitingReason = err.message.replace("; earliest", ", earliest").slice(0, 800);
+        job.blockedUntil = err.earliestReset === null ? undefined : err.earliestReset * 1000;
+        job.updatedAt = Date.now();
+      }
+      this.store.scheduleSave();
+      this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+      throw err;
+    }
+    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
     let ws: Workspace;
     try {
       ws = await this.createWorkspace({
@@ -1738,14 +1754,25 @@ export class NakhodaHarness {
     return sched;
   }
 
+  /** True when the engine's profile is over cap now; the caller then picks again from the allowlist. */
+  private async overCap(member: CrewMember, engine: AgentEngine): Promise<boolean> {
+    try {
+      await this.pickEngineFor({ ...member, engine, engines: [engine] });
+      return false;
+    } catch (err) {
+      if (err instanceof OverCapError) return true;
+      throw err;
+    }
+  }
+
   private async resolveScheduleTarget(sched: ScheduledPrompt): Promise<{ workspace: Workspace; text: string }> {
     const target = sched.targetWorkspaceId ? this.findWorkspace(sched.targetWorkspaceId) : undefined;
     if (target) return { workspace: target, text: `[scheduled: ${sched.name}] ${sched.prompt}` };
     const reused = sched.runWorkspaceId
       ? this.store.getState().workspaces.find((w) => w.id === sched.runWorkspaceId)
       : undefined;
-    if (reused) return { workspace: reused, text: sched.prompt };
     const member = sched.targetCrewId ? this.store.getState().crew.find((c) => c.id === sched.targetCrewId) : undefined;
+    if (reused && !(member && (await this.overCap(member, reused.engine)))) return { workspace: reused, text: sched.prompt };
     const ws = await this.createWorkspace({
       name: `cron:${sched.name}`,
       engine: member ? await this.pickEngineFor(member) : sched.engine,

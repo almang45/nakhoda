@@ -122,6 +122,12 @@ node packages/cli/dist/index.js schedule list
 node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 ```
 
+### Crew engines and job parents
+
+- A crew member can hold an ordered `engines` allowlist (order = preference; `engine` stays `engines[0]`). When a workspace starts for the member, the first profile under its Account Guard cap wins; null or stale (>15 min) usage ranks after fresh profiles. With every profile over cap a job stays `todo` with `waitingReason`/`blockedUntil`, and `job add` exits 75 after printing `queued: ...`.
+- **Old clients:** a `PATCH /api/crew/:id` that sets only `engine` replaces the allowlist with `[engine]`, dropping any fallbacks. Clients that know `engines` should send it instead.
+- `job add` reports back to the calling workspace (`NAKHODA_WORKSPACE`) unless `--no-parent`; `--parent TARGET` must exist, a defaulted parent that is gone is dropped.
+
 ### Spaces
 
 ```bash

@@ -2,9 +2,14 @@ type SocketCall = (cmd: string, args?: Record<string, unknown>) => Promise<unkno
 
 interface CommandIo {
   log: (line: string) => void;
+  /** Lets a command report a non-zero exit without throwing; the entry point applies it. */
+  setExitCode?: (code: number) => void;
 }
 
-const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]";
+/** `job add` created the job but it is queued (every profile over cap), so it is not running. */
+export const EXIT_JOB_QUEUED = 75;
+
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]\n  exit 75: job created but queued (all profiles over cap); it does not run until restarted";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 
 /** Handles `nakhoda job add|send-back ...`; returns false for any other command. */
@@ -27,6 +32,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   let worktree = false;
   let parent: string | undefined;
   let noParent = false;
+  let parentImplicit = false;
   for (let i = hasInstructions ? 1 : 0; i < rest.length; i++) {
     if (rest[i] === "--crew") {
       crewId = rest[++i];
@@ -40,9 +46,18 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   }
   if (parent && noParent) throw new Error("--parent and --no-parent are mutually exclusive");
   // Same default as `nakhoda new`: the workspace that hands the job off gets the result.
-  if (!parent && !noParent) parent = fromWorkspace || undefined;
-  const job = await call("job.add", { title, instructions, crewId, cwd, worktree, parent });
+  if (!parent && !noParent && fromWorkspace) {
+    parent = fromWorkspace;
+    parentImplicit = true;
+  }
+  const job = (await call("job.add", { title, instructions, crewId, cwd, worktree, parent, parentImplicit })) as {
+    waitingReason?: string;
+  };
   io.log(JSON.stringify(job, null, 2));
+  if (job.waitingReason) {
+    io.log(`queued: ${job.waitingReason}`);
+    io.setExitCode?.(EXIT_JOB_QUEUED);
+  }
   return true;
 }
 

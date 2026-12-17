@@ -37,6 +37,24 @@ describe("runJobCommand parent", () => {
     expect(b.call.mock.calls[0][1]).toMatchObject({ parent: undefined });
   });
 
+  it("marks a defaulted parent implicit and an explicit one not", async () => {
+    const a = run(["job", "add", "T"], "ws-me");
+    await a.done;
+    expect(a.call).toHaveBeenCalledWith("job.add", expect.objectContaining({ parent: "ws-me", parentImplicit: true }));
+    const b = run(["job", "add", "T", "--parent", "boss"], "ws-me");
+    await b.done;
+    expect(b.call).toHaveBeenCalledWith("job.add", expect.objectContaining({ parent: "boss", parentImplicit: false }));
+  });
+
+  it("prints a queued line and exits 75 when the job waits on quota", async () => {
+    const call = vi.fn(async () => ({ id: "job-1", waitingReason: "all profiles over cap, earliest reset X" }));
+    const lines: string[] = [];
+    const codes: number[] = [];
+    await runJobCommand(["job", "add", "T"], call, { log: (l) => lines.push(l), setExitCode: (c) => codes.push(c) }, "/repo", "");
+    expect(lines).toContain("queued: all profiles over cap, earliest reset X");
+    expect(codes).toEqual([75]);
+  });
+
   it("refuses --parent with --no-parent", async () => {
     const { call, done } = run(["job", "add", "T", "--parent", "b", "--no-parent"]);
     await expect(done).rejects.toThrow("mutually exclusive");
@@ -83,6 +101,7 @@ describe("runJobCommand", () => {
       crewId: "crew-1",
       cwd: "/repo",
       worktree: true,
+      parentImplicit: false,
     });
     expect(lines[0]).toContain("job-1");
   });
@@ -96,6 +115,7 @@ describe("runJobCommand", () => {
       crewId: "crew-1",
       cwd: "/repo",
       worktree: false,
+      parentImplicit: false,
     });
   });
 

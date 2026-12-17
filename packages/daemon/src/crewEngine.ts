@@ -1,7 +1,12 @@
 import type { AccountGuardState, AgentEngine, CrewMember } from "@nakhoda/shared";
 import { ValidationError, claudeProfileFromEngine, isClaudeEngine } from "./runtime/engines.js";
 
-export class OverCapError extends ValidationError {}
+export class OverCapError extends ValidationError {
+  /** Epoch seconds of the earliest reset, when the guard reported one. */
+  constructor(message: string, readonly earliestReset: number | null) {
+    super(message);
+  }
+}
 
 const STALE_S = 15 * 60;
 
@@ -47,6 +52,6 @@ export function pickCrewEngine(
   }
   const chosen = known[0] ?? unknown[0];
   if (chosen) return chosen;
-  const earliest = resets.length ? formatReset(Math.min(...resets)) : "unknown";
-  throw new OverCapError(`all profiles over cap; earliest reset ${earliest}`);
+  const earliest = resets.length ? Math.min(...resets) : null;
+  throw new OverCapError(`all profiles over cap; earliest reset ${earliest === null ? "unknown" : formatReset(earliest)}`, earliest);
 }
