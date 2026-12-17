@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, OpsSnapshot, ServerEvent, Workspace } from "@nakhoda/shared";
+import type { AccountGuardState, AccountUsageWindow, CrewJob, OpsSnapshot, ScheduledPrompt, ServerEvent, Workspace } from "@nakhoda/shared";
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
@@ -799,6 +799,201 @@ describe("NakhodaHarness", () => {
       await harness.startJob(job.id);
       expect(job.status).toBe("in_progress");
       expect(job.resultSummary).toBeUndefined();
+    });
+
+    describe("parent reporting", () => {
+      const boss = () => harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+
+      it("runs under the parent, outliving it, and reports the full result back", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: "boss" });
+        const ws = harness.findWorkspace(job.workspaceId!)!;
+        expect(job.parentId).toBe(parent.id);
+        expect(ws).toMatchObject({ parentId: parent.id, outliveParent: true });
+
+        const summary = `done: ${"x".repeat(300)}`;
+        const before = chat().turns.length;
+        lastTurn().cb.onComplete(summary);
+        await turnStarted(before + 1);
+        expect(lastTurn().workspace.id).toBe(parent.id);
+        expect(lastTurn().prompt).toContain(summary);
+      });
+
+      it("reports a failure to the parent", async () => {
+        const parent = await boss();
+        await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        const before = chat().turns.length;
+        lastTurn().cb.onError("exit 2");
+        await turnStarted(before + 1);
+        expect(lastTurn().workspace.id).toBe(parent.id);
+        expect(lastTurn().prompt).toContain("Job failed: T");
+      });
+
+      it("starts without a parent when it is gone, without failing the job", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        await harness.removeWorkspace(parent.id);
+        await harness.startJob(job.id);
+        expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+      });
+
+      it("rejects an unknown parent and sends no note without one", async () => {
+        await expect(
+          harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: "nope" })
+        ).rejects.toBeInstanceOf(ValidationError);
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge" });
+        expect(job.parentId).toBeUndefined();
+      });
+
+      it("runs unparented when the parent is at the child cap", async () => {
+        vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+        const parent = await boss();
+        await harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: dir, parent: parent.id });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+        vi.unstubAllEnvs();
+      });
+
+      it("drops a shell parent at addJob", async () => {
+        const sh = await harness.createWorkspace({ engine: "shell", backend: "tmux", name: "sh", cwd: dir });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id });
+        expect(job.parentId).toBeUndefined();
+        expect(job.status).toBe("in_progress");
+      });
+
+      it("drops an implicit parent that is gone but rejects an explicit one", async () => {
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: "ws-gone", parentImplicit: true,
+        });
+        expect(job.parentId).toBeUndefined();
+        expect(job.status).toBe("in_progress");
+        await expect(
+          harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: "ws-gone" })
+        ).rejects.toBeInstanceOf(ValidationError);
+      });
+
+      it("keeps the parent when a job is sent back", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        lastTurn().cb.onComplete("first");
+        await harness.reviewJob(job.id, "send_back", "more");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBe(parent.id);
+      });
+    });
+
+    describe("engine failover", () => {
+      const window = (o: Partial<AccountUsageWindow> = {}): AccountUsageWindow => ({
+        h5: 10, d7: 10, h5Reset: null, d7Reset: null, updated: Date.now() / 1000, cap: 90, ...o,
+      });
+      // The real guard echoes the account it was asked about as defaultAccount.
+      const reply = (accounts: Record<string, AccountUsageWindow>, defaultAccount: string | null = null): AccountGuardState => ({
+        accounts, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount,
+      });
+      const guard = (accounts: Record<string, AccountUsageWindow>) =>
+        vi.spyOn(harness.ops, "readAccountGuard").mockResolvedValue(reply(accounts));
+      const resolveTarget = (sched: ScheduledPrompt) =>
+        (harness as unknown as { resolveScheduleTarget(s: ScheduledPrompt): Promise<{ workspace: Workspace }> }).resolveScheduleTarget(sched);
+
+      it("starts on the first eligible profile and records it on workspace and job", async () => {
+        guard({ a: window({ h5: 95 }), b: window() });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
+        expect(member).toMatchObject({ engine: "claude:a", engines: ["claude:a", "claude:b"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.engine).toBe("claude:b");
+        expect(harness.findWorkspace(job.workspaceId!)?.engine).toBe("claude:b");
+      });
+
+      it("keeps the job todo, not failed, when every profile is over cap", async () => {
+        guard({ a: window({ h5: 95, h5Reset: 1_800_000_000 }), b: window({ d7: 99, d7Reset: 1_800_000_500 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job.status).toBe("todo");
+        expect(job.resultSummary).toBe(`all profiles over cap; earliest reset ${new Date(1_800_000_000_000).toISOString()}`);
+        expect(job.workspaceId).toBeUndefined();
+      });
+
+      it("addJob returns the todo job instead of throwing when over cap", async () => {
+        guard({ a: window({ h5: 95 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.status).toBe("todo");
+        expect(job.resultSummary).toMatch(/^all profiles over cap/);
+        expect(harness.store.getState().jobs.filter((j) => j.crewId === member.id)).toHaveLength(1);
+      });
+
+      it("does not overwrite a failed job's summary when started while over cap", async () => {
+        guard({ a: window({ h5: 95 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        job.status = "failed";
+        job.resultSummary = "Error: boom";
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job).toMatchObject({ status: "failed", resultSummary: "Error: boom" });
+      });
+
+      it("sets waitingReason and blockedUntil on an over-cap todo job, and clears them on start", async () => {
+        const g = guard({ a: window({ h5: 95, h5Reset: 1_800_000_000 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.waitingReason).toBe(`all profiles over cap, earliest reset ${new Date(1_800_000_000_000).toISOString()}`);
+        expect(job.blockedUntil).toBe(1_800_000_000_000);
+        g.mockResolvedValue(reply({ a: window() }));
+        await harness.startJob(job.id);
+        expect(job).toMatchObject({ status: "in_progress", waitingReason: undefined, blockedUntil: undefined });
+      });
+
+      it("creates one workspace when two starts race, and the loser is refused", async () => {
+        guard({ a: window() });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        const results = await Promise.allSettled([harness.startJob(job.id), harness.startJob(job.id)]);
+        expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+        expect(harness.store.getState().workspaces.filter((w) => w.jobId === job.id)).toHaveLength(1);
+      });
+
+      it("checks plain claude against the space's account", async () => {
+        const g = guard({ main: window(), team: window({ h5: 95 }) });
+        g.mockImplementation(async (acc) => reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
+        harness.store.getState().settings.defaultClaudeAccount = "main";
+        vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
+        const space = await harness.spaces.create({ name: "Team", account: "team" });
+        const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir, space: space.id });
+        const member = await harness.hireCrew({ name: "Plain", engine: "claude" });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, parent: boss.id, autoStart: false });
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job.status).toBe("todo");
+        expect(g).toHaveBeenLastCalledWith("team");
+      });
+
+      it("a schedule moves its reused run workspace off a profile that is now over cap", async () => {
+        const g = guard({ a: window(), b: window() });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude:a", targetCrewId: member.id });
+        const first = await resolveTarget(sched);
+        expect(first.workspace.engine).toBe("claude:a");
+        const again = await resolveTarget(sched);
+        expect(again.workspace.id).toBe(first.workspace.id);
+        g.mockResolvedValue(reply({ a: window({ h5: 95 }), b: window() }));
+        const moved = await resolveTarget(sched);
+        expect(moved.workspace.engine).toBe("claude:b");
+        expect(moved.workspace.id).not.toBe(first.workspace.id);
+        g.mockResolvedValue(reply({ a: window({ h5: 95 }), b: window({ d7: 95 }) }));
+        await expect(
+          resolveTarget(sched)
+        ).rejects.toThrow(/all profiles over cap/);
+      });
+
+      it("still runs a legacy engine-only member", async () => {
+        const member = await harness.hireCrew({ name: "Old", engine: "agy" });
+        expect(member.engines).toBeUndefined();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.engine).toBe("agy");
+      });
     });
 
     it("refuses to start a job that is already in progress", async () => {

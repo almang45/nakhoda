@@ -25,6 +25,14 @@ interface Props {
   defaultAccount: string | null;
 }
 
+const crewEngineList = (m: CrewMember): AgentEngine[] => (m.engines?.length ? m.engines : [m.engine]);
+
+/** A profile (or agy) the list does not hold yet; duplicates are refused by the daemon. */
+function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine | null {
+  const all: AgentEngine[] = [...accounts.map((a): AgentEngine => `claude:${a}`), "agy"];
+  return all.find((e) => !used.includes(e)) ?? null;
+}
+
 export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts, defaultAccount }: Props) {
   const [showHire, setShowHire] = useState(false);
   const [showNewJob, setShowNewJob] = useState(false);
@@ -47,9 +55,13 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
   // The hire modal doubles as the edit form; non-null while editing this member.
   const [editing, setEditing] = useState<CrewMember | null>(null);
   // Plain state, not useEngineChoice: that hook turns a saved plain `claude` into a concrete profile.
-  const [editEngine, setEditEngine] = useState<AgentEngine>("claude");
-  const formEngine = editing ? editEngine : hireEngine;
-  const setFormEngine = editing ? setEditEngine : setHireEngine;
+  // Ordered allowlist (preference order); the first entry is the member's `engine`.
+  const [editEngines, setEditEngines] = useState<AgentEngine[]>(["claude"]);
+  const formEngine = editing ? editEngines[0] : hireEngine;
+  // A pick already used at another position is ignored: the daemon refuses duplicates.
+  const setEngineAt = (i: number, e: AgentEngine) =>
+    setEditEngines((l) => (l.some((x, j) => j !== i && x === e) ? l : l.map((x, j) => (j === i ? e : x))));
+  const setFormEngine = editing ? (e: AgentEngine) => setEngineAt(0, e) : setHireEngine;
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
   const [crewError, setCrewError] = useState<string | null>(null);
@@ -111,7 +123,7 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     setEditing(m);
     setHireName(m.name);
     setHireRole(m.role);
-    setEditEngine(m.engine);
+    setEditEngines(crewEngineList(m));
     setHireCwd(m.defaultCwd);
     setHireTemplate(m.templateSlug ?? "");
     setConfirmRemove(false);
@@ -153,7 +165,12 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
           name: hireName.trim(),
           // An emptied role keeps the current one; the daemon refuses an empty role.
           ...(hireRole.trim() ? { role: hireRole.trim() } : {}),
-          ...(editEngine === editing.engine ? {} : { engine: editEngine }),
+          // A single-engine legacy member keeps using the plain `engine` field.
+          ...(editEngines.join() === crewEngineList(editing).join()
+            ? {}
+            : editEngines.length === 1 && !editing.engines
+              ? { engine: editEngines[0] }
+              : { engines: editEngines }),
           ...(hireCwd.trim() ? { defaultCwd: hireCwd.trim() } : {}),
           // A template that still exists is re-sent to refresh the copied skills; a deleted one is only
           // sent when changed, since the daemon refuses an unknown slug.
@@ -504,6 +521,44 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
               ariaLabel="Engine"
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             />
+            {editing && (
+              <div className="space-y-2">
+                <p className="text-xs text-slate-400">
+                  Engines in order of preference; a profile over its quota cap is skipped.
+                </p>
+                {editEngines.slice(1).map((e, i) => (
+                  <div key={`fallback-${i}`} className="flex gap-2">
+                    <EngineSelect
+                      defaultAccount={defaultAccount}
+                      value={e}
+                      onChange={(next) => setEngineAt(i + 1, next)}
+                      accounts={accounts}
+                      ariaLabel={`Fallback engine ${i + 1}`}
+                      className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Remove fallback engine ${i + 1}`}
+                      onClick={() => setEditEngines((l) => l.filter((_, j) => j !== i + 1))}
+                      className="rounded-lg border border-slate-700 px-3 text-slate-300 hover:bg-slate-800"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  disabled={nextUnusedEngine(editEngines, accounts) === null}
+                  onClick={() => {
+                    const next = nextUnusedEngine(editEngines, accounts);
+                    if (next) setEditEngines((l) => [...l, next]);
+                  }}
+                  className="text-xs text-indigo-300 hover:text-indigo-200 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  + Add fallback engine
+                </button>
+              </div>
+            )}
             <WorkdirInput value={hireCwd} onChange={setHireCwd} placeholder="Default workspace folder (optional)" />
             <button
               onClick={handleHire}

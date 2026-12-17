@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { wantsHelp } from "../src/help.js";
 import { runJobCommand } from "../src/jobCommands.js";
 
-function run(argv: string[]) {
+function run(argv: string[], from = "") {
   const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => ({ id: "job-1" }));
   const lines: string[] = [];
-  return { call, lines, done: runJobCommand(argv, call, { log: (l) => lines.push(l) }, "/repo") };
+  return { call, lines, done: runJobCommand(argv, call, { log: (l) => lines.push(l) }, "/repo", from) };
 }
 
 describe("wantsHelp", () => {
@@ -19,6 +19,47 @@ describe("wantsHelp", () => {
       expect(wantsHelp(argv)).toBe(false);
     }
   );
+});
+
+describe("runJobCommand parent", () => {
+  it("defaults the parent to the calling workspace", async () => {
+    const { call, done } = run(["job", "add", "T", "x"], "ws-me");
+    await done;
+    expect(call).toHaveBeenCalledWith("job.add", expect.objectContaining({ parent: "ws-me" }));
+  });
+
+  it("--parent overrides and --no-parent clears it", async () => {
+    const a = run(["job", "add", "T", "--parent", "boss"], "ws-me");
+    await a.done;
+    expect(a.call).toHaveBeenCalledWith("job.add", expect.objectContaining({ parent: "boss" }));
+    const b = run(["job", "add", "T", "--no-parent"], "ws-me");
+    await b.done;
+    expect(b.call.mock.calls[0][1]).toMatchObject({ parent: undefined });
+  });
+
+  it("marks a defaulted parent implicit and an explicit one not", async () => {
+    const a = run(["job", "add", "T"], "ws-me");
+    await a.done;
+    expect(a.call).toHaveBeenCalledWith("job.add", expect.objectContaining({ parent: "ws-me", parentImplicit: true }));
+    const b = run(["job", "add", "T", "--parent", "boss"], "ws-me");
+    await b.done;
+    expect(b.call).toHaveBeenCalledWith("job.add", expect.objectContaining({ parent: "boss", parentImplicit: false }));
+  });
+
+  it("prints a queued line and exits 75 when the job waits on quota", async () => {
+    const call = vi.fn(async () => ({ id: "job-1", waitingReason: "all profiles over cap, earliest reset X" }));
+    const lines: string[] = [];
+    const codes: number[] = [];
+    await runJobCommand(["job", "add", "T"], call, { log: (l) => lines.push(l), setExitCode: (c) => codes.push(c) }, "/repo", "");
+    expect(lines).toContain("queued: all profiles over cap, earliest reset X");
+    expect(codes).toEqual([75]);
+  });
+
+  it("refuses --parent with --no-parent", async () => {
+    const { call, done } = run(["job", "add", "T", "--parent", "b", "--no-parent"]);
+    await expect(done).rejects.toThrow("mutually exclusive");
+    expect(call).not.toHaveBeenCalled();
+  });
 });
 
 describe("runJobCommand", () => {
@@ -60,6 +101,7 @@ describe("runJobCommand", () => {
       crewId: "crew-1",
       cwd: "/repo",
       worktree: true,
+      parentImplicit: false,
     });
     expect(lines[0]).toContain("job-1");
   });
@@ -73,6 +115,7 @@ describe("runJobCommand", () => {
       crewId: "crew-1",
       cwd: "/repo",
       worktree: false,
+      parentImplicit: false,
     });
   });
 

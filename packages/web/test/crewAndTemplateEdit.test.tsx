@@ -65,6 +65,34 @@ describe("crew edit", () => {
     );
   });
 
+  it("saves an ordered engines list with a fallback", async () => {
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add fallback engine" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(api.updateCrew).toHaveBeenCalledWith("crew-1", expect.objectContaining({ engines: ["claude:work", "claude:personal"] }))
+    );
+  });
+
+  it("refuses a duplicate fallback engine", () => {
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Add fallback engine" }));
+    const row = screen.getByLabelText<HTMLSelectElement>("Fallback engine 1");
+    fireEvent.change(row, { target: { value: "claude:work" } });
+    expect(row.value).toBe("claude:personal");
+  });
+
+  it("disables Add fallback once every engine is used", () => {
+    renderBoard();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+    const add = screen.getByRole<HTMLButtonElement>("button", { name: "+ Add fallback engine" });
+    fireEvent.click(add); // claude:work, claude:personal
+    fireEvent.click(add); // agy
+    expect(add.disabled).toBe(true);
+  });
+
   it("keeps a plain-claude engine and a deleted template untouched on rename", async () => {
     render(
       <CrewBoard

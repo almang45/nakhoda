@@ -27,7 +27,7 @@ type NotableStatus = Extract<WorkspaceStatus, "blocked" | "done" | "error">;
 const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked", "done", "error"]);
 
 /** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
-function acceptsNotes(parent: Workspace): boolean {
+export function acceptsNotes(parent: Workspace): boolean {
   return parent.engine !== "shell" && !parent.agentExited;
 }
 

@@ -42,6 +42,23 @@ describe("parseCrewPatch", () => {
     });
   });
 
+  it("accepts an ordered engines allowlist", () => {
+    expect(parseCrewPatch({ engines: ["claude:work", "claude:personal", "agy"] })).toEqual({
+      engines: ["claude:work", "claude:personal", "agy"],
+    });
+  });
+
+  it.each([
+    [[], "non-empty"],
+    ["claude", "non-empty array"],
+    [["claude:a", "claude:a"], "duplicates"],
+    [["claude:a", "shell"], "shell is for workspaces only"],
+    [["claude:a", "gemini"], "engine must be one of"],
+  ])("rejects engines %j", (engines, message) => {
+    expect(() => parseCrewPatch({ engines })).toThrow(ValidationError);
+    expect(() => parseCrewPatch({ engines })).toThrow(message);
+  });
+
   it("maps an empty or null template to detach", () => {
     expect(parseCrewPatch({ templateSlug: "" })).toEqual({ templateSlug: null });
     expect(parseCrewPatch({ templateSlug: null })).toEqual({ templateSlug: null });
@@ -80,6 +97,20 @@ describe("applyCrewPatch", () => {
     applyCrewPatch(m, { templateSlug: null });
     expect(m.templateSlug).toBeUndefined();
     expect(m.skills).toBeUndefined();
+  });
+
+  it("keeps engine as engines[0] for old clients", () => {
+    const m = member();
+    applyCrewPatch(m, { engines: ["claude:personal", "claude:work"] });
+    expect(m).toMatchObject({ engine: "claude:personal", engines: ["claude:personal", "claude:work"] });
+    applyCrewPatch(m, { engine: "agy" });
+    expect(m).toMatchObject({ engine: "agy", engines: ["agy"] });
+  });
+
+  it("leaves a legacy engine-only member without engines", () => {
+    const m = member();
+    applyCrewPatch(m, { engine: "agy" });
+    expect(m.engines).toBeUndefined();
   });
 
   it("reports no change for a no-op patch", () => {

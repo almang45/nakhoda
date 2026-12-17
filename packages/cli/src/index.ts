@@ -40,7 +40,7 @@ Usage:
   nakhoda kill <target>
   nakhoda notify <message>
   nakhoda crew
-  nakhoda job add <title> [instructions] [--crew ID] [--worktree]
+  nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]  (exit 75: queued, all profiles over cap)
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
@@ -239,7 +239,13 @@ async function main(): Promise<void> {
     return;
   }
 
-  const consoleIo = { log: (line: string) => console.log(line), error: (line: string) => console.error(line) };
+  const consoleIo = {
+    log: (line: string) => console.log(line),
+    error: (line: string) => console.error(line),
+    setExitCode: (code: number) => {
+      process.exitCode = code;
+    },
+  };
 
   if (cmd === "report") {
     await runReport(argv.slice(1), fromWorkspace, callSocket, consoleIo);

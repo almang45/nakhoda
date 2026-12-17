@@ -36,7 +36,7 @@ import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, opti
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
-import { parseCrewPatch } from "./crewEdit.js";
+import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
@@ -476,6 +476,7 @@ export async function startServer(options: {
           name: String(body.name || "Crew"),
           role: typeof body.role === "string" ? body.role : undefined,
           engine: optionalEngine(body.engine),
+          engines: body.engines !== undefined ? parseCrewEngines(body.engines) : undefined,
           templateSlug: optionalTemplateSlug(body.templateSlug),
           defaultCwd: typeof body.defaultCwd === "string" ? body.defaultCwd : undefined,
           avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
@@ -534,6 +535,8 @@ export async function startServer(options: {
           cwd: typeof body.cwd === "string" ? body.cwd : undefined,
           autoStart: body.autoStart !== false,
           worktree: parseOptionalBool(body.worktree, "worktree"),
+          parent: optionalString(body.parent),
+          parentImplicit: body.parentImplicit === true,
         });
         sendJson(res, 201, job);
         return;
@@ -1189,6 +1192,8 @@ async function handleSocketCommand(
         crewId: String(args.crewId || harness.store.getState().crew[0]?.id || ""),
         cwd: typeof args.cwd === "string" ? args.cwd : undefined,
         worktree: parseOptionalBool(args.worktree, "worktree"),
+        parent: optionalString(args.parent),
+        parentImplicit: args.parentImplicit === true,
       });
     case "job.send_back":
       return harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""));
