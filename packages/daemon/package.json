@@ -35,7 +35,7 @@
     "ws": "^8.18.1"
   },
   "devDependencies": {
-    "@types/node": "^22.13.10",
+    "@types/node": "^26.6.12",
     "@types/ws": "^8.18.0",
     "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.19.3",
