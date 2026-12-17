@@ -501,6 +501,36 @@ describe("NakhodaHarness", () => {
       expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
     });
 
+    it("still points a chat to someone else's change made before its own memory append", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toBe("two");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("resends the pointer when its turn fails after the chat's own memory append", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
     it("rebuilds the system prompt every turn when NAKHODA_CONTEXT_SNAPSHOT=0", async () => {
       vi.stubEnv("NAKHODA_CONTEXT_SNAPSHOT", "0");
       try {

@@ -14,6 +14,8 @@ import {
   type NakhodaSettings,
   type ChatMessage,
   type Checkpoint,
+  type MemoryFile,
+  type MemoryKind,
   type FileDiff,
   type WorkspaceChanges,
   type CrewJob,
@@ -193,10 +195,11 @@ export class NakhodaHarness {
   private readonly keptAfterExit = new Set<string>();
   private readonly transcriptSnapshotAt = new Map<string, number>();
   /**
-   * Per Claude chat: the system prompt its session began with, and the latest context it was told about.
+   * Per Claude chat: the system prompt its session began with, the latest context it was told about, and
+   * the context a running turn is pointing it to (it becomes latest only if that turn completes).
    * shortcut: in memory only, so a daemon restart re-snapshots (one cache miss per chat); persist it if restarts get frequent.
    */
-  private readonly chatContexts = new Map<string, { prompt: string; latest: string }>();
+  private readonly chatContexts = new Map<string, { prompt: string; latest: string; pending?: string }>();
 
   constructor(options: { dataDir?: string; serverUrl: string }) {
     this.store = new DataStore(options.dataDir);
@@ -952,11 +955,11 @@ export class NakhodaHarness {
     const changed = frozen !== undefined && !read.degraded && frozen.latest !== context;
     // Written before the busy check, so the await stays outside the check-to-runTurn window.
     const changedFile = changed ? await this.contextFiles.write(ws.id, context) : undefined;
-    const latestBefore = frozen?.latest;
     const systemPrompt = frozen?.prompt ?? context;
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
+    if (frozen) frozen.pending = changed ? context : undefined;
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
     if (!frozen && claudeChat) this.chatContexts.set(ws.id, { prompt: context, latest: read.degraded ? "" : context });
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
@@ -1049,8 +1052,10 @@ export class NakhodaHarness {
             this.store.scheduleSave();
           },
           onComplete: (finalText) => {
-            // Unless the chat's own memory append moved latest on during the turn (noteOwnContextChange).
-            if (frozen && changed && frozen.latest === latestBefore) frozen.latest = context;
+            if (frozen?.pending !== undefined) {
+              frozen.latest = frozen.pending;
+              frozen.pending = undefined;
+            }
             this.notify(
               `${workspaceLabel(ws)} finished`,
               finalText.slice(0, 120) || "Turn complete",
@@ -1062,6 +1067,7 @@ export class NakhodaHarness {
             resolve(finalText);
           },
           onInterrupted: (partialText) => {
+            if (frozen) frozen.pending = undefined;
             this.notify(`${workspaceLabel(ws)} interrupted`, "Turn stopped before completion", "warning", ws.id);
             this.emit({ type: "workspace_updated", workspace: ws });
             this.store.scheduleSave();
@@ -1070,6 +1076,7 @@ export class NakhodaHarness {
             resolve(partialText ? `${partialText}\n[interrupted]` : "[interrupted]");
           },
           onError: (err) => {
+            if (frozen) frozen.pending = undefined;
             this.appendMessage(ws, {
               id: crypto.randomUUID(),
               role: "system",
@@ -1386,21 +1393,37 @@ export class NakhodaHarness {
 
   // ---- Agent context, memory & transcripts ----
 
-  /** The context injected into every agent turn/session; unreadable pieces are logged and left out. */
   /**
-   * A chat's own `nakhoda memory append` is no news to it: mark the result as already seen, so its next
-   * turn carries no pointer to a change it made itself. Other chats still get theirs.
+   * A memory append made by a chat itself. Its own change is no news to it, so the result is marked as
+   * known; but only if the chat already knew everything before it, or a change made meanwhile by
+   * someone else would be marked known too and never pointed to.
    */
-  async noteOwnContextChange(idOrName: string): Promise<void> {
+  async appendOwnMemory(kind: MemoryKind, text: unknown, idOrName: string): Promise<MemoryFile> {
     const ws = this.findWorkspace(idOrName);
     const entry = ws ? this.chatContexts.get(ws.id) : undefined;
-    if (!ws || !entry) return;
-    const read = { degraded: false };
-    const context = await this.buildAgentContext(ws, read);
-    if (!read.degraded) entry.latest = context;
+    const before = ws && entry ? await this.ownContext(ws) : undefined;
+    const file = await this.memory.append(kind, text, idOrName);
+    if (!ws || !entry || before === undefined || before !== (entry.pending ?? entry.latest)) return file;
+    // The append succeeded: a failure past this point only costs the chat one redundant pointer.
+    try {
+      const after = await this.ownContext(ws);
+      if (after === undefined) return file;
+      if (entry.pending === undefined) entry.latest = after;
+      else entry.pending = after;
+    } catch (err) {
+      logEvent("warn", "harness", "own_context_note_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    }
+    return file;
   }
 
-  /** `report.degraded` is set when a part failed to read and was left out. */
+  /** The workspace's context, or undefined when a part failed to read. */
+  private async ownContext(ws: Workspace): Promise<string | undefined> {
+    const read = { degraded: false };
+    const context = await this.buildAgentContext(ws, read);
+    return read.degraded ? undefined : context;
+  }
+
+  /** The context injected into every agent turn/session; unreadable pieces are logged and left out (`report.degraded`). */
   async buildAgentContext(
     ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">,
     report?: { degraded: boolean }

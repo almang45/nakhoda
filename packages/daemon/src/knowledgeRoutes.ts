@@ -152,15 +152,10 @@ export async function handleKnowledgeSocketCommand(
       return { path: harness.memory.pathFor(kind) };
     }
     case "memory.append": {
-      const source = typeof args.fromWorkspace === "string" ? args.fromWorkspace : "cli";
-      const file = await harness.memory.append(parseMemoryKind(args.kind), args.text, source);
-      if (typeof args.fromWorkspace === "string") {
-        // The append succeeded: a failure here only costs the chat one redundant pointer.
-        await harness.noteOwnContextChange(args.fromWorkspace).catch((err: unknown) => {
-          logEvent("warn", "knowledge", "own_context_note_failed", { workspaceId: args.fromWorkspace, error: errorMessage(err) });
-        });
-      }
-      return file;
+      const kind = parseMemoryKind(args.kind);
+      return typeof args.fromWorkspace === "string"
+        ? harness.appendOwnMemory(kind, args.text, args.fromWorkspace)
+        : harness.memory.append(kind, args.text, "cli");
     }
     case "search":
       return harness.searchTranscripts(validateSearchQuery(args.query), parseSearchLimit(args.n));
