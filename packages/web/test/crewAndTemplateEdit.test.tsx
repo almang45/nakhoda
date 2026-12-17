@@ -87,7 +87,7 @@ describe("crew edit", () => {
   it("disables Add fallback once every engine is used", () => {
     renderBoard();
     fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
-    const add = screen.getByRole("button", { name: "+ Add fallback engine" }) as HTMLButtonElement;
+    const add = screen.getByRole<HTMLButtonElement>("button", { name: "+ Add fallback engine" });
     fireEvent.click(add); // claude:work, claude:personal
     fireEvent.click(add); // agy
     expect(add.disabled).toBe(true);

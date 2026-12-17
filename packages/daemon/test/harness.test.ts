@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, OpsSnapshot, ServerEvent, Workspace } from "@nakhoda/shared";
+import type { AccountGuardState, AccountUsageWindow, CrewJob, OpsSnapshot, ScheduledPrompt, ServerEvent, Workspace } from "@nakhoda/shared";
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
@@ -886,13 +886,17 @@ describe("NakhodaHarness", () => {
     });
 
     describe("engine failover", () => {
-      const window = (o: Record<string, unknown> = {}) => ({
+      const window = (o: Partial<AccountUsageWindow> = {}): AccountUsageWindow => ({
         h5: 10, d7: 10, h5Reset: null, d7Reset: null, updated: Date.now() / 1000, cap: 90, ...o,
       });
-      const guard = (accounts: Record<string, unknown>) =>
-        vi.spyOn(harness.ops, "readAccountGuard").mockResolvedValue({
-          accounts, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount: null,
-        } as never);
+      // The real guard echoes the account it was asked about as defaultAccount.
+      const reply = (accounts: Record<string, AccountUsageWindow>, defaultAccount: string | null = null): AccountGuardState => ({
+        accounts, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount,
+      });
+      const guard = (accounts: Record<string, AccountUsageWindow>) =>
+        vi.spyOn(harness.ops, "readAccountGuard").mockResolvedValue(reply(accounts));
+      const resolveTarget = (sched: ScheduledPrompt) =>
+        (harness as unknown as { resolveScheduleTarget(s: ScheduledPrompt): Promise<{ workspace: Workspace }> }).resolveScheduleTarget(sched);
 
       it("starts on the first eligible profile and records it on workspace and job", async () => {
         guard({ a: window({ h5: 95 }), b: window() });
@@ -938,7 +942,7 @@ describe("NakhodaHarness", () => {
         const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
         expect(job.waitingReason).toBe(`all profiles over cap, earliest reset ${new Date(1_800_000_000_000).toISOString()}`);
         expect(job.blockedUntil).toBe(1_800_000_000_000);
-        g.mockResolvedValue({ accounts: { a: window() }, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount: null } as never);
+        g.mockResolvedValue(reply({ a: window() }));
         await harness.startJob(job.id);
         expect(job).toMatchObject({ status: "in_progress", waitingReason: undefined, blockedUntil: undefined });
       });
@@ -954,11 +958,7 @@ describe("NakhodaHarness", () => {
 
       it("checks plain claude against the space's account", async () => {
         const g = guard({ main: window(), team: window({ h5: 95 }) });
-        // The real guard echoes the account it was asked about as defaultAccount.
-        g.mockImplementation(async (acc) => ({
-          accounts: { main: window(), team: window({ h5: 95 }) }, activeAccount: "", availableAccounts: [],
-          migrationAvailable: false, defaultAccount: acc ?? null,
-        }) as never);
+        g.mockImplementation(async (acc) => reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
         harness.store.getState().settings.defaultClaudeAccount = "main";
         vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
         const space = await harness.spaces.create({ name: "Team", account: "team" });
@@ -973,18 +973,18 @@ describe("NakhodaHarness", () => {
       it("a schedule moves its reused run workspace off a profile that is now over cap", async () => {
         const g = guard({ a: window(), b: window() });
         const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
-        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude:a", targetCrewId: member.id } as never);
-        const first = await (harness as never as { resolveScheduleTarget(s: unknown): Promise<{ workspace: Workspace }> }).resolveScheduleTarget(sched);
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude:a", targetCrewId: member.id });
+        const first = await resolveTarget(sched);
         expect(first.workspace.engine).toBe("claude:a");
-        const again = await (harness as never as { resolveScheduleTarget(s: unknown): Promise<{ workspace: Workspace }> }).resolveScheduleTarget(sched);
+        const again = await resolveTarget(sched);
         expect(again.workspace.id).toBe(first.workspace.id);
-        g.mockResolvedValue({ accounts: { a: window({ h5: 95 }), b: window() }, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount: null } as never);
-        const moved = await (harness as never as { resolveScheduleTarget(s: unknown): Promise<{ workspace: Workspace }> }).resolveScheduleTarget(sched);
+        g.mockResolvedValue(reply({ a: window({ h5: 95 }), b: window() }));
+        const moved = await resolveTarget(sched);
         expect(moved.workspace.engine).toBe("claude:b");
         expect(moved.workspace.id).not.toBe(first.workspace.id);
-        g.mockResolvedValue({ accounts: { a: window({ h5: 95 }), b: window({ d7: 95 }) }, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount: null } as never);
+        g.mockResolvedValue(reply({ a: window({ h5: 95 }), b: window({ d7: 95 }) }));
         await expect(
-          (harness as never as { resolveScheduleTarget(s: unknown): Promise<unknown> }).resolveScheduleTarget(sched)
+          resolveTarget(sched)
         ).rejects.toThrow(/all profiles over cap/);
       });
 
