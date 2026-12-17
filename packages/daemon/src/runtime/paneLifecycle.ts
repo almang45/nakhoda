@@ -8,6 +8,9 @@ import { ValidationError } from "./engines.js";
 /** "shell": the agent exited and the pane is a plain shell now; "closed": that shell was exited too. */
 export type PanePhase = "shell" | "closed";
 
+/** tmux pane option set once the agent in that pane has exited. */
+export const AGENT_EXITED_OPTION = "@nakhoda_agent_exited";
+
 /** Text sent to this pane would run as shell commands, so agent prompts are refused. */
 export class AgentExitedError extends ValidationError {
   constructor(name: string) {
@@ -23,6 +26,8 @@ export class AgentExitedError extends ValidationError {
  *   A sh that returns when the agent is suspended (dash) must continue it, not take it for an exit.
  *   shortcut: macOS's sh (bash 3.2) does not return, so Ctrl+Z in Claude Code hangs there as it did without the wrapper.
  * - No marker, no shell: without it the daemon would type prompts into that shell.
+ * - The pane option lets tmux itself refuse a send (TmuxBackend.sendText) that raced the marker check. It is set
+ *   before the drain, so every send either lands before it and is drained, or is refused.
  * - Input typed while the agent was shutting down is drained, or the shell would run it.
  * A killed session or tmux server takes this wrapper with it, so only a deliberate exit ever writes "closed".
  */
@@ -34,6 +39,7 @@ if [ $# -gt 0 ]; then
   while jobs %% >/dev/null 2>&1; do fg >/dev/null 2>&1; done
   set +m
   printf shell > "$m" || exit 1
+  [ -z "$TMUX" ] || tmux set-option -p -t "$TMUX_PANE" ${AGENT_EXITED_OPTION} 1 || exit 1
   stty -icanon -echo min 0 time 1 && dd of=/dev/null 2>/dev/null
   stty sane
 fi

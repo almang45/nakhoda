@@ -59,6 +59,7 @@ import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
 import { fileDiff, listChanges } from "./git/changes.js";
+import { serialized } from "./git/repoLock.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
@@ -121,6 +122,12 @@ function maxMessagesPerWorkspace(): number {
 const DEFAULT_BG_ACCOUNT = "default";
 const backgroundEngine = (account: string): AgentEngine =>
   account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
+
+interface TerminalSession {
+  sessionName: string;
+  created: boolean;
+  ended?: true;
+}
 
 export class NakhodaHarness {
   readonly store: DataStore;
@@ -290,10 +297,12 @@ export class NakhodaHarness {
       logEvent("info", "harness", "exited_workspace_kept", { workspaceId: ws.id, reason });
       return;
     }
-    // Relaunched while git was being asked: the marker is gone or the session is back.
-    if (this.paneMarkers.read(ws.id) !== "closed" || (await this.tmux.hasSession(ws.externalRef ?? ""))) return;
-    logEvent("info", "harness", "exited_workspace_closed", { workspaceId: ws.id });
-    await this.removeWorkspace(ws.id);
+    // Same lock as a relaunch: whichever comes first wins, so a workspace just relaunched is never removed.
+    await serialized(`terminal:${ws.id}`, async () => {
+      if (this.paneMarkers.read(ws.id) !== "closed" || (await this.tmux.hasSession(ws.externalRef ?? ""))) return;
+      logEvent("info", "harness", "exited_workspace_closed", { workspaceId: ws.id });
+      await this.removeWorkspace(ws.id);
+    });
   }
 
   /** What removing this workspace would destroy or break beyond its own pane; null when nothing. */
@@ -911,7 +920,8 @@ export class NakhodaHarness {
 
     if (ws.backend === "tmux" && ws.externalRef) {
       // The preamble is delivered but not recorded, so the transcript shows what the user typed.
-      await this.tmux.sendText(ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, true);
+      const sent = await this.tmux.sendText(ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, true);
+      if (sent === false) throw new AgentExitedError(workspaceLabel(ws));
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       this.emit({ type: "workspace_updated", workspace: ws });
       return { workspace: ws };
@@ -1061,10 +1071,14 @@ export class NakhodaHarness {
    * Every terminal is a tmux session streamed over control mode: make sure it exists before attaching.
    * A tmux workspace whose session died (or never got one) is given a fresh one under its stable name.
    */
-  async ensureTerminalSession(
-    ws: Workspace,
-    launch: TerminalLaunch = "auto"
-  ): Promise<{ sessionName: string; created: boolean; ended?: true }> {
+  async ensureTerminalSession(ws: Workspace, launch: TerminalLaunch = "auto"): Promise<TerminalSession> {
+    // One at a time per workspace: a second attach must not clear the marker of the shell the first one just started.
+    return serialized(`terminal:${ws.id}`, () => this.launchTerminalSession(ws, launch));
+  }
+
+  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch): Promise<TerminalSession> {
+    // Closed while this launch was waiting for its turn: a new session would belong to no workspace.
+    if (this.findWorkspace(ws.id) !== ws) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
     if (ws.backend === "chat") {
       throw new ValidationError("Chat workspaces have no terminal; open them in the chat view");
     }
@@ -1088,6 +1102,8 @@ export class NakhodaHarness {
       await this.relaunchCommand(ws, this.contextFiles.pathFor(ws.id), launch);
       await this.saveTranscript(ws);
       await this.tmux.killSession(sessionName);
+      // killSession is best effort; clearing the marker of a surviving shell would let prompts reach it.
+      if (await this.tmux.hasSession(sessionName)) throw new Error("Could not stop the old shell; close it and try again");
       alive = false;
     }
     if (!alive) {
