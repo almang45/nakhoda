@@ -55,7 +55,7 @@
     "jsdom": "^31.2.0",
     "tailwindcss": "^4.0.14",
     "typescript": "^5.8.2",
-    "vite": "^6.2.2",
+    "vite": "^8.4.3",
     "vitest": "^5.1.2"
   }
 }
