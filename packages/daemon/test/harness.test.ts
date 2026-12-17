@@ -425,6 +425,46 @@ describe("NakhodaHarness", () => {
       expect(chat().runTurn).not.toHaveBeenCalled();
     });
 
+    it("keeps a resumed Claude chat's system prompt and points to a changed context once", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      const turn = async (text: string, count: number) => {
+        await harness.sendMessage(ws.id, text);
+        await turnStarted(count);
+        const t = lastTurn();
+        t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        t.cb.onComplete("ok");
+        return t;
+      };
+      const first = await turn("one", 1);
+      await harness.memory.append("MEMORY", "fact learned by another agent", "test");
+      const second = await turn("two", 2);
+      expect(second.opts.systemPrompt).toBe(first.opts.systemPrompt);
+      expect(second.opts.systemPrompt).not.toContain("fact learned by another agent");
+      expect(second.prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed since this chat started: read the current version from .*\.md\.\n\ntwo$/);
+      expect(ws.messages.find((m) => m.role === "user" && m.content.startsWith("two"))?.content).toBe("two");
+      const file = /from (.*\.md)\./.exec(second.prompt)![1];
+      expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
+      const third = await turn("three", 3);
+      expect(third.prompt).toBe("three");
+      expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);
+    });
+
+    it("rebuilds the system prompt every turn when NAKHODA_CONTEXT_SNAPSHOT=0", async () => {
+      vi.stubEnv("NAKHODA_CONTEXT_SNAPSHOT", "0");
+      try {
+        const ws = await harness.createWorkspace({ engine: "claude" });
+        await harness.sendMessage(ws.id, "one");
+        lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        lastTurn().cb.onComplete("ok");
+        await harness.memory.append("MEMORY", "fresh fact", "test");
+        await harness.sendMessage(ws.id, "two");
+        expect(lastTurn().opts.systemPrompt).toContain("fresh fact");
+        expect(lastTurn().prompt).toBe("two");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("sendMessage via chat runs a turn and tracks streamed messages", async () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await harness.sendMessage(ws.id, "hello");

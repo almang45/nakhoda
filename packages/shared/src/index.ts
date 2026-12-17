@@ -19,6 +19,8 @@ export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
+  /** Input written to the prompt cache (billed at 1.25x input); a changed system prompt shows up here. */
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 

@@ -219,6 +219,7 @@ export class ChatRunner {
               inputTokens: Number(usage.input_tokens ?? 0),
               outputTokens: Number(usage.output_tokens ?? 0),
               cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+              cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
               costUsd: cost,
             },
           });
@@ -230,6 +231,9 @@ export class ChatRunner {
             cacheReadTokens:
               (workspace.usage.cacheReadTokens ?? 0) +
               Number(usage.cache_read_input_tokens ?? 0),
+            cacheWriteTokens:
+              (workspace.usage.cacheWriteTokens ?? 0) +
+              Number(usage.cache_creation_input_tokens ?? 0),
             costUsd: workspace.usage.costUsd + cost,
           },
         });

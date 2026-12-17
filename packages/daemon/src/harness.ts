@@ -75,6 +75,7 @@ import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
   assembleAgentContext,
+  contextChangedPointer,
   contextPointer,
   prependContext,
   withContextFile,
@@ -191,6 +192,11 @@ export class NakhodaHarness {
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
   private readonly keptAfterExit = new Set<string>();
   private readonly transcriptSnapshotAt = new Map<string, number>();
+  /**
+   * Per Claude chat: the system prompt its session began with, and the latest context it was told about.
+   * shortcut: in memory only, so a daemon restart re-snapshots (one cache miss per chat); persist it if restarts get frequent.
+   */
+  private readonly chatContexts = new Map<string, { prompt: string; latest: string }>();
 
   constructor(options: { dataDir?: string; serverUrl: string }) {
     this.store = new DataStore(options.dataDir);
@@ -936,9 +942,18 @@ export class NakhodaHarness {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
-    const systemPrompt = ws.backend === "chat" ? await this.buildAgentContext(ws) : "";
+    const context = ws.backend === "chat" ? await this.buildAgentContext(ws) : "";
+    // A resumed Claude session keeps the system prompt it began with: any change to it re-bills the whole
+    // conversation as a prompt-cache write. A changed context is pointed to once instead.
+    const frozen = ws.backend === "chat" && isClaudeEngine(ws.engine) && contextSnapshotEnabled() && ws.sessionId
+      ? this.chatContexts.get(ws.id)
+      : undefined;
+    const changedFile = frozen && frozen.latest !== context ? await this.contextFiles.write(ws.id, context) : undefined;
+    const systemPrompt = frozen?.prompt ?? context;
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
+    if (frozen) frozen.latest = context;
+    else if (ws.backend === "chat" && isClaudeEngine(ws.engine)) this.chatContexts.set(ws.id, { prompt: context, latest: context });
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
@@ -989,7 +1004,11 @@ export class NakhodaHarness {
     }
 
     // `agy -p` is stateless and has no system-prompt flag, so every turn carries the context.
-    const turnPrompt = ws.engine === "agy" ? prependContext(systemPrompt, formatted) : formatted;
+    const turnPrompt = ws.engine === "agy"
+      ? prependContext(systemPrompt, formatted)
+      : changedFile
+        ? `${contextChangedPointer(changedFile)}\n\n${formatted}`
+        : formatted;
 
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
@@ -1236,6 +1255,7 @@ export class NakhodaHarness {
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
+    this.chatContexts.delete(ws.id);
     await this.contextFiles.remove(ws.id).catch((err: unknown) => {
       logEvent("warn", "harness", "context_file_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
     });
@@ -1948,4 +1968,9 @@ export class NakhodaHarness {
         logEvent("error", "delivery", "deliver_run_failed", { scheduleId: sched.id, error: errorMessage(err) });
       });
   }
+}
+
+/** NAKHODA_CONTEXT_SNAPSHOT=0 rebuilds the Claude chat system prompt every turn (the old behaviour). */
+function contextSnapshotEnabled(): boolean {
+  return process.env.NAKHODA_CONTEXT_SNAPSHOT !== "0";
 }

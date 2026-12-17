@@ -125,6 +125,11 @@ export function withContextFile(engine: AgentEngine, command: string[], contextF
   ];
 }
 
+/** Told once per change to a resumed Claude chat, whose system prompt stays as its session began. */
+export function contextChangedPointer(contextFile: string): string {
+  return `[nakhoda] Your role, memory or user profile changed since this chat started: read the current version from ${contextFile}.`;
+}
+
 export function contextPointer(contextFile: string): string {
   return `[nakhoda] Before you start, read your role, memory and user profile from ${contextFile} and follow it.`;
 }
