@@ -12,6 +12,7 @@ import type {
   Workspace,
 } from "@nakhoda/shared";
 import {
+  BarChart3,
   Bell,
   Brain,
   Clock,
@@ -27,6 +28,7 @@ import { TopOpsBar, workspaceAccount } from "./components/TopOpsBar";
 import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewBoard } from "./components/CrewBoard";
+import { UsageView } from "./components/UsageView";
 import { EngineSelect, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
 import { WelcomeScreen } from "./components/WelcomeScreen";
@@ -69,7 +71,7 @@ import {
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
 
-type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
+type NavMode = "workspace" | "crew" | "schedules" | "memory" | "usage" | "settings";
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
 
@@ -688,6 +690,19 @@ export function App() {
           </button>
 
           <button
+            onClick={() => setNav("usage")}
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium ${
+              nav === "usage"
+                ? "bg-indigo-600/20 text-indigo-200"
+                : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <BarChart3 className="h-3.5 w-3.5" /> Usage
+            </span>
+          </button>
+
+          <button
             onClick={() => setNav("settings")}
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium ${
               nav === "settings"
@@ -736,6 +751,8 @@ export function App() {
               />
             ) : nav === "schedules" ? (
               <SchedulesSkillsView schedules={schedules} accounts={accounts} defaultAccount={defaultAccount} />
+            ) : nav === "usage" ? (
+              <UsageView />
             ) : nav === "settings" ? (
               <SettingsView ops={ops} />
             ) : nav === "memory" ? (

@@ -26,6 +26,7 @@ import type {
   Space,
   StatusExplanation,
   TranscriptSearchHit,
+  UsageReport,
   Workspace,
   WorkspaceRemovalResult,
 } from "@nakhoda/shared";
@@ -99,6 +100,14 @@ export const api = {
   checkAuth: async () => {
     await req<{ ok: boolean }>("/api/auth/check");
     markAuthorized();
+  },
+
+  getUsage: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    const qs = q.toString();
+    return req<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
   },
 
   listHerdrTerminals: () => req<HerdrTerminalList>("/api/herdr/terminals"),

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { estimateCostUsd, type UsageRecord, type WatchInfo } from "@nakhoda/shared";
+import { estimateCostUsd, type UsageMapArm, type UsageRecord, type UsageReport, type UsageTotals, type WatchInfo } from "@nakhoda/shared";
 import { errorCode, errorMessage, logEvent } from "./log.js";
+import { ValidationError } from "./runtime/engines.js";
 
 /** Claude's prompt cache lives 5 minutes: a turn after a longer pause re-writes the whole context. */
 export const CACHE_TTL_MS = 5 * 60_000;
@@ -111,4 +112,88 @@ export function monthsBetween(from: number, to: number): string[] {
     d.setUTCMonth(d.getUTCMonth() + 1);
   }
   return months;
+}
+
+const emptyTotals = (): UsageTotals => ({
+  turns: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  costUsd: 0,
+  unpricedTurns: 0,
+});
+
+function add(t: UsageTotals, r: UsageRecord): void {
+  t.turns++;
+  t.inputTokens += r.inputTokens;
+  t.outputTokens += r.outputTokens;
+  t.cacheReadTokens += r.cacheReadTokens;
+  t.cacheWriteTokens += r.cacheWriteTokens;
+  if (r.costUsd === null) t.unpricedTurns++;
+  else t.costUsd += r.costUsd;
+}
+
+const promptTokens = (r: UsageRecord): number => r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens;
+
+export function summarizeUsage(records: UsageRecord[], from: number, to: number): UsageReport {
+  const report: UsageReport = {
+    from,
+    to,
+    used: emptyTotals(),
+    byEngine: {},
+    byAccount: {},
+    byCrew: {},
+    byJob: {},
+    avoided: emptyTotals(),
+    bareCliUsd: 0,
+    mapAb: [],
+  };
+  const group = (map: Record<string, UsageTotals>, key: string | undefined, r: UsageRecord): void => {
+    if (key) add((map[key] ??= emptyTotals()), r);
+  };
+  const arms = new Map<string, { on: [number, number]; off: [number, number] }>();
+  for (const r of records) {
+    if (r.kind === "avoided") {
+      add(report.avoided, r);
+      continue;
+    }
+    add(report.used, r);
+    group(report.byEngine, r.engine, r);
+    group(report.byAccount, r.account ?? "default", r);
+    group(report.byCrew, r.crewId, r);
+    group(report.byJob, r.jobId, r);
+    if (r.repo && r.mapEnabled !== undefined) {
+      const a = arms.get(r.repo) ?? { on: [0, 0], off: [0, 0] };
+      const arm = r.mapEnabled ? a.on : a.off;
+      arm[0]++;
+      arm[1] += promptTokens(r);
+      arms.set(r.repo, a);
+    }
+  }
+  const perTurn = ([turns, tokens]: [number, number]): UsageMapArm => ({
+    turns,
+    promptTokensPerTurn: turns ? Math.round(tokens / turns) : 0,
+  });
+  report.mapAb = [...arms].map(([repo, a]) => ({ repo, on: perTurn(a.on), off: perTurn(a.off) })).sort((x, y) => x.repo.localeCompare(y.repo));
+  report.bareCliUsd = report.used.costUsd + report.avoided.costUsd;
+  return report;
+}
+
+const DAY_MS = 24 * 3600_000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** `from`/`to` as UTC dates (YYYY-MM-DD, `to` inclusive); defaults to the last 30 days. */
+export function parseUsageRange(fromArg: unknown, toArg: unknown, now = Date.now()): { from: number; to: number } {
+  const day = (v: unknown, name: string): number | undefined => {
+    if (v === undefined || v === null || v === "") return undefined;
+    const ms = typeof v === "string" && DATE.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN;
+    if (Number.isNaN(ms)) throw new ValidationError(`${name} must be a date like 2026-01-31`);
+    return ms;
+  };
+  const toDay = day(toArg, "to");
+  const to = toDay === undefined ? now : toDay + DAY_MS;
+  const from = day(fromArg, "from") ?? to - 30 * DAY_MS;
+  if (from >= to) throw new ValidationError("from must be before to");
+  return { from, to };
 }

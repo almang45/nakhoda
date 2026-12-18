@@ -31,6 +31,7 @@ import {
   type Space,
   type TerminalLaunch,
   type TokenCounts,
+  type UsageReport,
   type WatchInfo,
   type TranscriptSearchHit,
   type HerdrLink,
@@ -70,7 +71,7 @@ import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from ".
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
-import { UsageLog, avoidedTurn } from "./usage.js";
+import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
@@ -494,6 +495,10 @@ export class NakhodaHarness {
     this.agentStatus.stop();
     this.watches.stopAll();
     this.chat.killAll();
+  }
+
+  async usageReport(range: { from: number; to: number }): Promise<UsageReport> {
+    return summarizeUsage(await this.usage.read(range.from, range.to), range.from, range.to);
   }
 
   addWatch(idOrName: string, req: WatchRequest): WatchInfo {

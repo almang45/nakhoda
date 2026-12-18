@@ -11,6 +11,7 @@ import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
 import { runWatch } from "./watchCommands.js";
+import { runUsage } from "./usageCommands.js";
 import { GIT_COMMANDS, reportRemoval, reportWorktree, runGitCommand } from "./gitCommands.js";
 
 // Same resolver as the daemon's DataStore, so both agree on NAKHODA_DATA and the XDG rules.
@@ -37,6 +38,8 @@ Usage:
   nakhoda watch (--cmd "<command>" | --pr <url>) [--until <regex>] [--every 5m] [--target WS]
                             the daemon runs the read-only check (no shell) and wakes this chat only on a change
                             or a match; no-change checks cost no tokens. \`watch list\`, \`watch stop <id>\`
+  nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
+                            tokens and cost per engine, account, crew and job; avoided turns and map A/B (estimates)
   nakhoda send <target> [--wait] <message>
   nakhoda read <target> [--screen] [-n N]
   nakhoda explain <target>   why a workspace has its status (hook event or screen rule, and when)
@@ -253,6 +256,11 @@ async function main(): Promise<void> {
       process.exitCode = code;
     },
   };
+
+  if (cmd === "usage") {
+    await runUsage(argv.slice(1), callSocket, consoleIo);
+    return;
+  }
 
   if (cmd === "watch") {
     await runWatch(argv.slice(1), fromWorkspace, callSocket, consoleIo);

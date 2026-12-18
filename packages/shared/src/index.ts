@@ -748,3 +748,36 @@ export interface WatchInfo {
   consecutiveErrors: number;
   lastCheckAt?: number;
 }
+
+export interface UsageTotals {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Sum of the priced turns; see unpricedTurns for the ones whose cost is unknown. */
+  costUsd: number;
+  unpricedTurns: number;
+}
+
+/** One arm of the per-repo map A/B: prompt tokens (input + cache read + cache write) per turn. */
+export interface UsageMapArm {
+  turns: number;
+  promptTokensPerTurn: number;
+}
+
+/** GET /api/usage: Claude chat turns in [from, to), and the turns watches avoided (estimates). */
+export interface UsageReport {
+  from: number;
+  to: number;
+  used: UsageTotals;
+  byEngine: Record<string, UsageTotals>;
+  byAccount: Record<string, UsageTotals>;
+  byCrew: Record<string, UsageTotals>;
+  byJob: Record<string, UsageTotals>;
+  /** Estimated: what the no-change watch checks would have cost as chat turns. */
+  avoided: UsageTotals;
+  /** Estimated cost of the same work driven by a bare CLI: used + avoided. */
+  bareCliUsd: number;
+  mapAb: Array<{ repo: string; on: UsageMapArm; off: UsageMapArm }>;
+}

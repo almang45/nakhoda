@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecord } from "@nakhoda/shared";
-import { UsageLog, monthsBetween } from "../src/usage.js";
+import { UsageLog, monthsBetween, parseUsageRange, summarizeUsage } from "../src/usage.js";
 import { primaryModel } from "../src/runtime/chatRunner.js";
 
 const rec = (ts: number, extra: Partial<UsageRecord> = {}): UsageRecord => ({
@@ -62,5 +62,35 @@ describe("primaryModel", () => {
   it("picks the model that cost the most in a turn", () => {
     expect(primaryModel({ "claude-haiku-4-5": { costUSD: 0.01 }, "claude-opus-5-5": { costUSD: 0.4 } })).toBe("claude-opus-5-5");
     expect(primaryModel(undefined)).toBeUndefined();
+  });
+});
+
+describe("summarizeUsage", () => {
+
+  it("groups turns, keeps avoided turns apart, and compares map on/off per repo", () => {
+    const report = summarizeUsage(
+      [
+        rec(1, { account: "work", crewId: "crew-a", jobId: "job-1", repo: "/r", mapEnabled: true, inputTokens: 10, cacheReadTokens: 90, cacheWriteTokens: 0 }),
+        rec(2, { account: "work", repo: "/r", mapEnabled: true, inputTokens: 30, cacheReadTokens: 70, cacheWriteTokens: 0 }),
+        rec(3, { engine: "claude:alt", repo: "/r", mapEnabled: false, inputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null }),
+        rec(4, { kind: "avoided", costUsd: 0.02 }),
+      ],
+      0,
+      10
+    );
+    expect(report.used).toMatchObject({ turns: 3, costUsd: 1, unpricedTurns: 1 });
+    expect(Object.keys(report.byEngine)).toEqual(["claude", "claude:alt"]);
+    expect(report.byAccount).toMatchObject({ work: { turns: 2 }, default: { turns: 1 } });
+    expect(report.byCrew).toMatchObject({ "crew-a": { turns: 1 } });
+    expect(report.byJob).toMatchObject({ "job-1": { turns: 1 } });
+    expect(report.avoided).toMatchObject({ turns: 1, costUsd: 0.02 });
+    expect(report.bareCliUsd).toBeCloseTo(1.02);
+    expect(report.mapAb).toEqual([{ repo: "/r", on: { turns: 2, promptTokensPerTurn: 100 }, off: { turns: 1, promptTokensPerTurn: 300 } }]);
+  });
+
+  it("parses UTC date ranges with an inclusive end and a 30-day default", () => {
+    expect(parseUsageRange("2026-01-01", "2026-01-31")).toEqual({ from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 1, 1) });
+    expect(parseUsageRange(undefined, undefined, 31 * 86_400_000)).toEqual({ from: 86_400_000, to: 31 * 86_400_000 });
+    expect(() => parseUsageRange("2026-1-1", undefined)).toThrow(/date/);
   });
 });

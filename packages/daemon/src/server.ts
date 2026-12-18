@@ -35,6 +35,7 @@ import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { parseWatchRequest } from "./watch.js";
+import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
 import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
@@ -321,6 +322,11 @@ export async function startServer(options: {
         const ref = parsePullRequestUrl(url.searchParams.get("url") ?? "");
         if (!ref) throw new ValidationError("url must be a https://github.com/<owner>/<repo>/pull/<number> link");
         sendJson(res, 200, await fetchPullRequest(ref));
+        return;
+      }
+
+      if (pathname === "/api/usage" && req.method === "GET") {
+        sendJson(res, 200, await harness.usageReport(parseUsageRange(url.searchParams.get("from"), url.searchParams.get("to"))));
         return;
       }
 
@@ -1214,6 +1220,8 @@ async function handleSocketCommand(
       if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");
       return harness.addWatch(target, parseWatchRequest(args));
     }
+    case "usage":
+      return harness.usageReport(parseUsageRange(args.from, args.to));
     case "watch.list":
       return harness.watches.list();
     case "watch.stop": {

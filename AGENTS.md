@@ -103,6 +103,7 @@ nakhoda changes "$NAKHODA_WORKSPACE"        # uncommitted changes against HEAD
 nakhoda diff "$NAKHODA_WORKSPACE" src/a.ts  # unified diff; every changed file without a path
 nakhoda watch --cmd "gh run list -L1" --until completed --every 5m   # daemon-side check; wakes this chat only on change/match
 nakhoda watch --pr https://github.com/acme/app/pull/7 | watch list | watch stop <id>
+nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]   # same report as GET /api/usage and the Usage page; avoided turns are estimates
 nakhoda schedule list
 nakhoda schedule pause|resume|run <id|name>
 nakhoda login-url   # Web UI login URL (contains the API token)
