@@ -1,11 +1,17 @@
 import path from "node:path";
-import { serveStdio, ensureFresh, findSymbol, openMap, dbPath, outline, repoRoot, stats, tree, updateMap, whoUses } from "@nakhoda/map";
+import { serveStdio, ensureFresh, findSymbol, openMap, dbPath, outline, repoRoot, runtimeError, stats, tree, updateMap, whoUses } from "@nakhoda/map";
 
 const USAGE = `Usage: nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
        options: --root DIR (default: the git root of the current folder), --json (build, stats)`;
 
 export interface MapIo {
   log(line: string): void;
+}
+
+/** A clean failure (exit 1, one line) when tree-sitter itself could not load, instead of answers from a map that cannot update. */
+function failIfParserDown(): void {
+  const down = runtimeError();
+  if (down) throw new Error(`map unavailable: the parser could not load (${down})`);
 }
 
 function flag(argv: string[], name: string): string | undefined {
@@ -45,10 +51,12 @@ export async function runMapCommand(argv: string[], io: MapIo, cwd: string, data
     const report = await updateMap({ dataDir, root, force: rest.includes("--force") });
     io.log(json ? JSON.stringify(report) : `${report.root}: ${report.files} files, ${report.symbols} symbols (${report.parsed} read, ${report.removed} removed${report.parseErrors ? `, ${report.parseErrors} parse errors` : ""}${report.truncated ? ", truncated at 20000 files" : ""}) in ${report.ms} ms`);
     if (report.firstParseError) io.log(`parse error: ${report.firstParseError}`);
+    failIfParserDown();
     return true;
   }
 
   await ensureFresh({ dataDir, root });
+  failIfParserDown();
   const db = openMap(dbPath(dataDir, root));
   try {
     if (sub === "stats") {

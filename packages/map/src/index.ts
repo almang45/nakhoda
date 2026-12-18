@@ -5,3 +5,4 @@ export { CAPS, capped, findSymbol, outline, stats, tree, whoUses, type Stats } f
 export { BRIEF_FRAMING, BRIEF_INSTRUCTION, safeCiCommand, BRIEF_MAX, buildBrief, readBrief, repoBrief } from "./brief.js";
 export { callTool, handleMessage, serveStdio } from "./mcp.js";
 export { hotSpots, projectMap } from "./projectMap.js";
+export { runtimeError } from "./lang.js";

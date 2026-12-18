@@ -2,6 +2,7 @@ import readline from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { dbPath, openMap } from "./db.js";
 import { ensureFresh } from "./indexer.js";
+import { runtimeError } from "./lang.js";
 import { projectMap } from "./projectMap.js";
 import { findSymbol, outline, whoUses } from "./query.js";
 
@@ -54,6 +55,8 @@ export async function callTool(dataDir: string, root: string, name: string, args
       new Promise<symbol>((r) => (timer = setTimeout(() => r(timedOut), BUILD_TIMEOUT_MS))),
     ]).finally(() => clearTimeout(timer));
     if (fresh === timedOut) return text("map unavailable: the index is still building, try again in a moment.", true);
+    const down = runtimeError();
+    if (down) return text(`map unavailable: the parser could not load (${down})`, true);
     const db = openMap(dbPath(dataDir, root));
     try {
       switch (name) {

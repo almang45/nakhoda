@@ -56,6 +56,21 @@ describe("project map MCP injection", () => {
     expect(await buildMapInChild("'/nonexistent/nakhoda'", "/d", "/r", 5_000)).toBe(false);
   });
 
+  it("logs a parser that cannot load once per reason, other build failures every time", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const down = path.join(dir, "down-nakhoda");
+    await fs.writeFile(down, "#!/bin/sh\necho 'map unavailable: the parser could not load (ENOENT x)' >&2\nexit 1\n", { mode: 0o755 });
+    const broken = path.join(dir, "broken-nakhoda");
+    await fs.writeFile(broken, "#!/bin/sh\necho boom >&2\nexit 2\n", { mode: 0o755 });
+    for (let i = 0; i < 3; i++) expect(await buildMapInChild(`'${down}'`, "/d", "/r", 5_000)).toBe(false);
+    for (let i = 0; i < 2; i++) expect(await buildMapInChild(`'${broken}'`, "/d", "/r", 5_000)).toBe(false);
+    const events = stderr.mock.calls.map(([line]) => JSON.parse(String(line)) as { event: string; error: string });
+    expect(events.filter((e) => e.event === "map_parser_unavailable")).toEqual([
+      expect.objectContaining({ error: "map unavailable: the parser could not load (ENOENT x)" }),
+    ]);
+    expect(events.filter((e) => e.event === "map_build_failed")).toHaveLength(2);
+  });
+
   it("adds --mcp-config for Claude engines only, before --settings", () => {
     const opts = { claudeSettingsPath: "/d/s.json", claudeMcpConfigPath: "/d/m.json" };
     expect(engineCommand("claude", opts)).toEqual(["claude", "--mcp-config=/d/m.json", "--settings", "/d/s.json"]);

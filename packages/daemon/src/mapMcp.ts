@@ -44,6 +44,20 @@ export async function prepareMapMcp(dataDir: string): Promise<MapMcp | null> {
   }
 }
 
+const reportedUnavailable = new Set<string>();
+
+/** A parser that cannot load fails every build the same way: log each distinct reason once, other failures every time. */
+function logBuildFailure(err: Error, stderr: string): void {
+  const unavailable = /^map unavailable: .*/m.exec(stderr)?.[0];
+  if (!unavailable) {
+    logEvent("warn", "map", "map_build_failed", { error: errorMessage(err) });
+    return;
+  }
+  if (reportedUnavailable.has(unavailable)) return;
+  reportedUnavailable.add(unavailable);
+  logEvent("warn", "map", "map_parser_unavailable", { error: unavailable });
+}
+
 /**
  * Builds or updates a repository's map in a child `nakhoda map build`, so parsing never runs on the daemon's event
  * loop (HTTP, WebSocket and terminal streaming stay responsive). A build cut off by the timeout keeps what it has
@@ -55,8 +69,8 @@ export function buildMapInChild(prefix: string, dataDir: string, root: string, t
       "/bin/sh",
       ["-c", `exec ${prefix} map build --root "$1"`, "nakhoda-map", root],
       { env: { ...process.env, NAKHODA_DATA: dataDir }, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
-      (err) => {
-        if (err) logEvent("warn", "map", "map_build_failed", { error: errorMessage(err) });
+      (err, _stdout, stderr) => {
+        if (err) logBuildFailure(err, String(stderr));
         resolve(!err);
       }
     );
