@@ -22,6 +22,8 @@ const settings = (over: Partial<NakhodaSettings> = {}): NakhodaSettings => ({
   defaultClaudeAccount: null,
   workdirs: ["/a", "/b"],
   disabledMods: [],
+  projectMap: true,
+  projectBrief: true,
   ...over,
 });
 

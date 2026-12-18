@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, Workspace } from "@nakhoda/shared";
-import { buildAgentEnv, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
+import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
 
 export interface ChatTurnCallbacks {
   onMessage: (msg: ChatMessage) => void;
@@ -44,6 +44,19 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
   child.kill(signal);
 }
 
+/** `claude -p` arguments for one chat turn. */
+export function claudeChatArgs(
+  prompt: string,
+  sessionId: string | undefined,
+  opts: { systemPrompt?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
+): string[] {
+  const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+  if (sessionId) args.push("--resume", sessionId);
+  if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
+  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
+  return args;
+}
+
 export class ChatRunner {
   private active = new Map<string, ActiveTurn>();
 
@@ -76,6 +89,8 @@ export class ChatRunner {
       systemPrompt?: string;
       /** Nakhoda hook settings for `claude --settings`; absent when hooks are off. */
       claudeSettingsPath?: string | null;
+      /** MCP config with the project map server; absent when the setting is off. */
+      claudeMcpConfigPath?: string | null;
       /** Directory with the bundled `nakhoda` CLI, put first on the agent's PATH. */
       cliBinDir?: string;
     },
@@ -97,14 +112,7 @@ export class ChatRunner {
 
     if (isClaudeEngine(workspace.engine)) {
       bin = "claude";
-      args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
-      if (workspace.sessionId) {
-        args.push("--resume", workspace.sessionId);
-      }
-      if (opts.systemPrompt) {
-        args.push("--append-system-prompt", opts.systemPrompt);
-      }
-      args.push(...claudeSettingsArgs(opts.claudeSettingsPath));
+      args = claudeChatArgs(prompt, workspace.sessionId, opts);
     } else if (workspace.engine === "agy") {
       bin = "agy";
       args = ["-p", prompt];

@@ -1,0 +1,37 @@
+{
+  "name": "@nakhoda/map",
+  "version": "0.3.6",
+  "description": "Nakhoda project map: per-repo SQLite symbol index built with tree-sitter, shared by the CLI, MCP server and daemon",
+  "license": "MIT",
+  "author": "Alfonsus Manggala N Subiakto",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/almang45/nakhoda.git",
+    "directory": "packages/map"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "tree-sitter-wasms": "0.1.13",
+    "web-tree-sitter": "0.25.10"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@vitest/coverage-v8": "^5.1.2",
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.2"
+  }
+}

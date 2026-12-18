@@ -50,6 +50,7 @@ nakhoda/
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move
 │   │       ├── spaceRoutes.ts   # REST + socket handlers for spaces
 │   │       └── store.ts         # Persistent JSON state & memory files (data dir, see README)
+│   ├── map/                     # @nakhoda/map — per-repo SQLite symbol index (node:sqlite + web-tree-sitter): lang.ts (extractors), indexer.ts (git-aware incremental update), resolve.ts (imports), query.ts (capped answers)
 │   ├── cli/                     # @nakhoda/cli — `nakhoda` CLI client talking over the Unix control socket
 │   └── web/                     # @nakhoda/web — React 19 + Vite + Tailwind v4 + xterm.js PWA
 └── AGENTS.md
@@ -107,9 +108,13 @@ nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space>
 nakhoda template list | show <slug>
 nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> "<fact>"
 nakhoda search "<query>" [-n N]
+nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]   # symbol index of the current repo; works without the daemon
+nakhoda mcp   # stdio MCP server (find_symbol, outline, who_uses, project_map) for the current repo; injected into Claude agents, not run by hand
 ```
 
 Child agents additionally get `NAKHODA_PARENT`. The parent/child tree lives in `packages/daemon/src/hierarchy.ts` (`AgentHierarchy`): it validates parents (exists, no cycles, `NAKHODA_MAX_TREE_DEPTH` default 4 levels, `NAKHODA_MAX_CHILDREN` default 10), turns `workspace_updated`/`workspace_removed` events into debounced `[from <child>] status: …` notes (opt-out `--no-notify`; never to `shell` parents; held after the parent is interrupted until its next turn ends), owns `wait --children` waiters (aborted on socket disconnect) and the cascade kill (`--outlive-parent` children re-parent to null). It never detects status itself. Persisted `parentId` is normalized on load (absent/dangling/cyclic → `null`).
+
+Claude agents (tmux and chat) also get the `nakhoda-map` MCP server through `claude --mcp-config <data dir>/hooks/claude-mcp.json` (`mapMcp.ts`, running `nakhoda mcp` via `sh -c exec`; `--mcp-config` precedes `--settings` because it takes a list). The daemon loads `@nakhoda/map` lazily (a missing `node:sqlite` or grammar logs `map_library_unavailable` and only disables the brief), and builds the index for the brief in a child `nakhoda map build` (never on its event loop, 5 s budget; batches are committed so a cut-off build resumes). Claude agents also get a repo brief (`packages/map/src/brief.ts`, ≤ 6 KB: name, `package.json`/`pyproject.toml` description (never README prose), languages, commands from manifests/Makefile/CI (CI words limited to known subcommands, scripts and flags), entry points, `AGENTS.md`/`CLAUDE.md` pointers, main folders) in `<project-brief>` via `Harness.projectBrief()`, placed before the memory files in `assembleAgentContext`. It is a pure function of the repo's files with no counts, dates or git history, so it is byte-identical until structure or manifests change; the 90-day hot spots live in `project_map` only. #89 (freezing the context per chat session) is separate and not relied on. Settings `projectBrief` (default on) turns the brief off; `projectMap` (default on) off drops the flag and the brief; answers are capped at 3-5 KB and a failing index answers "map unavailable" without blocking the turn. `lang.ts` reads and validates every wasm itself (emscripten loading a missing or broken `tree-sitter.wasm` leaves an unhandled rejection that kills the process); a load failure is remembered per grammar folder, MCP tools and `nakhoda map` then answer "map unavailable", and the daemon logs `map_parser_unavailable` once per reason.
 
 Every agent Nakhoda launches receives a context built by `packages/daemon/src/agentContext.ts`: harness/CLI notes, its role template body (`templates.ts`, `<data dir>/templates/<slug>.md`), skill names, crew persona and crew memory, then `MEMORY.md` and `USER.md` (`memory.ts`, 8 KB each). Record durable facts with `nakhoda memory append` rather than editing those files wholesale. Transcripts (`transcripts.ts`) are snapshotted to `<data dir>/transcripts/` and searched with `nakhoda search`. REST routes for these live in `knowledgeRoutes.ts`.
 
@@ -126,6 +131,7 @@ Every agent Nakhoda launches receives a context built by `packages/daemon/src/ag
   - `NAKHODA_MAX_CHECKPOINTS`: checkpoint refs kept per workspace (default 20)
   - Checkpoint commits honour the repo's `commit.gpgsign`/signing config; run the daemon with the signing agent reachable (e.g. `SSH_AUTH_SOCK`). Signing failures fail the checkpoint, never fall back to unsigned.
   - `NAKHODA_SSH_AUTH_SOCK`: absolute path to an SSH agent unix socket (e.g. 1Password's) that only the daemon's git commands use as `SSH_AUTH_SOCK` (`git/sshAuthSock.ts`, read once at startup; invalid values are logged and ignored, never fatal). It is stripped from agent envs; agents keep their inherited `SSH_AUTH_SOCK`.
+  - `NAKHODA_MAP_WASM_DIR`: folder with `tree-sitter.wasm` + `tree-sitter-<lang>.wasm` for the project map; default is the installed `tree-sitter-wasms` package, then `map-wasm/` next to the executable (a bun-compiled sidecar has no `node_modules`). The release stages the grammars with `scripts/stage-map-wasm.sh` into `src-tauri/map-wasm/`, bundled as a Tauri resource, and the desktop shell sets this variable for the daemon sidecar
   - `NAKHODA_TMUX_SOCKET`: dedicated tmux socket name (default `nakhoda`)
   - `NAKHODA_TOKEN`: pin the HTTP/WS bearer token instead of `$NAKHODA_DATA/token` (32-256 chars of `[A-Za-z0-9._~-]`)
   - `NAKHODA_ALLOWED_ORIGINS`: comma-separated extra browser origins allowed for CORS and WebSocket upgrades

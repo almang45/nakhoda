@@ -1,3 +1,10 @@
+import type * as MapNs from "@nakhoda/map";
+import { buildMapInChild, prepareMapMcp, type MapMcp } from "./mapMcp.js";
+
+/** An index build slower than this is left to finish in the background; that session starts without a brief. */
+const BRIEF_TIMEOUT_MS = 5_000;
+
+type MapLib = typeof MapNs;
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -247,11 +254,15 @@ export class NakhodaHarness {
     });
   }
 
+  private mapMcp: MapMcp | null = null;
+  private mapLib: Promise<MapLib | null> | null = null;
+
   async init(): Promise<void> {
     await this.store.init();
     const legacySessions = await this.tmux.adoptLegacySocket();
     this.cliBinDir = (await prepareCliBinDir(this.store.dataDir, { legacyLink: legacySessions })) ?? undefined;
     await this.agentStatus.prepare(this.store.dataDir);
+    this.mapMcp = await prepareMapMcp(this.store.dataDir);
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
     this.reconcileAfterRestart();
     this.hierarchy.baseline();
@@ -516,6 +527,8 @@ export class NakhodaHarness {
       ...(patch.defaultClaudeAccount === undefined ? {} : { defaultClaudeAccount: patch.defaultClaudeAccount }),
       ...(patch.workdirs ? { workdirs: patch.workdirs.length } : {}),
       ...(patch.disabledMods ? { disabledMods: patch.disabledMods } : {}),
+      ...(patch.projectMap === undefined ? {} : { projectMap: patch.projectMap }),
+      ...(patch.projectBrief === undefined ? {} : { projectBrief: patch.projectBrief }),
     });
     await this.refreshOps();
     return this.getSettings();
@@ -734,9 +747,17 @@ export class NakhodaHarness {
 
   /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
   private agentCommand(ws: Pick<Workspace, "engine">, contextFile: string, extraArgs: string[] = []): string[] {
-    const command = engineCommand(ws.engine, { claudeSettingsPath: this.agentStatus.claudeSettingsPath });
+    const command = engineCommand(ws.engine, {
+      claudeSettingsPath: this.agentStatus.claudeSettingsPath,
+      claudeMcpConfigPath: this.mapMcpConfigPath(),
+    });
     // The context wrapper appends its flag after these, so extra args reach the agent intact.
     return withContextFile(ws.engine, [...command, ...extraArgs], contextFile);
+  }
+
+  /** The MCP config for `claude --mcp-config`: null when the project map setting is off or the CLI was not found. */
+  private mapMcpConfigPath(): string | null {
+    return this.store.getState().settings.projectMap ? (this.mapMcp?.file ?? null) : null;
   }
 
   /** A child inherits its parent's space; naming a different one is an error rather than a silent override. */
@@ -979,6 +1000,7 @@ export class NakhodaHarness {
           serverUrl: this.serverUrl,
           systemPrompt,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
+          claudeMcpConfigPath: this.mapMcpConfigPath(),
           cliBinDir: this.cliBinDir,
         },
         {
@@ -1337,7 +1359,7 @@ export class NakhodaHarness {
   // ---- Agent context, memory & transcripts ----
 
   /** The context injected into every agent turn/session; unreadable pieces are logged and left out. */
-  async buildAgentContext(ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId">): Promise<string> {
+  async buildAgentContext(ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
     const slug = ws.templateSlug ?? member?.templateSlug;
     const optional = async <T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> => {
@@ -1354,6 +1376,7 @@ export class NakhodaHarness {
       slug ? optional(`template:${slug}`, () => this.templates.get(slug), null) : Promise.resolve(null),
       member ? optional("crew memory", () => fs.readFile(member.memoryPath, "utf8"), "") : Promise.resolve(""),
     ]);
+    const projectBrief = await optional("project brief", () => this.projectBrief(ws), "");
     return assembleAgentContext({
       workspace: { id: ws.id, name: ws.name },
       sharedMemory,
@@ -1362,7 +1385,49 @@ export class NakhodaHarness {
       crew: member ?? null,
       crewMemory,
       hierarchyNote: hierarchyPromptNote(ws),
+      projectBrief,
     });
+  }
+
+  /**
+   * The map library is loaded on first use: it needs `node:sqlite` and the tree-sitter grammars, and a daemon
+   * without them must keep running (no brief, no map tools) rather than fail to start.
+   */
+  private loadMapLib(): Promise<MapLib | null> {
+    this.mapLib ??= import("@nakhoda/map").then(
+      (lib) => lib,
+      (err: unknown) => {
+        logEvent("warn", "map", "map_library_unavailable", { error: errorMessage(err) });
+        return null;
+      }
+    );
+    return this.mapLib;
+  }
+
+  /**
+   * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
+   * event loop) with a BRIEF_TIMEOUT_MS budget; when it is cut off the brief comes from what is already indexed.
+   */
+  private async projectBrief(ws: Pick<Workspace, "engine" | "cwd">): Promise<string> {
+    const { projectMap, projectBrief } = this.store.getState().settings;
+    if (!projectMap || !projectBrief || !this.mapMcp || !isClaudeEngine(ws.engine)) return "";
+    const lib = await this.loadMapLib();
+    if (!lib) return "";
+    const root = await lib.repoRoot(ws.cwd);
+    if (!root) return "";
+    await this.refreshMap(this.mapMcp.prefix, root);
+    return lib.readBrief({ dataDir: this.store.dataDir, root });
+  }
+
+  /** Builds of one repository are shared, so concurrent session starts do not each spawn an indexer. */
+  private readonly mapBuilds = new Map<string, Promise<boolean>>();
+  protected refreshMap(prefix: string, root: string): Promise<boolean> {
+    let build = this.mapBuilds.get(root);
+    if (!build) {
+      build = buildMapInChild(prefix, this.store.dataDir, root, BRIEF_TIMEOUT_MS).finally(() => this.mapBuilds.delete(root));
+      this.mapBuilds.set(root, build);
+    }
+    return build;
   }
 
   private async saveTranscript(ws: Workspace): Promise<void> {

@@ -186,6 +186,9 @@ fn hand_token_to_webview(app: &AppHandle, login_url: &str) {
     }
 }
 
+// Must match wasmDir() in packages/map/src/lang.ts.
+const MAP_WASM_ENV: &str = "NAKHODA_MAP_WASM_DIR";
+
 // Must match CLI_PATH_ENV in packages/daemon/src/cliBin.ts.
 const CLI_PATH_ENV: &str = "NAKHODA_CLI_PATH";
 
@@ -218,6 +221,15 @@ fn spawn_daemon(app: &tauri::App) {
     // Lets Claude hooks and agents run `nakhoda` on installs that have no CLI on PATH.
     if let Some(cli) = bundled_cli_path() {
         sidecar = sidecar.env(CLI_PATH_ENV, cli);
+    }
+    // The project map's tree-sitter grammars ship as a bundled resource (the sidecars have no node_modules).
+    if let Ok(dir) = app.path().resource_dir() {
+        let wasm = dir.join("map-wasm");
+        if wasm.is_dir() {
+            sidecar = sidecar.env(MAP_WASM_ENV, wasm);
+        } else {
+            eprintln!("[nakhoda] bundled map-wasm not found at {}; the project map is unavailable", wasm.display());
+        }
     }
     let (mut rx, child) = match sidecar.args(["--port", "3210"]).spawn() {
         Ok(pair) => pair,

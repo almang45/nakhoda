@@ -47,9 +47,9 @@ describe("normalizeSettings", () => {
   });
 
   it("keeps a valid profile and drops an invalid one", () => {
-    expect(normalizeSettings({ defaultClaudeAccount: "personal" })).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [] });
-    expect(normalizeSettings({ defaultClaudeAccount: "../etc" })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
-    expect(normalizeSettings({ defaultClaudeAccount: 7 })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+    expect(normalizeSettings({ defaultClaudeAccount: "personal" })).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
+    expect(normalizeSettings({ defaultClaudeAccount: "../etc" })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
+    expect(normalizeSettings({ defaultClaudeAccount: 7 })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
   });
 
   it("keeps valid workdirs, normalized and unique, and drops the rest", () => {
@@ -172,12 +172,12 @@ describe("settings persistence", () => {
     try {
       const store = new DataStore(dir);
       await store.init();
-      expect(store.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+      expect(store.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
       store.getState().settings.defaultClaudeAccount = "personal";
       await store.flush();
       const reloaded = new DataStore(dir);
       await reloaded.init();
-      expect(reloaded.getState().settings).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [] });
+      expect(reloaded.getState().settings).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
 
       const file = path.join(dir, "state.json");
       const raw = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
@@ -185,7 +185,7 @@ describe("settings persistence", () => {
       await fs.writeFile(file, JSON.stringify(raw));
       const sanitized = new DataStore(dir);
       await sanitized.init();
-      expect(sanitized.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+      expect(sanitized.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -223,7 +223,7 @@ describe("settings API", () => {
   });
 
   it("GET returns defaults; PATCH validates, persists and refreshes ops with the default", async () => {
-    expect(await (await api("/api/settings")).json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+    expect(await (await api("/api/settings")).json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
 
     const bad = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: "other" }) });
     expect(bad.status).toBe(400);
@@ -231,12 +231,12 @@ describe("settings API", () => {
 
     const ok = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: "personal" }) });
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [] });
+    expect(await ok.json()).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
     expect(server.harness.store.getState().settings.defaultClaudeAccount).toBe("personal");
     expect(ops().snapshot).toHaveBeenLastCalledWith(expect.any(Array), { defaultAccount: "personal", disabledMods: [] });
 
     const cleared = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: null }) });
-    expect(await cleared.json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+    expect(await cleared.json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
   });
 
   it("PATCH disabledMods persists and passes them to the ops snapshot", async () => {

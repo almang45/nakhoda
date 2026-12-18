@@ -36,6 +36,9 @@
     "active": true,
     "targets": ["app", "dmg", "appimage", "deb"],
     "createUpdaterArtifacts": true,
+    "resources": {
+      "map-wasm/*": "map-wasm/"
+    },
     "externalBin": [
       "binaries/nakhoda-daemon",
       "binaries/nakhoda-cli"
