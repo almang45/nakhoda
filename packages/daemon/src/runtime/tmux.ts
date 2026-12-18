@@ -166,10 +166,24 @@ export class TmuxBackend {
 
   /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
   async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
-    const target = tmuxQuote(sessionName);
-    // A multi-line paste is bracketed by the TUI; an Enter queued in the same tmux command lands inside it and is not a submit.
-    const splitEnter = pressEnter && text.includes("\n");
-    const enter = pressEnter && !splitEnter ? ` ; send-keys -t ${target} Enter` : "";
+    // The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them.
+    const prev = this.sendChains.get(sessionName) ?? Promise.resolve();
+    const run = prev.then(() => this.sendTextNow(sessionName, text, pressEnter));
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.sendChains.set(sessionName, tail);
+    void tail.then(() => {
+      if (this.sendChains.get(sessionName) === tail) this.sendChains.delete(sessionName);
+    });
+    return run;
+  }
+
+  private readonly sendChains = new Map<string, Promise<void>>();
+
+  /** Runs `command` in the pane unless its agent has exited, in one tmux step; false when refused. */
+  private async guardedSend(sessionName: string, command: string): Promise<boolean> {
     const out = await this.run([
       "if-shell",
       "-F",
@@ -177,12 +191,22 @@ export class TmuxBackend {
       sessionName,
       `#{${AGENT_EXITED_OPTION}}`,
       `display-message -p ${SEND_REFUSED}`,
-      `send-keys -t ${target} -l -- ${tmuxQuote(text)}${enter}`,
+      command,
     ]);
-    if (out.includes(SEND_REFUSED)) return false;
+    return !out.includes(SEND_REFUSED);
+  }
+
+  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
+    const target = tmuxQuote(sessionName);
+    const enterCmd = `send-keys -t ${target} Enter`;
+    // A multi-line paste is bracketed by the TUI; an Enter queued in the same tmux command lands inside it and is not a submit.
+    const splitEnter = pressEnter && text.includes("\n");
+    const enter = pressEnter && !splitEnter ? ` ; ${enterCmd}` : "";
+    if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}${enter}`))) return false;
     if (splitEnter) {
       await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
-      await this.run(["send-keys", "-t", sessionName, "Enter"]);
+      // The agent may have exited during the settle; Enter must not reach the shell either.
+      return this.guardedSend(sessionName, enterCmd);
     }
     return true;
   }

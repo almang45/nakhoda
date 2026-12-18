@@ -7,7 +7,7 @@ import type { AccountGuardState, AccountUsageWindow, CrewJob, OpsSnapshot, Sched
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
-import { HierarchyError } from "../src/hierarchy.js";
+import { HierarchyError, MAX_REPORT_CHARS, ParentGoneError } from "../src/hierarchy.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -809,6 +809,43 @@ describe("NakhodaHarness", () => {
       expect(harness.findWorkspace(short.workspaceId!)?.name).toMatch(/: Short one$/);
     });
 
+    describe("job names and titles", () => {
+      const nameOf = async (title: string, crewId = "crew-concierge") =>
+        harness.findWorkspace((await harness.addJob({ title, instructions: "I", crewId })).workspaceId!)!.name;
+      const hasLoneSurrogate = (s: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+
+      it("hard-cuts a long single word, trims a leading space, and drops the separator for an empty title", async () => {
+        expect(await nameOf("x".repeat(40))).toMatch(new RegExp(`: ${"x".repeat(24)}…$`));
+        expect(await nameOf("   spaced title")).toMatch(/: spaced title$/);
+        const member = await harness.hireCrew({ name: "Plain", engine: "claude" });
+        expect(await nameOf("   ", member.id)).toBe("Plain");
+      });
+
+      it("never splits a surrogate pair at the cut", async () => {
+        const name = await nameOf(`${"a".repeat(23)}😀bcdefghij`);
+        expect(name).toContain("😀…");
+        expect(hasLoneSurrogate(name)).toBe(false);
+      });
+
+      it("does not split an emoji when the reported result is truncated", async () => {
+        const parent = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        const room = MAX_REPORT_CHARS - `Job ready for review: T (${job.id})\n\n`.length - "\n[truncated]".length;
+        const before = chat().turns.length;
+        lastTurn().cb.onComplete(`${"x".repeat(room - 1)}${"😀".repeat(20)}`);
+        await vi.waitFor(() => expect(chat().turns.length).toBeGreaterThan(before));
+        const prompt = lastTurn().prompt;
+        expect(prompt.endsWith("[truncated]")).toBe(true);
+        expect(hasLoneSurrogate(prompt)).toBe(false);
+      });
+
+      it("rejects an over-long title so the report always has room", async () => {
+        await expect(
+          harness.addJob({ title: "t".repeat(201), instructions: "I", crewId: "crew-concierge" })
+        ).rejects.toBeInstanceOf(ValidationError);
+      });
+    });
+
     describe("parent reporting", () => {
       const boss = () => harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
 
@@ -897,12 +934,30 @@ describe("NakhodaHarness", () => {
           title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
         });
         const spy = vi.spyOn(harness, "createWorkspace").mockImplementationOnce(async () => {
-          throw new HierarchyError("parent gone");
+          throw new ParentGoneError("parent gone");
         });
         await harness.startJob(job.id);
         expect(spy).toHaveBeenCalledTimes(2);
         expect(job.status).toBe("in_progress");
         expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+      });
+
+      it("keeps the job todo, with a reason, when the parent hits a child or depth cap at create", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        const spy = vi.spyOn(harness, "createWorkspace").mockRejectedValueOnce(new HierarchyError("boss already has 1 children"));
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(HierarchyError);
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(job).toMatchObject({ status: "todo", waitingReason: "boss already has 1 children" });
+      });
+
+      it("addJob returns the todo job instead of throwing when the parent is at a cap", async () => {
+        const parent = await boss();
+        vi.spyOn(harness, "createWorkspace").mockRejectedValueOnce(new HierarchyError("capped"));
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        expect(job).toMatchObject({ status: "todo", waitingReason: "capped" });
       });
 
       it("drops an implicit parent that is gone but rejects an explicit one", async () => {
@@ -1038,9 +1093,23 @@ describe("NakhodaHarness", () => {
         const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "run", cwd: dir, space: space.id });
         const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", targetCrewId: member.id });
         sched.runWorkspaceId = ws.id;
-        const moved = await resolveTarget(sched);
-        expect(moved.workspace.id).not.toBe(ws.id);
+        // The replacement is picked in the same space, so a single over-cap engine waits instead of leaking to the default account.
+        await expect(resolveTarget(sched)).rejects.toThrow(/over cap/);
         expect(g).toHaveBeenCalledWith("team");
+      });
+
+      it("creates the cron fallback workspace in the reused workspace's space", async () => {
+        vi.spyOn(harness.ops, "readAccountGuard").mockImplementation(async (acc) =>
+          reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
+        harness.store.getState().settings.defaultClaudeAccount = "main";
+        vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
+        const space = await harness.spaces.create({ name: "Team", account: "team" });
+        const member = await harness.hireCrew({ name: "Duo", engines: ["claude", "agy"] });
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "run", cwd: dir, space: space.id });
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", targetCrewId: member.id });
+        sched.runWorkspaceId = ws.id;
+        const moved = await resolveTarget(sched);
+        expect(moved.workspace).toMatchObject({ engine: "agy", spaceId: space.id });
       });
 
       it("still runs a legacy engine-only member", async () => {

@@ -44,7 +44,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, acceptsNotes, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { andonLamp } from "./ops/andon.js";
@@ -133,12 +133,20 @@ interface TerminalSession {
 const TRUNCATED_MARK = "\n[truncated]";
 const JOB_NAME_TITLE_CHARS = 24;
 
-/** Cuts at a word boundary so a workspace name never ends mid-token. */
-function shortTitle(title: string): string {
-  if (title.length <= JOB_NAME_TITLE_CHARS) return title;
-  const head = title.slice(0, JOB_NAME_TITLE_CHARS);
-  const cut = title[JOB_NAME_TITLE_CHARS] === " " ? head : head.slice(0, Math.max(head.lastIndexOf(" "), 1));
-  return `${cut.trimEnd()}…`;
+const MAX_JOB_TITLE_CHARS = 200;
+
+/** Cuts at a word boundary (hard cut for one long word) on code points, so a name never ends mid-token or mid-emoji. */
+function shortTitle(raw: string): string {
+  const chars = Array.from(raw.trim());
+  if (chars.length <= JOB_NAME_TITLE_CHARS) return chars.join("");
+  const space = chars[JOB_NAME_TITLE_CHARS] === " " ? JOB_NAME_TITLE_CHARS : chars.slice(0, JOB_NAME_TITLE_CHARS).lastIndexOf(" ");
+  return `${chars.slice(0, space > 0 ? space : JOB_NAME_TITLE_CHARS).join("").trimEnd()}…`;
+}
+
+/** String.slice(0, n) without splitting a surrogate pair. */
+function sliceCodePoints(text: string, n: number): string {
+  const end = n > 0 && text.charCodeAt(n - 1) >= 0xd800 && text.charCodeAt(n - 1) <= 0xdbff ? n - 1 : n;
+  return text.slice(0, end);
 }
 
 export class NakhodaHarness {
@@ -1037,7 +1045,7 @@ export class NakhodaHarness {
     );
     const header = `Job ready for review: ${job.title} (${job.id})\n\n`;
     const room = MAX_REPORT_CHARS - header.length;
-    const body = summary.length > room ? `${summary.slice(0, room - TRUNCATED_MARK.length)}${TRUNCATED_MARK}` : summary;
+    const body = summary.length > room ? `${sliceCodePoints(summary, room - TRUNCATED_MARK.length)}${TRUNCATED_MARK}` : summary;
     this.reportJobToParent(ws, header + body);
   }
 
@@ -1518,6 +1526,8 @@ export class NakhodaHarness {
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
+    // Bounds the report header so the 16 KiB result cap always has room.
+    if (opts.title.length > MAX_JOB_TITLE_CHARS) throw new ValidationError(`Job title exceeds ${MAX_JOB_TITLE_CHARS} characters`);
     let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
     if (opts.parent && !parent) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
@@ -1551,10 +1561,35 @@ export class NakhodaHarness {
         await this.startJob(job.id);
       } catch (err) {
         // The job is already persisted; throwing would make a retry create a duplicate.
-        if (!(err instanceof OverCapError)) throw err;
+        if (!(err instanceof OverCapError) && !(err instanceof HierarchyError)) throw err;
       }
     }
     return job;
+  }
+
+  /** Over cap, or a parent at its child/depth cap, is a wait, not a failure: a todo job stays todo, visibly, and can be started again. */
+  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
+    Object.assign(job, prev);
+    if (err instanceof OverCapError && prev.status === "todo") {
+      job.resultSummary = err.message.slice(0, 800);
+      job.waitingReason = err.message.replace("; earliest", ", earliest").slice(0, 800);
+      job.blockedUntil = err.earliestReset === null ? undefined : err.earliestReset * 1000;
+      job.updatedAt = Date.now();
+    } else if (err instanceof HierarchyError && prev.status === "todo") {
+      job.waitingReason = err.message.slice(0, 800);
+      job.updatedAt = Date.now();
+    }
+    this.store.scheduleSave();
+    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+  }
+
+  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
+    if (err instanceof HierarchyError) return this.releaseJobClaim(job, prev, err);
+    job.status = "failed";
+    job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
+    job.updatedAt = Date.now();
+    this.store.scheduleSave();
+    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
   }
 
   async startJob(jobId: string): Promise<CrewJob> {
@@ -1590,23 +1625,14 @@ export class NakhodaHarness {
       }
       engine = await this.pickEngineFor(member, space);
     } catch (err) {
-      Object.assign(job, prev);
-      // Over cap is a wait, not a failure: the job stays todo, visibly, and can be started again later.
-      if (err instanceof OverCapError && prev.status === "todo") {
-        job.resultSummary = err.message.slice(0, 800);
-        job.waitingReason = err.message.replace("; earliest", ", earliest").slice(0, 800);
-        job.blockedUntil = err.earliestReset === null ? undefined : err.earliestReset * 1000;
-        job.updatedAt = Date.now();
-      }
-      this.store.scheduleSave();
-      this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+      this.releaseJobClaim(job, prev, err);
       throw err;
     }
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
     let ws: Workspace;
     const create = (p: string | undefined) =>
       this.createWorkspace({
-        name: `${member.name}: ${shortTitle(job.title)}`,
+        name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
         backend: "chat",
         cwd: job.cwd,
@@ -1620,21 +1646,22 @@ export class NakhodaHarness {
         prompt: `Job: ${job.title}\n\nInstructions:\n${job.instructions}`,
       });
     try {
-      try {
-        ws = await create(parent);
-      } catch (err) {
-        // The parent can die between the check above and here (engine pick awaits): run unparented once.
-        if (!parent || !(err instanceof HierarchyError)) throw err;
-        logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
-        ws = await create(undefined);
-      }
+      ws = await create(parent);
     } catch (err) {
-      job.status = "failed";
-      job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
-      job.updatedAt = Date.now();
-      this.store.scheduleSave();
-      this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
-      throw err;
+      if (parent && err instanceof ParentGoneError) {
+        // The parent died during the engine pick: run unparented once, on the engine the global account allows.
+        logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
+        try {
+          engine = await this.pickEngineFor(member, null);
+          ws = await create(undefined);
+        } catch (retryErr) {
+          this.failJobStart(job, prev, retryErr);
+          throw retryErr;
+        }
+      } else {
+        this.failJobStart(job, prev, err);
+        throw err;
+      }
     }
     job.workspaceId = ws.id;
     job.engine = ws.engine;
@@ -1796,13 +1823,16 @@ export class NakhodaHarness {
       ? this.store.getState().workspaces.find((w) => w.id === sched.runWorkspaceId)
       : undefined;
     const member = sched.targetCrewId ? this.store.getState().crew.find((c) => c.id === sched.targetCrewId) : undefined;
-    if (reused && !(member && (await this.overCap(member, reused.engine, this.workspaceSpace(reused, undefined))))) return { workspace: reused, text: sched.prompt };
+    const space = reused ? this.workspaceSpace(reused, undefined) : null;
+    if (reused && !(member && (await this.overCap(member, reused.engine, space)))) return { workspace: reused, text: sched.prompt };
+    // The replacement stays in the reused workspace's space, the one the cap check just used.
     const ws = await this.createWorkspace({
       name: `cron:${sched.name}`,
-      engine: member ? await this.pickEngineFor(member) : sched.engine,
+      engine: member ? await this.pickEngineFor(member, space) : sched.engine,
       backend: "chat",
       cwd: sched.cwd,
       crewId: sched.targetCrewId,
+      ...(space ? { space: space.id } : {}),
     });
     sched.runWorkspaceId = ws.id;
     return { workspace: ws, text: sched.prompt };
