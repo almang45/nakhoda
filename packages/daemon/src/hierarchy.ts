@@ -10,6 +10,7 @@ import type {
 } from "@nakhoda/shared";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
+import { AgentExitedError } from "./runtime/paneLifecycle.js";
 import { errorMessage, logEvent } from "./log.js";
 
 export const DEFAULT_MAX_CHILDREN = 10;
@@ -19,7 +20,7 @@ export const DEFAULT_MAX_TREE_DEPTH = 4;
 export const NOTE_DEBOUNCE_MS = 1500;
 // A parent stuck mid-turn must not accumulate unbounded notes in daemon memory.
 const MAX_QUEUED_NOTES = 50;
-const MAX_REPORT_CHARS = 16 * 1024;
+export const MAX_REPORT_CHARS = 16 * 1024;
 const MAX_NOTE_DETAIL_CHARS = 120;
 const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -36,6 +37,17 @@ function isNotable(status: WorkspaceStatus): status is NotableStatus {
 }
 
 export class HierarchyError extends ValidationError {}
+
+/** The parent no longer exists (or is going away); caps and depth are plain HierarchyErrors. */
+export class ParentGoneError extends HierarchyError {}
+
+/**
+ * A tmux agent has no ChatBusy signal: text typed while it works is pasted into its input box and never
+ * submitted, and while it is blocked the note's Enter could answer a permission prompt.
+ */
+function tmuxCannotTakeNotes(ws: Workspace): boolean {
+  return ws.backend === "tmux" && ws.status !== "done" && ws.status !== "idle";
+}
 
 /** The waiting client went away; nobody is left to receive the result. */
 export class WaitAbortedError extends Error {
@@ -193,6 +205,8 @@ export class AgentHierarchy {
   private readonly lastNotified = new Map<string, NotableStatus>();
   private readonly pendingNotes = new Map<string, { status: NotableStatus; timer: NodeJS.Timeout }>();
   private readonly outbox = new Map<string, QueuedNote[]>();
+  /** Parents with a queued batch in flight: a direct note must not overtake it. */
+  private readonly flushing = new Set<string>();
   private readonly liveness = new Map<string, boolean>();
   private readonly dying = new Set<string>();
   /** Parents the user interrupted: their notes are held so a note cannot restart what the user just stopped. */
@@ -237,8 +251,8 @@ export class AgentHierarchy {
   resolveParent(ref: string): Workspace {
     const list = this.host.workspaces();
     const parent = this.host.findWorkspace(ref);
-    if (!parent) throw new HierarchyError(`Parent workspace not found: ${ref}`);
-    if (this.dying.has(parent.id)) throw new HierarchyError(`Parent ${parent.name} is being removed`);
+    if (!parent) throw new ParentGoneError(`Parent workspace not found: ${ref}`);
+    if (this.dying.has(parent.id)) throw new ParentGoneError(`Parent ${parent.name} is being removed`);
     const levels = ancestorIds(parent, list).length + 2;
     const maxDepth = maxTreeDepth();
     if (levels > maxDepth) {
@@ -331,7 +345,9 @@ export class AgentHierarchy {
   /** Resolves true when the note was queued because the parent is mid-turn. */
   private async deliverTo(parentId: string, note: QueuedNote): Promise<boolean> {
     // Keep order: once anything is queued (or held) for this parent, later notes wait behind it.
-    if (this.outbox.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
+    const parent = this.byId(parentId);
+    const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
+    if (tmuxBusy || this.outbox.has(parentId) || this.flushing.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
     }
@@ -376,32 +392,34 @@ export class AgentHierarchy {
       logEvent("debug", "hierarchy", "parent_notes_released", { parentId: parent.id });
     }
     const queue = this.outbox.get(parent.id);
-    if (!queue || parent.status === "working") return;
+    if (!queue || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     if (!acceptsNotes(parent)) {
       this.outbox.delete(parent.id);
       logEvent("info", "hierarchy", "parent_notes_dropped", { parentId: parent.id, dropped: queue.length, reason: "shell parent" });
       return;
     }
     this.outbox.delete(parent.id);
+    this.flushing.add(parent.id);
     const [first] = queue;
     const delivery =
       queue.length === 1
         ? this.host.deliver(parent.id, first.text, first.fromName)
         : this.host.deliver(parent.id, queue.map((n) => `[from ${n.fromName}] ${n.text}`).join("\n"));
-    delivery.then(
-      () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),
-      (err: unknown) => {
-        if (err instanceof ChatBusyError) {
+    delivery
+      .then(
+        () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),
+        (err: unknown) => {
+          // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
           this.enqueue(parent.id, queue, true);
-          return;
+          if (err instanceof ChatBusyError || err instanceof AgentExitedError) return;
+          logEvent("error", "hierarchy", "queued_notes_failed", {
+            parentId: parent.id,
+            count: queue.length,
+            error: errorMessage(err),
+          });
         }
-        logEvent("warn", "hierarchy", "queued_notes_failed", {
-          parentId: parent.id,
-          count: queue.length,
-          error: errorMessage(err),
-        });
-      }
-    );
+      )
+      .finally(() => this.flushing.delete(parent.id));
   }
 
   /** The session exists now, so the next poll that misses it is an exit rather than a first observation. */

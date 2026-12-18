@@ -18,6 +18,68 @@ describe("TmuxBackend.run", () => {
   });
 });
 
+describe("TmuxBackend.sendText", () => {
+  it("submits a multi-line paste with a separate, later Enter; single-line keeps it in one command", async () => {
+    vi.useFakeTimers();
+    const backend = new TmuxBackend();
+    vi.spyOn(backend, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    execFile.mockClear();
+    const done = backend.sendText("s1", "a\nb", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(true);
+    const calls = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toContain("Enter");
+    expect(calls[1]).toMatch(/send-keys -t .s1. Enter/);
+
+    execFile.mockClear();
+    await backend.sendText("s1", "one line", true);
+    expect(execFile.mock.calls).toHaveLength(1);
+    expect(execFile.mock.calls[0][1].join(" ")).toContain("Enter");
+    vi.useRealTimers();
+  });
+});
+
+describe("TmuxBackend.sendText guards", () => {
+  const backend = () => {
+    const b = new TmuxBackend();
+    vi.spyOn(b, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    return b;
+  };
+  const reply = (stdout: string) => (_b: string, _a: string[], _o: unknown, cb: (e: null, r: { stdout: string }) => void) =>
+    cb(null, { stdout });
+
+  it("guards the delayed Enter with the same agent-exited check and refuses when the agent left meanwhile", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce(reply("nakhoda-send-refused"));
+    const done = backend().sendText("s1", "a\nb", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(false);
+    const enter = execFile.mock.calls[1][1];
+    expect(enter).toContain("if-shell");
+    expect(enter.join(" ")).toMatch(/send-keys -t .s1. Enter/);
+    vi.useRealTimers();
+  });
+
+  it("serializes sends per session so a second paste cannot land between a paste and its Enter", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    const b = backend();
+    const first = b.sendText("s1", "a\nb", true);
+    const second = b.sendText("s1", "c\nd", true);
+    await vi.advanceTimersByTimeAsync(1000);
+    await Promise.all([first, second]);
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds).toHaveLength(4);
+    expect(cmds[0]).toContain(`'a'"\\n"'b'`);
+    expect(cmds[1]).toContain("Enter");
+    expect(cmds[2]).toContain(`'c'"\\n"'d'`);
+    expect(cmds[3]).toContain("Enter");
+    vi.useRealTimers();
+  });
+});
+
 describe("tmuxQuote", () => {
   it("keeps raw newlines and quotes away from tmux's command parser", () => {
     expect(tmuxQuote("it's\n  # x")).toBe(`'it'"'"'s'"\\n"'  # x'`);
