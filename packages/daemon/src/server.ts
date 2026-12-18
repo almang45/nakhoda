@@ -1216,6 +1216,7 @@ async function handleSocketCommand(
     case "schedule.run":
       return harness.triggerSchedule(typeof args.target === "string" ? args.target : "");
     case "watch.add": {
+      // Advisory, as for send: fromWorkspace comes from the client, and watch.list/watch.stop check no owner.
       const from = optionalString(args.fromWorkspace);
       const target = optionalString(args.target) ?? from;
       if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");

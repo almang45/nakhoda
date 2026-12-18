@@ -9,6 +9,7 @@ import {
   WATCH_MAX_OUTPUT_BYTES,
   WatchService,
   assertReadOnlyCommand,
+  execArgv,
   parseEvery,
   parseWatchRequest,
   runCheck,
@@ -51,7 +52,8 @@ describe("watch request parsing", () => {
       "gh run view 1 --log", "gh run list -w build.yml", "gh issue view 3", "gh issue list",
       "gh api repos/acme/app/pulls", "gh api -X GET repos/acme/app", "gh api --method=get repos/acme/app -q .state",
       "git status --porcelain", "git log -1 --format=%H", "git diff --stat", "git show HEAD", "git rev-parse HEAD",
-      "git ls-remote origin", "git branch -a", "git branch --list 'feat/*'", "git branch --show-current", "git tag -l 'v*'", "git tag",
+      "git log -n 5 --oneline -- src", "git show HEAD:src/a.ts --stat", "gh api repos/acme/app/git/refs -H 'Accept: application/json'",
+      "gh run list -L 1 --json status", "gh pr list --state=open -L 5", "git diff --cached --name-only", "git branch -a", "git branch --list 'feat/*'", "git branch --show-current", "git tag -l 'v*'", "git tag",
     ]) expect(() => parseWatchRequest({ cmd }), cmd).not.toThrow();
   });
 
@@ -65,8 +67,42 @@ describe("watch request parsing", () => {
       "git fetch", "git push", "git commit -m x", "git log --output=/tmp/x", "git diff --output /tmp/x",
       "git ls-remote --upload-pack=sh origin", "git ls-remote -u sh origin", "git branch feat/x", "git branch -D main",
       "git branch -m a b", "git tag v1", "git tag -d v1", "git tag -a v1 -m x", "git",
+      // Bypasses of the earlier deny-list.
+      "git ls-remote origin", "git ls-remote --upload-pa=sh origin", "git ls-remote --exec=sh origin", "git log --upload-pa=x",
+      "git diff --no-index /etc/hosts /dev/null", "git diff /etc/hosts", "git show HEAD:../x", "git log -- ../x", "git log main..HEAD",
+      "git log --show-signature", "git log --format=%G?", "git log --form=%H", "git log --format %H",
+      "gh api --hostname evil.example.com repos/acme/app", "gh api https://evil.example.com/x", "gh api //evil.example.com/x",
+      "gh api repos/acme/app -H 'Authorization: x'", "gh api repos/acme/app --paginate", "gh api graphql",
+      "gh pr view 7 -cw", "gh pr view 7 --web=true", "gh pr view https://evil.example.com/acme/app/pull/7",
+      "gh pr list -R evil.example.com/acme/app", "gh run list -L1",
     ]) expect(() => parseWatchRequest({ cmd }), cmd).toThrow(/not allowed/);
     expect(() => assertReadOnlyCommand([])).toThrow(/not allowed/);
+  });
+});
+
+describe("git hardening", () => {
+  it("prepends the safety settings and turns off diff drivers", () => {
+    const safe = ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "core.pager=cat"];
+    expect(execArgv(["git", "status"])).toEqual(["git", ...safe, "status"]);
+    expect(execArgv(["git", "log", "-1"])).toEqual(["git", ...safe, "log", "--no-ext-diff", "--no-textconv", "-1"]);
+    expect(execArgv(["gh", "pr", "view", "7"])).toEqual(["gh", "pr", "view", "7"]);
+  });
+
+  it("does not run a core.fsmonitor planted in the repo's config", async () => {
+    const repo = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-fsmon-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      const marker = path.join(repo, "ran");
+      await fs.writeFile(path.join(repo, "hook.sh"), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
+      execFileSync("git", ["config", "core.fsmonitor", path.join(repo, "hook.sh")], { cwd: repo });
+      await runCheck(["git", "status"], { cwd: repo, env });
+      await expect(fs.access(marker)).rejects.toThrow();
+      // Control: plain git does run it, so the check above means something.
+      execFileSync("git", ["status"], { cwd: repo, stdio: "ignore" });
+      await expect(fs.access(marker)).resolves.toBeUndefined();
+    } finally {
+      await fs.rm(repo, { recursive: true, force: true });
+    }
   });
 });
 
@@ -198,6 +234,37 @@ describe("WatchService", () => {
     const { svc, stored } = service({ context: () => ({ cwd: dir, env, backend: "tmux" }) });
     expect(() => svc.add("ws-1", parseWatchRequest({ cmd: "git status" }))).toThrow(/chat/);
     expect(() => svc.add("ws-1", { command: ["sh", "-c", "x"], everyMs: 60_000 })).toThrow(/not allowed/);
+    expect(stored).toEqual([]);
+  });
+
+  it("records a wake that was already handed to the chat when dispose ran meanwhile", async () => {
+    for (const until of ["x", undefined]) {
+      let delivered: () => void = () => undefined;
+      const wake = vi.fn(() => new Promise<void>((r) => (delivered = r)));
+      const { svc, stored } = service({ run: vi.fn().mockResolvedValueOnce("a").mockResolvedValue("x"), wake });
+      const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status", until }));
+      expect(await svc.check(w.id)).toBe("avoided");
+      const before = stored[0].baseline;
+      const pending = svc.check(w.id);
+      await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+      svc.dispose();
+      delivered();
+      expect(await pending).toBe("woke");
+      // A matched watch is gone from the persisted list; a changed one keeps its new baseline.
+      if (until) expect(stored).toEqual([]);
+      else expect(stored[0].baseline).not.toBe(before);
+    }
+    let delivered: () => void = () => undefined;
+    const wake = vi.fn(() => new Promise<void>((r) => (delivered = r)));
+    const { svc, stored } = service({ run: vi.fn().mockRejectedValue(new Error("exit 1")), wake });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    await svc.check(w.id);
+    await svc.check(w.id);
+    const pending = svc.check(w.id);
+    await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+    svc.dispose();
+    delivered();
+    expect(await pending).toBe("failed");
     expect(stored).toEqual([]);
   });
 

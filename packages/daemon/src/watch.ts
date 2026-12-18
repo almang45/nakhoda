@@ -59,61 +59,153 @@ export function parseEvery(value: unknown): number {
   return ms;
 }
 
-const GH_READ: Record<string, ReadonlySet<string>> = {
-  pr: new Set(["view", "checks", "list", "status", "diff"]),
-  run: new Set(["view", "list"]),
-  issue: new Set(["view", "list"]),
-};
-const GIT_READ = new Set(["status", "log", "diff", "show", "rev-parse", "ls-remote", "branch", "tag"]);
-// Short flags may be clustered (-if k=v), so any f/F in a cluster counts.
-const GH_API_WRITE_FLAGS = /^(--field|--raw-field|--input)(=|$)|^-[a-zA-Z]*[fF]/;
-// --output writes a file; --upload-pack (-u on ls-remote) runs a program.
-const GIT_FORBIDDEN = /^(--output|--upload-pack)(=|$)/;
-const REF_LIST_FLAGS: Record<string, RegExp> = {
-  branch: /^(-a|--all|-r|--remotes|-v|-vv|--verbose|-l|--list|--show-current|-i|--ignore-case|--no-column|--no-color|(--merged|--no-merged|--contains|--no-contains|--points-at|--sort|--format|--column|--color)(=.+)?)$/,
-  tag: /^(-l|--list|-n\d*|-i|--ignore-case|--no-column|--no-color|(--merged|--no-merged|--contains|--no-contains|--points-at|--sort|--format|--column|--color)(=.+)?)$/,
-};
-
-function ghApiMethod(args: string[]): string {
-  let method = "GET";
-  args.forEach((a, i) => {
-    const m = /^(?:-[a-zA-Z]*X|--method)(?:=?(.+))?$/.exec(a);
-    if (m) method = (m[1] ?? args[i + 1] ?? "").toUpperCase();
-  });
-  return method;
+/** A bare flag (true) or a flag whose value must match the pattern. */
+type FlagSpec = Record<string, true | RegExp>;
+interface CommandSpec {
+  flags: FlagSpec;
+  /** Pattern for each positional argument; absent means none are allowed. */
+  positional?: RegExp;
+  maxPositional?: number;
+  /** branch/tag: a name argument creates a ref unless one of these listing flags is present. */
+  positionalNeeds?: string[];
 }
 
-/** Watches run on a timer with no human in the loop, so only read-only gh and git commands are accepted. */
+const NUM = /^\d{1,6}$/;
+const TEXT = /^[^\0\n]{1,200}$/;
+const WORD = /^[\w.@:+-]{1,100}$/;
+const FIELDS = /^[A-Za-z]+(,[A-Za-z]+)*$/;
+// owner/repo only: HOST/OWNER/REPO would send the token to another host.
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+const BRANCH = /^\w[\w./-]{0,199}$/;
+const PR_REF = /^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d{1,9}|\w[\w./-]{0,199})$/;
+const ISSUE_REF = /^(\d{1,9}|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d{1,9})$/;
+// A relative REST path: no scheme, host or "..".
+const API_PATH = /^\/?(?!graphql$)(?!.*\.\.)\w[\w./{}-]{0,299}(\?[\w=&.,%+-]{0,200})?$/;
+// Signature placeholders (%G?, %(signature)) make git run gpg.program.
+const GIT_FORMAT = /^(?![\s\S]*(%G|%\(signature))[^\0\n]{0,300}$/;
+// Revisions and pathspecs inside the repo: not absolute, no "..", not an option.
+const GIT_ARG = /^(?![/-])(?!.*\.\.)[\w@^~{}:./*+-]{1,200}$/;
+
+const GH_OUT: FlagSpec = { "--json": FIELDS, "--jq": TEXT, "-q": TEXT, "--repo": REPO, "-R": REPO };
+const both = (long: string, short: string, value: true | RegExp): FlagSpec => ({ [long]: value, [short]: value });
+
+const GH: Record<string, CommandSpec> = {
+  "pr view": { flags: { ...GH_OUT, "--comments": true }, positional: PR_REF, maxPositional: 1 },
+  "pr checks": { flags: { ...GH_OUT, "--required": true }, positional: PR_REF, maxPositional: 1 },
+  "pr list": {
+    flags: {
+      ...GH_OUT, ...both("--state", "-s", /^(open|closed|merged|all)$/), ...both("--limit", "-L", NUM), ...both("--author", "-A", WORD),
+      ...both("--base", "-B", BRANCH), ...both("--head", "-H", BRANCH), ...both("--label", "-l", WORD), ...both("--search", "-S", TEXT),
+    },
+  },
+  "pr status": { flags: GH_OUT },
+  "pr diff": { flags: { "--repo": REPO, "-R": REPO, "--name-only": true, "--patch": true }, positional: PR_REF, maxPositional: 1 },
+  "run view": { flags: { ...GH_OUT, "--log": true, "--log-failed": true, ...both("--verbose", "-v", true), "--attempt": NUM, ...both("--job", "-j", NUM) }, positional: /^\d{1,12}$/, maxPositional: 1 },
+  "run list": {
+    flags: {
+      ...GH_OUT, ...both("--limit", "-L", NUM), ...both("--workflow", "-w", /^[\w. -]{1,100}$/), ...both("--branch", "-b", BRANCH),
+      ...both("--status", "-s", WORD), ...both("--event", "-e", WORD), ...both("--commit", "-c", /^[0-9a-f]{7,40}$/),
+    },
+  },
+  "issue view": { flags: { ...GH_OUT, "--comments": true }, positional: ISSUE_REF, maxPositional: 1 },
+  "issue list": {
+    flags: {
+      ...GH_OUT, ...both("--state", "-s", /^(open|closed|all)$/), ...both("--limit", "-L", NUM), ...both("--label", "-l", WORD),
+      ...both("--author", "-A", WORD), ...both("--assignee", "-a", WORD), ...both("--search", "-S", TEXT),
+    },
+  },
+  api: { flags: { ...both("--jq", "-q", TEXT), ...both("--header", "-H", /^Accept:/i), ...both("--method", "-X", /^GET$/i) }, positional: API_PATH, maxPositional: 1 },
+};
+
+const LOG_SHAPE: FlagSpec = { "--stat": true, "--shortstat": true, "--name-only": true, "--name-status": true, "-p": true, "--patch": true };
+const REF_LIST: FlagSpec = { "--sort": WORD, "--format": GIT_FORMAT, "--contains": GIT_ARG, "--merged": GIT_ARG, "--points-at": GIT_ARG, "-l": true, "--list": true };
+
+const GIT: Record<string, CommandSpec> = {
+  status: {
+    flags: { "--porcelain": true, "--porcelain=v1": true, "--porcelain=v2": true, "-s": true, "--short": true, "-b": true, "--branch": true, "-uno": true, "--untracked-files=no": true },
+    positional: GIT_ARG, maxPositional: 8,
+  },
+  log: {
+    flags: {
+      ...LOG_SHAPE, "-n": NUM, "--max-count": NUM, "--oneline": true, "--format": GIT_FORMAT, "--pretty": GIT_FORMAT, "--merges": true, "--no-merges": true,
+      "--first-parent": true, "--decorate": true, "--no-decorate": true, "--since": TEXT, "--until": TEXT, "--author": TEXT,
+    },
+    positional: GIT_ARG, maxPositional: 8,
+  },
+  diff: { flags: { ...LOG_SHAPE, "--numstat": true, "--cached": true, "--staged": true }, positional: GIT_ARG, maxPositional: 8 },
+  show: { flags: { ...LOG_SHAPE, "--oneline": true, "--format": GIT_FORMAT, "--pretty": GIT_FORMAT, "--no-patch": true, "-s": true }, positional: GIT_ARG, maxPositional: 8 },
+  "rev-parse": { flags: { "--abbrev-ref": true, "--short": true, "--verify": true, "--symbolic-full-name": true }, positional: GIT_ARG, maxPositional: 4 },
+  branch: {
+    flags: { ...REF_LIST, "-a": true, "--all": true, "-r": true, "--remotes": true, "-v": true, "-vv": true, "--verbose": true, "--show-current": true, "--no-merged": GIT_ARG },
+    positional: GIT_ARG, maxPositional: 4, positionalNeeds: ["-l", "--list"],
+  },
+  tag: { flags: { ...REF_LIST, "-n": true }, positional: GIT_ARG, maxPositional: 4, positionalNeeds: ["-l", "--list"] },
+};
+
+/**
+ * Watches run on a timer with no human in the loop, so a command must be on a positive allow-list: a known read-only
+ * gh or git subcommand and only flags listed for it. Exact matches only, since git accepts long-option prefixes.
+ */
 export function assertReadOnlyCommand(argv: string[]): void {
-  const [bin, sub, action] = argv;
-  const rest = argv.slice(2);
   const reject = (why: string): never => {
-    throw new ValidationError(`watch command not allowed (${why}); use read-only gh (pr view/checks/list/status/diff, run view/list, issue view/list, api GET) or git (status, log, diff, show, rev-parse, ls-remote, branch/tag listing)`);
+    throw new ValidationError(`watch command not allowed (${why}); see \`nakhoda help\` for the read-only gh and git commands watches accept`);
   };
+  const [bin, sub, action] = argv;
+  let spec: CommandSpec | undefined;
+  let args: string[];
   if (bin === "gh") {
-    if (sub === "api") {
-      if (!action) reject("gh api needs an endpoint");
-      if (ghApiMethod(rest) !== "GET") reject("gh api is GET only");
-      if (rest.some((a) => GH_API_WRITE_FLAGS.test(a))) reject("gh api fields send a request body");
-      return;
-    }
-    if (!GH_READ[sub]?.has(action)) reject(`gh ${sub ?? ""} ${action ?? ""}`.trim());
-    if (rest.includes("--web") || (rest.includes("-w") && !(sub === "run" && action === "list"))) reject("--web opens a browser");
-    return;
+    spec = sub === "api" ? GH.api : GH[`${sub} ${action}`];
+    args = argv.slice(sub === "api" ? 2 : 3);
+  } else if (bin === "git") {
+    spec = Object.hasOwn(GIT, sub ?? "") ? GIT[sub] : undefined;
+    args = argv.slice(2);
+  } else {
+    return reject(`only gh and git, got ${bin ?? "nothing"}`);
   }
-  if (bin === "git") {
-    if (!GIT_READ.has(sub)) reject(`git ${sub ?? ""}`.trim());
-    const args = argv.slice(2);
-    if (args.some((a) => GIT_FORBIDDEN.test(a) || (sub === "ls-remote" && a === "-u"))) reject("option writes files or runs a program");
-    const listFlags = REF_LIST_FLAGS[sub];
-    if (listFlags) {
-      const listing = args.includes("-l") || args.includes("--list");
-      // Without --list a name argument creates a branch or tag.
-      if (args.some((a) => (a.startsWith("-") ? !listFlags.test(a) : !listing))) reject(`git ${sub} only lists`);
+  if (!spec || (bin === "gh" && sub !== "api" && !Object.hasOwn(GH, `${sub} ${action}`))) return reject(argv.slice(0, 3).join(" "));
+  let positional = 0;
+  let afterDashes = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!afterDashes && arg === "--" && bin === "git") {
+      afterDashes = true;
+      continue;
     }
-    return;
+    if (afterDashes || !arg.startsWith("-")) {
+      if (!spec.positional?.test(arg) || ++positional > (spec.maxPositional ?? 0)) reject(`argument ${arg}`);
+      if (spec.positionalNeeds && !spec.positionalNeeds.some((f) => args.includes(f))) reject(`git ${sub} without --list creates a ref`);
+      continue;
+    }
+    if (bin === "git" && sub === "log" && /^-\d{1,4}$/.test(arg)) continue;
+    const eq = arg.startsWith("--") ? arg.indexOf("=") : -1;
+    const name = eq > 0 && !Object.hasOwn(spec.flags, arg) ? arg.slice(0, eq) : arg;
+    const rule = Object.hasOwn(spec.flags, name) ? spec.flags[name] : undefined;
+    if (!rule) return reject(`flag ${name}`);
+    if (rule === true) continue;
+    let value: string | undefined;
+    if (name !== arg) value = arg.slice(eq + 1);
+    // git's long options with a value only take it after "=" (some are optional and would read the next word as a pattern).
+    else if (bin === "git" && name.startsWith("--")) reject(`${name} needs ${name}=<value>`);
+    else value = args[++i];
+    if (value === undefined || !rule.test(value)) reject(`value of ${name}`);
   }
-  reject(`only gh and git, got ${bin ?? "nothing"}`);
+  if (spec === GH.api && positional === 0) reject("gh api needs an endpoint");
+}
+
+/** Repo config can name programs that read-only git commands run; these settings and flags turn the known ones off. */
+const GIT_SAFE_CONFIG = ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "core.pager=cat"];
+
+/**
+ * The argv actually run: the daemon prepends the git safety settings, never the user.
+ * shortcut: repo config can still name clean/smudge/process filters (filter.<driver>.*, chosen by .gitattributes) that
+ * status and diff may run on changed files; move checks into a sandbox or a config-free git if watches target repos
+ * whose .git/config the user does not control.
+ */
+export function execArgv(command: string[]): string[] {
+  if (command[0] !== "git") return command;
+  const [, sub, ...rest] = command;
+  const noDrivers = sub === "diff" || sub === "log" || sub === "show" ? ["--no-ext-diff", "--no-textconv"] : [];
+  return ["git", ...GIT_SAFE_CONFIG, sub, ...noDrivers, ...rest];
 }
 
 export function parseWatchRequest(args: Record<string, unknown>): WatchRequest {
@@ -142,13 +234,14 @@ export type RunCheck = (command: string[], opts: { cwd: string; env: Record<stri
 
 /** execFile of the resolved absolute path without a shell, a per-check timeout, and stdout capped (the cap truncates, it does not fail). */
 export const runCheck: RunCheck = async (command, opts) => {
-  const bin = await whichBin(command[0]);
-  if (!bin) throw new Error(`${command[0]} not found on PATH`);
+  const argv = execArgv(command);
+  const bin = await whichBin(argv[0]);
+  if (!bin) throw new Error(`${argv[0]} not found on PATH`);
   return new Promise((resolve, reject) => {
     execFile(
       bin,
-      command.slice(1),
-      { cwd: opts.cwd, env: opts.env, timeout: WATCH_CHECK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: WATCH_MAX_OUTPUT_BYTES },
+      argv.slice(1),
+      { cwd: opts.cwd, env: { ...opts.env, GIT_TERMINAL_PROMPT: "0" }, timeout: WATCH_CHECK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: WATCH_MAX_OUTPUT_BYTES },
       (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
         if ((err as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(stdout);
@@ -367,9 +460,11 @@ export class WatchService {
       this.stop(id);
       return "failed";
     }
-    if (this.stale(id, entry)) return "gone";
+    // The chat has the news now: record it even if dispose() ran meanwhile, or a restart would send it again.
     info.baseline = digest;
-    if (matched) this.stop(id);
+    if (matched) {
+      if (!this.stop(id)) this.remove(info);
+    } else if (this.disposed) this.deps.save();
     return "woke";
   }
 
@@ -383,7 +478,7 @@ export class WatchService {
       if (err instanceof ChatBusyError) return "busy";
       logEvent("warn", "watch", "watch_wake_failed", { watchId: info.id, error: errorMessage(err) });
     }
-    this.stop(info.id);
+    if (!this.stop(info.id)) this.remove(info);
     return "failed";
   }
 }
