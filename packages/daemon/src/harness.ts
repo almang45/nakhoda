@@ -200,7 +200,10 @@ export class NakhodaHarness {
    * the context a running turn is pointing it to (it becomes latest only if that turn completes).
    * shortcut: in memory only, so a daemon restart re-snapshots (one cache miss per chat); persist it if restarts get frequent.
    */
-  private readonly chatContexts = new Map<string, { prompt: string; latest: string; pending?: string }>();
+  // `brief` is the repo brief in the newest context the chat knows or is being told; it stands in for a cut-off build.
+  private readonly chatContexts = new Map<string, { prompt: string; latest: string; pending?: string; brief?: string }>();
+  /** Repos whose last map build did not finish: the warning is logged once per run of failures, not every turn. */
+  private readonly incompleteMaps = new Set<string>();
 
   constructor(options: { dataDir?: string; serverUrl: string }) {
     this.store = new DataStore(options.dataDir);
@@ -951,13 +954,14 @@ export class NakhodaHarness {
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
-    // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
-    const read = { degraded: false };
-    const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read) : "";
     // A resumed Claude session keeps the system prompt it began with: any change to it re-bills the whole
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
     const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
     const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
+    // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
+    const read = { degraded: false };
+    const brief = ws.backend === "chat" ? await this.turnBrief(ws, frozen, read) : undefined;
+    const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read, brief) : "";
     const readGrant = claudeChat ? contextReadGrant(this.contextFiles.pathFor(ws.id)) : undefined;
     // No change to point to: a context missing a part that failed to read (the next full read decides), or
     // a file the chat may not read (latest stays, so the change is not counted as delivered).
@@ -969,8 +973,11 @@ export class NakhodaHarness {
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
     if (frozen) frozen.pending = changed ? context : undefined;
+    if (frozen && changed) frozen.brief = brief;
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
-    if (!frozen && claudeChat) this.chatContexts.set(ws.id, { prompt: context, latest: read.degraded ? "" : context });
+    if (!frozen && claudeChat) {
+      this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief });
+    }
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
@@ -1414,7 +1421,8 @@ export class NakhodaHarness {
     const known = entry ? { pending: entry.pending, latest: entry.latest } : undefined;
     // One brief for both reads, from the index as it stands: no map build here, and a build finishing in between
     // cannot slip a brief change into `after` and get it marked as known without ever being pointed to.
-    const brief = ws && entry ? await this.briefOnce(ws) : undefined;
+    // The chat's known brief when it has one, so an index that never finished building does not block the note.
+    const brief = ws && entry ? (entry.brief ?? (await this.briefOnce(ws))) : undefined;
     // The note is best effort: no failure in it may cost the append itself.
     const before = ws && entry && brief !== undefined ? await this.ownContext(ws, brief).catch((err: unknown) => this.ownContextFailed(ws, err)) : undefined;
     const file = await this.memory.append(kind, text, idOrName);
@@ -1447,6 +1455,24 @@ export class NakhodaHarness {
     const read = { degraded: false };
     const context = await this.buildAgentContext(ws, read, brief);
     return read.degraded ? undefined : context;
+  }
+
+  /**
+   * The repo brief for a chat turn. A build that did not finish leaves the chat's known brief in place, so a repo
+   * whose index never completes holds back only the brief, and role or memory changes are still pointed to.
+   * A frozen chat with no known brief takes the partial one as known; a first snapshot is marked `read.degraded`.
+   */
+  private async turnBrief(ws: Workspace, frozen: { brief?: string } | undefined, read: { degraded: boolean }): Promise<string> {
+    const built = { degraded: false };
+    const brief = await this.projectBrief(ws, built).catch((err: unknown) => {
+      logEvent("warn", "harness", "context_part_unavailable", { workspaceId: ws.id, part: "project brief", error: errorMessage(err) });
+      built.degraded = true;
+      return "";
+    });
+    if (!built.degraded) return brief;
+    if (frozen) return frozen.brief ?? brief;
+    read.degraded = true;
+    return brief;
   }
 
   /** The context injected into every agent turn/session; unreadable pieces are logged and left out (`report.degraded`). */
@@ -1513,9 +1539,14 @@ export class NakhodaHarness {
     if (!lib) return "";
     const root = await lib.repoRoot(ws.cwd);
     if (!root) return "";
-    if (build && !(await this.refreshMap(this.mapMcp.prefix, root))) {
-      logEvent("warn", "map", "map_build_incomplete", { workspaceId: ws.id, root });
-      if (report) report.degraded = true;
+    if (build) {
+      if (await this.refreshMap(this.mapMcp.prefix, root)) {
+        this.incompleteMaps.delete(root);
+      } else {
+        if (!this.incompleteMaps.has(root)) logEvent("warn", "map", "map_build_incomplete", { workspaceId: ws.id, root });
+        this.incompleteMaps.add(root);
+        if (report) report.degraded = true;
+      }
     }
     return lib.readBrief({ dataDir: this.store.dataDir, root });
   }

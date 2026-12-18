@@ -48,6 +48,8 @@ describe("project brief in the agent context", () => {
   });
   afterEach(async () => {
     harness.stop();
+    // Chat turns schedule a debounced state save; settle it so it cannot write into the folder being removed.
+    await harness.store.flush();
     await fs.rm(dir, { recursive: true, force: true });
   });
 
@@ -82,6 +84,43 @@ describe("project brief in the agent context", () => {
     const read = { degraded: false };
     await harness.buildAgentContext(ws("claude", repo), read);
     expect(read.degraded).toBe(true);
+  });
+
+  it("still points a frozen chat to role or memory changes when its repo's index never finishes building", async () => {
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
+    const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    const turn = async (text: string): Promise<string> => {
+      await harness.sendMessage(chatWs.id, text);
+      const t = chat.turns.at(-1)!;
+      t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      t.cb.onComplete("ok");
+      return t.prompt;
+    };
+    await turn("one");
+    // The first snapshot held a partial brief, so the first full turn points to the context once.
+    expect(await turn("two")).toMatch(/changed since this chat started/);
+    expect(await turn("three")).toBe("three");
+    await harness.memory.append("MEMORY", "fact from elsewhere", "test");
+    expect(await turn("four")).toMatch(/changed since this chat started.*\n\nfour$/s);
+    expect(await turn("five")).toBe("five");
+    // An own append is still marked known from the chat's brief, with no complete index to read it from.
+    await harness.appendOwnMemory("MEMORY", "own fact", chatWs.id);
+    expect(await turn("six")).toBe("six");
+    const warns = vi.mocked(process.stderr.write).mock.calls.filter(([line]) => String(line).includes("map_build_incomplete"));
+    expect(warns).toHaveLength(1);
+  });
+
+  it("logs an incomplete build again after a build of that repo has finished", async () => {
+    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    await build();
+    await build();
+    refresh.mockResolvedValueOnce(true);
+    await build();
+    await build();
+    const warns = vi.mocked(process.stderr.write).mock.calls.filter(([line]) => String(line).includes("map_build_incomplete"));
+    expect(warns).toHaveLength(2);
   });
 
   it("an own memory append reads the brief once from the index, without building the map", async () => {
