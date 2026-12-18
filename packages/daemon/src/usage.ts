@@ -14,7 +14,8 @@ const monthOf = (ts: number): string => new Date(ts).toISOString().slice(0, 7);
 /** Append-only usage log, one JSONL file per UTC month, so a turn never rewrites history. */
 export class UsageLog {
   private chain: Promise<void> = Promise.resolve();
-  private readonly lastTurns = new Map<string, UsageRecord>();
+  /** null caches "no turn yet", so every check of a fresh chat does not rescan a month of logs. */
+  private readonly lastTurns = new Map<string, UsageRecord | null>();
 
   constructor(readonly dir: string) {}
 
@@ -23,7 +24,7 @@ export class UsageLog {
     if (rec.kind === "turn") this.lastTurns.set(rec.workspaceId, rec);
     this.chain = this.chain.then(async () => {
       try {
-        await fs.mkdir(this.dir, { recursive: true });
+        await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
         await fs.appendFile(path.join(this.dir, `${monthOf(rec.ts)}.jsonl`), `${JSON.stringify(rec)}\n`, { mode: 0o600 });
       } catch (err) {
         logEvent("warn", "usage", "usage_write_failed", { workspaceId: rec.workspaceId, error: errorMessage(err) });
@@ -62,13 +63,13 @@ export class UsageLog {
 
   /** The workspace's latest turn, from memory or (after a restart) this and last month's log. */
   async lastTurn(workspaceId: string): Promise<UsageRecord | undefined> {
-    const known = this.lastTurns.get(workspaceId);
-    if (known) return known;
+    if (this.lastTurns.has(workspaceId)) return this.lastTurns.get(workspaceId) ?? undefined;
     const now = Date.now();
     const recs = await this.read(now - 32 * 24 * 3600_000, now + 1);
     const found = recs.findLast((r) => r.kind === "turn" && r.workspaceId === workspaceId);
-    if (found) this.lastTurns.set(workspaceId, found);
-    return found;
+    // An append during the scan already set the newer answer.
+    if (!this.lastTurns.has(workspaceId)) this.lastTurns.set(workspaceId, found ?? null);
+    return this.lastTurns.get(workspaceId) ?? undefined;
   }
 }
 
@@ -77,7 +78,7 @@ export class UsageLog {
  * interval outlives the cache TTL, a cache read otherwise, plus a short reply. Estimate; null cost when unknown.
  */
 export function avoidedTurn(watch: WatchInfo, last: UsageRecord | undefined, ts = Date.now()): UsageRecord {
-  const context = last ? last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens : 0;
+  const context = last?.contextTokens ?? 0;
   const cold = watch.everySec * 1000 > CACHE_TTL_MS;
   const counts = {
     inputTokens: 0,
@@ -96,7 +97,7 @@ export function avoidedTurn(watch: WatchInfo, last: UsageRecord | undefined, ts 
     repo: last?.repo,
     model: last?.model,
     ...counts,
-    costUsd: estimateCostUsd(last?.model, counts),
+    costUsd: last?.contextTokens === undefined ? null : estimateCostUsd(last.model, counts),
     watchId: watch.id,
     intervalSec: watch.everySec,
   };
@@ -188,6 +189,8 @@ const DAY_MS = 24 * 3600_000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** `from`/`to` as UTC dates (YYYY-MM-DD, `to` inclusive); defaults to the last 30 days. */
+const MAX_RANGE_DAYS = 3 * 366;
+
 export function parseUsageRange(fromArg: unknown, toArg: unknown, now = Date.now()): { from: number; to: number } {
   const day = (v: unknown, name: string): number | undefined => {
     if (v === undefined || v === null || v === "") return undefined;
@@ -199,5 +202,7 @@ export function parseUsageRange(fromArg: unknown, toArg: unknown, now = Date.now
   const to = toDay === undefined ? now : toDay + DAY_MS;
   const from = day(fromArg, "from") ?? to - 30 * DAY_MS;
   if (from >= to) throw new ValidationError("from must be before to");
+  // Each month is a file read; cap the span so one request cannot read years of logs.
+  if (to - from > MAX_RANGE_DAYS * DAY_MS) throw new ValidationError("range must be at most 3 years");
   return { from, to };
 }

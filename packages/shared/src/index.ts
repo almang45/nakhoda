@@ -726,6 +726,8 @@ export interface UsageRecord {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Prompt size (input + cache read + cache write) of the turn's last API call; the token fields sum every call. */
+  contextTokens?: number;
   /** null: no price for the model ("unknown"); tokens still count. */
   costUsd: number | null;
   watchId?: string;

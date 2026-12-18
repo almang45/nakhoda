@@ -30,6 +30,7 @@ describe("model pricing", () => {
 
   it("prices Fable 5.1 cache reads at its published 0.025x rate", () => {
     expect(estimateCostUsd("claude-fable-5-1", tokens({ cacheReadTokens: 1_000_000 }))).toBeCloseTo(0.25);
+    expect(estimateCostUsd("claude-fable-5", tokens({ cacheReadTokens: 1_000_000 }))).toBeCloseTo(0.25);
   });
 
   it("prices Haiku 5.5 by prompt size, cache reads and writes included", () => {

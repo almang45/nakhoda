@@ -36,6 +36,18 @@ describe("UsageLog", () => {
     expect((await fs.readFile(path.join(dir, "usage", "2026-02.jsonl"), "utf8")).trim().split("\n")).toHaveLength(2);
     expect((await log.read(jan, feb + 1)).map((r) => r.ts)).toEqual([jan, feb]);
     expect(await log.read(Date.UTC(2025, 0, 1), Date.UTC(2025, 5, 1))).toEqual([]);
+    expect((await fs.stat(path.join(dir, "usage"))).mode & 0o777).toBe(0o700);
+  });
+
+  it("remembers that a chat has no turn yet until one is appended", async () => {
+    const log = new UsageLog(dir);
+    const read = vi.spyOn(log, "read");
+    expect(await log.lastTurn("ws-1")).toBeUndefined();
+    expect(await log.lastTurn("ws-1")).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    await log.append(rec(Date.now(), { contextTokens: 7 }));
+    expect(await log.lastTurn("ws-1")).toMatchObject({ contextTokens: 7 });
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("skips lines that do not parse", async () => {
@@ -93,5 +105,7 @@ describe("summarizeUsage", () => {
     expect(parseUsageRange("2026-01-01", "2026-01-31")).toEqual({ from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 1, 1) });
     expect(parseUsageRange(undefined, undefined, 31 * 86_400_000)).toEqual({ from: 86_400_000, to: 31 * 86_400_000 });
     expect(() => parseUsageRange("2026-1-1", undefined)).toThrow(/date/);
+    expect(parseUsageRange("2023-01-01", "2025-12-31").from).toBe(Date.UTC(2023, 0, 1));
+    expect(() => parseUsageRange("2020-01-01", "2026-01-01")).toThrow(/3 years/);
   });
 });

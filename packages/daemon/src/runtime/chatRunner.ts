@@ -12,7 +12,14 @@ export interface ChatTurnCallbacks {
   onInterrupted: (partialText: string) => void;
   onError: (err: string) => void;
   /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
-  onUsage?: (usage: TokenCounts & { model?: string; costUsd: number }) => void;
+  onUsage?: (usage: TurnUsage) => void;
+}
+
+export interface TurnUsage extends TokenCounts {
+  model?: string;
+  costUsd: number;
+  /** Prompt size of the turn's last main-chain API call; absent when no assistant event carried usage. */
+  contextTokens?: number;
 }
 
 /** The model that cost the most in a turn's `modelUsage` (subagents may run on a cheaper one). */
@@ -167,6 +174,7 @@ export class ChatRunner {
 
     const assistantMsgId = crypto.randomUUID();
     let emittedAssistant = false;
+    let contextTokens: number | undefined;
 
     const appendPlainLine = (line: string): void => {
       fullReply += (fullReply ? "\n" : "") + line;
@@ -197,7 +205,12 @@ export class ChatRunner {
       }
 
       if (evt.type === "assistant" && evt.message && typeof evt.message === "object") {
-        const message = evt.message as { content?: Array<Record<string, unknown>> };
+        const message = evt.message as { content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
+        // The result event sums every call; one call's prompt is the context a next turn would re-read. Subagent calls carry parent_tool_use_id.
+        if (message.usage && !evt.parent_tool_use_id) {
+          const u = message.usage;
+          contextTokens = Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0);
+        }
         for (const block of message.content ?? []) {
           if (block.type === "text" && typeof block.text === "string") {
             fullReply = block.text;
@@ -248,6 +261,7 @@ export class ChatRunner {
           cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
           cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
           costUsd: cost,
+          ...(contextTokens === undefined ? {} : { contextTokens }),
         });
         cb.onUpdateWorkspace({
           usage: {

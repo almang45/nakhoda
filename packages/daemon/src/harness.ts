@@ -30,7 +30,6 @@ import {
   type ServerEvent,
   type Space,
   type TerminalLaunch,
-  type TokenCounts,
   type UsageReport,
   type WatchInfo,
   type TranscriptSearchHit,
@@ -45,7 +44,7 @@ import {
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram } from "./runtime/paneTitle.js";
 import {
   buildAgentEnv,
@@ -1177,7 +1176,7 @@ export class NakhodaHarness {
     await this.usage.append(rec);
   }
 
-  private async recordTurnUsage(ws: Workspace, u: TokenCounts & { model?: string; costUsd: number }, mapEnabled: boolean): Promise<void> {
+  private async recordTurnUsage(ws: Workspace, u: TurnUsage, mapEnabled: boolean): Promise<void> {
     const repo = await gitTopLevel(ws.cwd).catch(() => null);
     await this.usage.append({
       ts: Date.now(),

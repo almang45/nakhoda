@@ -242,7 +242,8 @@ describe("avoidedTurn", () => {
   const watch = (everySec: number): WatchInfo => ({
     id: "watch-1", workspaceId: "ws-1", command: ["git", "status"], everySec, createdAt: 0, checks: 1, avoided: 1, consecutiveErrors: 0,
   });
-  const last = { inputTokens: 10, cacheReadTokens: 90_000, cacheWriteTokens: 0, model: "claude-sonnet-4-5" } as UsageRecord;
+  // A multi-call turn: the summed token fields are far larger than the last call's prompt.
+  const last = { inputTokens: 30, cacheReadTokens: 270_000, cacheWriteTokens: 5_000, contextTokens: 90_010, model: "claude-sonnet-4-5" } as UsageRecord;
 
   it("prices the context as a cache read inside the 5-minute TTL and as a cache write beyond it", () => {
     const warm = avoidedTurn(watch(300), last);
@@ -255,5 +256,6 @@ describe("avoidedTurn", () => {
 
   it("has an unknown cost when the chat has no priced turn yet", () => {
     expect(avoidedTurn(watch(60), undefined)).toMatchObject({ cacheReadTokens: 0, costUsd: null });
+    expect(avoidedTurn(watch(60), { ...last, contextTokens: undefined })).toMatchObject({ costUsd: null });
   });
 });
