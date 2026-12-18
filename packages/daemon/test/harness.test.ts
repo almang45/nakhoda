@@ -672,12 +672,34 @@ describe("NakhodaHarness", () => {
       expect(ws.status).not.toBe("working");
     });
 
-    it("restores the previous status when the tmux send throws", async () => {
+    const blockedWs = async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
-      const before = ws.status;
-      vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("pane gone"));
-      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/pane gone/);
-      expect(ws.status).toBe(before);
+      harness.agentStatus.runtimeTransition(ws, { status: "blocked", activity: "permission" }, "test");
+      ws.updatedAt = 1234;
+      return ws;
+    };
+
+    it.each([
+      ["throws", () => vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("pane gone")), /pane gone/],
+      ["is refused", () => vi.mocked(harness.tmux.sendText).mockResolvedValueOnce(false), /plain shell/],
+    ])("restores status, attention and updatedAt when the tmux send %s", async (_n, arrange, msg) => {
+      const ws = await blockedWs();
+      expect(ws.needsAttention).toBe(true);
+      arrange();
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(msg);
+      expect(ws).toMatchObject({ status: "blocked", activity: "permission", needsAttention: true, updatedAt: 1234 });
+    });
+
+    it.each(["throws", "is refused"])("leaves a status that changed during the paste when the send %s", async (how) => {
+      const ws = await blockedWs();
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(async () => {
+        harness.agentStatus.transition(ws, { status: "done", activity: "Stop" }, { kind: "runtime", detail: "hook", at: Date.now() });
+        if (how === "throws") throw new Error("pane gone");
+        return false;
+      });
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow();
+      expect(ws.status).toBe("done");
+      expect(ws.activity).toBe("Stop");
     });
 
     it("never kills a live agent on a relaunch request, nor the shell when the relaunch is refused", async () => {

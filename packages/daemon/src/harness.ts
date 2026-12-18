@@ -943,19 +943,24 @@ export class NakhodaHarness {
     if (ws.backend === "tmux" && ws.externalRef) {
       // The preamble is delivered but not recorded, so the transcript shows what the user typed.
       // Marked working before the paste + settle await, so a second note in that window sees a busy parent.
-      const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource };
+      const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource, needsAttention: ws.needsAttention, updatedAt: ws.updatedAt };
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
+      const mine = ws.statusSource;
+      // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
+      // A direct restore, because a transition back into "done" would toast and bump unread.
+      const restore = () => {
+        if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
+        this.emit({ type: "workspace_updated", workspace: ws });
+      };
       let sent: boolean;
       try {
         sent = await this.tmux.sendText(ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, true);
       } catch (err) {
-        Object.assign(ws, before); // direct restore: a transition back into "done" would toast and bump unread
-        this.emit({ type: "workspace_updated", workspace: ws });
+        restore();
         throw err;
       }
       if (sent === false) {
-        Object.assign(ws, before);
-        this.emit({ type: "workspace_updated", workspace: ws });
+        restore();
         throw new AgentExitedError(workspaceLabel(ws));
       }
       this.emit({ type: "workspace_updated", workspace: ws });
