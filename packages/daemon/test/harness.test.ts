@@ -968,6 +968,32 @@ describe("NakhodaHarness", () => {
       expect(path.basename(member.memoryPath)).toBe(`${member.id}.md`);
     });
 
+    it("launches a crew member's chat and tmux agents with its env and tool rules", async () => {
+      const member = await harness.hireCrew({
+        name: "Kart",
+        engine: "claude",
+        env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+        allowedTools: ["mcp__plugin_slack_slack__slack_read_*"],
+        disallowedTools: ["mcp__plugin_slack_slack__slack_send_message"],
+      });
+      const launch = {
+        env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+        allowedTools: ["mcp__plugin_slack_slack__slack_read_*"],
+        disallowedTools: ["mcp__plugin_slack_slack__slack_send_message"],
+      };
+      await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+      expect(chat().runTurn).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ crew: launch }), expect.anything());
+
+      await harness.createWorkspace({ crewId: member.id, engine: "claude", backend: "tmux" });
+      const command = vi.mocked(harness.tmux.createSession).mock.calls[0][0].command.join(" ");
+      expect(command).toContain("env ENABLE_CLAUDEAI_MCP_SERVERS=false claude");
+      expect(command).toContain("--allowedTools=mcp__plugin_slack_slack__slack_read_*");
+
+      // Hand-edited state is re-validated at launch rather than passed through.
+      member.env = { lower: "x" };
+      await expect(harness.addJob({ title: "T2", instructions: "I", crewId: member.id })).rejects.toThrow(/must match/);
+    });
+
     it("runs todo → in_progress → review → done", async () => {
       const job = await harness.addJob({
         title: "Fix bug",

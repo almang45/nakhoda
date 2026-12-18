@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, Workspace } from "@nakhoda/shared";
-import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
+import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 export interface ChatTurnCallbacks {
   onMessage: (msg: ChatMessage) => void;
@@ -48,13 +48,19 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
 export function claudeChatArgs(
   prompt: string,
   sessionId: string | undefined,
-  opts: { systemPrompt?: string; readGrant?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
+  opts: {
+    systemPrompt?: string;
+    readGrant?: string;
+    claudeSettingsPath?: string | null;
+    claudeMcpConfigPath?: string | null;
+    crew?: CrewLaunch;
+  }
 ): string[] {
   const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
   if (sessionId) args.push("--resume", sessionId);
   if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
   if (opts.readGrant) args.push(opts.readGrant);
-  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
+  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath), ...claudeToolArgs(opts.crew));
   return args;
 }
 
@@ -96,6 +102,8 @@ export class ChatRunner {
       claudeMcpConfigPath?: string | null;
       /** Directory with the bundled `nakhoda` CLI, put first on the agent's PATH. */
       cliBinDir?: string;
+      /** Launch settings of the crew member this workspace runs for. */
+      crew?: CrewLaunch;
     },
     cb: ChatTurnCallbacks
   ): void {
@@ -108,6 +116,7 @@ export class ChatRunner {
       socketPath: opts.socketPath,
       serverUrl: opts.serverUrl,
       cliBinDir: opts.cliBinDir,
+      crewEnv: opts.crew?.env,
     });
 
     let bin = "claude";

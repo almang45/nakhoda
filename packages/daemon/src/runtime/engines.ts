@@ -109,7 +109,7 @@ export function isClaudeEngine(engine: AgentEngine): boolean {
   return engine === "claude" || engine.startsWith("claude:");
 }
 
-const API_KEY_ENV_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
+export const API_KEY_ENV_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
 // Only what an agent needs to reach the daemon; never the API token or the full parent env.
 const SESSION_ENV_KEYS = [
   "PATH",
@@ -159,6 +159,8 @@ export function buildAgentEnv(options: {
   socketPath: string;
   serverUrl: string;
   cliBinDir?: string;
+  /** Crew member env (validated by parseCrewEnv); everything Nakhoda sets below wins over it. */
+  crewEnv?: Record<string, string>;
 }): Record<string, string> {
   const home = os.homedir();
   const basePath = [
@@ -177,6 +179,7 @@ export function buildAgentEnv(options: {
   }
 
   for (const key of strippedEnvVars()) delete env[key];
+  Object.assign(env, options.crewEnv);
 
   env.PATH = basePath;
   env.TERM = env.TERM || "xterm-256color";
@@ -205,21 +208,43 @@ export function claudeMcpArgs(configPath: string | null | undefined): string[] {
   return configPath ? [`--mcp-config=${configPath}`] : [];
 }
 
+/** A crew member's launch settings, already validated (crewEdit.ts parsers). */
+export interface CrewLaunch {
+  env?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+}
+
+/** `=` form with one comma list: both flags are variadic and would swallow a following prompt or flag. */
+export function claudeToolArgs(launch: CrewLaunch | undefined): string[] {
+  const args: string[] = [];
+  if (launch?.allowedTools?.length) args.push(`--allowedTools=${launch.allowedTools.join(",")}`);
+  if (launch?.disallowedTools?.length) args.push(`--disallowedTools=${launch.disallowedTools.join(",")}`);
+  return args;
+}
+
 export function engineCommand(
   engine: AgentEngine,
-  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null } = {}
+  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; crew?: CrewLaunch } = {}
 ): string[] {
   const home = os.homedir();
   const profile = claudeProfileFromEngine(engine);
-  const settings = [...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath)];
+  const settings = [
+    ...claudeMcpArgs(opts.claudeMcpConfigPath),
+    ...claudeSettingsArgs(opts.claudeSettingsPath),
+    ...claudeToolArgs(opts.crew),
+  ];
+  // tmux sessions only get SESSION_ENV_KEYS, so crew env rides on the command; the profile's dir is set last and wins.
+  const crewEnv = Object.entries(opts.crew?.env ?? {}).map(([k, v]) => `${k}=${v}`);
   if (profile) {
-    return ["env", `CLAUDE_CONFIG_DIR=${path.join(home, `.claude-${profile}`)}`, "claude", ...settings];
+    return ["env", ...crewEnv, `CLAUDE_CONFIG_DIR=${path.join(home, `.claude-${profile}`)}`, "claude", ...settings];
   }
+  const withEnv = (command: string[]) => (crewEnv.length ? ["env", ...crewEnv, ...command] : command);
   switch (engine) {
     case "claude":
-      return ["claude", ...settings];
+      return withEnv(["claude", ...settings]);
     case "agy":
-      return ["agy"];
+      return withEnv(["agy"]);
     case "shell":
     default:
       return [process.env.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/sh")];

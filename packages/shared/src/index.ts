@@ -131,6 +131,11 @@ export interface CrewMember {
   templateSlug?: string;
   /** Skill names surfaced to the agent (names only; the engine discovers them itself). */
   skills?: string[];
+  /** Extra env for the member's agents; Nakhoda's own vars (CLAUDE_CONFIG_DIR, PATH, NAKHODA_*) are refused. */
+  env?: Record<string, string>;
+  /** Claude `--allowedTools` / `--disallowedTools` entries for the member's agents (ignored by agy). */
+  allowedTools?: string[];
+  disallowedTools?: string[];
   createdAt: number;
   usage: TokenUsage;
 }

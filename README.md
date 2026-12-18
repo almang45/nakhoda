@@ -128,6 +128,21 @@ node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 - **Old clients:** a `PATCH /api/crew/:id` that sets only `engine` replaces the allowlist with `[engine]`, dropping any fallbacks. Clients that know `engines` should send it instead.
 - `job add` reports back to the calling workspace (`NAKHODA_WORKSPACE`) unless `--no-parent`; `--parent TARGET` must exist, a defaulted parent that is gone is dropped.
 
+### Crew launch settings
+
+A crew member can carry `env` (`{KEY: value}`), `allowedTools` and `disallowedTools` (Claude permission rules, one per entry), set on hire (`POST /api/crew`), with `PATCH /api/crew/:id` (`{}`, `[]` or `null` clears) or under **Launch settings** in the crew edit form. Every agent started for the member gets them: chat turns and tmux sessions, so jobs and schedules alike. `env` is added over the daemon's env (for `agy` too); the tool rules become `--allowedTools=a,b` / `--disallowedTools=…` on `claude` only. Keys must match `^[A-Z_][A-Z0-9_]*$`; `CLAUDE_CONFIG_DIR`, `PATH`, `NAKHODA_*`/`JIDOKA_*` and the API key vars are refused, so a profile's config dir always wins. Tool entries may not contain whitespace or commas. Values are stored in `state.json` and visible in the API, so keep secrets out of them; logs name only the changed fields.
+
+Example: a read-and-draft Slack triage member using the Slack plugin in `claude -p`. Claude Code drops a plugin MCP server that duplicates a claude.ai connector, and an unauthorized connector leaves no Slack tools at all; turning claude.ai connectors off brings the plugin's tools back. (`--strict-mcp-config` would drop plugins too.) Deny rules win over allow rules, and allow globs must follow a literal `mcp__<server>__` prefix.
+
+```bash
+curl -X PATCH -H "Authorization: Bearer $TOKEN" "$NAKHODA_URL/api/crew/<crew-id>" -d '{
+  "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" },
+  "allowedTools": ["mcp__plugin_slack_slack__slack_read_*", "mcp__plugin_slack_slack__slack_search_*",
+                   "mcp__plugin_slack_slack__slack_list_*", "mcp__plugin_slack_slack__slack_send_message_draft"],
+  "disallowedTools": ["mcp__plugin_slack_slack__slack_send_message", "mcp__plugin_slack_slack__slack_schedule_message"]
+}'
+```
+
 ### Spaces
 
 ```bash

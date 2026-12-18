@@ -36,7 +36,7 @@ import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, opti
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
-import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
+import { parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
@@ -481,6 +481,9 @@ export async function startServer(options: {
           defaultCwd: typeof body.defaultCwd === "string" ? body.defaultCwd : undefined,
           avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
           personality: (body.personality as Record<string, number>) || undefined,
+          env: body.env !== undefined ? parseCrewEnv(body.env) : undefined,
+          allowedTools: body.allowedTools !== undefined ? parseCrewTools(body.allowedTools, "allowedTools") : undefined,
+          disallowedTools: body.disallowedTools !== undefined ? parseCrewTools(body.disallowedTools, "disallowedTools") : undefined,
         });
         sendJson(res, 201, member);
         return;
