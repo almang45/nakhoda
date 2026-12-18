@@ -28,6 +28,19 @@ describe("model pricing", () => {
     expect(estimateCostUsd("claude-opus-5-5", tokens({ cacheReadTokens: m }))).toBeCloseTo(0.2);
   });
 
+  it("prices Fable 5.1 cache reads at its published 0.025x rate", () => {
+    expect(estimateCostUsd("claude-fable-5-1", tokens({ cacheReadTokens: 1_000_000 }))).toBeCloseTo(0.25);
+  });
+
+  it("prices Haiku 5.5 by prompt size, cache reads and writes included", () => {
+    // 100,000 prompt tokens: the short tier (input 0.10, output 0.50, cache read 0.01).
+    const short = tokens({ inputTokens: 10_000, cacheReadTokens: 90_000, outputTokens: 1_000 });
+    expect(estimateCostUsd("claude-haiku-5-5", short)).toBeCloseTo((10_000 * 0.1 + 90_000 * 0.01 + 1_000 * 0.5) / 1e6);
+    // One more cached token tips the whole turn into the long tier (0.50 / 2.50 / 0.05, write 0.625).
+    const long = tokens({ inputTokens: 10_000, cacheReadTokens: 90_000, cacheWriteTokens: 1, outputTokens: 1_000 });
+    expect(estimateCostUsd("claude-haiku-5-5", long)).toBeCloseTo((10_000 * 0.5 + 90_000 * 0.05 + 0.625 + 1_000 * 2.5) / 1e6);
+  });
+
   it("returns null (unknown) for a model without a price", () => {
     expect(estimateCostUsd("mystery-model", tokens({ inputTokens: 100 }))).toBeNull();
   });
