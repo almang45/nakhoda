@@ -236,6 +236,17 @@ export async function buildBrief(db: DatabaseSync, root: string): Promise<string
   return `# Project brief: ${oneLine(name)}\n${BRIEF_FRAMING}\n\n${BRIEF_INSTRUCTION}\n`;
 }
 
+/** The brief from the map already on disk (no indexing), for callers that build the map elsewhere. "" when there is none. */
+export async function readBrief(opts: { dataDir: string; root: string }): Promise<string> {
+  if (!fs.existsSync(dbPath(opts.dataDir, opts.root))) return "";
+  const db = openMap(dbPath(opts.dataDir, opts.root));
+  try {
+    return await buildBrief(db, opts.root);
+  } finally {
+    db.close();
+  }
+}
+
 /** The brief for the repository holding `root`, refreshing its map first. "" when there is nothing to say. */
 export async function repoBrief(opts: { dataDir: string; root: string }): Promise<string> {
   await ensureFresh(opts);

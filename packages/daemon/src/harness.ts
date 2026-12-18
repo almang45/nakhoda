@@ -1,8 +1,10 @@
-import { repoBrief, repoRoot } from "@nakhoda/map";
-import { prepareMapMcp } from "./mapMcp.js";
+import type * as MapNs from "@nakhoda/map";
+import { buildMapInChild, prepareMapMcp, type MapMcp } from "./mapMcp.js";
 
 /** An index build slower than this is left to finish in the background; that session starts without a brief. */
 const BRIEF_TIMEOUT_MS = 5_000;
+
+type MapLib = typeof MapNs;
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -252,14 +254,15 @@ export class NakhodaHarness {
     });
   }
 
-  private mapMcpFile: string | null = null;
+  private mapMcp: MapMcp | null = null;
+  private mapLib: Promise<MapLib | null> | null = null;
 
   async init(): Promise<void> {
     await this.store.init();
     const legacySessions = await this.tmux.adoptLegacySocket();
     this.cliBinDir = (await prepareCliBinDir(this.store.dataDir, { legacyLink: legacySessions })) ?? undefined;
     await this.agentStatus.prepare(this.store.dataDir);
-    this.mapMcpFile = await prepareMapMcp(this.store.dataDir);
+    this.mapMcp = await prepareMapMcp(this.store.dataDir);
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
     this.reconcileAfterRestart();
     this.hierarchy.baseline();
@@ -754,7 +757,7 @@ export class NakhodaHarness {
 
   /** The MCP config for `claude --mcp-config`: null when the project map setting is off or the CLI was not found. */
   private mapMcpConfigPath(): string | null {
-    return this.store.getState().settings.projectMap ? this.mapMcpFile : null;
+    return this.store.getState().settings.projectMap ? (this.mapMcp?.file ?? null) : null;
   }
 
   /** A child inherits its parent's space; naming a different one is an error rather than a silent override. */
@@ -1386,21 +1389,45 @@ export class NakhodaHarness {
     });
   }
 
-  /** The repo brief for Claude agents when the project map is on; never holds a turn up beyond BRIEF_TIMEOUT_MS. */
+  /**
+   * The map library is loaded on first use: it needs `node:sqlite` and the tree-sitter grammars, and a daemon
+   * without them must keep running (no brief, no map tools) rather than fail to start.
+   */
+  private loadMapLib(): Promise<MapLib | null> {
+    this.mapLib ??= import("@nakhoda/map").then(
+      (lib) => lib,
+      (err: unknown) => {
+        logEvent("warn", "map", "map_library_unavailable", { error: errorMessage(err) });
+        return null;
+      }
+    );
+    return this.mapLib;
+  }
+
+  /**
+   * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
+   * event loop) with a BRIEF_TIMEOUT_MS budget; when it is cut off the brief comes from what is already indexed.
+   */
   private async projectBrief(ws: Pick<Workspace, "engine" | "cwd">): Promise<string> {
     const { projectMap, projectBrief } = this.store.getState().settings;
-    if (!projectMap || !projectBrief || !this.mapMcpFile || !isClaudeEngine(ws.engine)) return "";
-    const root = await repoRoot(ws.cwd);
+    if (!projectMap || !projectBrief || !this.mapMcp || !isClaudeEngine(ws.engine)) return "";
+    const lib = await this.loadMapLib();
+    if (!lib) return "";
+    const root = await lib.repoRoot(ws.cwd);
     if (!root) return "";
-    let timer: NodeJS.Timeout | undefined;
-    const slow = new Promise<string>((resolve) => {
-      timer = setTimeout(() => resolve(""), BRIEF_TIMEOUT_MS);
-    });
-    try {
-      return await Promise.race([repoBrief({ dataDir: this.store.dataDir, root }), slow]);
-    } finally {
-      clearTimeout(timer);
+    await this.refreshMap(this.mapMcp.prefix, root);
+    return lib.readBrief({ dataDir: this.store.dataDir, root });
+  }
+
+  /** Builds of one repository are shared, so concurrent session starts do not each spawn an indexer. */
+  private readonly mapBuilds = new Map<string, Promise<boolean>>();
+  protected refreshMap(prefix: string, root: string): Promise<boolean> {
+    let build = this.mapBuilds.get(root);
+    if (!build) {
+      build = buildMapInChild(prefix, this.store.dataDir, root, BRIEF_TIMEOUT_MS).finally(() => this.mapBuilds.delete(root));
+      this.mapBuilds.set(root, build);
     }
+    return build;
   }
 
   private async saveTranscript(ws: Workspace): Promise<void> {

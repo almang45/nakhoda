@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildMapMcpConfig, prepareMapMcp } from "../src/mapMcp.js";
+import { buildMapInChild, buildMapMcpConfig, prepareMapMcp } from "../src/mapMcp.js";
 import { engineCommand } from "../src/runtime/engines.js";
 import { defaultSettings, normalizeSettings, parseSettingsPatch } from "../src/settings.js";
 
@@ -19,7 +19,9 @@ describe("project map MCP injection", () => {
     const cli = path.join(dir, "nakhoda");
     await fs.writeFile(cli, "#!/bin/sh\n", { mode: 0o755 });
     vi.stubEnv("NAKHODA_HOOK_COMMAND", cli);
-    const file = await prepareMapMcp(dir);
+    const prepared = await prepareMapMcp(dir);
+    const file = prepared?.file;
+    expect(prepared?.prefix).toBe(`'${cli}'`);
     expect(file).toBe(path.join(dir, "hooks", "claude-mcp.json"));
     expect((await fs.stat(file!)).mode & 0o077).toBe(0);
     expect(JSON.parse(await fs.readFile(file!, "utf8"))).toEqual(buildMapMcpConfig(`'${cli}'`));
@@ -29,6 +31,19 @@ describe("project map MCP injection", () => {
   it("returns null instead of throwing when the CLI cannot be found", async () => {
     vi.stubEnv("NAKHODA_HOOK_COMMAND", "/nonexistent/nakhoda");
     expect(await prepareMapMcp(dir)).toBeNull();
+  });
+
+  it("builds the map in a child process with the daemon's data dir, and gives up (false) on timeout or failure", async () => {
+    const script = path.join(dir, "fake-nakhoda");
+    await fs.writeFile(script, `#!/bin/sh\nprintf '%s|%s' "$*" "$NAKHODA_DATA" > '${dir}/ran'\n`, { mode: 0o755 });
+    expect(await buildMapInChild(`'${script}'`, "/the/data", "/some repo", 5_000)).toBe(true);
+    expect(await fs.readFile(path.join(dir, "ran"), "utf8")).toBe("map build --root /some repo|/the/data");
+    const slow = path.join(dir, "slow-nakhoda");
+    await fs.writeFile(slow, "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    const started = Date.now();
+    expect(await buildMapInChild(`'${slow}'`, "/d", "/r", 150)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(await buildMapInChild("'/nonexistent/nakhoda'", "/d", "/r", 5_000)).toBe(false);
   });
 
   it("adds --mcp-config for Claude engines only, before --settings", () => {

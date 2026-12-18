@@ -18,6 +18,7 @@ vi.mock("../src/ops/index.js", async () => ({
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { assembleAgentContext } = await import("../src/agentContext.js");
+const { updateMap } = await import("@nakhoda/map");
 const { claudeChatArgs } = await import("../src/runtime/chatRunner.js");
 
 describe("project brief in the agent context", () => {
@@ -37,8 +38,13 @@ describe("project brief in the agent context", () => {
     execFileSync("git", ["-C", repo, "init", "-q"]);
     harness = new NakhodaHarness({ dataDir: path.join(dir, "data"), serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
-    // init() would resolve the real CLI; the brief only needs to know the MCP server is wired.
-    (harness as unknown as { mapMcpFile: string }).mapMcpFile = "/data/hooks/claude-mcp.json";
+    // init() would resolve the real CLI; the brief only needs to know the MCP server is wired. The child process that
+    // builds the map is replaced by an in-process build of the same code.
+    (harness as unknown as { mapMcp: object }).mapMcp = { file: "/data/hooks/claude-mcp.json", prefix: "'nakhoda'" };
+    vi.spyOn(harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }, "refreshMap").mockImplementation(async (_prefix, root) => {
+      await updateMap({ dataDir: path.join(dir, "data"), root });
+      return true;
+    });
   });
   afterEach(async () => {
     harness.stop();
@@ -60,6 +66,14 @@ describe("project brief in the agent context", () => {
     expect(await build()).not.toContain("<project-brief>");
     harness.store.getState().settings.projectBrief = true;
     harness.store.getState().settings.projectMap = false;
+    expect(await build()).not.toContain("<project-brief>");
+  });
+
+  it("falls back to what is already indexed when the build fails or is cut off", async () => {
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    expect(await build()).toContain("<project-brief>");
+    await fs.rm(path.join(dir, "data", "maps"), { recursive: true });
     expect(await build()).not.toContain("<project-brief>");
   });
 
