@@ -35,7 +35,7 @@ import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { flattenWorkspaceTree } from "./workspaceTree";
+import { flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { WorkspaceList } from "./components/WorkspaceList";
@@ -43,8 +43,15 @@ import {
   filterBySpace,
   filterFor,
   filterForDigit,
+  isQuietCrewJob,
+  loadCollapsedSpaces,
+  loadCollapsedTrees,
+  loadShowCrewJobs,
   loadSpaceFilter,
   needsYou,
+  saveCollapsedSpaces,
+  saveCollapsedTrees,
+  saveShowCrewJobs,
   saveSpaceFilter,
   type SpaceFilter,
   groupRowsBySpace,
@@ -88,6 +95,12 @@ function UnauthorizedScreen() {
   );
 }
 
+function toggled(set: ReadonlySet<string>, key: string): Set<string> {
+  const next = new Set(set);
+  if (!next.delete(key)) next.add(key);
+  return next;
+}
+
 export function App() {
   const unauthorized = useAuthState() === "unauthorized";
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -104,11 +117,6 @@ export function App() {
   );
   const workspaceIds = useMemo(() => new Set(workspaces.map((w) => w.id)), [workspaces]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
-  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
-  const treeRows = useMemo(() => {
-    const rows = flattenWorkspaceTree(visibleWorkspaces);
-    return groupedBySpace ? groupRowsBySpace(rows, spaces).flatMap((section) => section.rows) : rows;
-  }, [visibleWorkspaces, groupedBySpace, spaces]);
   const [crew, setCrew] = useState<CrewMember[]>([]);
   const [jobs, setJobs] = useState<CrewJob[]>([]);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
@@ -123,7 +131,69 @@ export function App() {
   // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
   const [focusPick, setFocusPick] = useState<{ id: string | null; n: number }>({ id: null, n: 0 });
   const lastTerminalInput = useRef<HTMLElement | null>(null);
+  const [showCrewJobs, setShowCrewJobs] = useState(loadShowCrewJobs);
+  const [collapsedSpaces, setCollapsedSpaces] = useState(loadCollapsedSpaces);
+  const [collapsedTrees, setCollapsedTrees] = useState(loadCollapsedTrees);
+  useEffect(() => saveShowCrewJobs(showCrewJobs), [showCrewJobs]);
+  useEffect(() => saveCollapsedSpaces(collapsedSpaces), [collapsedSpaces]);
+  // Stores only folds of live workspaces so the set does not grow forever; before the snapshot every id is kept.
+  useEffect(() => {
+    const ids = new Set(workspaces.map((w) => w.id));
+    saveCollapsedTrees(snapshotLoaded ? new Set([...collapsedTrees].filter((id) => ids.has(id))) : collapsedTrees);
+  }, [collapsedTrees, workspaces, snapshotLoaded]);
   const [splitMode, setSplitMode] = useState(false);
+  // Switching space shows that space's workspaces; the selection elsewhere is kept for when you come back.
+  const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? visibleWorkspaces[0] ?? null;
+  const secondaryWs =
+    workspaces.find((w) => w.id === secondaryId) ??
+    visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
+    null;
+  const shownId = activeWs ? activeWs.id : null;
+  const shownSecondaryId = splitMode && secondaryWs ? secondaryWs.id : null;
+  // Child jobs fold with their parent instead; a root crew job on screen (e.g. opened from the Crew board) stays listed.
+  const allRows = useMemo(() => flattenWorkspaceTree(visibleWorkspaces), [visibleWorkspaces]);
+  // Plain per-render filter over a few dozen rows; a useMemo here trips react-hooks/preserve-manual-memoization.
+  const sidebarRows = foldWorkspaceTree(allRows, collapsedTrees).filter(
+    // A crew job with children stays as their parent row (foldable) rather than orphaning them.
+    ({ workspace: w, depth, children }) =>
+      showCrewJobs ||
+      depth > 0 ||
+      children.length > 0 ||
+      !isQuietCrewJob(w) ||
+      w.id === shownId ||
+      w.id === shownSecondaryId
+  );
+  const crewJobCount = useMemo(() => allRows.filter((r) => r.depth === 0 && r.workspace.jobId).length, [allRows]);
+  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
+  const treeRows = useMemo(
+    () =>
+      groupedBySpace
+        ? groupRowsBySpace(sidebarRows, spaces)
+            .filter((section) => !collapsedSpaces.has(section.key))
+            .flatMap((section) => section.rows)
+        : sidebarRows,
+    [sidebarRows, groupedBySpace, spaces, collapsedSpaces]
+  );
+  const toggleSpaceSection = (key: string) => setCollapsedSpaces((prev) => toggled(prev, key));
+  const toggleTree = (id: string) => setCollapsedTrees((prev) => toggled(prev, id));
+  const toggleCrewJobs = () => setShowCrewJobs((prev) => !prev);
+  /** Unfolds the space section and parent rows hiding `w`, so a jump to it lands on a visible row. */
+  const reveal = useCallback(
+    (w: Workspace) => {
+      const section = filterFor(w, spaces);
+      setCollapsedSpaces((prev) => (prev.has(section) ? toggled(prev, section) : prev));
+      const byId = new Map(workspaces.map((x) => [x.id, x]));
+      const ancestors = new Set<string>();
+      // The seen-check stops on a parent cycle the daemon has not repaired yet.
+      for (let p = byId.get(w.parentId ?? ""); p && !ancestors.has(p.id); p = byId.get(p.parentId ?? "")) {
+        ancestors.add(p.id);
+      }
+      setCollapsedTrees((prev) =>
+        [...ancestors].some((id) => prev.has(id)) ? new Set([...prev].filter((id) => !ancestors.has(id))) : prev
+      );
+    },
+    [workspaces, spaces]
+  );
   const [opsDrawerOpen, setOpsDrawerOpen] = useState(false);
 
   // New workspace modal
@@ -314,6 +384,7 @@ export function App() {
         const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
         if (urgent) {
           if (!visibleWorkspaces.includes(urgent)) setSpaceFilter(filterFor(urgent, spaces));
+          reveal(urgent);
           showWorkspace(urgent.id);
           setNav("workspace");
           api.markRead(urgent.id);
@@ -331,7 +402,10 @@ export function App() {
         if (treeRows.length === 0) return;
         const idx = treeRows.findIndex((r) => r.workspace.id === activeId);
         const delta = e.key === "ArrowUp" ? -1 : 1;
-        const next = treeRows[(idx + delta + treeRows.length) % treeRows.length]?.workspace;
+        // Active row folded away or hidden: Down starts at the top, Up at the bottom.
+        let from = idx;
+        if (idx === -1) from = delta === 1 ? -1 : treeRows.length;
+        const next = treeRows[(from + delta + treeRows.length) % treeRows.length]?.workspace;
         if (next) {
           showWorkspace(next.id);
           setNav("workspace");
@@ -340,7 +414,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId, showWorkspace]);
+  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId, showWorkspace, reveal]);
 
   /** Shows a workspace, switching the space filter when it lives in another space. */
   const openWorkspace = (target: Workspace | string) => {
@@ -349,6 +423,7 @@ export function App() {
       const home = filterFor(w, spaces);
       if (home !== spaceFilter) setSpaceFilter(home);
     }
+    if (w) reveal(w);
     showWorkspace(typeof target === "string" ? target : target.id);
     setNav("workspace");
   };
@@ -392,12 +467,6 @@ export function App() {
     setNewWorktree(false);
   };
 
-  // Switching space shows that space's workspaces; the selection elsewhere is kept for when you come back.
-  const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? visibleWorkspaces[0] ?? null;
-  const secondaryWs =
-    workspaces.find((w) => w.id === secondaryId) ??
-    visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
-    null;
   // Focus follows the picked pane while it is on screen, else the primary pane actually shown.
   const focusTargetId =
     focusPick.id !== null && (focusPick.id === activeWs?.id || (splitMode && focusPick.id === secondaryWs?.id))
@@ -543,8 +612,19 @@ export function App() {
 
         {/* Live Workspaces List (cmux sidebar with status dots & orange notification rings) */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Active Agents & Terminals
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <span className="truncate">Active Agents & Terminals</span>
+            {crewJobCount > 0 && (
+              <button
+                type="button"
+                onClick={toggleCrewJobs}
+                aria-pressed={showCrewJobs}
+                title={showCrewJobs ? "Hide crew job workspaces (they stay on the Crew board)" : "Show crew job workspaces"}
+                className="shrink-0 rounded px-1 font-normal normal-case tracking-normal text-slate-500 hover:bg-slate-800/60 hover:text-slate-200"
+              >
+                {showCrewJobs ? "Hide crew jobs" : `Crew jobs (${crewJobCount})`}
+              </button>
+            )}
           </div>
           <SpaceBar
             spaces={spaces}
@@ -563,9 +643,13 @@ export function App() {
             </div>
           ) : (
             <WorkspaceList
-              rows={treeRows}
+              rows={sidebarRows}
               spaces={spaces}
               grouped={groupedBySpace}
+              collapsed={collapsedSpaces}
+              onToggleSection={toggleSpaceSection}
+              collapsedTrees={collapsedTrees}
+              onToggleTree={toggleTree}
               selectedId={nav === "workspace" ? (activeWs?.id ?? null) : null}
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}
               onSelect={handleSelectWorkspace}

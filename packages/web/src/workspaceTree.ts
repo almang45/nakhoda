@@ -34,6 +34,18 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
   return rows;
 }
 
+/** Drops the subtrees under collapsed parents; pre-order means a subtree is the run of deeper rows after its root. */
+export function foldWorkspaceTree(rows: WorkspaceTreeRow[], collapsed: ReadonlySet<string>): WorkspaceTreeRow[] {
+  const out: WorkspaceTreeRow[] = [];
+  let foldDepth = Infinity;
+  for (const row of rows) {
+    if (row.depth > foldDepth) continue;
+    foldDepth = collapsed.has(row.workspace.id) && row.children.length > 0 ? row.depth : Infinity;
+    out.push(row);
+  }
+  return out;
+}
+
 /** e.g. "3 children · 1 blocked · 2 done" */
 export function childStatusSummary(children: Workspace[]): string {
   const counts = new Map<WorkspaceStatus, number>();

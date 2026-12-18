@@ -127,6 +127,87 @@ describe("App spaces", () => {
     expect(screen.getByRole("region", { name: "No space" })).toBeTruthy();
   });
 
+  it("hides quiet crew job workspaces until asked, keeping the ones that need a decision", () => {
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("lead"), ws("job-done", { jobId: "job-1", status: "done" }), ws("job-blocked", { jobId: "job-2", status: "blocked" })], [])
+    );
+    expect(within(sidebar()).queryByText("job-done")).toBeNull();
+    expect(within(sidebar()).getByText("job-blocked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Crew jobs (2)" }));
+    expect(within(sidebar()).getByText("job-done")).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.showCrewJobs")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Hide crew jobs" }));
+    expect(within(sidebar()).queryByText("job-done")).toBeNull();
+  });
+
+  it("folds a parent's child agents, keeps child jobs under it and skips them with Alt+Up/Down", () => {
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("boss"), ws("kid-job", { parentId: "boss", jobId: "job-1", status: "done" }), ws("next")], [])
+    );
+    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Crew jobs/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide children of boss" }));
+    expect(within(sidebar()).queryByText("kid-job")).toBeNull();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["boss"]');
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
+    expect(screen.getByTestId("pane").textContent).toBe("next");
+    fireEvent.click(screen.getByRole("button", { name: "Show children of boss" }));
+    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+  });
+
+  it("lists a quiet crew job while it is the pane shown, and Alt+Up from a hidden row goes to the bottom", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("job-a", { jobId: "job-1", status: "done" }), ws("lead"), ws("last")], []));
+    // Nothing picked yet: the pane falls back to the first workspace, so its row stays listed.
+    expect(screen.getByTestId("pane").textContent).toBe("job-a");
+    expect(within(sidebar()).getByText("job-a")).toBeTruthy();
+    fireEvent.click(within(sidebar()).getByText("lead"));
+    expect(within(sidebar()).queryByText("job-a")).toBeNull();
+
+    FakeSocket.last?.emit(snapshot([ws("lead", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
+    fireEvent.click(screen.getByRole("button", { name: /Work/, expanded: true }));
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowUp" });
+    expect(screen.getByTestId("pane").textContent).toBe("c");
+  });
+
+  it("keeps a quiet crew job that has children as their parent row, and forgets folds of removed workspaces", () => {
+    window.localStorage.setItem("nakhoda.collapsedTrees", '["gone","job-lead"]');
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("lead"), ws("job-lead", { jobId: "job-1", status: "done" }), ws("kid", { parentId: "job-lead" })], [])
+    );
+    expect(within(sidebar()).getByText("job-lead")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show children of job-lead" })).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["job-lead"]');
+  });
+
+  it("unfolds the space and parent hiding urgent work on Alt+U", () => {
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '["sp-1"]');
+    window.localStorage.setItem("nakhoda.collapsedTrees", '["boss"]');
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("other", { spaceId: "sp-2" }), ws("boss", { spaceId: "sp-1" }), ws("kid", { spaceId: "sp-1", parentId: "boss", status: "blocked" })], [work, pro])
+    );
+    expect(within(sidebar()).queryByText("kid")).toBeNull();
+    fireEvent.keyDown(window, { altKey: true, key: "u" });
+    expect(within(screen.getByRole("region", { name: "Work" })).getByText("kid")).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe("[]");
+  });
+
+  it("collapses a space section, skips it with Alt+Up/Down and remembers it", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
+    fireEvent.click(screen.getByRole("button", { name: /Pro/, expanded: true }));
+    expect(within(screen.getByRole("region", { name: "Pro" })).queryByText("b")).toBeNull();
+    expect(window.localStorage.getItem("nakhoda.collapsedSpaces")).toBe('["sp-2"]');
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
+    expect(screen.getByTestId("pane").textContent).toBe("c");
+    fireEvent.click(screen.getByRole("button", { name: /Pro/, expanded: false }));
+    expect(within(screen.getByRole("region", { name: "Pro" })).getByText("b")).toBeTruthy();
+  });
+
   it("steps through workspaces with Alt+Up/Down in the grouped order shown", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b"), ws("c", { spaceId: "sp-1" })], [work, pro]));
