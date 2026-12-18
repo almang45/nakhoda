@@ -998,28 +998,44 @@ describe("NakhodaHarness", () => {
     });
 
     it("wakes a chat once from a watch whose output changes on the 3rd check and logs 2 avoided turns", async () => {
-      const ws = await harness.createWorkspace({ engine: "claude", cwd: dir });
-      const script = path.join(dir, "fixture.js");
-      await fs.writeFile(script, `const fs=require("fs");const f=process.argv[2];const n=(Number(fs.existsSync(f)?fs.readFileSync(f,"utf8"):0))+1;fs.writeFileSync(f,String(n));console.log(n<3?"pending":"ready")`);
-      const w = harness.addWatch(ws.name, parseWatchRequest({ cmd: `"${process.execPath}" "${script}" "${path.join(dir, "n")}"`, every: "10m" }));
+      // Its own folder: the data dir under dir gets usage files that would change the status.
+      const repo = path.join(dir, "repo");
+      await fs.mkdir(repo);
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: repo });
+      const w = harness.addWatch(ws.name, parseWatchRequest({ cmd: "git status --porcelain", every: "10m" }), ws.id);
       // The first check runs on its own right away; the next ones would wait 10 minutes.
       await vi.waitFor(() => expect(w.checks).toBe(1));
       await harness.watches.check(w.id);
+      await fs.writeFile(path.join(repo, "ready.txt"), "");
       await harness.watches.check(w.id);
       expect(chat().turns).toHaveLength(1);
       expect(lastTurn().prompt).toMatch(/^\[watch watch-[0-9a-f]+\] output changed/);
+      // Avoided records are appended without being awaited by the check.
+      await vi.waitFor(async () => expect((await harness.usage.read(0, Date.now() + 1)).filter((r) => r.kind === "avoided")).toHaveLength(2));
       const recs = await harness.usage.read(0, Date.now() + 1);
-      expect(recs.filter((r) => r.kind === "avoided")).toHaveLength(2);
       expect(recs[0]).toMatchObject({ workspaceId: ws.id, watchId: w.id, intervalSec: 600, costUsd: null });
       await harness.removeWorkspace(ws.id);
       expect(harness.watches.list()).toEqual([]);
       expect(harness.store.getState().watches).toEqual([]);
     });
 
+    it("adds watches only to chat workspaces, and from inside a workspace only to itself", async () => {
+      const a = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const b = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const pane = await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: dir });
+      const req = () => parseWatchRequest({ cmd: "git status", every: "1h" });
+      expect(() => harness.addWatch(b.id, req(), a.id)).toThrow(/only add watches for itself/);
+      expect(() => harness.addWatch(pane.id, req())).toThrow(/chat/);
+      expect(harness.addWatch(b.id, req()).workspaceId).toBe(b.id);
+      expect(harness.addWatch(a.name, req(), a.id).workspaceId).toBe(a.id);
+    });
+
     it("resumes persisted watches after a restart and drops those whose workspace is gone", async () => {
-      const keep = await harness.createWorkspace({ engine: "claude", cwd: dir });
-      const gone = await harness.createWorkspace({ engine: "claude", cwd: dir });
-      const req = () => parseWatchRequest({ cmd: "true", every: "1h" });
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      const keep = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const gone = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const req = () => parseWatchRequest({ cmd: "git status", every: "1h" });
       const kept = harness.addWatch(keep.id, req());
       harness.addWatch(gone.id, req());
       await vi.waitFor(() => expect(harness.watches.list().every((w) => w.checks === 1)).toBe(true));

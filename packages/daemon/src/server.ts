@@ -1216,9 +1216,10 @@ async function handleSocketCommand(
     case "schedule.run":
       return harness.triggerSchedule(typeof args.target === "string" ? args.target : "");
     case "watch.add": {
-      const target = optionalString(args.target) ?? optionalString(args.fromWorkspace);
+      const from = optionalString(args.fromWorkspace);
+      const target = optionalString(args.target) ?? from;
       if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");
-      return harness.addWatch(target, parseWatchRequest(args));
+      return harness.addWatch(target, parseWatchRequest(args), from);
     }
     case "usage":
       return harness.usageReport(parseUsageRange(args.from, args.to));

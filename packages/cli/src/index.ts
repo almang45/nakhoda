@@ -35,9 +35,11 @@ Usage:
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout)
-  nakhoda watch (--cmd "<command>" | --pr <url>) [--until <regex>] [--every 5m] [--target WS]
-                            the daemon runs the read-only check (no shell) and wakes this chat only on a change
-                            or a match; no-change checks cost no tokens. \`watch list\`, \`watch stop <id>\`
+  nakhoda watch (--cmd "<command>" | --pr <url>) [--until <text>] [--every 5m] [--target WS]
+                            the daemon runs the check (no shell) and wakes this chat only on a change or when the
+                            output contains the --until text; no-change checks cost no tokens. Only read-only gh
+                            (pr view/checks/list/status/diff, run view/list, issue view/list, api GET) and git
+                            (status, log, diff, show, rev-parse, ls-remote, branch/tag listing); chat workspaces only. \`watch list\`, \`watch stop <id>\`
   nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
                             tokens and cost per engine, account, crew and job; avoided turns and map A/B (estimates)
   nakhoda send <target> [--wait] <message>

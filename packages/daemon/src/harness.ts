@@ -244,7 +244,7 @@ export class NakhodaHarness {
           serverUrl: this.serverUrl,
           cliBinDir: this.cliBinDir,
         });
-        return { cwd: ws.cwd, env };
+        return { cwd: ws.cwd, env, backend: ws.backend };
       },
       watches: () => this.store.getState().watches,
       save: () => this.store.scheduleSave(),
@@ -504,9 +504,11 @@ export class NakhodaHarness {
     return summarizeUsage(await this.usage.read(range.from, range.to), range.from, range.to);
   }
 
-  addWatch(idOrName: string, req: WatchRequest): WatchInfo {
+  /** fromWorkspace is the caller's own workspace; an agent may only watch for itself. */
+  addWatch(idOrName: string, req: WatchRequest, fromWorkspace?: string): WatchInfo {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    if (fromWorkspace && ws.id !== fromWorkspace) throw new ValidationError("a workspace can only add watches for itself");
     return this.watches.add(ws.id, req);
   }
 

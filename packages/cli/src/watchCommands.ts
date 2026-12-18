@@ -2,7 +2,7 @@ import type { WatchInfo } from "@nakhoda/shared";
 import type { CommandIo, SocketCall } from "./hierarchyCommands.js";
 
 const WATCH_USAGE =
-  'Usage: nakhoda watch (--cmd "<command>" | --pr <url>) [--until <regex>] [--every 5m] [--target WS] | watch list | watch stop <id>';
+  'Usage: nakhoda watch (--cmd "<command>" | --pr <url>) [--until <text>] [--every 5m] [--target WS] | watch list | watch stop <id>';
 
 export function parseWatchArgs(argv: string[]): Record<string, string> {
   const out: Record<string, string> = {};
