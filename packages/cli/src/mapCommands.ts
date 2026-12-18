@@ -1,5 +1,5 @@
 import path from "node:path";
-import { ensureFresh, findSymbol, openMap, dbPath, outline, repoRoot, stats, tree, updateMap, whoUses } from "@nakhoda/map";
+import { serveStdio, ensureFresh, findSymbol, openMap, dbPath, outline, repoRoot, stats, tree, updateMap, whoUses } from "@nakhoda/map";
 
 const USAGE = `Usage: nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
        options: --root DIR (default: the git root of the current folder), --json (build, stats)`;
@@ -69,5 +69,14 @@ export async function runMapCommand(argv: string[], io: MapIo, cwd: string, data
   } finally {
     db.close();
   }
+  return true;
+}
+
+/** `nakhoda mcp`: the map's stdio MCP server for the repository of the current folder (or NAKHODA_MAP_ROOT). */
+export async function runMcpCommand(argv: string[], cwd: string, dataDir: string): Promise<boolean> {
+  if (argv[0] !== "mcp") return false;
+  const root = process.env.NAKHODA_MAP_ROOT || (await repoRoot(cwd));
+  if (!root) throw new Error("No project here (the home folder and / are too broad): start it inside a repository or set NAKHODA_MAP_ROOT.");
+  await serveStdio(dataDir, root, process.stdin, process.stdout);
   return true;
 }

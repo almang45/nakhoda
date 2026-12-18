@@ -1,3 +1,4 @@
+import { prepareMapMcp } from "./mapMcp.js";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -247,11 +248,14 @@ export class NakhodaHarness {
     });
   }
 
+  private mapMcpFile: string | null = null;
+
   async init(): Promise<void> {
     await this.store.init();
     const legacySessions = await this.tmux.adoptLegacySocket();
     this.cliBinDir = (await prepareCliBinDir(this.store.dataDir, { legacyLink: legacySessions })) ?? undefined;
     await this.agentStatus.prepare(this.store.dataDir);
+    this.mapMcpFile = await prepareMapMcp(this.store.dataDir);
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
     this.reconcileAfterRestart();
     this.hierarchy.baseline();
@@ -516,6 +520,8 @@ export class NakhodaHarness {
       ...(patch.defaultClaudeAccount === undefined ? {} : { defaultClaudeAccount: patch.defaultClaudeAccount }),
       ...(patch.workdirs ? { workdirs: patch.workdirs.length } : {}),
       ...(patch.disabledMods ? { disabledMods: patch.disabledMods } : {}),
+      ...(patch.projectMap === undefined ? {} : { projectMap: patch.projectMap }),
+      ...(patch.projectBrief === undefined ? {} : { projectBrief: patch.projectBrief }),
     });
     await this.refreshOps();
     return this.getSettings();
@@ -734,9 +740,17 @@ export class NakhodaHarness {
 
   /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
   private agentCommand(ws: Pick<Workspace, "engine">, contextFile: string, extraArgs: string[] = []): string[] {
-    const command = engineCommand(ws.engine, { claudeSettingsPath: this.agentStatus.claudeSettingsPath });
+    const command = engineCommand(ws.engine, {
+      claudeSettingsPath: this.agentStatus.claudeSettingsPath,
+      claudeMcpConfigPath: this.mapMcpConfigPath(),
+    });
     // The context wrapper appends its flag after these, so extra args reach the agent intact.
     return withContextFile(ws.engine, [...command, ...extraArgs], contextFile);
+  }
+
+  /** The MCP config for `claude --mcp-config`: null when the project map setting is off or the CLI was not found. */
+  private mapMcpConfigPath(): string | null {
+    return this.store.getState().settings.projectMap ? this.mapMcpFile : null;
   }
 
   /** A child inherits its parent's space; naming a different one is an error rather than a silent override. */
@@ -979,6 +993,7 @@ export class NakhodaHarness {
           serverUrl: this.serverUrl,
           systemPrompt,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
+          claudeMcpConfigPath: this.mapMcpConfigPath(),
           cliBinDir: this.cliBinDir,
         },
         {

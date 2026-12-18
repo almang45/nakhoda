@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, Workspace } from "@nakhoda/shared";
-import { buildAgentEnv, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
+import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
 
 export interface ChatTurnCallbacks {
   onMessage: (msg: ChatMessage) => void;
@@ -76,6 +76,8 @@ export class ChatRunner {
       systemPrompt?: string;
       /** Nakhoda hook settings for `claude --settings`; absent when hooks are off. */
       claudeSettingsPath?: string | null;
+      /** MCP config with the project map server; absent when the setting is off. */
+      claudeMcpConfigPath?: string | null;
       /** Directory with the bundled `nakhoda` CLI, put first on the agent's PATH. */
       cliBinDir?: string;
     },
@@ -104,7 +106,7 @@ export class ChatRunner {
       if (opts.systemPrompt) {
         args.push("--append-system-prompt", opts.systemPrompt);
       }
-      args.push(...claudeSettingsArgs(opts.claudeSettingsPath));
+      args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
     } else if (workspace.engine === "agy") {
       bin = "agy";
       args = ["-p", prompt];

@@ -309,6 +309,10 @@ export interface NakhodaSettings {
   workdirs: string[];
   /** Built-in mods switched off; every other one is on. */
   disabledMods: BuiltinModId[];
+  /** Project map: the `nakhoda-map` MCP server (find_symbol, outline, who_uses, project_map) on Claude agents. Off removes the brief too. */
+  projectMap: boolean;
+  /** Project brief injected into every Claude agent's context (needs `projectMap`). */
+  projectBrief: boolean;
 }
 
 export interface InfraState {

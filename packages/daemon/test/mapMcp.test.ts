@@ -1,0 +1,50 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildMapMcpConfig, prepareMapMcp } from "../src/mapMcp.js";
+import { engineCommand } from "../src/runtime/engines.js";
+import { defaultSettings, normalizeSettings, parseSettingsPatch } from "../src/settings.js";
+
+describe("project map MCP injection", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-mapmcp-")));
+  });
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("writes an owner-only config that runs `<cli> mcp` through sh", async () => {
+    const cli = path.join(dir, "nakhoda");
+    await fs.writeFile(cli, "#!/bin/sh\n", { mode: 0o755 });
+    vi.stubEnv("NAKHODA_HOOK_COMMAND", cli);
+    const file = await prepareMapMcp(dir);
+    expect(file).toBe(path.join(dir, "hooks", "claude-mcp.json"));
+    expect((await fs.stat(file!)).mode & 0o077).toBe(0);
+    expect(JSON.parse(await fs.readFile(file!, "utf8"))).toEqual(buildMapMcpConfig(`'${cli}'`));
+    expect(buildMapMcpConfig("'x'").mcpServers["nakhoda-map"]).toEqual({ command: "/bin/sh", args: ["-c", "exec 'x' mcp"] });
+  });
+
+  it("returns null instead of throwing when the CLI cannot be found", async () => {
+    vi.stubEnv("NAKHODA_HOOK_COMMAND", "/nonexistent/nakhoda");
+    expect(await prepareMapMcp(dir)).toBeNull();
+  });
+
+  it("adds --mcp-config for Claude engines only, before --settings", () => {
+    const opts = { claudeSettingsPath: "/d/s.json", claudeMcpConfigPath: "/d/m.json" };
+    expect(engineCommand("claude", opts)).toEqual(["claude", "--mcp-config", "/d/m.json", "--settings", "/d/s.json"]);
+    expect(engineCommand("claude:work", opts).slice(-5)).toEqual(["claude", "--mcp-config", "/d/m.json", "--settings", "/d/s.json"]);
+    expect(engineCommand("claude", { claudeSettingsPath: "/d/s.json" })).toEqual(["claude", "--settings", "/d/s.json"]);
+    expect(engineCommand("agy", opts)).toEqual(["agy"]);
+  });
+});
+
+describe("projectMap / projectBrief settings", () => {
+  it("default on, normalize and validate booleans", () => {
+    expect(defaultSettings()).toMatchObject({ projectMap: true, projectBrief: true });
+    expect(normalizeSettings({ projectMap: false, projectBrief: "no" })).toMatchObject({ projectMap: false, projectBrief: true });
+    expect(parseSettingsPatch({ projectMap: false }, [])).toEqual({ projectMap: false });
+    expect(() => parseSettingsPatch({ projectBrief: "off" }, [])).toThrow(/true or false/);
+  });
+});

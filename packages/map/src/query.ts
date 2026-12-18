@@ -58,10 +58,12 @@ export function findSymbol(db: DatabaseSync, query: string, opts: { kind?: strin
     owner,
     name,
     like,
-    opts.limit ?? 40
+    (opts.limit ?? 40) + 1
   );
+  const more = rows.length > (opts.limit ?? 40);
+  if (more) rows.pop();
   if (rows.length === 0) return `No symbol matching "${q}". The map covers TS/JS, Java, Go and Python; try a shorter name.\n`;
-  return capped(rows.map(fmtSym).join(""), CAPS.find);
+  return capped(rows.map(fmtSym).join("") + (more ? MORE : ""), CAPS.find);
 }
 
 /** A file's symbols in order, with line ranges to read; a folder lists its files instead. */
