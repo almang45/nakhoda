@@ -34,7 +34,7 @@ describe("project brief in the agent context", () => {
     repo = path.join(dir, "repo");
     await fs.mkdir(path.join(repo, "src"), { recursive: true });
     for (const f of ["a", "b", "c"]) await fs.writeFile(path.join(repo, "src", `${f}.ts`), `export function ${f}() {}\n`);
-    await fs.writeFile(path.join(repo, "README.md"), "# R\n\nA tiny repository used for brief tests.\n");
+    await fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ name: "r", description: "A tiny repository used for brief tests." }));
     execFileSync("git", ["-C", repo, "init", "-q"]);
     harness = new NakhodaHarness({ dataDir: path.join(dir, "data"), serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
