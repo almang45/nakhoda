@@ -136,7 +136,11 @@ export function App() {
   const [collapsedTrees, setCollapsedTrees] = useState(loadCollapsedTrees);
   useEffect(() => saveShowCrewJobs(showCrewJobs), [showCrewJobs]);
   useEffect(() => saveCollapsedSpaces(collapsedSpaces), [collapsedSpaces]);
-  useEffect(() => saveCollapsedTrees(collapsedTrees), [collapsedTrees]);
+  // Stores only folds of live workspaces so the set does not grow forever; before the snapshot every id is kept.
+  useEffect(() => {
+    const ids = new Set(workspaces.map((w) => w.id));
+    saveCollapsedTrees(snapshotLoaded ? new Set([...collapsedTrees].filter((id) => ids.has(id))) : collapsedTrees);
+  }, [collapsedTrees, workspaces, snapshotLoaded]);
   const [splitMode, setSplitMode] = useState(false);
   // Switching space shows that space's workspaces; the selection elsewhere is kept for when you come back.
   const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? visibleWorkspaces[0] ?? null;
@@ -150,7 +154,14 @@ export function App() {
   const allRows = useMemo(() => flattenWorkspaceTree(visibleWorkspaces), [visibleWorkspaces]);
   // Plain per-render filter over a few dozen rows; a useMemo here trips react-hooks/preserve-manual-memoization.
   const sidebarRows = foldWorkspaceTree(allRows, collapsedTrees).filter(
-    ({ workspace: w, depth }) => showCrewJobs || depth > 0 || !isQuietCrewJob(w) || w.id === shownId || w.id === shownSecondaryId
+    // A crew job with children stays as their parent row (foldable) rather than orphaning them.
+    ({ workspace: w, depth, children }) =>
+      showCrewJobs ||
+      depth > 0 ||
+      children.length > 0 ||
+      !isQuietCrewJob(w) ||
+      w.id === shownId ||
+      w.id === shownSecondaryId
   );
   const crewJobCount = useMemo(() => allRows.filter((r) => r.depth === 0 && r.workspace.jobId).length, [allRows]);
   // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.

@@ -172,6 +172,17 @@ describe("App spaces", () => {
     expect(screen.getByTestId("pane").textContent).toBe("c");
   });
 
+  it("keeps a quiet crew job that has children as their parent row, and forgets folds of removed workspaces", () => {
+    window.localStorage.setItem("nakhoda.collapsedTrees", '["gone","job-lead"]');
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("lead"), ws("job-lead", { jobId: "job-1", status: "done" }), ws("kid", { parentId: "job-lead" })], [])
+    );
+    expect(within(sidebar()).getByText("job-lead")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show children of job-lead" })).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["job-lead"]');
+  });
+
   it("unfolds the space and parent hiding urgent work on Alt+U", () => {
     window.localStorage.setItem("nakhoda.collapsedSpaces", '["sp-1"]');
     window.localStorage.setItem("nakhoda.collapsedTrees", '["boss"]');
