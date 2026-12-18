@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +28,14 @@ const REPO = {
 };
 
 describe("repo brief", () => {
+  it("skips a FIFO named like a manifest instead of blocking on it", async () => {
+    const root = gitRepo({ "src/a.ts": "export const a = 1;\n" });
+    execFileSync("mkfifo", [path.join(root, "package.json")]);
+    const brief = await repoBrief({ dataDir: tmp("data"), root });
+    expect(brief).toMatch(/^# Project brief: /);
+    expect(brief).not.toContain("About:");
+  });
+
   it("summarises name, about, commands, entry points, agent docs and folders", async () => {
     const root = gitRepo(REPO);
     const brief = await repoBrief({ dataDir: tmp("data"), root });

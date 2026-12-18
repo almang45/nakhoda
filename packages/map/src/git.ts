@@ -3,29 +3,38 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-/**
- * Runs git without its optional locks (`git status` would otherwise refresh the user's index); null on failure.
- * fsmonitor is off because a repository's own config could otherwise make `git status` run a program.
- */
-let gitBin: string | null | undefined;
+const MISSING_GIT_RETRY_MS = 60_000;
+let gitBin: string | undefined;
+let missingSince = 0;
 
-/** Absolute path of git, resolved once (as the daemon's resolveGitBin does): a PATH entry added later cannot swap it. */
+/**
+ * Absolute path of git, resolved once (as the daemon's resolveGitBin does): a PATH entry added later cannot swap it.
+ * A failed lookup is retried after a minute, so git installed after start is picked up without a restart.
+ */
 function resolveGitBin(): string | null {
-  if (gitBin !== undefined) return gitBin;
-  gitBin = null;
+  if (gitBin) return gitBin;
+  if (missingSince && Date.now() - missingSince < MISSING_GIT_RETRY_MS) return null;
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
     if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, "git");
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
-      if (fs.statSync(candidate).isFile()) return (gitBin = candidate);
+      if (fs.statSync(candidate).isFile()) {
+        missingSince = 0;
+        return (gitBin = candidate);
+      }
     } catch {
       // not here; keep looking
     }
   }
-  return gitBin;
+  missingSince = Date.now();
+  return null;
 }
 
+/**
+ * Runs git without its optional locks (`git status` would otherwise refresh the user's index); null on failure.
+ * fsmonitor is off because a repository's own config could otherwise make `git status` run a program.
+ */
 export function git(cwd: string, args: string[], input?: string): Promise<string | null> {
   const bin = resolveGitBin();
   if (!bin) return Promise.resolve(null);

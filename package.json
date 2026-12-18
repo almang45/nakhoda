@@ -39,7 +39,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "lint": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/map build && eslint .",
-    "lint:fix": "pnpm --filter @nakhoda/shared build && eslint . --fix",
+    "lint:fix": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/map build && eslint . --fix",
     "test": "pnpm -r --if-present test"
   },
   "engines": {

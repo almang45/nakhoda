@@ -30,7 +30,8 @@ const read = (root: string, rel: string): string | null => {
     const real = contained(root, rel);
     if (!real) return null;
     // One descriptor for the type check and the read, so the file cannot be swapped in between.
-    const fd = fs.openSync(real, "r");
+    // O_NONBLOCK: opening a FIFO for reading would otherwise wait forever for a writer, inside the daemon.
+    const fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     try {
       return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, "utf8").slice(0, 200_000) : null;
     } finally {
