@@ -80,6 +80,24 @@ describe("TmuxBackend.sendText guards", () => {
   });
 });
 
+describe("TmuxBackend.sendKeys", () => {
+  it("waits for an in-flight paste's delayed Enter instead of landing between them", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    const b = new TmuxBackend();
+    vi.spyOn(b, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    const paste = b.sendText("s1", "a\nb", true);
+    const keys = b.sendKeys("s1", ["Escape"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await Promise.all([paste, keys]);
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds).toHaveLength(3);
+    expect(cmds[1]).toContain("Enter");
+    expect(cmds[2]).toContain("Escape");
+    vi.useRealTimers();
+  });
+});
+
 describe("tmuxQuote", () => {
   it("keeps raw newlines and quotes away from tmux's command parser", () => {
     expect(tmuxQuote("it's\n  # x")).toBe(`'it'"'"'s'"\\n"'  # x'`);
