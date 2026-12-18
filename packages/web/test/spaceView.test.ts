@@ -6,8 +6,13 @@ import {
   filterFor,
   filterForDigit,
   groupRowsBySpace,
+  isQuietCrewJob,
   isSpaceFilter,
+  loadCollapsedSpaces,
+  loadShowCrewJobs,
   loadSpaceFilter,
+  saveCollapsedSpaces,
+  saveShowCrewJobs,
   saveSpaceFilter,
 } from "../src/spaceView";
 import { flattenWorkspaceTree } from "../src/workspaceTree";
@@ -90,5 +95,43 @@ describe("filter persistence", () => {
     expect(loadSpaceFilter()).toBe("all");
     saveSpaceFilter("none");
     expect(warn).toHaveBeenCalled();
+  });
+});
+
+describe("sidebar folding and crew jobs", () => {
+  it("treats a crew job as quiet unless it waits on a decision", () => {
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done", unread: 1 }))).toBe(true);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "blocked" }))).toBe(false);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", needsAttention: true }))).toBe(false);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", pendingApprovals: [{ id: "p" } as never] }))).toBe(false);
+    expect(isQuietCrewJob(ws("plain"))).toBe(false);
+  });
+
+  it("round-trips collapsed sections and the crew job toggle, tolerating bad storage", () => {
+    expect(loadCollapsedSpaces()).toEqual(new Set());
+    saveCollapsedSpaces(new Set(["sp-1", "none"]));
+    expect(loadCollapsedSpaces()).toEqual(new Set(["sp-1", "none"]));
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '{"x":1}');
+    expect(loadCollapsedSpaces()).toEqual(new Set());
+    window.localStorage.setItem("nakhoda.collapsedSpaces", "[1,\"sp-2\"]");
+    expect(loadCollapsedSpaces()).toEqual(new Set(["sp-2"]));
+    window.localStorage.setItem("nakhoda.collapsedSpaces", "{");
+    expect(loadCollapsedSpaces()).toEqual(new Set());
+
+    expect(loadShowCrewJobs()).toBe(false);
+    saveShowCrewJobs(true);
+    expect(loadShowCrewJobs()).toBe(true);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    saveCollapsedSpaces(new Set(["sp-1"]));
+    saveShowCrewJobs(false);
+    expect(warn).toHaveBeenCalledTimes(2);
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    expect(loadShowCrewJobs()).toBe(false);
   });
 });

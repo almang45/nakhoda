@@ -1,10 +1,10 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { useEscape } from "../escape";
 import type { Space, Workspace } from "@nakhoda/shared";
-import { Bot, Check, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronRight, Terminal } from "lucide-react";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 import { childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
-import { groupRowsBySpace } from "../spaceView";
+import { groupRowsBySpace, needsYou } from "../spaceView";
 
 export function statusDotClass(w: Workspace): string {
   if (w.status === "blocked" || w.needsAttention) {
@@ -21,6 +21,9 @@ interface Props {
   spaces: Space[];
   /** Show a header per space (the "All" view); a single-space view lists rows bare. */
   grouped: boolean;
+  /** Section keys folded in the grouped view. */
+  collapsed: ReadonlySet<string>;
+  onToggleSection: (key: string) => void;
   selectedId: string | null;
   secondaryId: string | null;
   onSelect: (w: Workspace, asSecondary: boolean) => void;
@@ -145,7 +148,17 @@ function MoveMenu({
 }
 
 /** cmux-style sidebar list: status dots, attention rings, child summaries, grouped by space in the All view. */
-export function WorkspaceList({ rows, spaces, grouped, selectedId, secondaryId, onSelect, onMove }: Readonly<Props>) {
+export function WorkspaceList({
+  rows,
+  spaces,
+  grouped,
+  collapsed,
+  onToggleSection,
+  selectedId,
+  secondaryId,
+  onSelect,
+  onMove,
+}: Readonly<Props>) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   useEscape(menu !== null, () => setMenu(null));
 
@@ -177,15 +190,33 @@ export function WorkspaceList({ rows, spaces, grouped, selectedId, secondaryId, 
   return (
     <>
       {grouped
-        ? groupRowsBySpace(rows, spaces).map((section) => (
-            <section key={section.key} aria-label={section.space?.name ?? "No space"} className="space-y-1">
-              <div className="flex items-center gap-1.5 px-2 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                {section.space && <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: section.space.color }} />}
-                <span className="truncate">{section.space?.name ?? "No space"}</span>
-              </div>
-              {section.rows.map(renderRow)}
-            </section>
-          ))
+        ? groupRowsBySpace(rows, spaces).map((section) => {
+            const name = section.space?.name ?? "No space";
+            const folded = collapsed.has(section.key);
+            const Chevron = folded ? ChevronRight : ChevronDown;
+            return (
+              <section key={section.key} aria-label={name} className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => onToggleSection(section.key)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  tabIndex={-1}
+                  aria-expanded={!folded}
+                  title={folded ? `Expand ${name}` : `Collapse ${name}`}
+                  className="flex w-full items-center gap-1.5 rounded px-2 pt-1.5 text-left text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"
+                >
+                  <Chevron className="h-3 w-3 shrink-0" />
+                  {section.space && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: section.space.color }} />}
+                  <span className="truncate">{name}</span>
+                  {folded && <span className="font-normal normal-case tracking-normal">{section.rows.length}</span>}
+                  {folded && section.rows.some((r) => needsYou(r.workspace)) && (
+                    <span aria-label="needs you" className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-400" />
+                  )}
+                </button>
+                {!folded && section.rows.map(renderRow)}
+              </section>
+            );
+          })
         : rows.map(renderRow)}
       {menu && <MoveMenu menu={menu} spaces={spaces} onMove={onMove} onClose={() => setMenu(null)} />}
     </>

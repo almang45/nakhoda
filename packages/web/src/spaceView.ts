@@ -83,3 +83,46 @@ export function saveSpaceFilter(filter: SpaceFilter): void {
     console.warn("[nakhoda] could not persist the space filter", err);
   }
 }
+
+const COLLAPSED_KEY = "nakhoda.collapsedSpaces";
+const SHOW_CREW_JOBS_KEY = "nakhoda.showCrewJobs";
+
+/** Crew job workspaces live on the Crew board; the sidebar keeps one only while it waits on a decision. */
+export function isQuietCrewJob(w: Workspace): boolean {
+  return !!w.jobId && !w.needsAttention && w.status !== "blocked" && (w.pendingApprovals ?? []).length === 0;
+}
+
+/** Section keys (space id or "none") folded in the grouped sidebar. */
+export function loadCollapsedSpaces(): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((k): k is string => typeof k === "string") : []);
+  } catch {
+    // Disabled storage or a hand-edited value: start with every section open.
+    return new Set();
+  }
+}
+
+export function saveCollapsedSpaces(keys: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch (err) {
+    console.warn("[nakhoda] could not persist the collapsed spaces", err);
+  }
+}
+
+export function loadShowCrewJobs(): boolean {
+  try {
+    return window.localStorage.getItem(SHOW_CREW_JOBS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveShowCrewJobs(show: boolean): void {
+  try {
+    window.localStorage.setItem(SHOW_CREW_JOBS_KEY, show ? "1" : "0");
+  } catch (err) {
+    console.warn("[nakhoda] could not persist the crew job toggle", err);
+  }
+}

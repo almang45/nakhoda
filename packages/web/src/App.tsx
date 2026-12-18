@@ -43,8 +43,13 @@ import {
   filterBySpace,
   filterFor,
   filterForDigit,
+  isQuietCrewJob,
+  loadCollapsedSpaces,
+  loadShowCrewJobs,
   loadSpaceFilter,
   needsYou,
+  saveCollapsedSpaces,
+  saveShowCrewJobs,
   saveSpaceFilter,
   type SpaceFilter,
   groupRowsBySpace,
@@ -104,11 +109,6 @@ export function App() {
   );
   const workspaceIds = useMemo(() => new Set(workspaces.map((w) => w.id)), [workspaces]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
-  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
-  const treeRows = useMemo(() => {
-    const rows = flattenWorkspaceTree(visibleWorkspaces);
-    return groupedBySpace ? groupRowsBySpace(rows, spaces).flatMap((section) => section.rows) : rows;
-  }, [visibleWorkspaces, groupedBySpace, spaces]);
   const [crew, setCrew] = useState<CrewMember[]>([]);
   const [jobs, setJobs] = useState<CrewJob[]>([]);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
@@ -123,6 +123,38 @@ export function App() {
   // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
   const [focusPick, setFocusPick] = useState<{ id: string | null; n: number }>({ id: null, n: 0 });
   const lastTerminalInput = useRef<HTMLElement | null>(null);
+  const [showCrewJobs, setShowCrewJobs] = useState(loadShowCrewJobs);
+  const [collapsedSpaces, setCollapsedSpaces] = useState(loadCollapsedSpaces);
+  // A crew job opened from the Crew board stays listed while it is on screen.
+  const sidebarWorkspaces = useMemo(
+    () =>
+      showCrewJobs
+        ? visibleWorkspaces
+        : visibleWorkspaces.filter((w) => !isQuietCrewJob(w) || w.id === activeId || w.id === secondaryId),
+    [visibleWorkspaces, showCrewJobs, activeId, secondaryId]
+  );
+  const crewJobCount = useMemo(() => visibleWorkspaces.filter((w) => w.jobId).length, [visibleWorkspaces]);
+  const sidebarRows = useMemo(() => flattenWorkspaceTree(sidebarWorkspaces), [sidebarWorkspaces]);
+  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
+  const treeRows = useMemo(
+    () =>
+      groupedBySpace
+        ? groupRowsBySpace(sidebarRows, spaces)
+            .filter((section) => !collapsedSpaces.has(section.key))
+            .flatMap((section) => section.rows)
+        : sidebarRows,
+    [sidebarRows, groupedBySpace, spaces, collapsedSpaces]
+  );
+  const toggleSpaceSection = (key: string) => {
+    const next = new Set(collapsedSpaces);
+    if (!next.delete(key)) next.add(key);
+    setCollapsedSpaces(next);
+    saveCollapsedSpaces(next);
+  };
+  const toggleCrewJobs = () => {
+    setShowCrewJobs(!showCrewJobs);
+    saveShowCrewJobs(!showCrewJobs);
+  };
   const [splitMode, setSplitMode] = useState(false);
   const [opsDrawerOpen, setOpsDrawerOpen] = useState(false);
 
@@ -543,8 +575,19 @@ export function App() {
 
         {/* Live Workspaces List (cmux sidebar with status dots & orange notification rings) */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Active Agents & Terminals
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <span className="truncate">Active Agents & Terminals</span>
+            {crewJobCount > 0 && (
+              <button
+                type="button"
+                onClick={toggleCrewJobs}
+                aria-pressed={showCrewJobs}
+                title={showCrewJobs ? "Hide crew job workspaces (they stay on the Crew board)" : "Show crew job workspaces"}
+                className="shrink-0 rounded px-1 font-normal normal-case tracking-normal text-slate-500 hover:bg-slate-800/60 hover:text-slate-200"
+              >
+                {showCrewJobs ? "Hide crew jobs" : `Crew jobs (${crewJobCount})`}
+              </button>
+            )}
           </div>
           <SpaceBar
             spaces={spaces}
@@ -563,9 +606,11 @@ export function App() {
             </div>
           ) : (
             <WorkspaceList
-              rows={treeRows}
+              rows={sidebarRows}
               spaces={spaces}
               grouped={groupedBySpace}
+              collapsed={collapsedSpaces}
+              onToggleSection={toggleSpaceSection}
               selectedId={nav === "workspace" ? (activeWs?.id ?? null) : null}
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}
               onSelect={handleSelectWorkspace}
