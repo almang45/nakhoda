@@ -30,6 +30,7 @@ import {
   type ServerEvent,
   type Space,
   type TerminalLaunch,
+  type TokenCounts,
   type TranscriptSearchHit,
   type HerdrLink,
   type HerdrTerminalList,
@@ -68,6 +69,7 @@ import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from ".
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
+import { UsageLog } from "./usage.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
@@ -190,6 +192,7 @@ export class NakhodaHarness {
   readonly templates: TemplateStore;
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
+  readonly usage: UsageLog;
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
@@ -220,6 +223,7 @@ export class NakhodaHarness {
     this.templates = new TemplateStore(path.join(this.store.dataDir, "templates"));
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
+    this.usage = new UsageLog(path.join(this.store.dataDir, "usage"));
     this.contextFiles = new ContextFiles(path.join(this.store.dataDir, "context"));
     // Workspace ids are rule-safe, so the data dir alone decides; chats then get no context-change pointers.
     if (!contextReadGrant(this.contextFiles.pathFor("probe"))) {
@@ -1034,6 +1038,8 @@ export class NakhodaHarness {
         ? `${contextChangedPointer(changedFile)}\n\n${formatted}`
         : formatted;
 
+    const claudeMcpConfigPath = this.mapMcpConfigPath();
+    const mapEnabled = claudeMcpConfigPath !== null && this.store.getState().settings.projectBrief;
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -1044,10 +1050,11 @@ export class NakhodaHarness {
           systemPrompt,
           readGrant,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
-          claudeMcpConfigPath: this.mapMcpConfigPath(),
+          claudeMcpConfigPath,
           cliBinDir: this.cliBinDir,
         },
         {
+          onUsage: (u) => void this.recordTurnUsage(ws, u, mapEnabled),
           onMessage: (msg) => {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
@@ -1115,6 +1122,22 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     return { workspace: ws };
+  }
+
+  private async recordTurnUsage(ws: Workspace, u: TokenCounts & { model?: string; costUsd: number }, mapEnabled: boolean): Promise<void> {
+    const repo = await gitTopLevel(ws.cwd).catch(() => null);
+    await this.usage.append({
+      ts: Date.now(),
+      kind: "turn",
+      workspaceId: ws.id,
+      engine: ws.engine,
+      account: ws.account,
+      crewId: ws.crewId,
+      jobId: ws.jobId,
+      repo,
+      mapEnabled,
+      ...u,
+    });
   }
 
   private checkJobCompletion(ws: Workspace, summary: string): void {

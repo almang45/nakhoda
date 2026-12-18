@@ -996,6 +996,26 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("jobs_updated").at(-1)?.jobs).toContain(job);
     });
 
+    it("records a job turn's usage with its account, crew, job and map flag", async () => {
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge" });
+      const counts = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 20 };
+      lastTurn().cb.onUsage?.({ model: "claude-opus-5-5", costUsd: 0.25, ...counts });
+      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(1));
+      const [rec] = await harness.usage.read(0, Date.now() + 1);
+      expect(rec).toMatchObject({
+        kind: "turn",
+        workspaceId: job.workspaceId,
+        crewId: "crew-concierge",
+        jobId: job.id,
+        model: "claude-opus-5-5",
+        costUsd: 0.25,
+        repo: null,
+        mapEnabled: false,
+        ...counts,
+      });
+      expect(rec.account).toBe(lastTurn().workspace.account);
+    });
+
     it.each([
       ["errors", (cb: ChatTurnCallbacks) => cb.onError("exit 2"), "Error: exit 2"],
       ["is interrupted", (cb: ChatTurnCallbacks) => cb.onInterrupted("partial"), "Interrupted before completion."],

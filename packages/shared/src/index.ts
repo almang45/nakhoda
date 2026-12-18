@@ -702,3 +702,32 @@ export interface PullRequestDiff {
   diff: string;
   truncated: boolean;
 }
+
+export * from "./pricing.js";
+
+/**
+ * One line of `<data dir>/usage/<yyyy-mm>.jsonl`. A "turn" is a finished Claude chat turn with the cost Claude
+ * reported; "avoided" is a watch check that found nothing new, priced as the turn it replaced (an estimate).
+ */
+export interface UsageRecord {
+  ts: number;
+  kind: "turn" | "avoided";
+  workspaceId: string;
+  engine: AgentEngine;
+  account?: string;
+  crewId?: string;
+  jobId?: string;
+  /** Git top level of the workspace's cwd; null outside a repo. */
+  repo?: string | null;
+  /** The project map (MCP tools and brief) was on for this turn. */
+  mapEnabled?: boolean;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** null: no price for the model ("unknown"); tokens still count. */
+  costUsd: number | null;
+  watchId?: string;
+  intervalSec?: number;
+}
