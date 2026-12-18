@@ -12,6 +12,10 @@ export interface CrewPatch {
   personality?: Partial<AgentPersonality>;
   /** null detaches the member from its template (and the template's skills). */
   templateSlug?: string | null;
+  /** An empty value (or null) removes the setting. */
+  env?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
 }
 
 const EDITABLE_FIELDS: ReadonlySet<string> = new Set([
@@ -23,12 +27,61 @@ const EDITABLE_FIELDS: ReadonlySet<string> = new Set([
   "avatarColor",
   "personality",
   "templateSlug",
+  "env",
+  "allowedTools",
+  "disallowedTools",
 ]);
 const MAX_NAME_CHARS = 80;
 const MAX_ROLE_CHARS = 500;
 const MAX_PATH_CHARS = 4096;
 const MAX_ENGINES = 16;
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/;
+const MAX_ENV_ENTRIES = 32;
+const MAX_ENV_VALUE_CHARS = 4096;
+// Set by Nakhoda (profile, daemon link), stripped on purpose (API keys), or able to change what code the agent runs.
+const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set(["CLAUDE_CONFIG_DIR", "PATH", "HOME", "NODE_OPTIONS"]);
+const RESERVED_ENV_PREFIXES = ["NAKHODA_", "JIDOKA_", "ANTHROPIC_", "CLAUDE_CODE_", "DYLD_", "LD_"];
+const MAX_TOOLS = 64;
+const MAX_TOOL_CHARS = 256;
+
+/** Crew env: KEY=value pairs added to the member's agents. Values are never logged (keys only). */
+export function parseCrewEnv(raw: unknown): Record<string, string> {
+  if (raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new ValidationError("env must be an object of string values");
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > MAX_ENV_ENTRIES) throw new ValidationError(`env must have at most ${MAX_ENV_ENTRIES} entries`);
+  const env: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    if (!ENV_KEY.test(key)) throw new ValidationError(`env key "${key}" must match ^[A-Z_][A-Z0-9_]*$`);
+    if (RESERVED_ENV_KEYS.has(key) || RESERVED_ENV_PREFIXES.some((p) => key.startsWith(p))) {
+      throw new ValidationError(`env key ${key} is reserved and cannot be set per crew member`);
+    }
+    if (typeof value !== "string") throw new ValidationError(`env ${key} must be a string`);
+    if (value.length > MAX_ENV_VALUE_CHARS) throw new ValidationError(`env ${key} must be at most ${MAX_ENV_VALUE_CHARS} characters`);
+    if (/[\0\r\n]/.test(value)) throw new ValidationError(`env ${key} must not contain NUL or line breaks`);
+    env[key] = value;
+  }
+  return env;
+}
+
+/** Claude permission rules; one entry each, since the CLI splits its flag value on commas and whitespace. */
+export function parseCrewTools(raw: unknown, field: "allowedTools" | "disallowedTools"): string[] {
+  if (raw === null) return [];
+  if (!Array.isArray(raw)) throw new ValidationError(`${field} must be an array of strings`);
+  if (raw.length > MAX_TOOLS) throw new ValidationError(`${field} must have at most ${MAX_TOOLS} entries`);
+  for (const tool of raw) {
+    if (typeof tool !== "string" || tool === "" || tool.length > MAX_TOOL_CHARS || /[\s,]/.test(tool)) {
+      throw new ValidationError(`${field} entries must be non-empty strings (max ${MAX_TOOL_CHARS}) without whitespace or commas`);
+    }
+  }
+  return [...new Set(raw as string[])];
+}
+
+/** Crew as the control socket returns it: any agent can call the socket, so env values become `envKeys`. */
+export function crewForSocket(crew: CrewMember[]): (Omit<CrewMember, "env"> & { envKeys?: string[] })[] {
+  return crew.map(({ env, ...member }) => (env ? { ...member, envKeys: Object.keys(env) } : member));
+}
 
 /** Ordered, non-empty, duplicate-free allowlist of crew engines (shell refused). */
 export function parseCrewEngines(raw: unknown): AgentEngine[] {
@@ -80,6 +133,9 @@ export function parseCrewPatch(body: Record<string, unknown>): CrewPatch {
   if (body.templateSlug !== undefined) {
     patch.templateSlug = body.templateSlug === null || body.templateSlug === "" ? null : assertTemplateSlug(body.templateSlug);
   }
+  if (body.env !== undefined) patch.env = parseCrewEnv(body.env);
+  if (body.allowedTools !== undefined) patch.allowedTools = parseCrewTools(body.allowedTools, "allowedTools");
+  if (body.disallowedTools !== undefined) patch.disallowedTools = parseCrewTools(body.disallowedTools, "disallowedTools");
   if (Object.keys(patch).length === 0) throw new ValidationError("Nothing to update");
   return patch;
 }
@@ -110,5 +166,15 @@ export function applyCrewPatch(member: CrewMember, patch: CrewPatch, templateSki
     member.templateSlug = patch.templateSlug;
     member.skills = [...(templateSkills ?? [])];
   }
+  if (patch.env !== undefined) setOrDelete(member, "env", Object.keys(patch.env).length ? patch.env : undefined);
+  if (patch.allowedTools !== undefined) setOrDelete(member, "allowedTools", patch.allowedTools.length ? patch.allowedTools : undefined);
+  if (patch.disallowedTools !== undefined) {
+    setOrDelete(member, "disallowedTools", patch.disallowedTools.length ? patch.disallowedTools : undefined);
+  }
   return JSON.stringify(member) !== before;
+}
+
+function setOrDelete<K extends "env" | "allowedTools" | "disallowedTools">(member: CrewMember, key: K, value: CrewMember[K]): void {
+  if (value === undefined) delete member[key];
+  else member[key] = value;
 }
