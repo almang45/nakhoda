@@ -7,6 +7,7 @@ import type { AccountGuardState, AccountUsageWindow, CrewJob, OpsSnapshot, Sched
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
+import { HierarchyError } from "../src/hierarchy.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -858,11 +859,29 @@ describe("NakhodaHarness", () => {
         vi.unstubAllEnvs();
       });
 
-      it("drops a shell parent at addJob", async () => {
+      it("rejects an explicit shell parent but drops an implicit one", async () => {
         const sh = await harness.createWorkspace({ engine: "shell", backend: "tmux", name: "sh", cwd: dir });
-        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id });
+        await expect(
+          harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id })
+        ).rejects.toBeInstanceOf(ValidationError);
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id, parentImplicit: true,
+        });
         expect(job.parentId).toBeUndefined();
+      });
+
+      it("retries unparented when the parent dies during the engine pick", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        const spy = vi.spyOn(harness, "createWorkspace").mockImplementationOnce(async () => {
+          throw new HierarchyError("parent gone");
+        });
+        await harness.startJob(job.id);
+        expect(spy).toHaveBeenCalledTimes(2);
         expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
       });
 
       it("drops an implicit parent that is gone but rejects an explicit one", async () => {
@@ -986,6 +1005,21 @@ describe("NakhodaHarness", () => {
         await expect(
           resolveTarget(sched)
         ).rejects.toThrow(/all profiles over cap/);
+      });
+
+      it("checks a reused schedule workspace against its space's account", async () => {
+        const g = vi.spyOn(harness.ops, "readAccountGuard").mockImplementation(async (acc) =>
+          reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
+        harness.store.getState().settings.defaultClaudeAccount = "main";
+        vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
+        const space = await harness.spaces.create({ name: "Team", account: "team" });
+        const member = await harness.hireCrew({ name: "Plain", engine: "claude" });
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "run", cwd: dir, space: space.id });
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", targetCrewId: member.id });
+        sched.runWorkspaceId = ws.id;
+        const moved = await resolveTarget(sched);
+        expect(moved.workspace.id).not.toBe(ws.id);
+        expect(g).toHaveBeenCalledWith("team");
       });
 
       it("still runs a legacy engine-only member", async () => {

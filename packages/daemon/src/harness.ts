@@ -1510,6 +1510,7 @@ export class NakhodaHarness {
       logEvent("warn", "harness", "job_implicit_parent_gone", { parent: opts.parent });
     }
     if (parent && !acceptsNotes(parent)) {
+      if (!opts.parentImplicit) throw new ValidationError(`Parent workspace cannot receive notes: ${parent.name}`);
       logEvent("warn", "harness", "job_parent_cannot_receive", { parentId: parent.id });
       parent = undefined;
     }
@@ -1589,8 +1590,8 @@ export class NakhodaHarness {
     }
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
     let ws: Workspace;
-    try {
-      ws = await this.createWorkspace({
+    const create = (p: string | undefined) =>
+      this.createWorkspace({
         name: `${member.name}: ${job.title.slice(0, 24)}`,
         engine,
         backend: "chat",
@@ -1598,12 +1599,21 @@ export class NakhodaHarness {
         crewId: member.id,
         jobId: job.id,
         // The orchestrator being killed must not take a running implementer with it.
-        ...(parent ? { parent, outliveParent: true } : {}),
+        ...(p ? { parent: p, outliveParent: true } : {}),
         worktree: job.worktree === true,
         reuseWorktree: job.worktreeInfo,
         checkpointLabel: `job start: ${job.title}`,
         prompt: `Job: ${job.title}\n\nInstructions:\n${job.instructions}`,
       });
+    try {
+      try {
+        ws = await create(parent);
+      } catch (err) {
+        // The parent can die between the check above and here (engine pick awaits): run unparented once.
+        if (!parent || !(err instanceof HierarchyError)) throw err;
+        logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
+        ws = await create(undefined);
+      }
     } catch (err) {
       job.status = "failed";
       job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
@@ -1755,9 +1765,9 @@ export class NakhodaHarness {
   }
 
   /** True when the engine's profile is over cap now; the caller then picks again from the allowlist. */
-  private async overCap(member: CrewMember, engine: AgentEngine): Promise<boolean> {
+  private async overCap(member: CrewMember, engine: AgentEngine, space: Space | null): Promise<boolean> {
     try {
-      await this.pickEngineFor({ ...member, engine, engines: [engine] });
+      await this.pickEngineFor({ ...member, engine, engines: [engine] }, space);
       return false;
     } catch (err) {
       if (err instanceof OverCapError) return true;
@@ -1772,7 +1782,7 @@ export class NakhodaHarness {
       ? this.store.getState().workspaces.find((w) => w.id === sched.runWorkspaceId)
       : undefined;
     const member = sched.targetCrewId ? this.store.getState().crew.find((c) => c.id === sched.targetCrewId) : undefined;
-    if (reused && !(member && (await this.overCap(member, reused.engine)))) return { workspace: reused, text: sched.prompt };
+    if (reused && !(member && (await this.overCap(member, reused.engine, this.workspaceSpace(reused, undefined))))) return { workspace: reused, text: sched.prompt };
     const ws = await this.createWorkspace({
       name: `cron:${sched.name}`,
       engine: member ? await this.pickEngineFor(member) : sched.engine,
