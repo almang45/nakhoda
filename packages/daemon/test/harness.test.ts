@@ -7,6 +7,7 @@ import type { AccountGuardState, AccountUsageWindow, CrewJob, OpsSnapshot, Sched
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
+import { OverCapError } from "../src/crewEngine.js";
 import { HierarchyError, MAX_REPORT_CHARS, ParentGoneError } from "../src/hierarchy.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -671,6 +672,14 @@ describe("NakhodaHarness", () => {
       expect(ws.status).not.toBe("working");
     });
 
+    it("restores the previous status when the tmux send throws", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      const before = ws.status;
+      vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("pane gone"));
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/pane gone/);
+      expect(ws.status).toBe(before);
+    });
+
     it("never kills a live agent on a relaunch request, nor the shell when the relaunch is refused", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
       vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
@@ -940,6 +949,20 @@ describe("NakhodaHarness", () => {
         expect(spy).toHaveBeenCalledTimes(2);
         expect(job.status).toBe("in_progress");
         expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+      });
+
+      it("keeps the job todo when the unparented retry finds every profile over cap", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        vi.spyOn(harness, "createWorkspace").mockRejectedValueOnce(new ParentGoneError("parent gone"));
+        vi.spyOn(harness as unknown as { pickEngineFor: () => Promise<string> }, "pickEngineFor")
+          .mockResolvedValueOnce("claude")
+          .mockRejectedValueOnce(new OverCapError("all profiles over cap; earliest reset unknown", null));
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(OverCapError);
+        expect(job.status).toBe("todo");
+        expect(job.waitingReason).toMatch(/over cap/);
       });
 
       it("keeps the job todo, with a reason, when the parent hits a child or depth cap at create", async () => {

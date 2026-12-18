@@ -942,9 +942,22 @@ export class NakhodaHarness {
 
     if (ws.backend === "tmux" && ws.externalRef) {
       // The preamble is delivered but not recorded, so the transcript shows what the user typed.
-      const sent = await this.tmux.sendText(ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, true);
-      if (sent === false) throw new AgentExitedError(workspaceLabel(ws));
+      // Marked working before the paste + settle await, so a second note in that window sees a busy parent.
+      const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource };
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
+      let sent: boolean;
+      try {
+        sent = await this.tmux.sendText(ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, true);
+      } catch (err) {
+        Object.assign(ws, before); // direct restore: a transition back into "done" would toast and bump unread
+        this.emit({ type: "workspace_updated", workspace: ws });
+        throw err;
+      }
+      if (sent === false) {
+        Object.assign(ws, before);
+        this.emit({ type: "workspace_updated", workspace: ws });
+        throw new AgentExitedError(workspaceLabel(ws));
+      }
       this.emit({ type: "workspace_updated", workspace: ws });
       return { workspace: ws };
     }
@@ -1567,7 +1580,10 @@ export class NakhodaHarness {
     return job;
   }
 
-  /** Over cap, or a parent at its child/depth cap, is a wait, not a failure: a todo job stays todo, visibly, and can be started again. */
+  /**
+   * Over cap is a wait, not a failure: a todo job stays todo, visibly, and can be started again (no auto-retry).
+   * startJob's pre-check already unparents on HierarchyError, so only a child/depth cap race at createWorkspace reaches that branch.
+   */
   private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
     Object.assign(job, prev);
     if (err instanceof OverCapError && prev.status === "todo") {
@@ -1584,7 +1600,7 @@ export class NakhodaHarness {
   }
 
   private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
-    if (err instanceof HierarchyError) return this.releaseJobClaim(job, prev, err);
+    if (err instanceof HierarchyError || err instanceof OverCapError) return this.releaseJobClaim(job, prev, err);
     job.status = "failed";
     job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
     job.updatedAt = Date.now();

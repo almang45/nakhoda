@@ -409,9 +409,14 @@ export class AgentHierarchy {
       .then(
         () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),
         (err: unknown) => {
+          // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
+          if (err instanceof AgentExitedError) {
+            logEvent("error", "hierarchy", "queued_notes_dropped", { parentId: parent.id, count: queue.length, reason: "parent agent exited" });
+            return;
+          }
           // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
           this.enqueue(parent.id, queue, true);
-          if (err instanceof ChatBusyError || err instanceof AgentExitedError) return;
+          if (err instanceof ChatBusyError) return;
           logEvent("error", "hierarchy", "queued_notes_failed", {
             parentId: parent.id,
             count: queue.length,

@@ -166,9 +166,13 @@ export class TmuxBackend {
 
   /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
   async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
-    // The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them.
+    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter));
+  }
+
+  /** The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them. */
+  private chained<T>(sessionName: string, task: () => Promise<T>): Promise<T> {
     const prev = this.sendChains.get(sessionName) ?? Promise.resolve();
-    const run = prev.then(() => this.sendTextNow(sessionName, text, pressEnter));
+    const run = prev.then(task);
     const tail = run.then(
       () => undefined,
       () => undefined
@@ -212,7 +216,7 @@ export class TmuxBackend {
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {
-    await this.run(["send-keys", "-t", sessionName, ...keys]);
+    await this.chained(sessionName, () => this.run(["send-keys", "-t", sessionName, ...keys]));
   }
 
   async interrupt(sessionName: string): Promise<void> {
