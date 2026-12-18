@@ -128,6 +128,7 @@ describe("WorkspaceList", () => {
     const onSelect = vi.fn();
     const onMove = vi.fn();
     const onToggleSection = vi.fn();
+    const onToggleTree = vi.fn();
     render(
       <WorkspaceList
         rows={flattenWorkspaceTree(list)}
@@ -135,6 +136,8 @@ describe("WorkspaceList", () => {
         grouped
         collapsed={new Set()}
         onToggleSection={onToggleSection}
+        collapsedTrees={new Set()}
+        onToggleTree={onToggleTree}
         selectedId="boss"
         secondaryId="loose"
         onSelect={onSelect}
@@ -142,8 +145,17 @@ describe("WorkspaceList", () => {
         {...props}
       />
     );
-    return { onSelect, onMove, onToggleSection };
+    return { onSelect, onMove, onToggleSection, onToggleTree };
   };
+
+  it("toggles a parent's children from its summary line", () => {
+    const { onToggleTree } = renderList({ collapsedTrees: new Set(["boss"]) });
+    const toggle = screen.getByRole("button", { name: "Show children of boss" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(toggle).getByText("1 child · 1 working")).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(onToggleTree).toHaveBeenCalledWith("boss");
+  });
 
   it("folds a collapsed space to a count with its attention marker, and toggles from the header", () => {
     const { onToggleSection } = renderList({ collapsed: new Set(["sp-1"]) });

@@ -141,6 +141,50 @@ describe("App spaces", () => {
     expect(within(sidebar()).queryByText("job-done")).toBeNull();
   });
 
+  it("folds a parent's child agents, keeps child jobs under it and skips them with Alt+Up/Down", () => {
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("boss"), ws("kid-job", { parentId: "boss", jobId: "job-1", status: "done" }), ws("next")], [])
+    );
+    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Crew jobs/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide children of boss" }));
+    expect(within(sidebar()).queryByText("kid-job")).toBeNull();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["boss"]');
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
+    expect(screen.getByTestId("pane").textContent).toBe("next");
+    fireEvent.click(screen.getByRole("button", { name: "Show children of boss" }));
+    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+  });
+
+  it("lists a quiet crew job while it is the pane shown, and Alt+Up from a hidden row goes to the bottom", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("job-a", { jobId: "job-1", status: "done" }), ws("lead"), ws("last")], []));
+    // Nothing picked yet: the pane falls back to the first workspace, so its row stays listed.
+    expect(screen.getByTestId("pane").textContent).toBe("job-a");
+    expect(within(sidebar()).getByText("job-a")).toBeTruthy();
+    fireEvent.click(within(sidebar()).getByText("lead"));
+    expect(within(sidebar()).queryByText("job-a")).toBeNull();
+
+    FakeSocket.last?.emit(snapshot([ws("lead", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
+    fireEvent.click(screen.getByRole("button", { name: /Work/, expanded: true }));
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowUp" });
+    expect(screen.getByTestId("pane").textContent).toBe("c");
+  });
+
+  it("unfolds the space and parent hiding urgent work on Alt+U", () => {
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '["sp-1"]');
+    window.localStorage.setItem("nakhoda.collapsedTrees", '["boss"]');
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("other", { spaceId: "sp-2" }), ws("boss", { spaceId: "sp-1" }), ws("kid", { spaceId: "sp-1", parentId: "boss", status: "blocked" })], [work, pro])
+    );
+    expect(within(sidebar()).queryByText("kid")).toBeNull();
+    fireEvent.keyDown(window, { altKey: true, key: "u" });
+    expect(within(screen.getByRole("region", { name: "Work" })).getByText("kid")).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe("[]");
+  });
+
   it("collapses a space section, skips it with Alt+Up/Down and remembers it", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));

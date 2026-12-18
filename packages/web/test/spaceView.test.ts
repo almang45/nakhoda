@@ -9,13 +9,15 @@ import {
   isQuietCrewJob,
   isSpaceFilter,
   loadCollapsedSpaces,
+  loadCollapsedTrees,
   loadShowCrewJobs,
   loadSpaceFilter,
   saveCollapsedSpaces,
+  saveCollapsedTrees,
   saveShowCrewJobs,
   saveSpaceFilter,
 } from "../src/spaceView";
-import { flattenWorkspaceTree } from "../src/workspaceTree";
+import { flattenWorkspaceTree, foldWorkspaceTree } from "../src/workspaceTree";
 
 const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 };
 const pro: Space = { id: "sp-2", name: "Pro", color: "#10b981", account: null, createdAt: 0 };
@@ -100,7 +102,8 @@ describe("filter persistence", () => {
 
 describe("sidebar folding and crew jobs", () => {
   it("treats a crew job as quiet unless it waits on a decision", () => {
-    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done", unread: 1 }))).toBe(true);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done" }))).toBe(true);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done", unread: 1 }))).toBe(false);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "blocked" }))).toBe(false);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", needsAttention: true }))).toBe(false);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", pendingApprovals: [{ id: "p" } as never] }))).toBe(false);
@@ -133,5 +136,28 @@ describe("sidebar folding and crew jobs", () => {
       throw new Error("denied");
     });
     expect(loadShowCrewJobs()).toBe(false);
+  });
+});
+
+describe("folding child agents", () => {
+  const tree = [
+    ws("root"),
+    ws("kid", { parentId: "root" }),
+    ws("grandkid", { parentId: "kid" }),
+    ws("kid2", { parentId: "root" }),
+    ws("other"),
+  ];
+  const ids = (collapsed: string[]) => foldWorkspaceTree(flattenWorkspaceTree(tree), new Set(collapsed)).map((r) => r.workspace.id);
+
+  it("drops the whole subtree under a folded parent and nothing else", () => {
+    expect(ids([])).toEqual(["root", "kid", "grandkid", "kid2", "other"]);
+    expect(ids(["root"])).toEqual(["root", "other"]);
+    expect(ids(["kid"])).toEqual(["root", "kid", "kid2", "other"]);
+    expect(ids(["grandkid", "other"])).toEqual(["root", "kid", "grandkid", "kid2", "other"]);
+  });
+
+  it("persists folded parents", () => {
+    saveCollapsedTrees(new Set(["ws-1"]));
+    expect(loadCollapsedTrees()).toEqual(new Set(["ws-1"]));
   });
 });

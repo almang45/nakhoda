@@ -85,31 +85,38 @@ export function saveSpaceFilter(filter: SpaceFilter): void {
 }
 
 const COLLAPSED_KEY = "nakhoda.collapsedSpaces";
+const COLLAPSED_TREES_KEY = "nakhoda.collapsedTrees";
 const SHOW_CREW_JOBS_KEY = "nakhoda.showCrewJobs";
 
-/** Crew job workspaces live on the Crew board; the sidebar keeps one only while it waits on a decision. */
+/** Crew job workspaces live on the Crew board; the sidebar keeps one only while it is unread or waits on a decision. */
 export function isQuietCrewJob(w: Workspace): boolean {
-  return !!w.jobId && !w.needsAttention && w.status !== "blocked" && (w.pendingApprovals ?? []).length === 0;
+  return !!w.jobId && !needsYou(w) && (w.pendingApprovals ?? []).length === 0;
 }
 
-/** Section keys (space id or "none") folded in the grouped sidebar. */
-export function loadCollapsedSpaces(): Set<string> {
+function loadKeySet(storageKey: string): Set<string> {
   try {
-    const stored: unknown = JSON.parse(window.localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    const stored: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
     return new Set(Array.isArray(stored) ? stored.filter((k): k is string => typeof k === "string") : []);
   } catch {
-    // Disabled storage or a hand-edited value: start with every section open.
+    // Disabled storage or a hand-edited value: start with everything open.
     return new Set();
   }
 }
 
-export function saveCollapsedSpaces(keys: ReadonlySet<string>): void {
+function saveKeySet(storageKey: string, keys: ReadonlySet<string>): void {
   try {
-    window.localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...keys]));
+    window.localStorage.setItem(storageKey, JSON.stringify([...keys]));
   } catch (err) {
-    console.warn("[nakhoda] could not persist the collapsed spaces", err);
+    console.warn(`[nakhoda] could not persist ${storageKey}`, err);
   }
 }
+
+/** Section keys (space id or "none") folded in the grouped sidebar. */
+export const loadCollapsedSpaces = (): Set<string> => loadKeySet(COLLAPSED_KEY);
+export const saveCollapsedSpaces = (keys: ReadonlySet<string>): void => saveKeySet(COLLAPSED_KEY, keys);
+/** Parent workspace ids whose child agents are folded away in the sidebar. */
+export const loadCollapsedTrees = (): Set<string> => loadKeySet(COLLAPSED_TREES_KEY);
+export const saveCollapsedTrees = (ids: ReadonlySet<string>): void => saveKeySet(COLLAPSED_TREES_KEY, ids);
 
 export function loadShowCrewJobs(): boolean {
   try {

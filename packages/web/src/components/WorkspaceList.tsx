@@ -24,6 +24,9 @@ interface Props {
   /** Section keys folded in the grouped view. */
   collapsed: ReadonlySet<string>;
   onToggleSection: (key: string) => void;
+  /** Parent workspace ids whose children are folded. */
+  collapsedTrees: ReadonlySet<string>;
+  onToggleTree: (id: string) => void;
   selectedId: string | null;
   secondaryId: string | null;
   onSelect: (w: Workspace, asSecondary: boolean) => void;
@@ -41,14 +44,19 @@ function Row({
   selected,
   secondary,
   onSelect,
+  folded,
+  onToggleTree,
   onContextMenu,
 }: Readonly<{
   row: WorkspaceTreeRow;
   selected: boolean;
   secondary: boolean;
   onSelect: Props["onSelect"];
+  folded: boolean;
+  onToggleTree: Props["onToggleTree"];
   onContextMenu?: (e: MouseEvent) => void;
 }>) {
+  const Chevron = folded ? ChevronRight : ChevronDown;
   const { workspace: w, depth, children } = row;
   const indent = Math.min(depth, 4) * 0.75;
   let tone = "border border-transparent hover:bg-slate-800/50";
@@ -57,43 +65,57 @@ function Row({
   else if (secondary) tone = "bg-slate-800/50 border border-cyan-500/30";
   return (
     <div>
-      <button
-        onClick={(e) => onSelect(w, e.shiftKey)}
-        // Herdr-style: rows never take focus, so the terminal keeps the cursor and Tab stays in it.
-        onMouseDown={(e) => e.preventDefault()}
-        tabIndex={-1}
-        onContextMenu={onContextMenu}
+      <div
         style={depth > 0 ? { marginLeft: `${indent}rem`, width: `calc(100% - ${indent}rem)` } : undefined}
-        className={`group flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${tone}`}
+        className={`rounded-lg transition ${tone}`}
       >
-        <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusDotClass(w)}`} />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-1">
-            <span className="truncate text-xs font-medium text-slate-100" title={w.title ? w.name : undefined}>
-              {workspaceLabel(w)}
-            </span>
-            {w.unread > 0 && (
-              <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{w.unread}</span>
-            )}
-          </div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
-            {w.backend === "chat" ? (
-              <Bot className="h-2.5 w-2.5 shrink-0 text-indigo-400" />
-            ) : (
-              <Terminal className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
-            )}
-            <span className="truncate">{w.activity}</span>
-          </div>
-          {children.length > 0 && (
-            <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-500">
-              {children.map((c) => (
-                <span key={c.id} title={`${workspaceLabel(c)}: ${c.status}`} className={`h-1.5 w-1.5 rounded-full ${statusDotClass(c)}`} />
-              ))}
-              <span className="ml-0.5 truncate">{childStatusSummary(children)}</span>
+        <button
+          onClick={(e) => onSelect(w, e.shiftKey)}
+          // Herdr-style: rows never take focus, so the terminal keeps the cursor and Tab stays in it.
+          onMouseDown={(e) => e.preventDefault()}
+          tabIndex={-1}
+          onContextMenu={onContextMenu}
+          className="group flex w-full items-start gap-2.5 px-2.5 py-2 text-left"
+        >
+          <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusDotClass(w)}`} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-1">
+              <span className="truncate text-xs font-medium text-slate-100" title={w.title ? w.name : undefined}>
+                {workspaceLabel(w)}
+              </span>
+              {w.unread > 0 && (
+                <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{w.unread}</span>
+              )}
             </div>
-          )}
-        </div>
-      </button>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
+              {w.backend === "chat" ? (
+                <Bot className="h-2.5 w-2.5 shrink-0 text-indigo-400" />
+              ) : (
+                <Terminal className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+              )}
+              <span className="truncate">{w.activity}</span>
+            </div>
+          </div>
+        </button>
+        {children.length > 0 && (
+          // A sibling of the row button inside the same card: buttons cannot nest.
+          <button
+            type="button"
+            onClick={() => onToggleTree(w.id)}
+            onMouseDown={(e) => e.preventDefault()}
+            tabIndex={-1}
+            aria-expanded={!folded}
+            aria-label={`${folded ? "Show" : "Hide"} children of ${workspaceLabel(w)}`}
+            className="-mt-1.5 flex max-w-full items-center gap-1 pb-2 pl-[1.4rem] pr-2.5 text-[10px] text-slate-500 hover:text-slate-300"
+          >
+            <Chevron className="h-3 w-3 shrink-0" />
+            {children.map((c) => (
+              <span key={c.id} title={`${workspaceLabel(c)}: ${c.status}`} className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(c)}`} />
+            ))}
+            <span className="ml-0.5 truncate">{childStatusSummary(children)}</span>
+          </button>
+        )}
+      </div>
       {(w.pendingApprovals ?? []).map((ap) => (
         <ApprovalPrompt key={ap.id} workspaceId={w.id} approval={ap} />
       ))}
@@ -154,6 +176,8 @@ export function WorkspaceList({
   grouped,
   collapsed,
   onToggleSection,
+  collapsedTrees,
+  onToggleTree,
   selectedId,
   secondaryId,
   onSelect,
@@ -176,6 +200,8 @@ export function WorkspaceList({
       selected={selectedId === row.workspace.id}
       secondary={secondaryId === row.workspace.id}
       onSelect={onSelect}
+      folded={collapsedTrees.has(row.workspace.id)}
+      onToggleTree={onToggleTree}
       onContextMenu={
         spaces.length > 0
           ? (e) => {
