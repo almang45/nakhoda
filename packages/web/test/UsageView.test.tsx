@@ -30,6 +30,7 @@ const report: UsageReport = {
   avoided: totals(3, 0.5),
   bareCliUsd: 3,
   mapAb: [{ repo: "/src/app", on: { turns: 4, promptTokensPerTurn: 9000 }, off: { turns: 1, promptTokensPerTurn: 14000 } }],
+  mapAbNote: "Not controlled: grouped by setting.",
 };
 
 beforeEach(() => {
@@ -48,6 +49,8 @@ describe("UsageView", () => {
     expect(screen.queryByText("By crew")).toBeNull();
     expect(screen.getByText("Avoided turns (estimate)")).toBeTruthy();
     expect(screen.getByText(/vs bare CLI \(estimate\)/).textContent).toContain("(17% saved)");
+    expect(screen.getByText("Project map on vs off (not controlled)")).toBeTruthy();
+    expect(screen.getByText(/Not controlled: grouped by setting\./)).toBeTruthy();
     expect(screen.getByText("9,000 (n=4)")).toBeTruthy();
     expect(screen.getByText("14,000 (n=1)")).toBeTruthy();
   });

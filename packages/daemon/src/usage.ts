@@ -134,6 +134,9 @@ function add(t: UsageTotals, r: UsageRecord): void {
   else t.costUsd += r.costUsd;
 }
 
+export const MAP_AB_NOTE =
+  "Not controlled: turns are grouped by the map setting in effect, so the arms differ in what was asked as well as in the map.";
+
 const promptTokens = (r: UsageRecord): number => r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens;
 
 export function summarizeUsage(records: UsageRecord[], from: number, to: number): UsageReport {
@@ -148,6 +151,7 @@ export function summarizeUsage(records: UsageRecord[], from: number, to: number)
     avoided: emptyTotals(),
     bareCliUsd: 0,
     mapAb: [],
+    mapAbNote: MAP_AB_NOTE,
   };
   const group = (map: Record<string, UsageTotals>, key: string | undefined, r: UsageRecord): void => {
     if (key) add((map[key] ??= emptyTotals()), r);

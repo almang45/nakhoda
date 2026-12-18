@@ -131,8 +131,8 @@ export function UsageView() {
               </p>
             </Section>
             <Section
-              title="Project map A/B"
-              note="Prompt tokens (input + cache read + cache write) per turn, per repo, with the map on and off. n is the number of turns; small samples are noise."
+              title="Project map on vs off (not controlled)"
+              note={`Prompt tokens (input + cache read + cache write) per turn, per repo. n is the number of turns; small samples are noise. ${report.mapAbNote}`}
             >
               {report.mapAb.length === 0 ? (
                 <p className="text-xs text-slate-500">No turns in a repo yet.</p>

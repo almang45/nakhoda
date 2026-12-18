@@ -34,7 +34,8 @@ export function formatUsageReport(r: UsageReport): string[] {
   const saved = r.bareCliUsd > 0 ? ` (${Math.round((r.avoided.costUsd / r.bareCliUsd) * 100)}% saved)` : "";
   out.push(`vs bare CLI (estimate): ${usd(r.bareCliUsd)} without watches, ${usd(r.used.costUsd)} spent${saved}`);
   if (r.mapAb.length) {
-    out.push("Project map A/B (prompt tokens per turn, n = turns):");
+    out.push("Project map on vs off (prompt tokens per turn, n = turns):");
+    out.push(`  ${r.mapAbNote}`);
     for (const m of r.mapAb) {
       out.push(`  ${m.repo}  on ${n(m.on.promptTokensPerTurn)} (n=${m.on.turns})  off ${n(m.off.promptTokensPerTurn)} (n=${m.off.turns})`);
     }

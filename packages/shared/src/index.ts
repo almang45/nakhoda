@@ -780,4 +780,6 @@ export interface UsageReport {
   /** Estimated cost of the same work driven by a bare CLI: used + avoided. */
   bareCliUsd: number;
   mapAb: Array<{ repo: string; on: UsageMapArm; off: UsageMapArm }>;
+  /** Says the map comparison is not a controlled experiment; shown wherever mapAb is. */
+  mapAbNote: string;
 }

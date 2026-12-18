@@ -85,6 +85,7 @@ describe("summarizeUsage", () => {
     expect(report.byJob).toMatchObject({ "job-1": { turns: 1 } });
     expect(report.avoided).toMatchObject({ turns: 1, costUsd: 0.02 });
     expect(report.bareCliUsd).toBeCloseTo(1.02);
+    expect(report.mapAbNote).toMatch(/^Not controlled/);
     expect(report.mapAb).toEqual([{ repo: "/r", on: { turns: 2, promptTokensPerTurn: 100 }, off: { turns: 1, promptTokensPerTurn: 300 } }]);
   });
 

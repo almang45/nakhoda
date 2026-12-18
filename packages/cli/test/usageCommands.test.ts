@@ -23,6 +23,7 @@ const report: UsageReport = {
   avoided: totals(2, 1),
   bareCliUsd: 4,
   mapAb: [{ repo: "/r", on: { turns: 3, promptTokensPerTurn: 1200 }, off: { turns: 1, promptTokensPerTurn: 2000 } }],
+  mapAbNote: "Not controlled: grouped by setting.",
 };
 
 describe("nakhoda usage", () => {
@@ -35,6 +36,7 @@ describe("nakhoda usage", () => {
     expect(text).toContain("Avoided by watches (estimate): 2 turns, $1.00");
     expect(text).toContain("vs bare CLI (estimate): $4.00 without watches, $3.00 spent (25% saved)");
     expect(text).toContain("/r  on 1,200 (n=3)  off 2,000 (n=1)");
+    expect(text).toContain("Not controlled: grouped by setting.");
   });
 
   it("passes the range to the daemon and can print JSON", async () => {
