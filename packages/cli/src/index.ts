@@ -7,7 +7,6 @@ import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
 import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
-import { runMapCommand, runMcpCommand } from "./mapCommands.js";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
@@ -294,8 +293,14 @@ async function main(): Promise<void> {
   }
 
   if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
-  if (await runMapCommand(argv, consoleIo, process.cwd(), resolveNakhodaPaths().dataDir)) return;
-  if (await runMcpCommand(argv, process.cwd(), resolveNakhodaPaths().dataDir)) return;
+  if (cmd === "map" || cmd === "mcp") {
+    // Lazy: @nakhoda/map needs node:sqlite, which must not take down hooks and every other command when it can't load.
+    const { runMapCommand, runMcpCommand } = await import("./mapCommands.js");
+    const dataDir = resolveNakhodaPaths().dataDir;
+    if (cmd === "map") await runMapCommand(argv, consoleIo, process.cwd(), dataDir);
+    else await runMcpCommand(argv, process.cwd(), dataDir);
+    return;
+  }
   if (await runKnowledgeCommand(argv, callSocket)) return;
   if (await runSpaceCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "schedule") {
