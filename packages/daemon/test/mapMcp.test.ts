@@ -33,8 +33,8 @@ describe("project map MCP injection", () => {
 
   it("adds --mcp-config for Claude engines only, before --settings", () => {
     const opts = { claudeSettingsPath: "/d/s.json", claudeMcpConfigPath: "/d/m.json" };
-    expect(engineCommand("claude", opts)).toEqual(["claude", "--mcp-config", "/d/m.json", "--settings", "/d/s.json"]);
-    expect(engineCommand("claude:work", opts).slice(-5)).toEqual(["claude", "--mcp-config", "/d/m.json", "--settings", "/d/s.json"]);
+    expect(engineCommand("claude", opts)).toEqual(["claude", "--mcp-config=/d/m.json", "--settings", "/d/s.json"]);
+    expect(engineCommand("claude:work", opts).slice(-4)).toEqual(["claude", "--mcp-config=/d/m.json", "--settings", "/d/s.json"]);
     expect(engineCommand("claude", { claudeSettingsPath: "/d/s.json" })).toEqual(["claude", "--settings", "/d/s.json"]);
     expect(engineCommand("agy", opts)).toEqual(["agy"]);
   });

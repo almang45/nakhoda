@@ -18,6 +18,7 @@ vi.mock("../src/ops/index.js", async () => ({
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { assembleAgentContext } = await import("../src/agentContext.js");
+const { claudeChatArgs } = await import("../src/runtime/chatRunner.js");
 
 describe("project brief in the agent context", () => {
   let dir: string;
@@ -60,6 +61,24 @@ describe("project brief in the agent context", () => {
     harness.store.getState().settings.projectBrief = true;
     harness.store.getState().settings.projectMap = false;
     expect(await build()).not.toContain("<project-brief>");
+  });
+
+  it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {
+    Object.assign((harness as unknown as { agentStatus: object }).agentStatus, { settingsPath: "/data/hooks/claude-settings.json" });
+    const agentCommand = (harness as unknown as { agentCommand: (w: object, c: string, e?: string[]) => string[] }).agentCommand.bind(harness);
+    const tmux = agentCommand({ engine: "claude" }, "/ctx.md", ["--resume=abc"]);
+    expect(tmux.slice(3)).toEqual([
+      "nakhoda-context", "/ctx.md", "claude", "--mcp-config=/data/hooks/claude-mcp.json", "--settings", "/data/hooks/claude-settings.json", "--resume=abc",
+    ]);
+    // the wrapper appends its own flag last, so nothing after the config can be taken for another config
+    expect(tmux[2]).toContain('--append-system-prompt');
+    expect(agentCommand({ engine: "agy" }, "/ctx.md")).toEqual(["agy"]);
+    harness.store.getState().settings.projectMap = false;
+    expect(agentCommand({ engine: "claude" }, "/ctx.md").join(" ")).not.toContain("--mcp-config");
+
+    const chat = claudeChatArgs("do it", "sess-1", { systemPrompt: "SYS", claudeSettingsPath: "/s.json", claudeMcpConfigPath: "/m.json" });
+    expect(chat).toEqual(["-p", "do it", "--output-format", "stream-json", "--verbose", "--resume", "sess-1", "--append-system-prompt", "SYS", "--mcp-config=/m.json", "--settings", "/s.json"]);
+    expect(claudeChatArgs("x", undefined, {}).join(" ")).not.toContain("--mcp-config");
   });
 
   it("goes before the memory files so memory edits do not move it", () => {

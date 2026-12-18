@@ -231,6 +231,8 @@ async function build(db: DatabaseSync, root: string, force: boolean, started: nu
         if (stored.has(f.rel)) gone.push(f.rel); // turned binary: out of the map
         continue;
       }
+      // Parsing is synchronous wasm: let I/O (other requests, stdin of the MCP server) run between files.
+      await new Promise<void>((r) => setImmediate(r));
       const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 32);
       const same = !force && stored.get(f.rel)?.hash === hash;
       let p: Parsed | null = null;

@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { callTool, handleMessage, serveStdio } from "../src/mcp.js";
 import { CAPS } from "../src/query.js";
 import { FILES, gitRepo, tmp } from "./fixtures.js";
@@ -65,5 +65,31 @@ describe("MCP server", () => {
     input.end();
     await done;
     expect(lines.map((l) => JSON.parse(l))).toMatchObject([{ id: 1 }, { error: { code: -32700 } }, { id: 2, result: {} }]);
+  });
+
+  it("answers ping while a slow tools/call is still running, and reports handler failures as -32603 with the request id", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const handler = async (_d: string, _r: string, msg: { id?: string | number | null; method?: string }): Promise<object | null> => {
+      if (msg.method === "tools/call") {
+        await gate;
+        return { jsonrpc: "2.0", id: msg.id, result: { slow: true } };
+      }
+      if (msg.method === "boom") throw new Error("kaput");
+      return { jsonrpc: "2.0", id: msg.id, result: {} };
+    };
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const seen: Array<{ id: number | null; result?: object; error?: { code: number } }> = [];
+    output.on("data", (d: Buffer) => seen.push(...d.toString().split("\n").filter(Boolean).map((l) => JSON.parse(l) as (typeof seen)[number])));
+    const done = serveStdio(dataDir, root, input, output, handler);
+    input.write(`${JSON.stringify(rpc(1, "tools/call", {}))}\n${JSON.stringify(rpc(2, "ping"))}\n${JSON.stringify(rpc(3, "boom"))}\n[1]\n5\n`);
+    await vi.waitFor(() => expect(seen.map((r) => r.id)).toEqual([2, 3, null, null]));
+    expect(seen[1]).toMatchObject({ error: { code: -32603 } });
+    expect(seen.slice(2)).toMatchObject([{ error: { code: -32600 } }, { error: { code: -32600 } }]);
+    release();
+    input.end();
+    await done;
+    expect(seen.at(-1)).toMatchObject({ id: 1, result: { slow: true } });
   });
 });

@@ -96,17 +96,40 @@ export async function handleMessage(dataDir: string, root: string, msg: Rpc): Pr
   }
 }
 
-/** Newline-delimited JSON-RPC over stdio, one request at a time; resolves when the input closes. */
-export async function serveStdio(dataDir: string, root: string, input: Readable, output: Writable): Promise<void> {
+type Handler = (dataDir: string, root: string, msg: Rpc) => Promise<object | null>;
+
+const rpcError = (id: Rpc["id"], code: number, message: string): object => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+/**
+ * Newline-delimited JSON-RPC over stdio. Requests run concurrently, so a slow index build never holds up `ping`,
+ * `tools/list` or other calls; each reply goes out as soon as it is ready. -32700 only for text that is not JSON,
+ * -32600 for JSON that is not a request, -32603 (with the request's own id) when handling throws.
+ * Resolves when the input is closed and every request has been answered.
+ */
+export async function serveStdio(dataDir: string, root: string, input: Readable, output: Writable, handle: Handler = handleMessage): Promise<void> {
   const rl = readline.createInterface({ input });
+  const inflight = new Set<Promise<void>>();
+  const send = (reply: object | null): void => {
+    if (reply) output.write(`${JSON.stringify(reply)}\n`);
+  };
   for await (const line of rl) {
     if (!line.trim()) continue;
-    let reply: object | null;
+    let msg: unknown;
     try {
-      reply = await handleMessage(dataDir, root, JSON.parse(line) as Rpc);
+      msg = JSON.parse(line);
     } catch (err) {
-      reply = { jsonrpc: "2.0", id: null, error: { code: -32700, message: `Parse error: ${err instanceof Error ? err.message : String(err)}` } };
+      send(rpcError(null, -32700, `Parse error: ${err instanceof Error ? err.message : String(err)}`));
+      continue;
     }
-    if (reply) output.write(`${JSON.stringify(reply)}\n`);
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+      send(rpcError(null, -32600, "Invalid Request"));
+      continue;
+    }
+    const req = msg as Rpc;
+    const job: Promise<void> = handle(dataDir, root, req)
+      .then(send, (err: unknown) => send(req.id === undefined || req.id === null ? null : rpcError(req.id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`)))
+      .finally(() => inflight.delete(job));
+    inflight.add(job);
   }
+  await Promise.all(inflight);
 }

@@ -200,9 +200,9 @@ export function claudeSettingsArgs(settingsPath: string | null | undefined): str
   return settingsPath ? ["--settings", settingsPath] : [];
 }
 
-/** `--mcp-config` takes a list, so it goes before an option (`--settings`): nothing after it is read as a config. */
+/** `--mcp-config` takes a list; the `=` form binds exactly one path, so a following prompt or flag is never read as another config. */
 export function claudeMcpArgs(configPath: string | null | undefined): string[] {
-  return configPath ? ["--mcp-config", configPath] : [];
+  return configPath ? [`--mcp-config=${configPath}`] : [];
 }
 
 export function engineCommand(

@@ -44,6 +44,19 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
   child.kill(signal);
 }
 
+/** `claude -p` arguments for one chat turn. */
+export function claudeChatArgs(
+  prompt: string,
+  sessionId: string | undefined,
+  opts: { systemPrompt?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
+): string[] {
+  const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+  if (sessionId) args.push("--resume", sessionId);
+  if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
+  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
+  return args;
+}
+
 export class ChatRunner {
   private active = new Map<string, ActiveTurn>();
 
@@ -99,14 +112,7 @@ export class ChatRunner {
 
     if (isClaudeEngine(workspace.engine)) {
       bin = "claude";
-      args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
-      if (workspace.sessionId) {
-        args.push("--resume", workspace.sessionId);
-      }
-      if (opts.systemPrompt) {
-        args.push("--append-system-prompt", opts.systemPrompt);
-      }
-      args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
+      args = claudeChatArgs(prompt, workspace.sessionId, opts);
     } else if (workspace.engine === "agy") {
       bin = "agy";
       args = ["-p", prompt];
