@@ -51,6 +51,9 @@ importers:
 
   packages/daemon:
     dependencies:
+      '@nakhoda/map':
+        specifier: workspace:*
+        version: link:../map
       '@nakhoda/shared':
         specifier: workspace:*
         version: link:../shared

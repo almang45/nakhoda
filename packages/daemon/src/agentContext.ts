@@ -20,6 +20,8 @@ export interface AgentContextInput {
   crewMemory?: string;
   /** Sub-agent instructions (`nakhoda report`, `wait --children`) from the agent hierarchy. */
   hierarchyNote?: string;
+  /** Repo brief from the project map (Claude agents only); stable per repo so the prompt cache is reused. */
+  projectBrief?: string;
 }
 
 function section(tag: string, content: string): string {
@@ -63,6 +65,10 @@ export function assembleAgentContext(input: AgentContextInput): string {
     const mem = section("crew-memory", truncateUtf8(input.crewMemory ?? "", CREW_MEMORY_INJECT_BYTES));
     if (mem) parts.push(`Your persistent crew memory:\n${mem}`);
   }
+
+  // Before the memory files: those change on every append, and a changed byte ends the cached prefix.
+  const brief = section("project-brief", input.projectBrief ?? "");
+  if (brief) parts.push(`Project map:\n${brief}`);
 
   const shared = section("shared-memory", truncateUtf8(input.sharedMemory, MEMORY_LIMIT_BYTES));
   if (shared) parts.push(`Shared memory (MEMORY.md):\n${shared}`);

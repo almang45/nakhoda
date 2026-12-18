@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 // Cron math is local-time based; pin the zone so results don't depend on the runner's locale.
 process.env.TZ = "UTC";
 
+const mapSrc = fileURLToPath(new URL("../map/src/index.ts", import.meta.url));
 const sharedSrc = (file: string): string =>
   fileURLToPath(new URL(`../shared/src/${file}`, import.meta.url));
 
@@ -13,6 +14,7 @@ export default defineConfig({
     alias: [
       { find: /^@nakhoda\/shared\/paths$/, replacement: sharedSrc("paths.ts") },
       { find: /^@nakhoda\/shared$/, replacement: sharedSrc("index.ts") },
+      { find: /^@nakhoda\/map$/, replacement: mapSrc },
     ],
   },
   test: {

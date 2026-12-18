@@ -47,22 +47,20 @@ export function updateMap(opts: UpdateOptions): Promise<UpdateReport> {
   const prev = locks.get(opts.root) ?? Promise.resolve();
   const run = prev.catch(() => undefined).then(() => update(opts));
   locks.set(opts.root, run);
-  void run.then(
-    () => settle(opts.root, run),
-    () => settle(opts.root, run)
-  );
+  const settle = (): void => {
+    checkedAt.set(dbPath(opts.dataDir, opts.root), Date.now());
+    if (locks.get(opts.root) === run) locks.delete(opts.root);
+  };
+  void run.then(settle, settle);
   return run;
-}
-
-function settle(root: string, run: Promise<unknown>): void {
-  checkedAt.set(root, Date.now());
-  if (locks.get(root) === run) locks.delete(root);
 }
 
 /** Updates the map unless it was checked in the last 30 s (the daemon and MCP server call this on every question). */
 export async function ensureFresh(opts: UpdateOptions): Promise<UpdateReport | null> {
-  const last = checkedAt.get(opts.root);
-  if (!opts.force && last !== undefined && Date.now() - last < FRESH_MS && !locks.has(opts.root)) return null;
+  const file = dbPath(opts.dataDir, opts.root);
+  const last = checkedAt.get(file);
+  // A deleted map (it is disposable) is never "fresh".
+  if (!opts.force && last !== undefined && Date.now() - last < FRESH_MS && !locks.has(opts.root) && fs.existsSync(file)) return null;
   return updateMap(opts);
 }
 

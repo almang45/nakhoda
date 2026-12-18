@@ -1,0 +1,76 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
+  TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
+}));
+vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
+  ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
+}));
+vi.mock("../src/ops/index.js", async () => ({
+  OpsManager: (await import("./runtimeMocks.js")).MockOpsManager,
+}));
+
+const { NakhodaHarness } = await import("../src/harness.js");
+const { assembleAgentContext } = await import("../src/agentContext.js");
+
+describe("project brief in the agent context", () => {
+  let dir: string;
+  let repo: string;
+  let harness: InstanceType<typeof NakhodaHarness>;
+  const ws = (engine: "claude" | "agy", cwd: string) => ({ id: "ws-1", name: "alpha", engine, cwd, crewId: undefined, templateSlug: undefined, parentId: null });
+  const build = (engine: "claude" | "agy" = "claude", cwd = repo) => harness.buildAgentContext(ws(engine, cwd));
+
+  beforeEach(async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-brief-")));
+    repo = path.join(dir, "repo");
+    await fs.mkdir(path.join(repo, "src"), { recursive: true });
+    for (const f of ["a", "b", "c"]) await fs.writeFile(path.join(repo, "src", `${f}.ts`), `export function ${f}() {}\n`);
+    await fs.writeFile(path.join(repo, "README.md"), "# R\n\nA tiny repository used for brief tests.\n");
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    harness = new NakhodaHarness({ dataDir: path.join(dir, "data"), serverUrl: "http://127.0.0.1:0" });
+    await harness.store.init();
+    // init() would resolve the real CLI; the brief only needs to know the MCP server is wired.
+    (harness as unknown as { mapMcpFile: string }).mapMcpFile = "/data/hooks/claude-mcp.json";
+  });
+  afterEach(async () => {
+    harness.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  it("adds the brief for Claude agents, byte-identical on every call", async () => {
+    const first = await build();
+    expect(first).toContain("<project-brief>");
+    expect(first).toContain("A tiny repository used for brief tests.");
+    expect(first).toContain("use find_symbol/outline/who_uses");
+    expect(await build()).toBe(first);
+  });
+
+  it("leaves it out for agy, outside a repository, and when the settings turn it off", async () => {
+    expect(await build("agy")).not.toContain("<project-brief>");
+    expect(await build("claude", os.homedir())).not.toContain("<project-brief>");
+    harness.store.getState().settings.projectBrief = false;
+    expect(await build()).not.toContain("<project-brief>");
+    harness.store.getState().settings.projectBrief = true;
+    harness.store.getState().settings.projectMap = false;
+    expect(await build()).not.toContain("<project-brief>");
+  });
+
+  it("goes before the memory files so memory edits do not move it", () => {
+    const ctx = assembleAgentContext({
+      workspace: { id: "w", name: "n" },
+      sharedMemory: "- fact",
+      userProfile: "- me",
+      projectBrief: "# Project brief: x",
+    });
+    expect(ctx.indexOf("<project-brief>")).toBeGreaterThan(0);
+    expect(ctx.indexOf("<project-brief>")).toBeLessThan(ctx.indexOf("<shared-memory>"));
+    expect(assembleAgentContext({ workspace: { id: "w", name: "n" }, sharedMemory: "", userProfile: "" })).not.toContain("project-brief");
+  });
+});

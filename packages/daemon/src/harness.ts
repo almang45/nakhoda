@@ -1,4 +1,8 @@
+import { repoBrief, repoRoot } from "@nakhoda/map";
 import { prepareMapMcp } from "./mapMcp.js";
+
+/** An index build slower than this is left to finish in the background; that session starts without a brief. */
+const BRIEF_TIMEOUT_MS = 5_000;
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -1352,7 +1356,7 @@ export class NakhodaHarness {
   // ---- Agent context, memory & transcripts ----
 
   /** The context injected into every agent turn/session; unreadable pieces are logged and left out. */
-  async buildAgentContext(ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId">): Promise<string> {
+  async buildAgentContext(ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
     const slug = ws.templateSlug ?? member?.templateSlug;
     const optional = async <T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> => {
@@ -1369,6 +1373,7 @@ export class NakhodaHarness {
       slug ? optional(`template:${slug}`, () => this.templates.get(slug), null) : Promise.resolve(null),
       member ? optional("crew memory", () => fs.readFile(member.memoryPath, "utf8"), "") : Promise.resolve(""),
     ]);
+    const projectBrief = await optional("project brief", () => this.projectBrief(ws), "");
     return assembleAgentContext({
       workspace: { id: ws.id, name: ws.name },
       sharedMemory,
@@ -1377,7 +1382,25 @@ export class NakhodaHarness {
       crew: member ?? null,
       crewMemory,
       hierarchyNote: hierarchyPromptNote(ws),
+      projectBrief,
     });
+  }
+
+  /** The repo brief for Claude agents when the project map is on; never holds a turn up beyond BRIEF_TIMEOUT_MS. */
+  private async projectBrief(ws: Pick<Workspace, "engine" | "cwd">): Promise<string> {
+    const { projectMap, projectBrief } = this.store.getState().settings;
+    if (!projectMap || !projectBrief || !this.mapMcpFile || !isClaudeEngine(ws.engine)) return "";
+    const root = await repoRoot(ws.cwd);
+    if (!root) return "";
+    let timer: NodeJS.Timeout | undefined;
+    const slow = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve(""), BRIEF_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([repoBrief({ dataDir: this.store.dataDir, root }), slow]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async saveTranscript(ws: Workspace): Promise<void> {
