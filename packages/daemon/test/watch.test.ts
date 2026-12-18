@@ -62,15 +62,17 @@ describe("WatchService", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  const service = (over: Partial<WatchDeps> = {}) => {
+  const service = (over: Partial<WatchDeps> = {}, stored: WatchInfo[] = []) => {
     const deps = {
       wake: vi.fn(async (_id: string, _text: string) => undefined),
       avoided: vi.fn((_w: WatchInfo) => undefined),
-      context: () => ({ cwd: dir, env }),
-      schedule: () => ({ clear: () => undefined }),
+      context: (_id: string): { cwd: string; env: Record<string, string> } | null => ({ cwd: dir, env }),
+      watches: () => stored,
+      save: vi.fn(),
+      schedule: vi.fn((_fn: () => void, _ms: number) => ({ clear: () => undefined })),
       ...over,
     };
-    return { svc: new WatchService(deps), deps };
+    return { svc: new WatchService(deps), deps, stored };
   };
 
   it("wakes once on a change at the 3rd check and counts 2 avoided turns", async () => {
@@ -103,6 +105,56 @@ describe("WatchService", () => {
     expect(await svc.check(w.id)).toBe("busy");
     expect(await svc.check(w.id)).toBe("woke");
     expect(await svc.check(w.id)).toBe("avoided");
+  });
+
+  it("keeps the stop notice until a busy chat can take it", async () => {
+    const run = vi.fn().mockRejectedValue(new Error("exit 1"));
+    const wake = vi.fn().mockRejectedValueOnce(new ChatBusyError("ws-1")).mockResolvedValue(undefined);
+    const { svc, stored } = service({ run, wake });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "x" }));
+    expect([await svc.check(w.id), await svc.check(w.id), await svc.check(w.id)]).toEqual(["error", "error", "busy"]);
+    expect(stored[0].pendingNotice).toMatch(/stopped after 3 failed checks/);
+    expect(await svc.check(w.id)).toBe("failed");
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(wake.mock.calls[1][1]).toMatch(/stopped after 3 failed checks/);
+    expect(stored).toEqual([]);
+  });
+
+  it("persists watches with a hash of the last output, and keeps them on dispose", async () => {
+    const { svc, stored, deps } = service({ run: async () => "secret-ish output" });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "x" }));
+    expect(stored).toEqual([w]);
+    await svc.check(w.id);
+    expect(stored[0].baseline).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(stored)).not.toContain("secret-ish");
+    svc.dispose();
+    expect(stored).toHaveLength(1);
+    expect(svc.list()).toEqual([]);
+    expect(deps.save).toHaveBeenCalled();
+  });
+
+  it("resumes stored watches on their schedule and drops gone or malformed ones with a warning", () => {
+    const now = Date.now();
+    const base = { command: ["x"], everySec: 300, createdAt: 0, checks: 1, avoided: 1, consecutiveErrors: 0 };
+    const stored: WatchInfo[] = [
+      { ...base, id: "watch-a", workspaceId: "ws-1", lastCheckAt: now - 60_000 },
+      { ...base, id: "watch-b", workspaceId: "ws-gone" },
+      { ...base, id: "watch-c", workspaceId: "ws-1", everySec: 1 },
+      { ...base, id: "watch-d", workspaceId: "ws-1", pendingNotice: "[watch watch-d] stopped" },
+    ];
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const { svc, deps } = service({ context: (id) => (id === "ws-1" ? { cwd: dir, env } : null) }, stored);
+    svc.resume();
+    expect(svc.list().map((w) => w.id)).toEqual(["watch-a", "watch-d"]);
+    expect(stored.map((w) => w.id)).toEqual(["watch-a", "watch-d"]);
+    const delays = vi.mocked(deps.schedule).mock.calls.map((c) => c[1]);
+    expect(delays[0]).toBeGreaterThan(230_000);
+    expect(delays[0]).toBeLessThanOrEqual(240_000);
+    expect(delays[1]).toBe(0);
+    const log = stderr.mock.calls.map(String).join("");
+    expect(log).toMatch(/watch_dropped.*watch-b.*workspace_gone/);
+    expect(log).toMatch(/watch_dropped.*watch-c.*invalid/);
   });
 
   it("stops after 3 consecutive errors and tells the chat once", async () => {

@@ -747,6 +747,10 @@ export interface WatchInfo {
   avoided: number;
   consecutiveErrors: number;
   lastCheckAt?: number;
+  /** sha256 of the last output the chat knows; persisted instead of the output itself. */
+  baseline?: string;
+  /** The watch has stopped; this notice still has to reach the chat (it was busy). */
+  pendingNotice?: string;
 }
 
 export interface UsageTotals {

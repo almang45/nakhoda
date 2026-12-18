@@ -38,7 +38,7 @@ nakhoda/
 │   │       ├── crewEdit.ts      # PATCH /api/crew/:id validation (same all-or-nothing rule); DELETE refuses crew with open jobs or schedules
 │   │       ├── scheduleRuns.ts  # Tracks one in-flight run per schedule until it finishes (chat turn end, tmux quiet, timeout)
 │   │       ├── usage.ts         # Append-only usage/<yyyy-mm>.jsonl (one line per Claude chat turn or avoided watch check)
-│   │       ├── watch.ts         # Zero-token watches: execFile (no shell, 30 s timeout, 256 KiB cap), wake the chat on change/match only
+│   │       ├── watch.ts         # Zero-token watches: execFile (no shell, 30 s timeout, 256 KiB cap), wake the chat on change/match only; kept in state.json (output hash only), resumed on start
 │   │       ├── delivery/        # channels.ts (env + 0600 channels.json), format.ts, transport.ts (retry/backoff), index.ts
 │   │       ├── server.ts        # REST API, static web app, /ws/events, /ws/terminal/:id, Unix socket
 │   │       ├── stateMigration.ts # One-shot removal of legacy herdr state + viewer sessions

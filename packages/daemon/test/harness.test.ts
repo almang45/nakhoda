@@ -1013,6 +1013,24 @@ describe("NakhodaHarness", () => {
       expect(recs[0]).toMatchObject({ workspaceId: ws.id, watchId: w.id, intervalSec: 600, costUsd: null });
       await harness.removeWorkspace(ws.id);
       expect(harness.watches.list()).toEqual([]);
+      expect(harness.store.getState().watches).toEqual([]);
+    });
+
+    it("resumes persisted watches after a restart and drops those whose workspace is gone", async () => {
+      const keep = await harness.createWorkspace({ engine: "claude", cwd: dir });
+      const gone = await harness.createWorkspace({ engine: "claude", cwd: dir });
+      const req = () => parseWatchRequest({ cmd: "true", every: "1h" });
+      const kept = harness.addWatch(keep.id, req());
+      harness.addWatch(gone.id, req());
+      await vi.waitFor(() => expect(harness.watches.list().every((w) => w.checks === 1)).toBe(true));
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      await restart((s) => {
+        s.workspaces = s.workspaces.filter((w) => w.id !== gone.id);
+      });
+      await harness.init();
+      expect(harness.watches.list().map((w) => w.id)).toEqual([kept.id]);
+      expect(harness.store.getState().watches.map((w) => w.id)).toEqual([kept.id]);
+      expect(stderr.mock.calls.map(String).join("")).toMatch(/watch_dropped.*workspace_gone/);
     });
 
     it("records a job turn's usage with its account, crew, job and map flag", async () => {

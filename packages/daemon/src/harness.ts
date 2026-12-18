@@ -246,6 +246,8 @@ export class NakhodaHarness {
         });
         return { cwd: ws.cwd, env };
       },
+      watches: () => this.store.getState().watches,
+      save: () => this.store.scheduleSave(),
     });
     this.subscribe((event) => {
       if (event.type === "workspace_removed") this.watches.stopWorkspace(event.id);
@@ -315,6 +317,7 @@ export class NakhodaHarness {
     this.hierarchy.baseline();
     await this.syncExternalTerminals();
     this.opsCache = await this.opsSnapshot();
+    this.watches.resume();
     this.scheduler.start();
     this.scheduleOpsPoll();
     this.scheduleStatusPoll();
@@ -493,7 +496,7 @@ export class NakhodaHarness {
     if (this.statusTimer) clearTimeout(this.statusTimer);
     if (this.andonTimer) clearTimeout(this.andonTimer);
     this.agentStatus.stop();
-    this.watches.stopAll();
+    this.watches.dispose();
     this.chat.killAll();
   }
 

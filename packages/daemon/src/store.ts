@@ -17,6 +17,7 @@ import type {
   NakhodaSettings,
   ScheduledPrompt,
   Space,
+  WatchInfo,
   Workspace,
 } from "@nakhoda/shared";
 
@@ -27,6 +28,7 @@ export interface PersistedState {
   jobs: CrewJob[];
   schedules: ScheduledPrompt[];
   settings: NakhodaSettings;
+  watches: WatchInfo[];
 }
 
 export class DataStore {
@@ -45,6 +47,7 @@ export class DataStore {
     jobs: [],
     schedules: [],
     settings: defaultSettings(),
+    watches: [],
   };
   private token = "";
   private saveTimer: NodeJS.Timeout | null = null;
@@ -175,6 +178,8 @@ export class DataStore {
       jobs: state.jobs ?? [],
       schedules: state.schedules ?? [],
       settings: normalizeSettings(state.settings),
+      // Entries are validated when the harness resumes them.
+      watches: Array.isArray(state.watches) ? state.watches : [],
     };
   }
 

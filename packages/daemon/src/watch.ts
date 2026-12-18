@@ -103,11 +103,14 @@ export const runCheck: RunCheck = (command, opts) =>
   });
 
 export interface WatchDeps {
-  /** Sends text to the chat; a ChatBusyError leaves the news for the next check. */
+  /** Sends text to the chat; a ChatBusyError leaves the news (or a stop notice) for the next attempt. */
   wake: (workspaceId: string, text: string) => Promise<void>;
   avoided: (watch: WatchInfo) => void;
-  /** cwd and env of the workspace the watch belongs to. */
+  /** cwd and env of the workspace the watch belongs to; null once it is gone. */
   context: (workspaceId: string) => { cwd: string; env: Record<string, string> } | null;
+  /** The persisted list, mutated in place; save() schedules a state write. */
+  watches: () => WatchInfo[];
+  save: () => void;
   run?: RunCheck;
   /** Replaceable in tests; the default unrefs, so watches never keep the daemon alive. */
   schedule?: (fn: () => void, ms: number) => { clear: () => void };
@@ -115,10 +118,12 @@ export interface WatchDeps {
 
 export type CheckResult = "avoided" | "woke" | "busy" | "error" | "failed" | "gone";
 
+/** How often a stop notice is retried while the chat is busy. */
+const NOTICE_RETRY_MS = 60_000;
+
 interface Entry {
   info: WatchInfo;
   until?: RegExp;
-  last?: string;
   timer?: { clear: () => void };
 }
 
@@ -128,14 +133,52 @@ const defaultSchedule = (fn: () => void, ms: number): { clear: () => void } => {
   return { clear: () => clearTimeout(t) };
 };
 
+const hash = (out: string): string => crypto.createHash("sha256").update(out).digest("hex");
+
+function assertStored(w: WatchInfo): void {
+  const ok =
+    typeof w?.id === "string" &&
+    typeof w.workspaceId === "string" &&
+    Array.isArray(w.command) &&
+    w.command.length > 0 &&
+    w.command.every((a) => typeof a === "string") &&
+    Number.isFinite(w.everySec) &&
+    w.everySec * 1000 >= MIN_EVERY_MS &&
+    w.everySec * 1000 <= MAX_EVERY_MS;
+  if (!ok) throw new Error("malformed entry");
+}
+
 /**
- * Runs watches in memory. Checks of one watch never overlap: the next is scheduled after the current one ends.
- * shortcut: watches are not persisted, so a daemon restart drops them; persist them if agents rely on long watches.
+ * Runs the watches kept in the persisted state. Checks of one watch never overlap: the next is scheduled after
+ * the current one ends. Only the hash of the last output is stored, so the state stays small.
  */
 export class WatchService {
   private readonly entries = new Map<string, Entry>();
 
   constructor(private readonly deps: WatchDeps) {}
+
+  /** Re-arms persisted watches on their schedule after a restart; drops those whose workspace is gone. */
+  resume(): void {
+    for (const info of [...this.deps.watches()]) {
+      let until: RegExp | undefined;
+      try {
+        assertStored(info);
+        until = info.until ? new RegExp(info.until) : undefined;
+      } catch (err) {
+        this.drop(info, "invalid", errorMessage(err));
+        continue;
+      }
+      if (!this.deps.context(info.workspaceId)) {
+        this.drop(info, "workspace_gone");
+        continue;
+      }
+      const entry: Entry = { info, until };
+      this.entries.set(info.id, entry);
+      const due = info.pendingNotice ? 0 : (info.lastCheckAt ?? 0) + info.everySec * 1000 - Date.now();
+      this.arm(entry, Math.max(0, due));
+    }
+    if (this.entries.size > 0) logEvent("info", "watch", "watches_resumed", { count: this.entries.size });
+  }
 
   add(workspaceId: string, req: WatchRequest): WatchInfo {
     if (this.list(workspaceId).length >= MAX_WATCHES_PER_WORKSPACE) {
@@ -154,6 +197,8 @@ export class WatchService {
     };
     const entry: Entry = { info, until: req.until };
     this.entries.set(info.id, entry);
+    this.deps.watches().push(info);
+    this.deps.save();
     logEvent("info", "watch", "watch_added", { watchId: info.id, workspaceId, command: info.command[0], everySec: info.everySec });
     this.arm(entry, 0);
     return info;
@@ -168,6 +213,7 @@ export class WatchService {
     if (!entry) return false;
     entry.timer?.clear();
     this.entries.delete(id);
+    this.remove(entry.info);
     logEvent("info", "watch", "watch_stopped", { watchId: id, checks: entry.info.checks, avoided: entry.info.avoided });
     return true;
   }
@@ -176,14 +222,30 @@ export class WatchService {
     for (const w of this.list(workspaceId)) this.stop(w.id);
   }
 
-  stopAll(): void {
-    for (const id of [...this.entries.keys()]) this.stop(id);
+  /** Daemon shutdown: timers stop, the persisted watches stay for the next start. */
+  dispose(): void {
+    for (const entry of this.entries.values()) entry.timer?.clear();
+    this.entries.clear();
+  }
+
+  private remove(info: WatchInfo): void {
+    const list = this.deps.watches();
+    const i = list.indexOf(info);
+    if (i >= 0) list.splice(i, 1);
+    this.deps.save();
+  }
+
+  private drop(info: WatchInfo, reason: string, error?: string): void {
+    this.remove(info);
+    logEvent("warn", "watch", "watch_dropped", { watchId: info?.id, workspaceId: info?.workspaceId, reason, ...(error ? { error } : {}) });
   }
 
   private arm(entry: Entry, ms: number): void {
     entry.timer = (this.deps.schedule ?? defaultSchedule)(() => {
       void this.check(entry.info.id).then(() => {
-        if (this.entries.get(entry.info.id) === entry) this.arm(entry, entry.info.everySec * 1000);
+        if (this.entries.get(entry.info.id) !== entry) return;
+        this.deps.save();
+        this.arm(entry, entry.info.pendingNotice ? NOTICE_RETRY_MS : entry.info.everySec * 1000);
       });
     }, ms);
   }
@@ -197,6 +259,7 @@ export class WatchService {
       this.stop(id);
       return "gone";
     }
+    if (info.pendingNotice) return this.deliverNotice(entry);
     info.lastCheckAt = Date.now();
     let out: string;
     try {
@@ -205,15 +268,15 @@ export class WatchService {
       info.consecutiveErrors++;
       logEvent("warn", "watch", "watch_check_failed", { watchId: id, consecutiveErrors: info.consecutiveErrors, error: errorMessage(err) });
       if (info.consecutiveErrors < WATCH_MAX_ERRORS) return "error";
-      this.stop(id);
-      await this.wakeQuietly(info, `[watch ${id}] stopped after ${WATCH_MAX_ERRORS} failed checks of \`${info.command.join(" ")}\`: ${errorMessage(err)}`);
-      return "failed";
+      info.pendingNotice = `[watch ${id}] stopped after ${WATCH_MAX_ERRORS} failed checks of \`${info.command.join(" ")}\`: ${errorMessage(err)}`;
+      return this.deliverNotice(entry);
     }
     info.consecutiveErrors = 0;
     info.checks++;
+    const digest = hash(out);
     const matched = entry.until?.test(out) ?? false;
-    if (!matched && (entry.last === undefined || entry.last === out)) {
-      entry.last = out;
+    if (!matched && (info.baseline === undefined || info.baseline === digest)) {
+      info.baseline = digest;
       info.avoided++;
       this.deps.avoided(info);
       return "avoided";
@@ -229,16 +292,21 @@ export class WatchService {
       this.stop(id);
       return "failed";
     }
-    entry.last = out;
+    info.baseline = digest;
     if (matched) this.stop(id);
     return "woke";
   }
 
-  private async wakeQuietly(info: WatchInfo, text: string): Promise<void> {
+  /** The watch has failed; it stays (no more checks) until its notice reaches the chat. */
+  private async deliverNotice(entry: Entry): Promise<CheckResult> {
+    const { info } = entry;
     try {
-      await this.deps.wake(info.workspaceId, text);
+      await this.deps.wake(info.workspaceId, info.pendingNotice ?? "");
     } catch (err) {
+      if (err instanceof ChatBusyError) return "busy";
       logEvent("warn", "watch", "watch_wake_failed", { watchId: info.id, error: errorMessage(err) });
     }
+    this.stop(info.id);
+    return "failed";
   }
 }
