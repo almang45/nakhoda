@@ -425,6 +425,180 @@ describe("NakhodaHarness", () => {
       expect(chat().runTurn).not.toHaveBeenCalled();
     });
 
+    it("keeps a resumed Claude chat's system prompt and points to a changed context once", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      const turn = async (text: string, count: number) => {
+        await harness.sendMessage(ws.id, text);
+        await turnStarted(count);
+        const t = lastTurn();
+        t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        t.cb.onComplete("ok");
+        return t;
+      };
+      const first = await turn("one", 1);
+      await harness.memory.append("MEMORY", "fact learned by another agent", "test");
+      const second = await turn("two", 2);
+      expect(second.opts.systemPrompt).toBe(first.opts.systemPrompt);
+      expect(second.opts.systemPrompt).not.toContain("fact learned by another agent");
+      expect(second.prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed since this chat started: read the current version from .*\.md\.\n\ntwo$/);
+      expect(ws.messages.find((m) => m.role === "user" && m.content.startsWith("two"))?.content).toBe("two");
+      const file = /from (.*\.md)\./.exec(second.prompt)![1];
+      expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
+      // The file lies outside the chat's cwd: Claude may read it only through its own allow rule.
+      expect((second.opts as { readGrant?: string }).readGrant).toBe(`--allowedTools=Read(/${file})`);
+      const third = await turn("three", 3);
+      expect(third.prompt).toBe("three");
+      expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);
+    });
+
+    it("points to a changed context again when the turn that carried the pointer failed", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact from elsewhere", "test");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\ntwo$/);
+      lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\nthree$/);
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "four");
+      expect(lastTurn().prompt).toBe("four");
+    });
+
+    it("does not point to a context that is only missing a part that failed to read", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "real change", "test");
+      vi.spyOn(harness.memory, "readForInjection").mockRejectedValueOnce(new Error("EIO"));
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toBe("two");
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\nthree$/);
+    });
+
+    it("does not point a chat to its own memory append, even one made mid-turn", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const [mine, other] = [await harness.createWorkspace({ engine: "claude" }), await harness.createWorkspace({ engine: "claude" })];
+      for (const ws of [mine, other]) {
+        await harness.sendMessage(ws.id, "one");
+        lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        lastTurn().cb.onComplete("ok");
+      }
+      await harness.memory.append("MEMORY", "change by someone else", "test");
+      await harness.sendMessage(mine.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my own note", fromWorkspace: mine.id });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(mine.id, "three");
+      expect(lastTurn().prompt).toBe("three");
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(other.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+    });
+
+    it("still points a chat to someone else's change made before its own memory append", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toBe("two");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("resends the pointer when its turn fails after the chat's own memory append", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("sends no pointer, and keeps the change pending, when the context file cannot be granted", async () => {
+      const h = new NakhodaHarness({ dataDir: path.join(dir, "data (old)"), serverUrl: "http://127.0.0.1:0" });
+      await h.store.init();
+      try {
+        const turns = (h.chat as unknown as MockChatRunner).turns;
+        const ws = await h.createWorkspace({ engine: "claude" });
+        await h.sendMessage(ws.id, "one");
+        turns.at(-1)!.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        turns.at(-1)!.cb.onComplete("ok");
+        await h.memory.append("MEMORY", "change nobody can read", "test");
+        await h.sendMessage(ws.id, "two");
+        expect(turns.at(-1)!.prompt).toBe("two");
+        expect((turns.at(-1)!.opts as { readGrant?: string }).readGrant).toBeUndefined();
+        await expect(fs.access(path.join(dir, "data (old)", "context", `${ws.id}.md`))).rejects.toThrow();
+      } finally {
+        await h.store.flush();
+        h.stop();
+      }
+    });
+
+    it("saves a chat's own memory append even when reading its context fails", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      vi.spyOn(harness, "buildAgentContext").mockRejectedValueOnce(new Error("boom"));
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "kept anyway", fromWorkspace: ws.id });
+      expect((await harness.memory.read("MEMORY")).content).toContain("kept anyway");
+    });
+
+    it("marks nothing known when the turn fails while an own append re-reads the context", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      const real = harness.buildAgentContext.bind(harness);
+      let calls = 0;
+      vi.spyOn(harness, "buildAgentContext").mockImplementation(async (w, r) => {
+        if (++calls === 2) lastTurn().cb.onError("api error");
+        return real(w, r);
+      });
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      vi.mocked(harness.buildAgentContext).mockRestore();
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("rebuilds the system prompt every turn when NAKHODA_CONTEXT_SNAPSHOT=0", async () => {
+      vi.stubEnv("NAKHODA_CONTEXT_SNAPSHOT", "0");
+      try {
+        const ws = await harness.createWorkspace({ engine: "claude" });
+        await harness.sendMessage(ws.id, "one");
+        lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        lastTurn().cb.onComplete("ok");
+        await harness.memory.append("MEMORY", "fresh fact", "test");
+        await harness.sendMessage(ws.id, "two");
+        expect(lastTurn().opts.systemPrompt).toContain("fresh fact");
+        expect(lastTurn().prompt).toBe("two");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("sendMessage via chat runs a turn and tracks streamed messages", async () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await harness.sendMessage(ws.id, "hello");
@@ -446,9 +620,13 @@ describe("NakhodaHarness", () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await harness.sendMessage(ws.id, "first");
       const before = ws.messages.length;
+      const build = vi.spyOn(harness, "buildAgentContext");
 
       await expect(harness.sendMessage(ws.id, "second")).rejects.toBeInstanceOf(ChatBusyError);
       expect(ws.messages).toHaveLength(before);
+      // refused before the context build, which can wait on a map build
+      expect(build).not.toHaveBeenCalled();
+      build.mockRestore();
 
       lastTurn().cb.onComplete("ok");
       await expect(harness.sendMessage(ws.id, "third")).resolves.toMatchObject({ workspace: ws });

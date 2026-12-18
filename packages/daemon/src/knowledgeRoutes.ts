@@ -152,8 +152,10 @@ export async function handleKnowledgeSocketCommand(
       return { path: harness.memory.pathFor(kind) };
     }
     case "memory.append": {
-      const source = typeof args.fromWorkspace === "string" ? args.fromWorkspace : "cli";
-      return harness.memory.append(parseMemoryKind(args.kind), args.text, source);
+      const kind = parseMemoryKind(args.kind);
+      return typeof args.fromWorkspace === "string"
+        ? harness.appendOwnMemory(kind, args.text, args.fromWorkspace)
+        : harness.memory.append(kind, args.text, "cli");
     }
     case "search":
       return harness.searchTranscripts(validateSearchQuery(args.query), parseSearchLimit(args.n));

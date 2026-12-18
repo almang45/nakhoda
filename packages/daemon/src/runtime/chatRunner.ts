@@ -48,11 +48,12 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
 export function claudeChatArgs(
   prompt: string,
   sessionId: string | undefined,
-  opts: { systemPrompt?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
+  opts: { systemPrompt?: string; readGrant?: string; claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null }
 ): string[] {
   const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
   if (sessionId) args.push("--resume", sessionId);
   if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
+  if (opts.readGrant) args.push(opts.readGrant);
   args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
   return args;
 }
@@ -87,6 +88,8 @@ export class ChatRunner {
       socketPath: string;
       serverUrl: string;
       systemPrompt?: string;
+      /** `--allowedTools` permission to read this chat's context file (outside the cwd), from contextReadGrant. */
+      readGrant?: string;
       /** Nakhoda hook settings for `claude --settings`; absent when hooks are off. */
       claudeSettingsPath?: string | null;
       /** MCP config with the project map server; absent when the setting is off. */
@@ -219,6 +222,7 @@ export class ChatRunner {
               inputTokens: Number(usage.input_tokens ?? 0),
               outputTokens: Number(usage.output_tokens ?? 0),
               cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+              cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
               costUsd: cost,
             },
           });
@@ -230,6 +234,9 @@ export class ChatRunner {
             cacheReadTokens:
               (workspace.usage.cacheReadTokens ?? 0) +
               Number(usage.cache_read_input_tokens ?? 0),
+            cacheWriteTokens:
+              (workspace.usage.cacheWriteTokens ?? 0) +
+              Number(usage.cache_creation_input_tokens ?? 0),
             costUsd: workspace.usage.costUsd + cost,
           },
         });

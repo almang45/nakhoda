@@ -91,9 +91,15 @@ export function ChatPane({ workspace, onDelete }: Props) {
           <div className="flex items-center gap-2 shrink-0">
             <ChangesPanel workspace={workspace} />
             <CheckpointsButton workspace={workspace} />
-            <span className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono">
+            <span
+              className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono"
+              title="Tokens in + out. Cache read: prompt reused from Claude's cache (cheap). Cache write: prompt newly cached (1.25x input); it should stay small after the first turn."
+            >
               <Coins className="h-3 w-3 text-emerald-400" />
               {(workspace.usage.inputTokens + workspace.usage.outputTokens).toLocaleString()} tok
+              {(workspace.usage.cacheReadTokens ?? 0) + (workspace.usage.cacheWriteTokens ?? 0) > 0
+                ? ` · cache r ${(workspace.usage.cacheReadTokens ?? 0).toLocaleString()} / w ${(workspace.usage.cacheWriteTokens ?? 0).toLocaleString()}`
+                : ""}
               {workspace.usage.costUsd > 0 ? ` · $${workspace.usage.costUsd.toFixed(4)}` : ""}
             </span>
             {workspace.status === "working" && (

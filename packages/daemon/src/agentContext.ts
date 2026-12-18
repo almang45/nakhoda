@@ -125,6 +125,22 @@ export function withContextFile(engine: AgentEngine, command: string[], contextF
   ];
 }
 
+/** Characters with a meaning in a Claude permission rule: a path holding them could widen or break the rule. */
+const RULE_SPECIAL = /[()*?[\]{}\\]/;
+
+/**
+ * Claude's permission to read this one file only, not the folder holding other workspaces' context (`//` = absolute path), or undefined for a path a rule cannot
+ * hold safely. `=` form: --allowedTools is variadic and would swallow the arguments after it.
+ */
+export function contextReadGrant(contextFile: string): string | undefined {
+  return path.isAbsolute(contextFile) && !RULE_SPECIAL.test(contextFile) ? `--allowedTools=Read(/${contextFile})` : undefined;
+}
+
+/** Told once per change to a resumed Claude chat, whose system prompt stays as its session began. */
+export function contextChangedPointer(contextFile: string): string {
+  return `[nakhoda] Your context (role, memory, user profile or project brief) changed since this chat started: read the current version from ${contextFile}.`;
+}
+
 export function contextPointer(contextFile: string): string {
   return `[nakhoda] Before you start, read your role, memory and user profile from ${contextFile} and follow it.`;
 }

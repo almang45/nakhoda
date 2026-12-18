@@ -34,7 +34,7 @@ export class MockTmuxBackend {
 export interface RecordedTurn {
   workspace: Workspace;
   prompt: string;
-  opts: { systemPrompt?: string };
+  opts: { systemPrompt?: string; readGrant?: string };
   cb: ChatTurnCallbacks;
 }
 
