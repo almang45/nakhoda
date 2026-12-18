@@ -35,21 +35,6 @@ const read = (root: string, rel: string): string | null => {
 };
 const exists = (root: string, rel: string): boolean => read(root, rel) !== null;
 
-/** First prose paragraph of a README: no headings, badges, html or link-only lines. */
-export function firstParagraph(md: string): string {
-  for (const block of md.split(/\n\s*\n/)) {
-    const text = block
-      .split("\n")
-      .filter((l) => l.trim() && !/^\s*(#|!\[|\[!\[|<|>|\||[-*]\s|```)/.test(l))
-      .join(" ")
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[*_`]/g, "")
-      .trim();
-    if (text.length > 20) return clip(/^(.*?[.!?])(\s|$)/.exec(text)?.[1] ?? text, 300);
-  }
-  return "";
-}
-
 interface Pkg {
   name?: string;
   description?: string;
@@ -57,6 +42,22 @@ interface Pkg {
   bin?: string | Record<string, string>;
   scripts?: Record<string, string>;
 }
+/** `[project].description` of a pyproject.toml (a basic or literal one-line string); "" when there is none. */
+export function pyprojectDescription(toml: string): string {
+  const section = /^\[project\][ \t]*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(toml)?.[1] ?? "";
+  return /^description[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)')/m.exec(section)?.slice(1).find((v) => v !== undefined) ?? "";
+}
+
+/**
+ * What a folder is for: only a manifest's own one-line description (package.json, then pyproject.toml), never README
+ * or code-comment prose, so free text a contributor writes for humans does not reach the system prompt. "" otherwise.
+ */
+function description(root: string, dir: string): string {
+  const fromPkg = pkgAt(root, dir)?.description;
+  const text = typeof fromPkg === "string" && fromPkg.trim() ? fromPkg : pyprojectDescription(read(root, path.posix.join(dir, "pyproject.toml")) ?? "");
+  return clip(text.trim(), 200);
+}
+
 const pkgAt = (root: string, dir: string): Pkg | null => {
   const raw = read(root, path.posix.join(dir, "package.json"));
   if (!raw) return null;
@@ -95,20 +96,39 @@ function commands(root: string, pkg: Pkg | null, per: number): string[] {
   return out;
 }
 
-/** Build tools whose CI invocations are quoted; anything else (curl, sh, echo, ...) is dropped. */
-const CI_TOOLS = new Set(["pnpm", "npm", "yarn", "bun", "make", "go", "mvn", "./mvnw", "gradle", "./gradlew", "pytest", "cargo", "tox", "uv", "poetry", "dotnet"]);
-const CI_WORD = /^(?:[a-z][a-z0-9:_.-]{0,30}|\.\/[a-z]{1,12}|-{1,2}[a-z][a-z-]{0,20}|\.\.\.|\.\/\.\.\.)$/;
+const JS_WORDS = ["install", "ci", "i", "run", ...SCRIPT_ORDER];
+/** Per build tool, the only words a quoted CI command may contain after it; any other tool (curl, sh, echo, ...) is dropped. */
+const CI_VOCAB: Record<string, readonly string[]> = {
+  pnpm: JS_WORDS,
+  npm: JS_WORDS,
+  yarn: JS_WORDS,
+  bun: JS_WORDS,
+  make: MAKE_TARGETS,
+  go: ["build", "test", "vet", "generate", "mod", "download", "tidy", "./..."],
+  mvn: ["verify", "test", "package", "install", "clean", "compile"],
+  "./mvnw": ["verify", "test", "package", "install", "clean", "compile"],
+  gradle: ["build", "test", "check", "assemble", "clean"],
+  "./gradlew": ["build", "test", "check", "assemble", "clean"],
+  pytest: [],
+  cargo: ["build", "test", "check", "clippy", "fmt"],
+  tox: [],
+  uv: ["sync", "run", "pytest"],
+  poetry: ["install", "run", "pytest"],
+  dotnet: ["build", "test", "restore"],
+};
+/** Flags carry no prose; only these common ones are kept. */
+const CI_FLAGS = new Set(["-r", "--recursive", "--frozen-lockfile", "--immutable", "-race", "-v", "-q", "-B", "--all", "--workspace", "--check", "-x"]);
 
 /**
- * The first three words of a CI command when it starts with a known build tool and every word has the shape of a
- * subcommand or flag. A CI line is repo text bound for the system prompt: it never goes in verbatim, so it cannot
- * carry a sentence, a pipe, a variable or a URL.
+ * At most three words of a CI command: a known build tool followed only by that tool's known subcommands, script
+ * names or flags. A CI line is repo text bound for the system prompt, so no word in it is free text.
  */
 export function safeCiCommand(raw: string): string | null {
   const words = raw.trim().split(/\s+/).slice(0, 3);
-  if (!CI_TOOLS.has(words[0] ?? "") || !words.slice(1).every((w) => CI_WORD.test(w))) return null;
-  // `<runner> run <script>`: only the script names the brief itself knows, not whatever word follows.
-  if (words[1] === "run" && !SCRIPT_ORDER.includes(words[2] ?? "")) return null;
+  const vocab = CI_VOCAB[words[0] ?? ""];
+  if (!vocab || !words.slice(1).every((w) => vocab.includes(w) || CI_FLAGS.has(w))) return null;
+  // `<runner> run <script>`: only the script names the brief itself knows, not another subcommand.
+  if (words[1] === "run" && !SCRIPT_ORDER.includes(words[2] ?? "") && !(words[0] === "uv" || words[0] === "poetry")) return null;
   return words.join(" ");
 }
 
@@ -155,18 +175,6 @@ function mainFolders(db: DatabaseSync): string[] {
   return meaningful.filter((d) => levels(d) <= 1).sort();
 }
 
-function purpose(root: string, db: DatabaseSync, dir: string): string {
-  const readme = read(root, `${dir}/README.md`);
-  const fromReadme = readme ? firstParagraph(readme) : "";
-  if (fromReadme) return fromReadme;
-  const pkg = pkgAt(root, dir);
-  if (pkg?.description) return clip(pkg.description, 110);
-  const row = db
-    .prepare("SELECT doc FROM files WHERE path LIKE ? || '/%' AND doc != '' AND instr(substr(path, length(?) + 2), '/') = 0 ORDER BY path LIMIT 1")
-    .get(dir, dir) as { doc: string } | undefined;
-  return row?.doc ?? "";
-}
-
 function entryPoints(db: DatabaseSync, pkg: Pkg | null): string[] {
   const out: string[] = [];
   if (pkg?.main) out.push(pkg.main.replace(/^\.\//, ""));
@@ -202,8 +210,7 @@ export async function buildBrief(db: DatabaseSync, root: string): Promise<string
   if (files === 0) return "";
   const pkg = pkgAt(root, "");
   const name = await projectName(root, pkg);
-  const readme = ["README.md", "readme.md", "README"].map((r) => read(root, r)).find((r) => r !== null) ?? "";
-  const about = firstParagraph(readme) || clip(pkg?.description ?? "", 300);
+  const about = description(root, "");
   // Every language present, alphabetical: sizes are left out so one new file cannot reorder or drop an entry.
   const langs = (db.prepare("SELECT DISTINCT lang FROM files ORDER BY lang").all() as unknown as Array<{ lang: string }>).map((r) => r.lang);
   const docs = ["AGENTS.md", "CLAUDE.md"].filter((d) => exists(root, d));
@@ -225,7 +232,7 @@ export async function buildBrief(db: DatabaseSync, root: string): Promise<string
     if (folders.length) {
       put("Main folders:");
       for (const d of folders.filter(safePath).slice(0, nFolders)) {
-        const p = purpose(root, db, d);
+        const p = description(root, d);
         put(`- ${d}/${p ? `: ${clip(p, 110)}` : ""}`);
       }
     }
