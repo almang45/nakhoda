@@ -775,8 +775,9 @@ export class NakhodaHarness {
   }
 
   /** The crew member's env and tool rules, re-validated: persisted state may predate (or bypass) the API checks. */
-  private crewLaunchFor(ws: Pick<Workspace, "crewId">): CrewLaunch | undefined {
-    const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
+  private crewLaunchFor(ws: Pick<Workspace, "crewId" | "launchCrewId">): CrewLaunch | undefined {
+    const crewId = ws.crewId ?? ws.launchCrewId;
+    const member = crewId ? this.store.getState().crew.find((c) => c.id === crewId) : undefined;
     if (!member) return undefined;
     return {
       env: parseCrewEnv(member.env ?? null),
@@ -839,6 +840,8 @@ export class NakhodaHarness {
     space?: string;
     /** Attach a Claude Code background session instead of starting an agent (tmux backend only). */
     claudeBg?: { id: string };
+    /** Workspace that asked for this one (socket caller); its crew launch settings carry over like a parent's. */
+    creator?: string;
   }): Promise<Workspace> {
     const template = opts.templateSlug ? await this.templates.require(opts.templateSlug) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
@@ -854,6 +857,9 @@ export class NakhodaHarness {
             settingsForSpace(this.store.getState().settings, space)
           );
     const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
+    // A crew agent's sub-agents keep its env and tool rules, even with --no-parent or after the parent is gone.
+    const creator = opts.creator ? this.findWorkspace(opts.creator) : undefined;
+    const launchCrewId = [parent, creator].map((w) => w?.crewId ?? w?.launchCrewId).find(Boolean);
     let cwd = opts.cwd || os.homedir();
     const backend: RuntimeBackend =
       opts.backend || (engine === "shell" ? "tmux" : "chat");
@@ -880,6 +886,7 @@ export class NakhodaHarness {
       unread: 0,
       needsAttention: false,
       crewId: opts.crewId,
+      ...(launchCrewId && !opts.crewId ? { launchCrewId } : {}),
       jobId: opts.jobId,
       parentId: parent?.id ?? null,
       ...(parent && opts.notifyParent === false ? { notifyParent: false } : {}),
@@ -918,7 +925,7 @@ export class NakhodaHarness {
           sessionName,
           cwd,
           command: await this.sessionCommand(ws, contextFile),
-          sessionEnv: sessionEnv(agentEnv),
+          sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
         });
       } catch (err) {
         // Roll back the fresh (still clean) worktree so a failed launch leaves nothing behind.
@@ -1264,7 +1271,7 @@ export class NakhodaHarness {
         sessionName,
         cwd,
         command,
-        sessionEnv: sessionEnv(agentEnv),
+        sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
       });
     }
     if (created || ws.externalRef !== sessionName) {
@@ -1725,7 +1732,7 @@ export class NakhodaHarness {
       throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or fail them first`);
     }
     // Chat workspaces rebuild persona, memory and skills from the crew member every turn.
-    const live = s.workspaces.filter((w) => w.crewId === id);
+    const live = s.workspaces.filter((w) => w.crewId === id || w.launchCrewId === id);
     if (live.length > 0) {
       throw new ValidationError(`Crew member still has workspace(s): ${live.map((w) => w.name).join(", ")}; kill them first`);
     }

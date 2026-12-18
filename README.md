@@ -130,16 +130,23 @@ node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 
 ### Crew launch settings
 
-A crew member can carry `env` (`{KEY: value}`), `allowedTools` and `disallowedTools` (Claude permission rules, one per entry), set on hire (`POST /api/crew`), with `PATCH /api/crew/:id` (`{}`, `[]` or `null` clears) or under **Launch settings** in the crew edit form. Every agent started for the member gets them: chat turns and tmux sessions, so jobs and schedules alike. `env` is added over the daemon's env (for `agy` too); the tool rules become `--allowedTools=a,b` / `--disallowedTools=…` on `claude` only. Keys must match `^[A-Z_][A-Z0-9_]*$`; `CLAUDE_CONFIG_DIR`, `PATH`, `NAKHODA_*`/`JIDOKA_*` and the API key vars are refused, so a profile's config dir always wins. Tool entries may not contain whitespace or commas. Values are stored in `state.json` and visible in the API, so keep secrets out of them; logs name only the changed fields.
+A crew member can carry `env` (`{KEY: value}`), `allowedTools` and `disallowedTools` (Claude permission rules, one per entry), set on hire (`POST /api/crew`), with `PATCH /api/crew/:id` (`{}`, `[]` or `null` clears) or under **Launch settings** in the crew edit form. Every agent started for the member gets them: chat turns and tmux sessions, so jobs and schedules alike, plus any workspace such an agent creates with `nakhoda new` (as parent or caller; recorded as `launchCrewId`, and the member cannot be removed while one lives). `env` is added over the daemon's env (for `agy` too): chat turns get it in the process env, tmux sessions through `new-session -e`, never on the command line. The tool rules become `--allowedTools=a,b` / `--disallowedTools=…` on `claude` only. Keys must match `^[A-Z_][A-Z0-9_]*$`; `CLAUDE_CONFIG_DIR`, `PATH`, `HOME`, `NODE_OPTIONS` and the prefixes `NAKHODA_`, `JIDOKA_`, `ANTHROPIC_`, `CLAUDE_CODE_`, `DYLD_`, `LD_` are refused, so a profile's config dir always wins. Values may not contain line breaks; tool entries may not contain whitespace or commas. Values are stored in `state.json` and returned by the HTTP API (the socket `crew` command lists keys only), so keep secrets out of them; logs name only the changed fields.
 
-Example: a read-and-draft Slack triage member using the Slack plugin in `claude -p`. Claude Code drops a plugin MCP server that duplicates a claude.ai connector, and an unauthorized connector leaves no Slack tools at all; turning claude.ai connectors off brings the plugin's tools back. (`--strict-mcp-config` would drop plugins too.) Deny rules win over allow rules, and allow globs must follow a literal `mcp__<server>__` prefix.
+`--allowedTools` only pre-approves: a tool not listed still reaches the permission prompt (Web UI or terminal), where someone can approve it. Anything an agent must never run belongs in `disallowedTools`; deny rules win over allow rules. Allow globs must follow a literal `mcp__<server>__` prefix.
+
+Example: a read-and-draft Slack triage member using the Slack plugin in `claude -p`. Observed with Claude Code 2.1.352 (not documented behaviour): while the claude.ai Slack connector needed auth, a `-p` debug log showed `[MCP] Lazy dedup: suppressing 1 plugin server(s) that duplicate claude.ai connectors: plugin:slack:slack`, so no Slack tools existed; with `ENABLE_CLAUDEAI_MCP_SERVERS=false` the plugin server connected with its 36 tools. (`--strict-mcp-config` would drop plugins too.) The deny list covers every Slack plugin tool that writes, as listed by the `-p` init event of that version; re-check it when the plugin adds tools. `slack_send_message_draft` only saves a draft to the user's "Drafts & Sent" without sending it (per its tool description).
 
 ```bash
 curl -X PATCH -H "Authorization: Bearer $TOKEN" "$NAKHODA_URL/api/crew/<crew-id>" -d '{
   "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" },
   "allowedTools": ["mcp__plugin_slack_slack__slack_read_*", "mcp__plugin_slack_slack__slack_search_*",
-                   "mcp__plugin_slack_slack__slack_list_*", "mcp__plugin_slack_slack__slack_send_message_draft"],
-  "disallowedTools": ["mcp__plugin_slack_slack__slack_send_message", "mcp__plugin_slack_slack__slack_schedule_message"]
+                   "mcp__plugin_slack_slack__slack_list_*", "mcp__plugin_slack_slack__slack_get_reactions",
+                   "mcp__plugin_slack_slack__slack_send_message_draft"],
+  "disallowedTools": ["mcp__plugin_slack_slack__slack_send_message", "mcp__plugin_slack_slack__slack_schedule_*",
+                      "mcp__plugin_slack_slack__slack_create_*", "mcp__plugin_slack_slack__slack_update_*",
+                      "mcp__plugin_slack_slack__slack_add_*", "mcp__plugin_slack_slack__slack_complete_*",
+                      "mcp__plugin_slack_slack__slack_get_file_upload_url",
+                      "mcp__plugin_slack_slack__slack_pin_message", "mcp__plugin_slack_slack__slack_unpin_message"]
 }'
 ```
 

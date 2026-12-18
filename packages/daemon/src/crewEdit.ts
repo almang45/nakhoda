@@ -1,5 +1,5 @@
 import type { AgentEngine, AgentPersonality, CrewMember } from "@nakhoda/shared";
-import { API_KEY_ENV_VARS, ValidationError, assertCrewEngine, parseEngine } from "./runtime/engines.js";
+import { ValidationError, assertCrewEngine, parseEngine } from "./runtime/engines.js";
 import { assertTemplateSlug, validatePersonality } from "./templates.js";
 
 export interface CrewPatch {
@@ -39,8 +39,9 @@ const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/;
 const MAX_ENV_ENTRIES = 32;
 const MAX_ENV_VALUE_CHARS = 4096;
-// Set by Nakhoda itself (profile, daemon link) or stripped on purpose (API keys); a crew must not change them.
-const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set(["CLAUDE_CONFIG_DIR", "PATH", ...API_KEY_ENV_VARS]);
+// Set by Nakhoda (profile, daemon link), stripped on purpose (API keys), or able to change what code the agent runs.
+const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set(["CLAUDE_CONFIG_DIR", "PATH", "HOME", "NODE_OPTIONS"]);
+const RESERVED_ENV_PREFIXES = ["NAKHODA_", "JIDOKA_", "ANTHROPIC_", "CLAUDE_CODE_", "DYLD_", "LD_"];
 const MAX_TOOLS = 64;
 const MAX_TOOL_CHARS = 256;
 
@@ -53,12 +54,12 @@ export function parseCrewEnv(raw: unknown): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of entries) {
     if (!ENV_KEY.test(key)) throw new ValidationError(`env key "${key}" must match ^[A-Z_][A-Z0-9_]*$`);
-    if (RESERVED_ENV_KEYS.has(key) || key.startsWith("NAKHODA_") || key.startsWith("JIDOKA_")) {
+    if (RESERVED_ENV_KEYS.has(key) || RESERVED_ENV_PREFIXES.some((p) => key.startsWith(p))) {
       throw new ValidationError(`env key ${key} is reserved and cannot be set per crew member`);
     }
     if (typeof value !== "string") throw new ValidationError(`env ${key} must be a string`);
     if (value.length > MAX_ENV_VALUE_CHARS) throw new ValidationError(`env ${key} must be at most ${MAX_ENV_VALUE_CHARS} characters`);
-    if (value.includes("\0")) throw new ValidationError(`env ${key} must not contain NUL`);
+    if (/[\0\r\n]/.test(value)) throw new ValidationError(`env ${key} must not contain NUL or line breaks`);
     env[key] = value;
   }
   return env;
@@ -75,6 +76,11 @@ export function parseCrewTools(raw: unknown, field: "allowedTools" | "disallowed
     }
   }
   return [...new Set(raw as string[])];
+}
+
+/** Crew as the control socket returns it: any agent can call the socket, so env values become `envKeys`. */
+export function crewForSocket(crew: CrewMember[]): (Omit<CrewMember, "env"> & { envKeys?: string[] })[] {
+  return crew.map(({ env, ...member }) => (env ? { ...member, envKeys: Object.keys(env) } : member));
 }
 
 /** Ordered, non-empty, duplicate-free allowlist of crew engines (shell refused). */

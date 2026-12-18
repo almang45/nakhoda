@@ -52,6 +52,13 @@ export interface TmuxSessionInfo {
   title?: string;
 }
 
+/** Masks every `KEY=value` of `env` in `text` (the form execFile puts in "Command failed: …"), keys kept. */
+export function redactEnvValues(text: string, env: Record<string, string> | undefined): string {
+  let out = text;
+  for (const [key, value] of Object.entries(env ?? {})) out = out.replaceAll(`${key}=${value}`, `${key}=***`);
+  return out;
+}
+
 /** Env for every tmux client we spawn, control-mode attaches included. */
 export function tmuxClientEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
@@ -147,7 +154,14 @@ export class TmuxBackend {
     // overriding -e PATH, so the agent PATH is set again on the command itself.
     const path = options.sessionEnv?.PATH;
     args.push(...wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} }));
-    await this.run(args);
+    try {
+      await this.run(args);
+    } catch (err) {
+      // execFile's "Command failed: tmux … -e KEY=value" would carry crew env values into logs and job summaries;
+      // the original error is dropped on purpose, since a cause would carry them too.
+      // eslint-disable-next-line preserve-caught-error
+      throw new Error(redactEnvValues(errorMessage(err), options.sessionEnv));
+    }
     // -r removes the vars for panes created later (split-window) as well.
     for (const key of unset) {
       await this.runBestEffort(["set-environment", "-t", options.sessionName, "-r", key]);

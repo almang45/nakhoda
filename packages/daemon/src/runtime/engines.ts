@@ -109,7 +109,7 @@ export function isClaudeEngine(engine: AgentEngine): boolean {
   return engine === "claude" || engine.startsWith("claude:");
 }
 
-export const API_KEY_ENV_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
+const API_KEY_ENV_VARS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
 // Only what an agent needs to reach the daemon; never the API token or the full parent env.
 const SESSION_ENV_KEYS = [
   "PATH",
@@ -132,9 +132,9 @@ export function strippedEnvVars(): string[] {
   return stripped;
 }
 
-/** The subset of an agent env that tmux sessions need explicitly set. */
-export function sessionEnv(env: Record<string, string>): Record<string, string> {
-  const picked: Record<string, string> = {};
+/** The subset of an agent env that tmux sessions need explicitly set, plus the crew env (Nakhoda's keys win). */
+export function sessionEnv(env: Record<string, string>, crewEnv?: Record<string, string>): Record<string, string> {
+  const picked: Record<string, string> = { ...crewEnv };
   for (const key of SESSION_ENV_KEYS) {
     if (env[key] !== undefined) picked[key] = env[key];
   }
@@ -225,7 +225,7 @@ export function claudeToolArgs(launch: CrewLaunch | undefined): string[] {
 
 export function engineCommand(
   engine: AgentEngine,
-  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; crew?: CrewLaunch } = {}
+  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; crew?: Pick<CrewLaunch, "allowedTools" | "disallowedTools"> } = {}
 ): string[] {
   const home = os.homedir();
   const profile = claudeProfileFromEngine(engine);
@@ -234,17 +234,15 @@ export function engineCommand(
     ...claudeSettingsArgs(opts.claudeSettingsPath),
     ...claudeToolArgs(opts.crew),
   ];
-  // tmux sessions only get SESSION_ENV_KEYS, so crew env rides on the command; the profile's dir is set last and wins.
-  const crewEnv = Object.entries(opts.crew?.env ?? {}).map(([k, v]) => `${k}=${v}`);
+  // Crew env never goes here: a command line shows in ps, pane_start_command and "Command failed" errors (tmux gets it via -e).
   if (profile) {
-    return ["env", ...crewEnv, `CLAUDE_CONFIG_DIR=${path.join(home, `.claude-${profile}`)}`, "claude", ...settings];
+    return ["env", `CLAUDE_CONFIG_DIR=${path.join(home, `.claude-${profile}`)}`, "claude", ...settings];
   }
-  const withEnv = (command: string[]) => (crewEnv.length ? ["env", ...crewEnv, ...command] : command);
   switch (engine) {
     case "claude":
-      return withEnv(["claude", ...settings]);
+      return ["claude", ...settings];
     case "agy":
-      return withEnv(["agy"]);
+      return ["agy"];
     case "shell":
     default:
       return [process.env.SHELL || (process.platform === "darwin" ? "/bin/zsh" : "/bin/sh")];

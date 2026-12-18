@@ -36,7 +36,7 @@ import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, opti
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
-import { parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
+import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
@@ -1133,6 +1133,7 @@ async function handleSocketCommand(
         worktree: parseOptionalBool(args.worktree, "worktree"),
         templateSlug: optionalTemplateSlug(args.templateSlug),
         space: optionalSpaceRef(args.space),
+        creator: optionalString(args.fromWorkspace),
       });
     case "report": {
       const from = optionalString(args.fromWorkspace);
@@ -1185,7 +1186,7 @@ async function handleSocketCommand(
       return { ok: true };
     case "crew":
       return {
-        crew: harness.store.getState().crew,
+        crew: crewForSocket(harness.store.getState().crew),
         jobs: harness.store.getState().jobs,
       };
     case "job.add":

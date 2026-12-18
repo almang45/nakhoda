@@ -48,6 +48,8 @@ export interface Workspace {
   needsAttention: boolean;
   pinned?: boolean;
   crewId?: string;
+  /** Crew member whose launch settings (env, tool rules) this workspace inherited from the crew workspace that created it. */
+  launchCrewId?: string;
   jobId?: string;
   /** tmux session name (e.g. jd-abc123) */
   externalRef?: string;

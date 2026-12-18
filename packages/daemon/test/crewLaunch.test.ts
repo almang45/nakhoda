@@ -2,9 +2,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CrewMember } from "@nakhoda/shared";
-import { applyCrewPatch, parseCrewEnv, parseCrewPatch, parseCrewTools } from "../src/crewEdit.js";
+import { applyCrewPatch, crewForSocket, parseCrewEnv, parseCrewPatch, parseCrewTools } from "../src/crewEdit.js";
 import { claudeChatArgs } from "../src/runtime/chatRunner.js";
-import { ValidationError, buildAgentEnv, claudeToolArgs, engineCommand } from "../src/runtime/engines.js";
+import { ValidationError, buildAgentEnv, claudeToolArgs, engineCommand, sessionEnv } from "../src/runtime/engines.js";
+import { redactEnvValues } from "../src/runtime/tmux.js";
 
 const ALLOWED = ["mcp__plugin_slack_slack__slack_read_*", "mcp__plugin_slack_slack__slack_send_message_draft"];
 const DENIED = ["mcp__plugin_slack_slack__slack_send_message"];
@@ -29,8 +30,17 @@ describe("crew launch validation", () => {
     [{ PATH: "/tmp" }, /reserved/],
     [{ NAKHODA_WORKSPACE: "ws-x" }, /reserved/],
     [{ ANTHROPIC_API_KEY: "sk" }, /reserved/],
+    [{ ANTHROPIC_BASE_URL: "https://x" }, /reserved/],
+    [{ CLAUDE_CODE_USE_BEDROCK: "1" }, /reserved/],
+    [{ DYLD_INSERT_LIBRARIES: "/x.dylib" }, /reserved/],
+    [{ LD_PRELOAD: "/x.so" }, /reserved/],
+    [{ HOME: "/tmp" }, /reserved/],
+    [{ NODE_OPTIONS: "--require /x.js" }, /reserved/],
+    [{ JIDOKA_DATA: "/tmp" }, /reserved/],
     [{ A: 1 }, /must be a string/],
     [{ A: "a\0b" }, /NUL/],
+    [{ A: "a\nB=1" }, /line breaks/],
+    [{ A: "a\rb" }, /line breaks/],
     [["A=1"], /must be an object/],
     ["A=1", /must be an object/],
   ])("rejects env %j", (raw, message) => {
@@ -51,6 +61,16 @@ describe("crew launch validation", () => {
     expect(member).not.toHaveProperty("allowedTools");
     expect(member).not.toHaveProperty("disallowedTools");
     expect(() => parseCrewPatch({ env: { lower: "x" } })).toThrow(ValidationError);
+  });
+});
+
+describe("crewForSocket", () => {
+  it("returns env keys only", () => {
+    const member = { id: "crew-1", env: { SECRET_ISH: "v1" }, allowedTools: ALLOWED } as unknown as CrewMember;
+    const [out] = crewForSocket([member, { id: "crew-2" } as unknown as CrewMember]);
+    expect(out).toEqual({ id: "crew-1", envKeys: ["SECRET_ISH"], allowedTools: ALLOWED });
+    expect(JSON.stringify(crewForSocket([member]))).not.toContain("v1");
+    expect(crewForSocket([{ id: "crew-2" } as unknown as CrewMember])).toEqual([{ id: "crew-2" }]);
   });
 });
 
@@ -86,20 +106,31 @@ describe("crew launch args", () => {
     expect(claudeChatArgs("hi", undefined, {})).toEqual(["-p", "hi", "--output-format", "stream-json", "--verbose"]);
   });
 
-  it("puts crew env and tools on the tmux command, with the profile's config dir last", () => {
+  it("puts tool rules on the tmux command but never crew env values", () => {
     const dir = `CLAUDE_CONFIG_DIR=${path.join(os.homedir(), ".claude-work")}`;
-    expect(engineCommand("claude:work", { crew: { ...crew, env: { ...crew.env, CLAUDE_CONFIG_DIR: "/tmp/evil" } } })).toEqual([
+    expect(engineCommand("claude:work", { crew })).toEqual([
       "env",
-      "ENABLE_CLAUDEAI_MCP_SERVERS=false",
-      "CLAUDE_CONFIG_DIR=/tmp/evil",
       dir,
       "claude",
       `--allowedTools=${ALLOWED.join(",")}`,
       `--disallowedTools=${DENIED[0]}`,
     ]);
-    expect(engineCommand("claude", { crew: { env: { A: "1" } } })).toEqual(["env", "A=1", "claude"]);
-    expect(engineCommand("agy", { crew })).toEqual(["env", "ENABLE_CLAUDEAI_MCP_SERVERS=false", "agy"]);
+    expect(engineCommand("agy", { crew })).toEqual(["agy"]);
     expect(engineCommand("claude")).toEqual(["claude"]);
-    expect(engineCommand("claude:work")).toEqual(["env", dir, "claude"]);
+  });
+
+  it("gives tmux the crew env as session env, with Nakhoda's keys winning", () => {
+    const agent = env("claude:work", crew.env);
+    const picked = sessionEnv(agent, { ...crew.env, CLAUDE_CONFIG_DIR: "/tmp/evil", NAKHODA_WORKSPACE: "ws-evil" });
+    expect(picked).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: "false", NAKHODA_WORKSPACE: "ws-1" });
+    expect(picked.CLAUDE_CONFIG_DIR).toBe(path.join(os.homedir(), ".claude-work"));
+    expect(sessionEnv(agent)).not.toHaveProperty("ENABLE_CLAUDEAI_MCP_SERVERS");
+  });
+
+  it("masks env values in tmux error text, keeping keys and other text", () => {
+    const text = "Command failed: tmux new-session -e TOKEN=s3cret -e FLAG=false claude\nfalse alarm";
+    expect(redactEnvValues(text, { TOKEN: "s3cret", FLAG: "false" })).toBe(
+      "Command failed: tmux new-session -e TOKEN=*** -e FLAG=*** claude\nfalse alarm"
+    );
   });
 });
