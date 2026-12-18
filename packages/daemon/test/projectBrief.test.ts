@@ -93,6 +93,9 @@ describe("project brief in the agent context", () => {
     const chat = claudeChatArgs("do it", "sess-1", { systemPrompt: "SYS", claudeSettingsPath: "/s.json", claudeMcpConfigPath: "/m.json" });
     expect(chat).toEqual(["-p", "do it", "--output-format", "stream-json", "--verbose", "--resume", "sess-1", "--append-system-prompt", "SYS", "--mcp-config=/m.json", "--settings", "/s.json"]);
     expect(claudeChatArgs("x", undefined, {}).join(" ")).not.toContain("--mcp-config");
+    // Both list-valued flags use the `=` form, so neither can swallow the other or what follows.
+    const granted = claudeChatArgs("x", undefined, { readGrant: "--allowedTools=Read(//d/ctx.md)", claudeMcpConfigPath: "/m.json" });
+    expect(granted.slice(-2)).toEqual(["--allowedTools=Read(//d/ctx.md)", "--mcp-config=/m.json"]);
   });
 
   it("goes before the memory files so memory edits do not move it", () => {
