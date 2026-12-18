@@ -5,9 +5,21 @@ import { resolveHookCommand, writeHookSettings } from "./agentStatus/claudeHooks
 export const MAP_MCP_FILE = "claude-mcp.json";
 export const MAP_SERVER_NAME = "nakhoda-map";
 
-/** `prefix` is the shell-quoted CLI command; `sh -c exec` runs it with stdio untouched, so the MCP channel stays clean. */
-export function buildMapMcpConfig(prefix: string): { mcpServers: Record<string, { command: string; args: string[] }> } {
-  return { mcpServers: { [MAP_SERVER_NAME]: { command: "/bin/sh", args: ["-c", `exec ${prefix} mcp`] } } };
+interface McpServerEntry {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/**
+ * `prefix` is the shell-quoted CLI command; `sh -c exec` runs it with stdio untouched, so the MCP channel stays clean.
+ * The env pins the daemon's data dir and grammar folder: the server must not re-guess them from Claude's environment
+ * (a desktop sidecar's grammars sit in Contents/Resources, not next to the executable).
+ */
+export function buildMapMcpConfig(prefix: string, dataDir: string, wasmDir = process.env.NAKHODA_MAP_WASM_DIR): { mcpServers: Record<string, McpServerEntry> } {
+  const env: Record<string, string> = { NAKHODA_DATA: dataDir };
+  if (wasmDir) env.NAKHODA_MAP_WASM_DIR = wasmDir;
+  return { mcpServers: { [MAP_SERVER_NAME]: { command: "/bin/sh", args: ["-c", `exec ${prefix} mcp`], env } } };
 }
 
 export interface MapMcp {
@@ -25,7 +37,7 @@ export async function prepareMapMcp(dataDir: string): Promise<MapMcp | null> {
       logEvent("warn", "map", "map_mcp_unavailable", { reason: "nakhoda CLI not found; set NAKHODA_HOOK_COMMAND or put nakhoda on PATH" });
       return null;
     }
-    return { file: await writeHookSettings(dataDir, buildMapMcpConfig(prefix), MAP_MCP_FILE), prefix };
+    return { file: await writeHookSettings(dataDir, buildMapMcpConfig(prefix, dataDir), MAP_MCP_FILE), prefix };
   } catch (err) {
     logEvent("error", "map", "map_mcp_setup_failed", { error: errorMessage(err) });
     return null;

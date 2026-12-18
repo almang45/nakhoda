@@ -24,8 +24,18 @@ describe("project map MCP injection", () => {
     expect(prepared?.prefix).toBe(`'${cli}'`);
     expect(file).toBe(path.join(dir, "hooks", "claude-mcp.json"));
     expect((await fs.stat(file!)).mode & 0o077).toBe(0);
-    expect(JSON.parse(await fs.readFile(file!, "utf8"))).toEqual(buildMapMcpConfig(`'${cli}'`));
-    expect(buildMapMcpConfig("'x'").mcpServers["nakhoda-map"]).toEqual({ command: "/bin/sh", args: ["-c", "exec 'x' mcp"] });
+    expect(JSON.parse(await fs.readFile(file!, "utf8"))).toEqual(buildMapMcpConfig(`'${cli}'`, dir));
+    expect(buildMapMcpConfig("'x'", "/d", "").mcpServers["nakhoda-map"]).toEqual({ command: "/bin/sh", args: ["-c", "exec 'x' mcp"], env: { NAKHODA_DATA: "/d" } });
+  });
+
+  it("pins the daemon's data dir and grammar folder in the server env", async () => {
+    const cli = path.join(dir, "nakhoda");
+    await fs.writeFile(cli, "#!/bin/sh\n", { mode: 0o755 });
+    vi.stubEnv("NAKHODA_HOOK_COMMAND", cli);
+    vi.stubEnv("NAKHODA_MAP_WASM_DIR", "/Applications/Nakhoda.app/Contents/Resources/map-wasm");
+    const prepared = await prepareMapMcp(dir);
+    const config = JSON.parse(await fs.readFile(prepared!.file, "utf8"));
+    expect(config.mcpServers["nakhoda-map"].env).toEqual({ NAKHODA_DATA: dir, NAKHODA_MAP_WASM_DIR: "/Applications/Nakhoda.app/Contents/Resources/map-wasm" });
   });
 
   it("returns null instead of throwing when the CLI cannot be found", async () => {
