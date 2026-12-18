@@ -31,6 +31,7 @@ export function sanitizeSessionName(raw: string): string {
 }
 
 const SEND_REFUSED = "nakhoda-send-refused";
+const PASTE_SETTLE_MS = 200;
 
 /**
  * Literal string for tmux's command parser. Besides the quote itself, a raw newline is special even inside single
@@ -166,7 +167,9 @@ export class TmuxBackend {
   /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
   async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
     const target = tmuxQuote(sessionName);
-    const enter = pressEnter ? ` ; send-keys -t ${target} Enter` : "";
+    // A multi-line paste is bracketed by the TUI; an Enter queued in the same tmux command lands inside it and is not a submit.
+    const splitEnter = pressEnter && text.includes("\n");
+    const enter = pressEnter && !splitEnter ? ` ; send-keys -t ${target} Enter` : "";
     const out = await this.run([
       "if-shell",
       "-F",
@@ -176,7 +179,12 @@ export class TmuxBackend {
       `display-message -p ${SEND_REFUSED}`,
       `send-keys -t ${target} -l -- ${tmuxQuote(text)}${enter}`,
     ]);
-    return !out.includes(SEND_REFUSED);
+    if (out.includes(SEND_REFUSED)) return false;
+    if (splitEnter) {
+      await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
+      await this.run(["send-keys", "-t", sessionName, "Enter"]);
+    }
+    return true;
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {

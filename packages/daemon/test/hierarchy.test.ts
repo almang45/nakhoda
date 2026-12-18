@@ -224,6 +224,8 @@ describe("agent hierarchy", () => {
       expect(sentTo(parent)).toEqual(["[from kid] status: done · still ready"]);
       expect(parent.messages.at(-1)).toMatchObject({ fromWorkspace: "kid" });
 
+      // The note put the parent to work; the next one waits until its turn ends.
+      setStatus(parent, "done");
       // Leaving and re-entering a state is a new transition.
       setStatus(child, "working");
       setStatus(child, "error", "boom");
@@ -318,6 +320,32 @@ describe("agent hierarchy", () => {
       // wait --children still works for a shell parent; it needs no delivery.
       setStatus(kid2, "done");
       await expect(harness.hierarchy.waitChildren(sh.id, "all")).resolves.toMatchObject({ timedOut: false });
+    });
+  });
+
+  describe("busy tmux parent", () => {
+    it("queues notes while the parent is working and flushes them when it is done", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      const b = await harness.createWorkspace({ engine: "shell", name: "b", parent: parent.id });
+      setStatus(parent, "working");
+
+      await expect(harness.hierarchy.report(a.id, "half way")).resolves.toMatchObject({ queued: true });
+      setStatus(b, "done", "Ready");
+      await settle();
+      expect(sentTo(parent)).toEqual([]);
+
+      setStatus(parent, "done");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual(["[from a] half way\n[from b] status: done · Ready"]);
+      expect(vi.mocked(harness.tmux.sendText).mock.calls.at(-1)?.[2]).toBe(true);
+    });
+
+    it("delivers straight away to an idle tmux parent", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      await expect(harness.hierarchy.report(a.id, "hi")).resolves.toMatchObject({ queued: false });
+      expect(sentTo(parent)).toEqual(["[from a] hi"]);
     });
   });
 

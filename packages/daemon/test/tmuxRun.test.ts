@@ -18,6 +18,28 @@ describe("TmuxBackend.run", () => {
   });
 });
 
+describe("TmuxBackend.sendText", () => {
+  it("submits a multi-line paste with a separate, later Enter; single-line keeps it in one command", async () => {
+    vi.useFakeTimers();
+    const backend = new TmuxBackend();
+    vi.spyOn(backend, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    execFile.mockClear();
+    const done = backend.sendText("s1", "a\nb", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(true);
+    const calls = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).not.toContain("Enter");
+    expect(calls[1]).toContain("send-keys -t s1 Enter");
+
+    execFile.mockClear();
+    await backend.sendText("s1", "one line", true);
+    expect(execFile.mock.calls).toHaveLength(1);
+    expect(execFile.mock.calls[0][1].join(" ")).toContain("Enter");
+    vi.useRealTimers();
+  });
+});
+
 describe("tmuxQuote", () => {
   it("keeps raw newlines and quotes away from tmux's command parser", () => {
     expect(tmuxQuote("it's\n  # x")).toBe(`'it'"'"'s'"\\n"'  # x'`);

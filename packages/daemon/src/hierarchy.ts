@@ -19,7 +19,7 @@ export const DEFAULT_MAX_TREE_DEPTH = 4;
 export const NOTE_DEBOUNCE_MS = 1500;
 // A parent stuck mid-turn must not accumulate unbounded notes in daemon memory.
 const MAX_QUEUED_NOTES = 50;
-const MAX_REPORT_CHARS = 16 * 1024;
+export const MAX_REPORT_CHARS = 16 * 1024;
 const MAX_NOTE_DETAIL_CHARS = 120;
 const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -331,7 +331,10 @@ export class AgentHierarchy {
   /** Resolves true when the note was queued because the parent is mid-turn. */
   private async deliverTo(parentId: string, note: QueuedNote): Promise<boolean> {
     // Keep order: once anything is queued (or held) for this parent, later notes wait behind it.
-    if (this.outbox.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
+    // A tmux agent mid-turn has no ChatBusy signal: text pasted into its input box is never submitted.
+    const parent = this.byId(parentId);
+    const tmuxBusy = parent?.backend === "tmux" && parent.status === "working";
+    if (tmuxBusy || this.outbox.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
     }

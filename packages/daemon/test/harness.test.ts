@@ -802,6 +802,13 @@ describe("NakhodaHarness", () => {
       expect(job.resultSummary).toBeUndefined();
     });
 
+    it("names the job workspace at a word boundary with an ellipsis", async () => {
+      const job = await harness.addJob({ title: "fix: PR #97 follow-ups (schedule space)", instructions: "I", crewId: "crew-concierge" });
+      expect(harness.findWorkspace(job.workspaceId!)?.name).toMatch(/: fix: PR #97 follow-ups…$/);
+      const short = await harness.addJob({ title: "Short one", instructions: "I", crewId: "crew-concierge" });
+      expect(harness.findWorkspace(short.workspaceId!)?.name).toMatch(/: Short one$/);
+    });
+
     describe("parent reporting", () => {
       const boss = () => harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
 
@@ -818,6 +825,20 @@ describe("NakhodaHarness", () => {
         await turnStarted(before + 1);
         expect(lastTurn().workspace.id).toBe(parent.id);
         expect(lastTurn().prompt).toContain(summary);
+      });
+
+      it("reports the full result to the parent, capped with a marker, while the board keeps 800 chars", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        const before = chat().turns.length;
+        const long = "x".repeat(20_000);
+        lastTurn().cb.onComplete(long);
+        await turnStarted(before + 1);
+        expect(job.resultSummary).toHaveLength(800);
+        const prompt = lastTurn().prompt;
+        expect(prompt).toContain("x".repeat(5000));
+        expect(prompt.endsWith("[truncated]")).toBe(true);
+        expect(prompt.length).toBeLessThan(16 * 1024 + 100);
       });
 
       it("reports a failure to the parent", async () => {

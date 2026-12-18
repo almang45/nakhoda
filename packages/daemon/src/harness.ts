@@ -44,7 +44,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, acceptsNotes, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, acceptsNotes, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { andonLamp } from "./ops/andon.js";
@@ -128,6 +128,17 @@ interface TerminalSession {
   sessionName: string;
   created: boolean;
   ended?: true;
+}
+
+const TRUNCATED_MARK = "\n[truncated]";
+const JOB_NAME_TITLE_CHARS = 24;
+
+/** Cuts at a word boundary so a workspace name never ends mid-token. */
+function shortTitle(title: string): string {
+  if (title.length <= JOB_NAME_TITLE_CHARS) return title;
+  const head = title.slice(0, JOB_NAME_TITLE_CHARS);
+  const cut = title[JOB_NAME_TITLE_CHARS] === " " ? head : head.slice(0, Math.max(head.lastIndexOf(" "), 1));
+  return `${cut.trimEnd()}…`;
 }
 
 export class NakhodaHarness {
@@ -1024,7 +1035,10 @@ export class NakhodaHarness {
       "warning",
       ws.id
     );
-    this.reportJobToParent(ws, `Job ready for review: ${job.title} (${job.id})\n\n${job.resultSummary}`);
+    const header = `Job ready for review: ${job.title} (${job.id})\n\n`;
+    const room = MAX_REPORT_CHARS - header.length;
+    const body = summary.length > room ? `${summary.slice(0, room - TRUNCATED_MARK.length)}${TRUNCATED_MARK}` : summary;
+    this.reportJobToParent(ws, header + body);
   }
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
@@ -1592,7 +1606,7 @@ export class NakhodaHarness {
     let ws: Workspace;
     const create = (p: string | undefined) =>
       this.createWorkspace({
-        name: `${member.name}: ${job.title.slice(0, 24)}`,
+        name: `${member.name}: ${shortTitle(job.title)}`,
         engine,
         backend: "chat",
         cwd: job.cwd,
