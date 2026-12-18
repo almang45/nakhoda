@@ -7,10 +7,31 @@ import path from "node:path";
  * Runs git without its optional locks (`git status` would otherwise refresh the user's index); null on failure.
  * fsmonitor is off because a repository's own config could otherwise make `git status` run a program.
  */
+let gitBin: string | null | undefined;
+
+/** Absolute path of git, resolved once (as the daemon's resolveGitBin does): a PATH entry added later cannot swap it. */
+function resolveGitBin(): string | null {
+  if (gitBin !== undefined) return gitBin;
+  gitBin = null;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!path.isAbsolute(dir)) continue;
+    const candidate = path.join(dir, "git");
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (fs.statSync(candidate).isFile()) return (gitBin = candidate);
+    } catch {
+      // not here; keep looking
+    }
+  }
+  return gitBin;
+}
+
 export function git(cwd: string, args: string[], input?: string): Promise<string | null> {
+  const bin = resolveGitBin();
+  if (!bin) return Promise.resolve(null);
   return new Promise((resolve) => {
     const child = execFile(
-      "git",
+      bin,
       ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
       { maxBuffer: 256 * 1024 * 1024 },
       (err, stdout) => resolve(err ? null : stdout)
