@@ -1103,7 +1103,7 @@ export async function startServer(options: {
     httpServer.close();
     // Upgraded and keep-alive sockets would otherwise keep close() pending forever.
     httpServer.closeAllConnections();
-    await harness.store.flush();
+    await harness.flushAfterStop();
   };
 
   return { harness, httpServer, unixServer, loginUrl: login, close };

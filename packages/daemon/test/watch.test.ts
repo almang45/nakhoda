@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +8,6 @@ import {
   WATCH_MAX_OUTPUT_BYTES,
   WatchService,
   assertReadOnlyCommand,
-  execArgv,
   parseEvery,
   parseWatchRequest,
   runCheck,
@@ -42,18 +40,17 @@ describe("watch request parsing", () => {
     ]);
     expect(() => parseWatchRequest({ pr: "https://evil.example.com/pull/1" })).toThrow(/pull/);
     expect(() => parseWatchRequest({})).toThrow(/exactly one/);
-    expect(parseWatchRequest({ cmd: "git status", until: "(a+)+$" }).until).toBe("(a+)+$");
+    expect(parseWatchRequest({ cmd: "gh pr status", until: "(a+)+$" }).until).toBe("(a+)+$");
     expect(() => parseWatchRequest({ cmd: "ls" })).toThrow(/not allowed/);
   });
 
-  it("accepts read-only gh and git commands", () => {
+  it("accepts the read-only gh commands", () => {
     for (const cmd of [
       "gh pr view 7 --json state", "gh pr checks 7", "gh pr list", "gh pr status", "gh pr diff 7",
       "gh run view 1 --log", "gh run list -w build.yml", "gh issue view 3", "gh issue list",
       "gh api repos/acme/app/pulls", "gh api -X GET repos/acme/app", "gh api --method=get repos/acme/app -q .state",
-      "git status --porcelain", "git log -1 --format=%H", "git diff --stat", "git show HEAD", "git rev-parse HEAD",
-      "git log -n 5 --oneline -- src", "git show HEAD:src/a.ts --stat", "gh api repos/acme/app/git/refs -H 'Accept: application/json'",
-      "gh run list -L 1 --json status", "gh pr list --state=open -L 5", "git diff --cached --name-only", "git branch -a", "git branch --list 'feat/*'", "git branch --show-current", "git tag -l 'v*'", "git tag",
+      "gh api repos/acme/app/commits/main", "gh api repos/acme/app/git/refs -H 'Accept: application/vnd.github+json'",
+      "gh api graphql-docs/x", "gh run list -L 1 --json status", "gh pr list --state=open -L 5", "gh pr view 7 -R acme/app",
     ]) expect(() => parseWatchRequest({ cmd }), cmd).not.toThrow();
   });
 
@@ -63,45 +60,22 @@ describe("watch request parsing", () => {
       "gh run view 1 -w", "gh issue create", "gh auth token", "gh api", "gh api -X POST repos/acme/app/issues",
       "gh api --method=DELETE repos/acme/app", "gh api -iXPOST repos/acme/app", "gh api repos/acme/app -f title=x",
       "gh api repos/acme/app -ftitle=x", "gh api repos/acme/app --field=x=1", "gh api repos/acme/app --raw-field x=1",
-      "gh api graphql -F query=x", "gh api repos/acme/app --input body.json", "git -c core.pager=sh log", "git -C /tmp status",
-      "git fetch", "git push", "git commit -m x", "git log --output=/tmp/x", "git diff --output /tmp/x",
-      "git ls-remote --upload-pack=sh origin", "git ls-remote -u sh origin", "git branch feat/x", "git branch -D main",
-      "git branch -m a b", "git tag v1", "git tag -d v1", "git tag -a v1 -m x", "git",
-      // Bypasses of the earlier deny-list.
-      "git ls-remote origin", "git ls-remote --upload-pa=sh origin", "git ls-remote --exec=sh origin", "git log --upload-pa=x",
-      "git diff --no-index /etc/hosts /dev/null", "git diff /etc/hosts", "git show HEAD:../x", "git log -- ../x", "git log main..HEAD",
-      "git log --show-signature", "git log --format=%G?", "git log --form=%H", "git log --format %H",
-      "gh api --hostname evil.example.com repos/acme/app", "gh api https://evil.example.com/x", "gh api //evil.example.com/x",
-      "gh api repos/acme/app -H 'Authorization: x'", "gh api repos/acme/app --paginate", "gh api graphql",
-      "gh pr view 7 -cw", "gh pr view 7 --web=true", "gh pr view https://evil.example.com/acme/app/pull/7",
-      "gh pr list -R evil.example.com/acme/app", "gh run list -L1",
+      "gh api graphql -F query=x", "gh api graphql", "gh api graphql/x", "gh api graphql?query=x", "gh api /graphql",
+      "gh api repos/acme/app --input body.json", "gh api --hostname evil.example.com repos/acme/app",
+      "gh api https://evil.example.com/x", "gh api //evil.example.com/x", "gh api repos/acme/../x",
+      "gh api repos/acme/app -H 'Authorization: x'", "gh api repos/acme/app -H 'Accept: x\nAuthorization: y'",
+      "gh api repos/acme/app -H 'Accept: application/json; Authorization: x'", "gh api repos/acme/app --paginate",
+      "gh pr view 7 --web=true", "gh pr view 7 --comments=true", "gh pr view https://evil.example.com/acme/app/pull/7",
+      "gh pr list -R evil.example.com/acme/app", "gh pr list -R ../..", "gh pr list -R ./x", "gh run list -L1",
+      // Single-dash clusters are never split into known short flags.
+      "gh pr view 7 -cw", "gh pr view 7 -Rx", "gh pr list -qL", "gh run list -Lw", "gh api repos/acme/app -qX",
     ]) expect(() => parseWatchRequest({ cmd }), cmd).toThrow(/not allowed/);
     expect(() => assertReadOnlyCommand([])).toThrow(/not allowed/);
   });
-});
 
-describe("git hardening", () => {
-  it("prepends the safety settings and turns off diff drivers", () => {
-    const safe = ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "log.showSignature=false", "-c", "core.pager=cat"];
-    expect(execArgv(["git", "status"])).toEqual(["git", ...safe, "status"]);
-    expect(execArgv(["git", "log", "-1"])).toEqual(["git", ...safe, "log", "--no-ext-diff", "--no-textconv", "-1"]);
-    expect(execArgv(["gh", "pr", "view", "7"])).toEqual(["gh", "pr", "view", "7"]);
-  });
-
-  it("does not run a core.fsmonitor planted in the repo's config", async () => {
-    const repo = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-fsmon-"));
-    try {
-      execFileSync("git", ["init", "-q"], { cwd: repo });
-      const marker = path.join(repo, "ran");
-      await fs.writeFile(path.join(repo, "hook.sh"), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
-      execFileSync("git", ["config", "core.fsmonitor", path.join(repo, "hook.sh")], { cwd: repo });
-      await runCheck(["git", "status"], { cwd: repo, env });
-      await expect(fs.access(marker)).rejects.toThrow();
-      // Control: plain git does run it, so the check above means something.
-      execFileSync("git", ["status"], { cwd: repo, stdio: "ignore" });
-      await expect(fs.access(marker)).resolves.toBeUndefined();
-    } finally {
-      await fs.rm(repo, { recursive: true, force: true });
+  it("rejects git and points to gh", () => {
+    for (const cmd of ["git status", "git log -1", "git ls-remote origin"]) {
+      expect(() => parseWatchRequest({ cmd }), cmd).toThrow(/git can run programs.*gh pr checks.*gh run list.*gh api repos/);
     }
   });
 });
@@ -143,21 +117,19 @@ describe("WatchService", () => {
   };
 
   it("wakes once on a change at the 3rd check and counts 2 avoided turns", async () => {
-    execFileSync("git", ["init", "-q"], { cwd: dir });
-    const { svc, deps } = service();
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status --porcelain" }));
-    expect([await svc.check(w.id), await svc.check(w.id)]).toEqual(["avoided", "avoided"]);
-    await fs.writeFile(path.join(dir, "ready.txt"), "");
-    expect(await svc.check(w.id)).toBe("woke");
+    const outputs = ["pending", "pending", "ready", "ready"];
+    const { svc, deps } = service({ run: async () => outputs.shift() ?? "" });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr checks 7" }));
+    expect([await svc.check(w.id), await svc.check(w.id), await svc.check(w.id)]).toEqual(["avoided", "avoided", "woke"]);
     expect(deps.avoided).toHaveBeenCalledTimes(2);
     expect(deps.wake).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(deps.wake).mock.calls[0][1]).toMatch(/output changed[\s\S]*ready\.txt/);
+    expect(vi.mocked(deps.wake).mock.calls[0][1]).toMatch(/output changed[\s\S]*ready/);
     expect(await svc.check(w.id)).toBe("avoided");
   });
 
   it("ends the watch when the output matches --until", async () => {
     const { svc, deps } = service({ run: async () => "state: MERGED" });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status", until: "MERGED" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status", until: "MERGED" }));
     expect(await svc.check(w.id)).toBe("woke");
     expect(vi.mocked(deps.wake).mock.calls[0][1]).toContain('matched "MERGED"');
     expect(svc.list()).toEqual([]);
@@ -167,7 +139,7 @@ describe("WatchService", () => {
     let out = "a";
     const wake = vi.fn().mockRejectedValueOnce(new ChatBusyError("ws-1")).mockResolvedValue(undefined);
     const { svc } = service({ run: async () => out, wake });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     await svc.check(w.id);
     out = "b";
     expect(await svc.check(w.id)).toBe("busy");
@@ -179,7 +151,7 @@ describe("WatchService", () => {
     const run = vi.fn().mockRejectedValue(new Error("exit 1"));
     const wake = vi.fn().mockRejectedValueOnce(new ChatBusyError("ws-1")).mockResolvedValue(undefined);
     const { svc, stored } = service({ run, wake });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     expect([await svc.check(w.id), await svc.check(w.id), await svc.check(w.id)]).toEqual(["error", "error", "busy"]);
     expect(stored[0].pendingNotice).toMatch(/stopped after 3 failed checks/);
     expect(await svc.check(w.id)).toBe("failed");
@@ -191,7 +163,7 @@ describe("WatchService", () => {
 
   it("persists watches with a hash of the last output, and keeps them on dispose", async () => {
     const { svc, stored, deps } = service({ run: async () => "secret-ish output" });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     expect(stored).toEqual([w]);
     await svc.check(w.id);
     expect(stored[0].baseline).toMatch(/^[0-9a-f]{64}$/);
@@ -204,13 +176,14 @@ describe("WatchService", () => {
 
   it("resumes stored watches on their schedule and drops gone or malformed ones with a warning", () => {
     const now = Date.now();
-    const base = { command: ["git", "status"], everySec: 300, createdAt: 0, checks: 1, avoided: 1, consecutiveErrors: 0 };
+    const base = { command: ["gh", "pr", "status"], everySec: 300, createdAt: 0, checks: 1, avoided: 1, consecutiveErrors: 0 };
     const stored: WatchInfo[] = [
       { ...base, id: "watch-a", workspaceId: "ws-1", lastCheckAt: now - 60_000 },
       { ...base, id: "watch-b", workspaceId: "ws-gone" },
       { ...base, id: "watch-c", workspaceId: "ws-1", everySec: 1 },
       { ...base, id: "watch-d", workspaceId: "ws-1", pendingNotice: "[watch watch-d] stopped" },
       { ...base, id: "watch-e", workspaceId: "ws-1", command: ["sh", "-c", "rm -rf ~"] },
+      { ...base, id: "watch-g", workspaceId: "ws-1", command: ["git", "status"] },
       { ...base, id: "watch-f", workspaceId: "ws-tmux" },
     ];
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -227,13 +200,15 @@ describe("WatchService", () => {
     expect(log).toMatch(/watch_dropped.*watch-b.*workspace_gone/);
     expect(log).toMatch(/watch_dropped.*watch-c.*invalid/);
     expect(log).toMatch(/watch_dropped.*watch-e.*invalid.*not allowed/);
+    expect(log).toMatch(/watch_dropped.*watch-g.*invalid.*git can run programs/);
     expect(log).toMatch(/watch_dropped.*watch-f.*not_chat/);
   });
 
   it("refuses to add a watch to a workspace that is not a chat", () => {
     const { svc, stored } = service({ context: () => ({ cwd: dir, env, backend: "tmux" }) });
-    expect(() => svc.add("ws-1", parseWatchRequest({ cmd: "git status" }))).toThrow(/chat/);
+    expect(() => svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }))).toThrow(/chat/);
     expect(() => svc.add("ws-1", { command: ["sh", "-c", "x"], everyMs: 60_000 })).toThrow(/not allowed/);
+    expect(() => svc.add("ws-1", { command: ["git", "status"], everyMs: 60_000 })).toThrow(/git can run programs/);
     expect(stored).toEqual([]);
   });
 
@@ -242,7 +217,7 @@ describe("WatchService", () => {
       let delivered: () => void = () => undefined;
       const wake = vi.fn(() => new Promise<void>((r) => (delivered = r)));
       const { svc, stored } = service({ run: vi.fn().mockResolvedValueOnce("a").mockResolvedValue("x"), wake });
-      const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status", until }));
+      const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status", until }));
       expect(await svc.check(w.id)).toBe("avoided");
       const before = stored[0].baseline;
       const pending = svc.check(w.id);
@@ -257,7 +232,7 @@ describe("WatchService", () => {
     let delivered: () => void = () => undefined;
     const wake = vi.fn(() => new Promise<void>((r) => (delivered = r)));
     const { svc, stored } = service({ run: vi.fn().mockRejectedValue(new Error("exit 1")), wake });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     await svc.check(w.id);
     await svc.check(w.id);
     const pending = svc.check(w.id);
@@ -272,7 +247,7 @@ describe("WatchService", () => {
     for (const end of ["stop", "dispose"] as const) {
       let finish: (out: string) => void = () => undefined;
       const { svc, deps, stored } = service({ run: () => new Promise((r) => (finish = r)) });
-      const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status", until: "x" }));
+      const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status", until: "x" }));
       const pending = svc.check(w.id);
       if (end === "stop") svc.stop(w.id);
       else svc.dispose();
@@ -287,7 +262,7 @@ describe("WatchService", () => {
   it("stops after 3 consecutive errors and tells the chat once", async () => {
     const run = vi.fn().mockRejectedValue(new Error("timed out after 30s"));
     const { svc, deps } = service({ run });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     expect([await svc.check(w.id), await svc.check(w.id), await svc.check(w.id)]).toEqual(["error", "error", "failed"]);
     expect(deps.wake).toHaveBeenCalledTimes(1);
     expect(vi.mocked(deps.wake).mock.calls[0][1]).toMatch(/stopped after 3 failed checks.*timed out/);
@@ -298,7 +273,7 @@ describe("WatchService", () => {
   it("drops the watch when its workspace is gone", async () => {
     let gone = false;
     const { svc } = service({ context: () => (gone ? null : { cwd: dir, env, backend: "chat" }) });
-    const w = svc.add("ws-1", parseWatchRequest({ cmd: "git status" }));
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     gone = true;
     expect(await svc.check(w.id)).toBe("gone");
     expect(svc.list()).toEqual([]);
@@ -307,7 +282,7 @@ describe("WatchService", () => {
 
 describe("avoidedTurn", () => {
   const watch = (everySec: number): WatchInfo => ({
-    id: "watch-1", workspaceId: "ws-1", command: ["git", "status"], everySec, createdAt: 0, checks: 1, avoided: 1, consecutiveErrors: 0,
+    id: "watch-1", workspaceId: "ws-1", command: ["gh", "pr", "status"], everySec, createdAt: 0, checks: 1, avoided: 1, consecutiveErrors: 0,
   });
   // A multi-call turn: the summed token fields are far larger than the last call's prompt.
   const last = { inputTokens: 30, cacheReadTokens: 270_000, cacheWriteTokens: 5_000, contextTokens: 90_010, model: "claude-sonnet-4-5" } as UsageRecord;

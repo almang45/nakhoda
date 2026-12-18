@@ -71,7 +71,7 @@ import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
 import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
-import { WatchService, type WatchRequest } from "./watch.js";
+import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
@@ -211,7 +211,8 @@ export class NakhodaHarness {
   /** Repos whose last map build did not finish: the warning is logged once per run of failures, not every turn. */
   private readonly incompleteMaps = new Set<string>();
 
-  constructor(options: { dataDir?: string; serverUrl: string }) {
+  /** watchRun replaces the watch command runner (tests). */
+  constructor(options: { dataDir?: string; serverUrl: string; watchRun?: RunCheck }) {
     this.store = new DataStore(options.dataDir);
     this.serverUrl = options.serverUrl;
     this.agentStatus = new AgentStatusService({
@@ -247,6 +248,7 @@ export class NakhodaHarness {
       },
       watches: () => this.store.getState().watches,
       save: () => this.store.scheduleSave(),
+      run: options.watchRun,
     });
     this.subscribe((event) => {
       if (event.type === "workspace_removed") this.watches.stopWorkspace(event.id);
@@ -497,6 +499,12 @@ export class NakhodaHarness {
     this.agentStatus.stop();
     this.watches.dispose();
     this.chat.killAll();
+  }
+
+  /** After stop(): waits for watch checks still running, then writes the state for the last time. */
+  async flushAfterStop(): Promise<void> {
+    await this.watches.drain();
+    await this.store.flush();
   }
 
   async usageReport(range: { from: number; to: number }): Promise<UsageReport> {
@@ -1016,6 +1024,8 @@ export class NakhodaHarness {
     const systemPrompt = frozen?.prompt ?? context;
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
+    // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
+    if (this.stopped) throw new Error("Nakhoda is shutting down");
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
     if (frozen) frozen.pending = changed ? context : undefined;
     if (frozen && changed) frozen.brief = brief;

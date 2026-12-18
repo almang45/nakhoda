@@ -8,7 +8,7 @@ import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
 import { OverCapError } from "../src/crewEngine.js";
-import { parseWatchRequest } from "../src/watch.js";
+import { parseWatchRequest, type RunCheck } from "../src/watch.js";
 import { HierarchyError, MAX_REPORT_CHARS, ParentGoneError } from "../src/hierarchy.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -39,6 +39,8 @@ describe("NakhodaHarness", () => {
   let harness: Harness;
   let events: ServerEvent[];
   let inflightSaves: Array<Promise<void>>;
+  /** Stands in for the gh check a watch runs. */
+  let watchOut: RunCheck;
 
   const chat = (): MockChatRunner => harness.chat as unknown as MockChatRunner;
   const lastTurn = (): { workspace: Workspace; prompt: string; opts: { systemPrompt?: string }; cb: ChatTurnCallbacks } =>
@@ -51,7 +53,7 @@ describe("NakhodaHarness", () => {
     events.filter((e): e is Extract<ServerEvent, { type: T }> => e.type === type);
 
   const newHarness = async (): Promise<Harness> => {
-    const h = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+    const h = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0", watchRun: (c, o) => watchOut(c, o) });
     await h.store.init();
     // Track debounced flushes so cleanup waits for them instead of racing the rm below.
     const flush = h.store.flush.bind(h.store);
@@ -78,6 +80,7 @@ describe("NakhodaHarness", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-harness-"));
     inflightSaves = [];
+    watchOut = async () => "";
     events = [];
     harness = await newHarness();
   });
@@ -998,16 +1001,13 @@ describe("NakhodaHarness", () => {
     });
 
     it("wakes a chat once from a watch whose output changes on the 3rd check and logs 2 avoided turns", async () => {
-      // Its own folder: the data dir under dir gets usage files that would change the status.
-      const repo = path.join(dir, "repo");
-      await fs.mkdir(repo);
-      execFileSync("git", ["init", "-q"], { cwd: repo });
-      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: repo });
-      const w = harness.addWatch(ws.name, parseWatchRequest({ cmd: "git status --porcelain", every: "10m" }), ws.id);
+      const outputs = ["pending", "pending", "ready"];
+      watchOut = async (command) => (command.join(" ").startsWith("gh pr checks 7") ? (outputs.shift() ?? "") : "");
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const w = harness.addWatch(ws.name, parseWatchRequest({ cmd: "gh pr checks 7", every: "10m" }), ws.id);
       // The first check runs on its own right away; the next ones would wait 10 minutes.
       await vi.waitFor(() => expect(w.checks).toBe(1));
       await harness.watches.check(w.id);
-      await fs.writeFile(path.join(repo, "ready.txt"), "");
       await harness.watches.check(w.id);
       expect(chat().turns).toHaveLength(1);
       expect(lastTurn().prompt).toMatch(/^\[watch watch-[0-9a-f]+\] output changed/);
@@ -1024,7 +1024,7 @@ describe("NakhodaHarness", () => {
       const a = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
       const b = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
       const pane = await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: dir });
-      const req = () => parseWatchRequest({ cmd: "git status", every: "1h" });
+      const req = () => parseWatchRequest({ cmd: "gh pr status", every: "1h" });
       expect(() => harness.addWatch(b.id, req(), a.id)).toThrow(/only add watches for itself/);
       expect(() => harness.addWatch(pane.id, req())).toThrow(/chat/);
       expect(harness.addWatch(b.id, req()).workspaceId).toBe(b.id);
@@ -1032,10 +1032,9 @@ describe("NakhodaHarness", () => {
     });
 
     it("resumes persisted watches after a restart and drops those whose workspace is gone", async () => {
-      execFileSync("git", ["init", "-q"], { cwd: dir });
       const keep = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
       const gone = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
-      const req = () => parseWatchRequest({ cmd: "git status", every: "1h" });
+      const req = () => parseWatchRequest({ cmd: "gh pr status", every: "1h" });
       const kept = harness.addWatch(keep.id, req());
       harness.addWatch(gone.id, req());
       await vi.waitFor(() => expect(harness.watches.list().every((w) => w.checks === 1)).toBe(true));
@@ -1047,6 +1046,75 @@ describe("NakhodaHarness", () => {
       expect(harness.watches.list().map((w) => w.id)).toEqual([kept.id]);
       expect(harness.store.getState().watches.map((w) => w.id)).toEqual([kept.id]);
       expect(stderr.mock.calls.map(String).join("")).toMatch(/watch_dropped.*workspace_gone/);
+    });
+
+    describe("a watch wake while the daemon stops", () => {
+      const onDisk = async (): Promise<PersistedState> => JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")) as PersistedState;
+      /** Runs harness.stop() before or after the real send, as a shutdown racing the wake would. */
+      const stopAround = (when: "before" | "after"): void => {
+        const send = harness.sendMessage.bind(harness);
+        vi.spyOn(harness, "sendMessage").mockImplementationOnce(async (...args) => {
+          if (when === "before") harness.stop();
+          const sent = await send(...args);
+          if (when === "after") harness.stop();
+          return sent;
+        });
+      };
+
+      it("writes the new baseline of a wake that reached the chat", async () => {
+        let out = "a";
+        watchOut = async () => out;
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.checks).toBe(1));
+        const before = w.baseline;
+        const turns = chat().turns.length;
+        stopAround("after");
+        out = "b";
+        const pending = harness.watches.check(w.id);
+        await turnStarted(turns + 1);
+        await harness.flushAfterStop();
+        expect(await pending).toBe("woke");
+        const [saved] = (await onDisk()).watches;
+        expect(saved.id).toBe(w.id);
+        expect(saved.baseline).toBeDefined();
+        expect(saved.baseline).not.toBe(before);
+      });
+
+      it("writes the cleared stop notice of a wake that reached the chat", async () => {
+        watchOut = async () => {
+          throw new Error("exit 1");
+        };
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.consecutiveErrors).toBe(1));
+        await harness.watches.check(w.id);
+        stopAround("after");
+        const pending = harness.watches.check(w.id);
+        await harness.flushAfterStop();
+        expect(await pending).toBe("failed");
+        expect(lastTurn().prompt).toMatch(/stopped after 3 failed checks/);
+        expect((await onDisk()).watches).toEqual([]);
+      });
+
+      it("starts no turn once stopped, and keeps the news for the next start", async () => {
+        let out = "a";
+        watchOut = async () => out;
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.checks).toBe(1));
+        const before = w.baseline;
+        const turns = chat().turns.length;
+        stopAround("before");
+        out = "b";
+        vi.spyOn(process.stderr, "write").mockReturnValue(true);
+        const pending = harness.watches.check(w.id);
+        await harness.flushAfterStop();
+        expect(await pending).toBe("failed");
+        expect(chat().turns).toHaveLength(turns);
+        const [saved] = (await onDisk()).watches;
+        expect(saved).toMatchObject({ id: w.id, baseline: before });
+      });
     });
 
     it("records a job turn's usage with its account, crew, job and map flag", async () => {
