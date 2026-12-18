@@ -440,7 +440,7 @@ describe("NakhodaHarness", () => {
       const second = await turn("two", 2);
       expect(second.opts.systemPrompt).toBe(first.opts.systemPrompt);
       expect(second.opts.systemPrompt).not.toContain("fact learned by another agent");
-      expect(second.prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed since this chat started: read the current version from .*\.md\.\n\ntwo$/);
+      expect(second.prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed since this chat started: read the current version from .*\.md\.\n\ntwo$/);
       expect(ws.messages.find((m) => m.role === "user" && m.content.startsWith("two"))?.content).toBe("two");
       const file = /from (.*\.md)\./.exec(second.prompt)![1];
       expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
@@ -458,10 +458,10 @@ describe("NakhodaHarness", () => {
       lastTurn().cb.onComplete("ok");
       await harness.memory.append("MEMORY", "fact from elsewhere", "test");
       await harness.sendMessage(ws.id, "two");
-      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed.*\n\ntwo$/);
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\ntwo$/);
       lastTurn().cb.onError("api error");
       await harness.sendMessage(ws.id, "three");
-      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed.*\n\nthree$/);
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\nthree$/);
       lastTurn().cb.onComplete("ok");
       await harness.sendMessage(ws.id, "four");
       expect(lastTurn().prompt).toBe("four");
@@ -478,7 +478,7 @@ describe("NakhodaHarness", () => {
       expect(lastTurn().prompt).toBe("two");
       lastTurn().cb.onComplete("ok");
       await harness.sendMessage(ws.id, "three");
-      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your role, memory or user profile changed.*\n\nthree$/);
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\nthree$/);
     });
 
     it("does not point a chat to its own memory append, even one made mid-turn", async () => {
@@ -620,9 +620,13 @@ describe("NakhodaHarness", () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await harness.sendMessage(ws.id, "first");
       const before = ws.messages.length;
+      const build = vi.spyOn(harness, "buildAgentContext");
 
       await expect(harness.sendMessage(ws.id, "second")).rejects.toBeInstanceOf(ChatBusyError);
       expect(ws.messages).toHaveLength(before);
+      // refused before the context build, which can wait on a map build
+      expect(build).not.toHaveBeenCalled();
+      build.mockRestore();
 
       lastTurn().cb.onComplete("ok");
       await expect(harness.sendMessage(ws.id, "third")).resolves.toMatchObject({ workspace: ws });

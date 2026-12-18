@@ -77,6 +77,27 @@ describe("project brief in the agent context", () => {
     expect(await build()).not.toContain("<project-brief>");
   });
 
+  it("flags a cut-off build as degraded, so a frozen chat does not take the partial brief as known", async () => {
+    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const read = { degraded: false };
+    await harness.buildAgentContext(ws("claude", repo), read);
+    expect(read.degraded).toBe(true);
+  });
+
+  it("an own memory append reads the brief once from the index, without building the map", async () => {
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    const ctx = await harness.buildAgentContext(chatWs);
+    const contexts = (harness as unknown as { chatContexts: Map<string, { prompt: string; latest: string }> }).chatContexts;
+    contexts.set(chatWs.id, { prompt: ctx, latest: ctx });
+    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap");
+    refresh.mockClear();
+    await harness.appendOwnMemory("MEMORY", "own fact", chatWs.id);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(contexts.get(chatWs.id)?.latest).toContain("own fact");
+    expect(contexts.get(chatWs.id)?.latest).toContain("<project-brief>");
+  });
+
   it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {
     Object.assign((harness as unknown as { agentStatus: object }).agentStatus, { settingsPath: "/data/hooks/claude-settings.json" });
     const agentCommand = (harness as unknown as { agentCommand: (w: object, c: string, e?: string[]) => string[] }).agentCommand.bind(harness);

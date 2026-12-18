@@ -22,6 +22,7 @@ export class ChatBusyError extends Error {
 }
 
 const MAX_STDERR_CHARS = 64 * 1024;
+
 interface ActiveTurn {
   child: ChildProcess;
   interrupted: boolean;

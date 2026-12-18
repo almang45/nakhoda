@@ -949,6 +949,8 @@ export class NakhodaHarness {
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    // Early answer for a send that is busy already, before the context build (which may wait on a map build).
+    if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
     const read = { degraded: false };
     const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read) : "";
@@ -1410,11 +1412,14 @@ export class NakhodaHarness {
     const entry = ws ? this.chatContexts.get(ws.id) : undefined;
     // Captured before any await: a turn ending meanwhile changes them, and then nothing may be marked.
     const known = entry ? { pending: entry.pending, latest: entry.latest } : undefined;
+    // One brief for both reads, from the index as it stands: no map build here, and a build finishing in between
+    // cannot slip a brief change into `after` and get it marked as known without ever being pointed to.
+    const brief = ws && entry ? await this.briefOnce(ws) : undefined;
     // The note is best effort: no failure in it may cost the append itself.
-    const before = ws && entry ? await this.ownContext(ws).catch((err: unknown) => this.ownContextFailed(ws, err)) : undefined;
+    const before = ws && entry && brief !== undefined ? await this.ownContext(ws, brief).catch((err: unknown) => this.ownContextFailed(ws, err)) : undefined;
     const file = await this.memory.append(kind, text, idOrName);
-    if (!ws || !entry || !known || before === undefined || before !== (known.pending ?? known.latest)) return file;
-    const after = await this.ownContext(ws).catch((err: unknown) => this.ownContextFailed(ws, err));
+    if (!ws || !entry || !known || brief === undefined || before === undefined || before !== (known.pending ?? known.latest)) return file;
+    const after = await this.ownContext(ws, brief).catch((err: unknown) => this.ownContextFailed(ws, err));
     // shortcut: another chat's append landing between ours and this read is marked known too; closing that
     // needs memory.append to hand back the context it produced. One-in-a-race, so left as is.
     if (after === undefined || this.chatContexts.get(ws.id) !== entry || entry.pending !== known.pending || entry.latest !== known.latest) {
@@ -1430,17 +1435,25 @@ export class NakhodaHarness {
     return undefined;
   }
 
-  /** The workspace's context, or undefined when a part failed to read. */
-  private async ownContext(ws: Workspace): Promise<string | undefined> {
+  /** The repo brief from the current index without building it; undefined when it could not be read. */
+  private async briefOnce(ws: Workspace): Promise<string | undefined> {
     const read = { degraded: false };
-    const context = await this.buildAgentContext(ws, read);
+    const brief = await this.projectBrief(ws, read, false).catch((err: unknown) => this.ownContextFailed(ws, err));
+    return read.degraded ? undefined : brief;
+  }
+
+  /** The workspace's context with the given brief, or undefined when a part failed to read. */
+  private async ownContext(ws: Workspace, brief: string): Promise<string | undefined> {
+    const read = { degraded: false };
+    const context = await this.buildAgentContext(ws, read, brief);
     return read.degraded ? undefined : context;
   }
 
   /** The context injected into every agent turn/session; unreadable pieces are logged and left out (`report.degraded`). */
   async buildAgentContext(
     ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">,
-    report?: { degraded: boolean }
+    report?: { degraded: boolean },
+    brief?: string
   ): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
     const slug = ws.templateSlug ?? member?.templateSlug;
@@ -1459,7 +1472,7 @@ export class NakhodaHarness {
       slug ? optional(`template:${slug}`, () => this.templates.get(slug), null) : Promise.resolve(null),
       member ? optional("crew memory", () => fs.readFile(member.memoryPath, "utf8"), "") : Promise.resolve(""),
     ]);
-    const projectBrief = await optional("project brief", () => this.projectBrief(ws), "");
+    const projectBrief = brief ?? (await optional("project brief", () => this.projectBrief(ws, report), ""));
     return assembleAgentContext({
       workspace: { id: ws.id, name: ws.name },
       sharedMemory,
@@ -1489,16 +1502,21 @@ export class NakhodaHarness {
 
   /**
    * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
-   * event loop) with a BRIEF_TIMEOUT_MS budget; when it is cut off the brief comes from what is already indexed.
+   * event loop) with a BRIEF_TIMEOUT_MS budget; when it is cut off the brief comes from what is already indexed and
+   * `report.degraded` is set, so a frozen chat does not count the partial brief as the context it knows.
+   * `build: false` reads the current index only.
    */
-  private async projectBrief(ws: Pick<Workspace, "engine" | "cwd">): Promise<string> {
+  private async projectBrief(ws: Pick<Workspace, "id" | "engine" | "cwd">, report?: { degraded: boolean }, build = true): Promise<string> {
     const { projectMap, projectBrief } = this.store.getState().settings;
     if (!projectMap || !projectBrief || !this.mapMcp || !isClaudeEngine(ws.engine)) return "";
     const lib = await this.loadMapLib();
     if (!lib) return "";
     const root = await lib.repoRoot(ws.cwd);
     if (!root) return "";
-    await this.refreshMap(this.mapMcp.prefix, root);
+    if (build && !(await this.refreshMap(this.mapMcp.prefix, root))) {
+      logEvent("warn", "map", "map_build_incomplete", { workspaceId: ws.id, root });
+      if (report) report.degraded = true;
+    }
     return lib.readBrief({ dataDir: this.store.dataDir, root });
   }
 
