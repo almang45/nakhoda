@@ -1,11 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { dbPath, MapSchemaError, openMap, SCHEMA } from "../src/db.js";
 import { ensureFresh, updateMap } from "../src/indexer.js";
 import { findSymbol } from "../src/query.js";
-import { gitRepo, sh, tmp, write } from "./fixtures.js";
+import { afterFreshWindow, gitRepo, sh, tmp, write } from "./fixtures.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 // Real parser unless a test flips the switch: lets a test make grammars "unavailable" and then available.
 const grammar = vi.hoisted(() => ({ broken: false }));
@@ -50,8 +54,10 @@ describe("parse failures are retried", () => {
     expect(await updateMap({ dataDir, root })).toMatchObject({ parseErrors: 1 });
     expect(await ensureFresh({ dataDir, root })).not.toBeNull(); // still failing, still trying
     grammar.broken = false;
+    afterFreshWindow();
     expect(await ensureFresh({ dataDir, root })).toMatchObject({ full: false, parsed: 1, parseErrors: 0 });
     expect(find(dataDir, root, "alpha2")).toContain("a.ts");
+    afterFreshWindow();
     expect(await ensureFresh({ dataDir, root })).toBeNull();
   });
 });
@@ -100,15 +106,18 @@ describe("openMap", () => {
 });
 
 describe("freshness", () => {
-  it("sees an edit immediately, with no time window", async () => {
+  it("reuses a check for the freshness window only, then sees the edit", async () => {
     const root = gitRepo({ "a.ts": "export function one() {}\n" });
     const dataDir = tmp("data");
     await updateMap({ dataDir, root });
     expect(await ensureFresh({ dataDir, root })).toBeNull();
     write(root, { "a.ts": "// moved\nexport function one() {}\n" });
+    expect(await ensureFresh({ dataDir, root })).toBeNull(); // within the window: no git, no lstat
+    afterFreshWindow();
     expect(await ensureFresh({ dataDir, root })).toMatchObject({ parsed: 1 });
     // editing an already-dirty file again is noticed too (its size/time are part of the signature)
     write(root, { "a.ts": "// moved\n// again\nexport function one() {}\n" });
+    afterFreshWindow();
     expect(await ensureFresh({ dataDir, root })).toMatchObject({ parsed: 1 });
     expect(find(dataDir, root, "one")).toContain("a.ts:3-3");
   });

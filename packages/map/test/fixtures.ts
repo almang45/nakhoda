@@ -2,6 +2,14 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { vi } from "vitest";
+import { FRESH_WINDOW_MS } from "../src/indexer.js";
+
+/** Moves the clock past the freshness window so the next ensureFresh looks at the repository again (undo: vi.useRealTimers). */
+export function afterFreshWindow(): void {
+  if (!vi.isFakeTimers()) vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + FRESH_WINDOW_MS);
+}
 
 export function tmp(prefix: string): string {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `nakhoda-map-${prefix}-`)));

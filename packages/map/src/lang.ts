@@ -87,9 +87,24 @@ export function wasmDir(): string {
 }
 
 let init: Promise<void> | null = null;
-const parsers = new Map<LangId, Parser>();
+const parsers = new Map<string, Parser>();
+/** Grammar load failures and the folder they happened in: retrying every file is pointless until that folder changes. */
+let failures: { dir: string; byLang: Map<LangId, string> } = { dir: "", byLang: new Map() };
 
-async function parserFor(id: LangId): Promise<Parser> {
+const currentDir = (): string => {
+  try {
+    return wasmDir();
+  } catch {
+    return "";
+  }
+};
+
+/** Why `id` cannot be parsed with the current grammar folder, when a load already failed there; null otherwise. */
+export function grammarError(id: LangId): string | null {
+  return failures.dir === currentDir() ? (failures.byLang.get(id) ?? null) : null;
+}
+
+async function loadParser(id: LangId): Promise<Parser> {
   const dir = wasmDir();
   init ??= Parser.init({
     // tree-sitter.wasm ships inside web-tree-sitter; a pinned dir may carry its own copy.
@@ -97,15 +112,32 @@ async function parserFor(id: LangId): Promise<Parser> {
       const own = path.join(scriptDir, name);
       return !process.env.NAKHODA_MAP_WASM_DIR && fs.existsSync(own) ? own : path.join(dir, name);
     },
+  }).catch((err: unknown) => {
+    init = null; // a later grammar folder may work
+    throw err;
   });
   await init;
-  let p = parsers.get(id);
+  const key = `${dir}\0${id}`;
+  let p = parsers.get(key);
   if (!p) {
     p = new Parser();
     p.setLanguage(await Language.load(path.join(dir, `tree-sitter-${id}.wasm`)));
-    parsers.set(id, p);
+    parsers.set(key, p);
   }
   return p;
+}
+
+async function parserFor(id: LangId): Promise<Parser> {
+  const dir = currentDir();
+  if (failures.dir !== dir) failures = { dir, byLang: new Map() };
+  const known = failures.byLang.get(id);
+  if (known) throw new Error(known);
+  try {
+    return await loadParser(id);
+  } catch (err) {
+    failures.byLang.set(id, err instanceof Error ? err.message : String(err));
+    throw err;
+  }
 }
 
 /** Reads one file; null when the grammar cannot parse it (the caller counts it as a parse error). */

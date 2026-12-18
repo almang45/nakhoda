@@ -1,8 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BRIEF_FRAMING, BRIEF_INSTRUCTION, BRIEF_MAX, pyprojectDescription, repoBrief, safeCiCommand } from "../src/brief.js";
-import { gitRepo, sh, tmp, write } from "./fixtures.js";
+import { afterFreshWindow, gitRepo, sh, tmp, write } from "./fixtures.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const REPO = {
   "README.md": "# Acme\n\n[![ci](x)](y)\n\nAcme is a billing service for tests. It does more.\n\n## Usage\n",
@@ -50,16 +54,20 @@ describe("repo brief", () => {
     const first = await repoBrief({ dataDir, root });
     write(root, { "src/a.ts": "export const a = 2;\nexport function more() {}\n" });
     sh(root, "commit", "-qam", "edit");
+    afterFreshWindow();
     expect(await repoBrief({ dataDir, root })).toBe(first);
     write(root, { "src/c.ts": "export const c = 1;\n" });
     sh(root, "add", "-A");
     sh(root, "commit", "-qm", "add");
+    afterFreshWindow();
     expect(await repoBrief({ dataDir, root })).toBe(first); // no counts in it
     // A clone elsewhere gets the same bytes (no paths, dates or history).
     expect(await repoBrief({ dataDir: tmp("data"), root })).toBe(first);
     write(root, { "README.md": "# Acme\n\nA rewritten introduction for humans.\n" });
+    afterFreshWindow();
     expect(await repoBrief({ dataDir, root })).toBe(first); // README prose is not part of it
     write(root, { "package.json": JSON.stringify({ name: "acme", scripts: { build: "tsc" } }) });
+    afterFreshWindow();
     expect(await repoBrief({ dataDir, root })).not.toBe(first);
   });
 
@@ -136,11 +144,14 @@ describe("repo brief", () => {
     for (let i = 0; i < 8; i++) write(root, { [`src/extra${i}.ts`]: "export const x = 1;\n" });
     sh(root, "add", "-A");
     sh(root, "commit", "-qm", "many");
+    afterFreshWindow();
     expect(await repoBrief({ dataDir, root })).toBe(first);
     fs.rmSync(path.join(root, "src/extra0.ts"));
     fs.rmSync(path.join(root, "svc/src/main/java/com/x/B.java"));
+    afterFreshWindow();
     expect(await repoBrief({ dataDir, root })).toBe(first);
     write(root, { "tools/new.py": "def f():\n    pass\n" });
+    afterFreshWindow();
     const grown = await repoBrief({ dataDir, root });
     expect(grown).not.toBe(first);
     expect(grown).toContain("Python");

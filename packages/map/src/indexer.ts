@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dbPath, getMeta, openMap, SCHEMA, setMeta } from "./db.js";
 import { git, ignoredByGit } from "./git.js";
-import { langName, langOf, parseSource, type Parsed } from "./lang.js";
+import { grammarError, langName, langOf, parseSource, type Parsed } from "./lang.js";
 import { resolveImports } from "./resolve.js";
 
 export const MAX_FILES = 20_000;
@@ -91,11 +91,25 @@ function signature(root: string, g: GitState): string | null {
   return createHash("sha256").update([g.head, ...parts].join("\n")).digest("hex");
 }
 
+/** A check younger than this answers for the map: a burst of MCP calls runs git once, and an edit shows within it. */
+export const FRESH_WINDOW_MS = 3_000;
+const checkedAt = new Map<string, number>();
+
 /**
  * Updates the map unless nothing changed since the last successful update: same HEAD and the same uncommitted
- * files with the same size and time (git status, no file reads). Outside git it always updates.
+ * files with the same size and time (git status, no file reads). Outside git it always updates. Either way the
+ * answer holds for FRESH_WINDOW_MS.
  */
 export async function ensureFresh(opts: UpdateOptions): Promise<UpdateReport | null> {
+  const file = dbPath(opts.dataDir, opts.root);
+  const started = Date.now();
+  if (!opts.force && started - (checkedAt.get(file) ?? -Infinity) < FRESH_WINDOW_MS && fs.existsSync(file)) return null;
+  const report = await check(opts);
+  checkedAt.set(file, started);
+  return report;
+}
+
+async function check(opts: UpdateOptions): Promise<UpdateReport | null> {
   if (!opts.force && !locks.has(opts.root) && fs.existsSync(dbPath(opts.dataDir, opts.root))) {
     const sig = signature(opts.root, await gitState(opts.root));
     const db = sig ? openMap(dbPath(opts.dataDir, opts.root)) : null;
@@ -226,6 +240,15 @@ async function build(db: DatabaseSync, root: string, force: boolean, started: nu
     // Parse a batch (async, no write lock held), then write it in one short transaction.
     const batch: Array<{ f: ToRead; hash: string; lines: number; same: boolean; p: Parsed | null }> = [];
     for (const f of toRead.slice(i, i + BATCH)) {
+      const known = grammarError(langOf(f.rel)!);
+      if (known) {
+        // Grammar already failed to load from this folder: record the file as failed without reading it.
+        firstParseError ??= known;
+        parseErrors++;
+        parsed++;
+        batch.push({ f, hash: "", lines: 0, same: false, p: null });
+        continue;
+      }
       const bytes = fs.readFileSync(path.join(root, f.rel));
       if (bytes.includes(0)) {
         if (stored.has(f.rel)) gone.push(f.rel); // turned binary: out of the map
