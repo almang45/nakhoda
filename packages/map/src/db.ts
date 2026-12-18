@@ -3,8 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-/** Bump when tables or what goes in them change: an older map is deleted and rebuilt. */
-export const SCHEMA = "1";
+/** Bump when tables or what goes in them change: an older map is deleted and rebuilt, a newer one is never touched. */
+export const SCHEMA = 1;
+
+/** The map on disk was written by a newer nakhoda: this one must not delete or rewrite it. */
+export class MapSchemaError extends Error {
+  constructor(readonly found: number) {
+    super(`map schema ${found} is newer than this nakhoda understands (${SCHEMA}); update nakhoda`);
+  }
+}
 
 const DDL = `
 PRAGMA journal_mode = WAL;
@@ -39,27 +46,41 @@ function removeDb(file: string): void {
   for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
 }
 
-function openRaw(file: string): DatabaseSync {
+function openRaw(file: string, busyMs: number): DatabaseSync {
   // Signatures and doc comments of private code: owner-only, like the rest of the data dir.
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.closeSync(fs.openSync(file, "a", 0o600));
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA busy_timeout = 10000");
+  db.exec(`PRAGMA busy_timeout = ${busyMs}`);
   db.exec(DDL);
   return db;
 }
 
-/** Opens the map, deleting and recreating it when it is unreadable or from another schema (it is disposable). */
-export function openMap(file: string): DatabaseSync {
+/** SQLITE_CORRUPT (11) and SQLITE_NOTADB (26): the file itself is unusable. Busy, I/O and permission errors are not. */
+function isCorrupt(err: unknown): boolean {
+  const code = (err as { errcode?: unknown })?.errcode;
+  return typeof code === "number" && [11, 26].includes(code & 0xff);
+}
+
+/**
+ * Opens the map. It is disposable, so only a corrupt file or an older schema is deleted and rebuilt; a newer schema
+ * throws MapSchemaError, and busy/I-O/permission errors are rethrown with the file left alone.
+ */
+export function openMap(file: string, busyMs = 10_000): DatabaseSync {
+  let db: DatabaseSync | undefined;
   try {
-    const db = openRaw(file);
-    if (getMeta(db, "schema", SCHEMA) === SCHEMA) return db;
-    db.close();
+    db = openRaw(file, busyMs);
+    const found = Number(getMeta(db, "schema", String(SCHEMA)));
+    if (found === SCHEMA) return db;
+    if (found > SCHEMA) throw new MapSchemaError(found);
   } catch (err) {
-    if (!fs.existsSync(file)) throw err;
+    db?.close();
+    if (err instanceof MapSchemaError || !isCorrupt(err)) throw err;
+    db = undefined;
   }
+  db?.close();
   removeDb(file);
-  return openRaw(file);
+  return openRaw(file, busyMs);
 }
 
 export function getMeta(db: DatabaseSync, key: string): string | undefined;
