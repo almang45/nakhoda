@@ -28,7 +28,14 @@ const contained = (root: string, rel: string): string | null => {
 const read = (root: string, rel: string): string | null => {
   try {
     const real = contained(root, rel);
-    return real && fs.statSync(real).isFile() ? fs.readFileSync(real, "utf8").slice(0, 200_000) : null;
+    if (!real) return null;
+    // One descriptor for the type check and the read, so the file cannot be swapped in between.
+    const fd = fs.openSync(real, "r");
+    try {
+      return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, "utf8").slice(0, 200_000) : null;
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return null;
   }
@@ -172,7 +179,8 @@ function mainFolders(db: DatabaseSync): string[] {
   }
   const meaningful = [...new Set([...kids.keys(), ...direct])].filter((d) => d && (direct.has(d) || (kids.get(d)?.size ?? 0) >= 2));
   const levels = (d: string): number => meaningful.filter((m) => d.startsWith(`${m}/`)).length;
-  return meaningful.filter((d) => levels(d) <= 1).sort();
+  // Code-unit order, not localeCompare: the brief must be byte-identical on every machine.
+  return meaningful.filter((d) => levels(d) <= 1).sort((a, b) => Number(a > b) - Number(a < b));
 }
 
 function entryPoints(db: DatabaseSync, pkg: Pkg | null): string[] {

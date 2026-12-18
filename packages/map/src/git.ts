@@ -3,6 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/** The caller's environment (PATH included, as for every other git call nakhoda makes) without git's optional locks. */
+function gitEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+}
+
 /**
  * Runs git without its optional locks (`git status` would otherwise refresh the user's index); null on failure.
  * fsmonitor is off because a repository's own config could otherwise make `git status` run a program.
@@ -12,7 +17,7 @@ export function git(cwd: string, args: string[], input?: string): Promise<string
     const child = execFile(
       "git",
       ["-c", "core.fsmonitor=false", "-C", cwd, ...args],
-      { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, maxBuffer: 256 * 1024 * 1024 },
+      { env: gitEnv(), maxBuffer: 256 * 1024 * 1024 },
       (err, stdout) => resolve(err ? null : stdout)
     );
     child.stdin?.end(input);

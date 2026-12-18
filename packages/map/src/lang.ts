@@ -70,6 +70,39 @@ export function clip(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
 }
 
+// Character scans instead of anchored-at-end regexes, which backtrack quadratically on long runs.
+export function trimStartChars(s: string, chars: string): string {
+  let i = 0;
+  while (i < s.length && chars.includes(s[i])) i++;
+  return s.slice(i);
+}
+
+export function trimEndChars(s: string, chars: string): string {
+  let e = s.length;
+  while (e > 0 && chars.includes(s[e - 1])) e--;
+  return s.slice(0, e);
+}
+
+const isWord = (c: string): boolean => /\w/.test(c);
+
+/** The receiver type in `(s *Store)` / `(Store)` / `(s *Store[T])`: the identifier just before the closing paren. */
+export function receiverType(recv: string): string | null {
+  let plain = "";
+  let depth = 0;
+  for (const c of recv) {
+    if (c === "[") depth++;
+    else if (c === "]") depth = Math.max(0, depth - 1);
+    else if (depth === 0) plain += c;
+  }
+  plain = plain.trimEnd();
+  if (!plain.endsWith(")")) return null;
+  const inner = plain.slice(0, -1).trimEnd();
+  let start = inner.length;
+  while (start > 0 && isWord(inner[start - 1])) start--;
+  const id = inner.slice(start);
+  return /^[A-Za-z_]/.test(id) ? id : null;
+}
+
 /**
  * Directory holding tree-sitter.wasm and the tree-sitter-<lang>.wasm grammars: NAKHODA_MAP_WASM_DIR, else the
  * installed tree-sitter-wasms package, else `map-wasm/` next to the executable (a bun-compiled sidecar has no node_modules).
@@ -198,8 +231,9 @@ const COMMENTS = new Set(["comment", "line_comment", "block_comment"]);
 
 function cleanComment(full: string): string {
   const raw = full.slice(0, 4096); // bound the input before any regex
-  const lines = raw
-    .replace(/^\/\*+|\*+\/$/g, "")
+  const open = raw.replace(/^\/\*+/, "");
+  const body = open.endsWith("*/") ? trimEndChars(open.slice(0, -2), "*") : open;
+  const lines = body
     .split("\n")
     .map((l) => l.trim().replace(/^(\/\/+!?|\*+|#+)\s?/, "").trim())
     .filter((l) => l && !l.startsWith("@"));
@@ -232,7 +266,7 @@ class Extractor {
     const end = body && body.startIndex > outer.startIndex ? body.startIndex : this.firstLineEnd(outer);
     let sig = this.src.slice(outer.startIndex, Math.min(end, outer.startIndex + 4096)).split(/\s+/).filter(Boolean).join(" ");
     if (this.lang === "python") sig = sig.replace(/:$/, "");
-    sig = sig.replace(/[{\s=;]+$/, "").replace(/=>$/, "").trimEnd();
+    sig = trimEndChars(sig, "{ \t\n\r=;").replace(/=>$/, "").trimEnd();
     this.out.symbols.push({
       name,
       kind,
@@ -465,8 +499,8 @@ class Extractor {
         break;
       case "method_declaration": {
         // `(s *Store)`, `(Store)`, `(s *Store[T])`: the receiver type is the last identifier.
-        const recv = node.childForFieldName("receiver")?.text.slice(0, 512).replace(/\[[^\]]*\]/g, "") ?? "";
-        this.def(node, this.name(node), "method", /([A-Za-z_]\w*)\s*\)\s*$/.exec(recv)?.[1] ?? null);
+        const recv = node.childForFieldName("receiver")?.text.slice(0, 512) ?? "";
+        this.def(node, this.name(node), "method", receiverType(recv));
         break;
       }
       case "type_spec": {

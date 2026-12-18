@@ -23,8 +23,13 @@ describe("project map MCP injection", () => {
     const file = prepared?.file;
     expect(prepared?.prefix).toBe(`'${cli}'`);
     expect(file).toBe(path.join(dir, "hooks", "claude-mcp.json"));
-    expect((await fs.stat(file!)).mode & 0o077).toBe(0);
-    expect(JSON.parse(await fs.readFile(file!, "utf8"))).toEqual(buildMapMcpConfig(`'${cli}'`, dir));
+    const handle = await fs.open(file!, "r");
+    try {
+      expect((await handle.stat()).mode & 0o077).toBe(0);
+      expect(JSON.parse(await handle.readFile("utf8"))).toEqual(buildMapMcpConfig(`'${cli}'`, dir));
+    } finally {
+      await handle.close();
+    }
     expect(buildMapMcpConfig("'x'", "/d", "").mcpServers["nakhoda-map"]).toEqual({ command: "/bin/sh", args: ["-c", "exec 'x' mcp"], env: { NAKHODA_DATA: "/d" } });
   });
 

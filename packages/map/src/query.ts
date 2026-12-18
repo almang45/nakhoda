@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dbPath, getMeta } from "./db.js";
-import { clip, langOf } from "./lang.js";
+import { clip, langOf, trimEndChars, trimStartChars } from "./lang.js";
 
 /** Hard caps on each answer, in bytes (about four to a token). */
 export const CAPS = { find: 3000, outline: 5000, uses: 3500, tree: 5000 } as const;
@@ -100,7 +100,8 @@ export function folders(db: DatabaseSync): Map<string, { files: number; lines: n
 
 /** One folder level: subfolders with file counts, then its files with line and symbol counts. */
 export function tree(db: DatabaseSync, dir = ""): string {
-  const d = dir.trim().replace(/^\.\/?$|^\/+|\/+$/g, "");
+  const t = dir.trim();
+  const d = t === "." || t === "./" ? "" : trimEndChars(trimStartChars(t, "/"), "/");
   const prefix = d ? `${d}/` : "";
   const dirs = folders(db);
   const total = all<{ n: number }>(db, "SELECT COUNT(*) AS n FROM files")[0].n;
