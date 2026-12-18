@@ -34,7 +34,7 @@ describe("project map MCP injection", () => {
     vi.stubEnv("NAKHODA_HOOK_COMMAND", cli);
     vi.stubEnv("NAKHODA_MAP_WASM_DIR", "/Applications/Nakhoda.app/Contents/Resources/map-wasm");
     const prepared = await prepareMapMcp(dir);
-    const config = JSON.parse(await fs.readFile(prepared!.file, "utf8"));
+    const config = JSON.parse(await fs.readFile(prepared!.file, "utf8")) as ReturnType<typeof buildMapMcpConfig>;
     expect(config.mcpServers["nakhoda-map"].env).toEqual({ NAKHODA_DATA: dir, NAKHODA_MAP_WASM_DIR: "/Applications/Nakhoda.app/Contents/Resources/map-wasm" });
   });
 
