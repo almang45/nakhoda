@@ -31,6 +31,7 @@ import {
   type Space,
   type TerminalLaunch,
   type TokenCounts,
+  type WatchInfo,
   type TranscriptSearchHit,
   type HerdrLink,
   type HerdrTerminalList,
@@ -69,7 +70,8 @@ import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from ".
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
-import { UsageLog } from "./usage.js";
+import { UsageLog, avoidedTurn } from "./usage.js";
+import { WatchService, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
@@ -193,6 +195,7 @@ export class NakhodaHarness {
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
   readonly usage: UsageLog;
+  readonly watches: WatchService;
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
@@ -224,6 +227,28 @@ export class NakhodaHarness {
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
     this.usage = new UsageLog(path.join(this.store.dataDir, "usage"));
+    this.watches = new WatchService({
+      wake: async (id, text) => {
+        await this.sendMessage(id, text);
+      },
+      avoided: (watch) => void this.recordAvoided(watch),
+      context: (id) => {
+        const ws = this.store.getState().workspaces.find((w) => w.id === id);
+        if (!ws) return null;
+        const env = buildAgentEnv({
+          engine: ws.engine,
+          workspaceId: ws.id,
+          parentId: ws.parentId,
+          socketPath: this.store.socketPath,
+          serverUrl: this.serverUrl,
+          cliBinDir: this.cliBinDir,
+        });
+        return { cwd: ws.cwd, env };
+      },
+    });
+    this.subscribe((event) => {
+      if (event.type === "workspace_removed") this.watches.stopWorkspace(event.id);
+    });
     this.contextFiles = new ContextFiles(path.join(this.store.dataDir, "context"));
     // Workspace ids are rule-safe, so the data dir alone decides; chats then get no context-change pointers.
     if (!contextReadGrant(this.contextFiles.pathFor("probe"))) {
@@ -467,7 +492,14 @@ export class NakhodaHarness {
     if (this.statusTimer) clearTimeout(this.statusTimer);
     if (this.andonTimer) clearTimeout(this.andonTimer);
     this.agentStatus.stop();
+    this.watches.stopAll();
     this.chat.killAll();
+  }
+
+  addWatch(idOrName: string, req: WatchRequest): WatchInfo {
+    const ws = this.findWorkspace(idOrName);
+    if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    return this.watches.add(ws.id, req);
   }
 
   subscribe(fn: EventListener): () => void {
@@ -1122,6 +1154,17 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     return { workspace: ws };
+  }
+
+  private async recordAvoided(watch: WatchInfo): Promise<void> {
+    const ws = this.store.getState().workspaces.find((w) => w.id === watch.workspaceId);
+    const last = await this.usage.lastTurn(watch.workspaceId).catch((err: unknown) => {
+      logEvent("warn", "usage", "usage_read_failed", { workspaceId: watch.workspaceId, error: errorMessage(err) });
+      return undefined;
+    });
+    const rec = avoidedTurn(watch, last);
+    if (ws) Object.assign(rec, { engine: ws.engine, account: ws.account, crewId: ws.crewId, jobId: ws.jobId });
+    await this.usage.append(rec);
   }
 
   private async recordTurnUsage(ws: Workspace, u: TokenCounts & { model?: string; costUsd: number }, mapEnabled: boolean): Promise<void> {

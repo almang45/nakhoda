@@ -731,3 +731,20 @@ export interface UsageRecord {
   watchId?: string;
   intervalSec?: number;
 }
+
+/** A zero-token watch (`nakhoda watch`): the daemon runs a read-only command and wakes the chat only on news. */
+export interface WatchInfo {
+  id: string;
+  workspaceId: string;
+  /** argv run without a shell. */
+  command: string[];
+  /** Regex source; a match wakes the chat and ends the watch. */
+  until?: string;
+  everySec: number;
+  createdAt: number;
+  checks: number;
+  /** No-change checks, each one AI turn not taken. */
+  avoided: number;
+  consecutiveErrors: number;
+  lastCheckAt?: number;
+}

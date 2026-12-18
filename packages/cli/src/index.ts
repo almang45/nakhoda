@@ -10,6 +10,7 @@ import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/path
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
+import { runWatch } from "./watchCommands.js";
 import { GIT_COMMANDS, reportRemoval, reportWorktree, runGitCommand } from "./gitCommands.js";
 
 // Same resolver as the daemon's DataStore, so both agree on NAKHODA_DATA and the XDG rules.
@@ -33,6 +34,9 @@ Usage:
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout)
+  nakhoda watch (--cmd "<command>" | --pr <url>) [--until <regex>] [--every 5m] [--target WS]
+                            the daemon runs the read-only check (no shell) and wakes this chat only on a change
+                            or a match; no-change checks cost no tokens. \`watch list\`, \`watch stop <id>\`
   nakhoda send <target> [--wait] <message>
   nakhoda read <target> [--screen] [-n N]
   nakhoda explain <target>   why a workspace has its status (hook event or screen rule, and when)
@@ -249,6 +253,11 @@ async function main(): Promise<void> {
       process.exitCode = code;
     },
   };
+
+  if (cmd === "watch") {
+    await runWatch(argv.slice(1), fromWorkspace, callSocket, consoleIo);
+    return;
+  }
 
   if (cmd === "report") {
     await runReport(argv.slice(1), fromWorkspace, callSocket, consoleIo);

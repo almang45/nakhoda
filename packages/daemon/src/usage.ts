@@ -1,18 +1,25 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { UsageRecord } from "@nakhoda/shared";
+import { estimateCostUsd, type UsageRecord, type WatchInfo } from "@nakhoda/shared";
 import { errorCode, errorMessage, logEvent } from "./log.js";
+
+/** Claude's prompt cache lives 5 minutes: a turn after a longer pause re-writes the whole context. */
+export const CACHE_TTL_MS = 5 * 60_000;
+/** Output of the short "nothing new" reply an avoided turn would have produced. */
+export const AVOIDED_OUTPUT_TOKENS = 200;
 
 const monthOf = (ts: number): string => new Date(ts).toISOString().slice(0, 7);
 
 /** Append-only usage log, one JSONL file per UTC month, so a turn never rewrites history. */
 export class UsageLog {
   private chain: Promise<void> = Promise.resolve();
+  private readonly lastTurns = new Map<string, UsageRecord>();
 
   constructor(readonly dir: string) {}
 
   /** Never rejects: a failed write is logged and the turn goes on. */
   append(rec: UsageRecord): Promise<void> {
+    if (rec.kind === "turn") this.lastTurns.set(rec.workspaceId, rec);
     this.chain = this.chain.then(async () => {
       try {
         await fs.mkdir(this.dir, { recursive: true });
@@ -51,6 +58,47 @@ export class UsageLog {
     if (bad > 0) logEvent("warn", "usage", "usage_lines_skipped", { count: bad });
     return out.sort((a, b) => a.ts - b.ts);
   }
+
+  /** The workspace's latest turn, from memory or (after a restart) this and last month's log. */
+  async lastTurn(workspaceId: string): Promise<UsageRecord | undefined> {
+    const known = this.lastTurns.get(workspaceId);
+    if (known) return known;
+    const now = Date.now();
+    const recs = await this.read(now - 32 * 24 * 3600_000, now + 1);
+    const found = recs.findLast((r) => r.kind === "turn" && r.workspaceId === workspaceId);
+    if (found) this.lastTurns.set(workspaceId, found);
+    return found;
+  }
+}
+
+/**
+ * The turn a no-change watch check replaced, priced at the chat's last context size: a cache write when the
+ * interval outlives the cache TTL, a cache read otherwise, plus a short reply. Estimate; null cost when unknown.
+ */
+export function avoidedTurn(watch: WatchInfo, last: UsageRecord | undefined, ts = Date.now()): UsageRecord {
+  const context = last ? last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens : 0;
+  const cold = watch.everySec * 1000 > CACHE_TTL_MS;
+  const counts = {
+    inputTokens: 0,
+    outputTokens: AVOIDED_OUTPUT_TOKENS,
+    cacheReadTokens: cold ? 0 : context,
+    cacheWriteTokens: cold ? context : 0,
+  };
+  return {
+    ts,
+    kind: "avoided",
+    workspaceId: watch.workspaceId,
+    engine: last?.engine ?? "claude",
+    account: last?.account,
+    crewId: last?.crewId,
+    jobId: last?.jobId,
+    repo: last?.repo,
+    model: last?.model,
+    ...counts,
+    costUsd: estimateCostUsd(last?.model, counts),
+    watchId: watch.id,
+    intervalSec: watch.everySec,
+  };
 }
 
 export function monthsBetween(from: number, to: number): string[] {

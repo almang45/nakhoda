@@ -34,6 +34,7 @@ import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
+import { parseWatchRequest } from "./watch.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
 import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
@@ -1208,6 +1209,18 @@ async function handleSocketCommand(
     }
     case "schedule.run":
       return harness.triggerSchedule(typeof args.target === "string" ? args.target : "");
+    case "watch.add": {
+      const target = optionalString(args.target) ?? optionalString(args.fromWorkspace);
+      if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");
+      return harness.addWatch(target, parseWatchRequest(args));
+    }
+    case "watch.list":
+      return harness.watches.list();
+    case "watch.stop": {
+      const id = optionalString(args.id) ?? "";
+      if (!harness.watches.stop(id)) throw new Error(`Watch not found: ${id}`);
+      return { ok: true };
+    }
     case "ops":
       return harness.refreshOps();
     case "login-url":

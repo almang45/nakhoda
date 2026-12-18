@@ -8,6 +8,7 @@ import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
 import { OverCapError } from "../src/crewEngine.js";
+import { parseWatchRequest } from "../src/watch.js";
 import { HierarchyError, MAX_REPORT_CHARS, ParentGoneError } from "../src/hierarchy.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -994,6 +995,24 @@ describe("NakhodaHarness", () => {
       await harness.reviewJob(job.id, "approve");
       expect(job.status).toBe("done");
       expect(eventsOf("jobs_updated").at(-1)?.jobs).toContain(job);
+    });
+
+    it("wakes a chat once from a watch whose output changes on the 3rd check and logs 2 avoided turns", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", cwd: dir });
+      const script = path.join(dir, "fixture.js");
+      await fs.writeFile(script, `const fs=require("fs");const f=process.argv[2];const n=(Number(fs.existsSync(f)?fs.readFileSync(f,"utf8"):0))+1;fs.writeFileSync(f,String(n));console.log(n<3?"pending":"ready")`);
+      const w = harness.addWatch(ws.name, parseWatchRequest({ cmd: `"${process.execPath}" "${script}" "${path.join(dir, "n")}"`, every: "10m" }));
+      // The first check runs on its own right away; the next ones would wait 10 minutes.
+      await vi.waitFor(() => expect(w.checks).toBe(1));
+      await harness.watches.check(w.id);
+      await harness.watches.check(w.id);
+      expect(chat().turns).toHaveLength(1);
+      expect(lastTurn().prompt).toMatch(/^\[watch watch-[0-9a-f]+\] output changed/);
+      const recs = await harness.usage.read(0, Date.now() + 1);
+      expect(recs.filter((r) => r.kind === "avoided")).toHaveLength(2);
+      expect(recs[0]).toMatchObject({ workspaceId: ws.id, watchId: w.id, intervalSec: 600, costUsd: null });
+      await harness.removeWorkspace(ws.id);
+      expect(harness.watches.list()).toEqual([]);
     });
 
     it("records a job turn's usage with its account, crew, job and map flag", async () => {

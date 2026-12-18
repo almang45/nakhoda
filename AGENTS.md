@@ -37,6 +37,8 @@ nakhoda/
 │   │       ├── scheduleEdit.ts  # PATCH /api/schedules/:id validation (all fields checked before any is applied)
 │   │       ├── crewEdit.ts      # PATCH /api/crew/:id validation (same all-or-nothing rule); DELETE refuses crew with open jobs or schedules
 │   │       ├── scheduleRuns.ts  # Tracks one in-flight run per schedule until it finishes (chat turn end, tmux quiet, timeout)
+│   │       ├── usage.ts         # Append-only usage/<yyyy-mm>.jsonl (one line per Claude chat turn or avoided watch check)
+│   │       ├── watch.ts         # Zero-token watches: execFile (no shell, 30 s timeout, 256 KiB cap), wake the chat on change/match only
 │   │       ├── delivery/        # channels.ts (env + 0600 channels.json), format.ts, transport.ts (retry/backoff), index.ts
 │   │       ├── server.ts        # REST API, static web app, /ws/events, /ws/terminal/:id, Unix socket
 │   │       ├── stateMigration.ts # One-shot removal of legacy herdr state + viewer sessions
@@ -99,6 +101,8 @@ nakhoda checkpoints "$NAKHODA_WORKSPACE"
 nakhoda rollback "$NAKHODA_WORKSPACE" 3     # refuses while working unless --force; saves a pre-rollback checkpoint
 nakhoda changes "$NAKHODA_WORKSPACE"        # uncommitted changes against HEAD
 nakhoda diff "$NAKHODA_WORKSPACE" src/a.ts  # unified diff; every changed file without a path
+nakhoda watch --cmd "gh run list -L1" --until completed --every 5m   # daemon-side check; wakes this chat only on change/match
+nakhoda watch --pr https://github.com/acme/app/pull/7 | watch list | watch stop <id>
 nakhoda schedule list
 nakhoda schedule pause|resume|run <id|name>
 nakhoda login-url   # Web UI login URL (contains the API token)
