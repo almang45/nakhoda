@@ -25,7 +25,7 @@ test("summarizeRun turns CPU-time deltas into % of one core and sums RSS per tic
   close(run.daemon.cpuMean, (20 + 10 + 40) / 3);
   close(run.daemon.cpuP95, 40);
   assert.equal(run.daemon.rssPeakKb, 104448);
-  // tmux: pid 21 exits and pid 22 starts at 102 (no delta on its first tick): 10, 5, 0+5.
+  // tmux: pid 21 exits and pid 22 shows up at 102 but is 50 s old (it newly matched), so no delta: 10, 5, 0+5.
   close(run.tmux.cpuMean, (10 + 5 + 5) / 3);
   assert.equal(run.tmux.rssPeakKb, 14336);
   close(run.total.cpuMean, (30 + 15 + 45) / 3);
@@ -33,15 +33,21 @@ test("summarizeRun turns CPU-time deltas into % of one core and sums RSS per tic
   assert.equal(run.total.rssPeakKb, 103424 + 14336);
 });
 
-test("a reused pid with lower CPU time gets no delta", () => {
-  const rows = parseCsv("ts,group,pid,cpu_s,rss_kb,comm\n1,ui,5,9.0,1,a\n2,ui,5,0.5,1,b\n3,ui,5,0.7,1,b");
-  const run = summarizeRun(rows);
-  close(run.ui.cpuMean, (0 + 20) / 2);
+const H = "ts,group,pid,cpu_s,rss_kb,etime_s,comm";
+
+test("a reused pid with lower CPU time is a new process: whole CPU time if born since the last tick", () => {
+  const run = summarizeRun(parseCsv(`${H}\n1,ui,5,9.0,1,90,a\n2,ui,5,0.5,1,0,b\n3,ui,5,0.7,1,1,b`));
+  close(run.ui.cpuMean, (50 + 20) / 2);
+});
+
+test("a pid first seen mid-run counts its CPU time only when it is younger than the tick", () => {
+  const rows = parseCsv(`${H}\n1,tmux,1,0,1,9,t\n2,tmux,1,0,1,10,t\n2,tmux,7,0.30,1,1,c\n2,tmux,8,5.00,1,40,old`);
+  close(summarizeRun(rows).tmux.cpuMean, 30);
 });
 
 test("parseCsv rejects a wrong header and malformed lines", () => {
   assert.throws(() => parseCsv("pid,cpu\n1,2"), /unexpected CSV header/);
-  assert.throws(() => parseCsv("ts,group,pid,cpu_s,rss_kb,comm\nx,ui,1,0,0,a"), /bad CSV line 2/);
+  assert.throws(() => parseCsv(`${H}\nx,ui,1,0,0,0,a`), /bad CSV line 2/);
 });
 
 test("medianRun picks the middle run by total mean CPU", () => {

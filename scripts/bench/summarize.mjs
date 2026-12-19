@@ -2,7 +2,7 @@
 // Turns sample.sh CSVs (one per run) plus optional probe JSON into a docs/bench results row.
 // Usage: summarize.mjs --variant NAME --sessions N [--probe FILE] [--typometer "P50 / P95"] run1.csv [run2.csv ...]
 // With several runs the median run (by total mean CPU) is reported, as docs/bench/README.md prescribes.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -18,18 +18,20 @@ export function percentile(values, p) {
 
 export function parseCsv(text) {
   const [header, ...lines] = text.trim().split("\n");
-  if (header !== "ts,group,pid,cpu_s,rss_kb,comm") throw new Error(`unexpected CSV header: ${header}`);
+  if (header !== "ts,group,pid,cpu_s,rss_kb,etime_s,comm") throw new Error(`unexpected CSV header: ${header}`);
   return lines.map((line, i) => {
-    const [ts, group, pid, cpu, rss] = line.split(",");
-    const row = { ts: Number(ts), group, pid, cpu: Number(cpu), rss: Number(rss) };
-    if (![row.ts, row.cpu, row.rss].every(Number.isFinite)) throw new Error(`bad CSV line ${i + 2}: ${line}`);
+    const [ts, group, pid, cpu, rss, etime] = line.split(",");
+    const row = { ts: Number(ts), group, pid, cpu: Number(cpu), rss: Number(rss), etime: Number(etime) };
+    if (![row.ts, row.cpu, row.rss, row.etime].every(Number.isFinite)) throw new Error(`bad CSV line ${i + 2}: ${line}`);
     return row;
   });
 }
 
 /**
  * Per group: mean and p95 CPU (% of one core) over tick-to-tick CPU-time deltas, and peak RSS (KiB) of the
- * group's summed RSS per tick. A pid's first tick has no delta, so a process younger than one tick counts 0 CPU.
+ * group's summed RSS per tick. A pid first seen at a tick counts its whole CPU time when it is no older than the
+ * tick (born since the last snapshot), else none. Processes that live between two snapshots are never seen, so the
+ * means are lower bounds (e.g. the daemon's short tmux list-sessions/capture-pane clients).
  */
 export function summarizeRun(rows) {
   const ticks = [...new Set(rows.map((r) => r.ts))].sort((a, b) => a - b);
@@ -42,11 +44,14 @@ export function summarizeRun(rows) {
     const cpu = new Map(groups.map((g) => [g, 0]));
     const rss = new Map(groups.map((g) => [g, 0]));
     const seen = new Map();
+    const dt = prevTs === null ? null : ts - prevTs;
     for (const r of rows.filter((row) => row.ts === ts)) {
       rss.set(r.group, rss.get(r.group) + r.rss);
       const before = prev.get(r.pid);
-      // ps CPU time only grows for a live pid; a drop means the pid was reused, so it has no delta yet.
-      if (before && r.cpu >= before.cpu && prevTs !== null) cpu.set(r.group, cpu.get(r.group) + r.cpu - before.cpu);
+      // ps CPU time only grows for a live pid; a drop means the pid was reused by a new process.
+      const same = before && r.cpu >= before.cpu;
+      if (dt !== null && same) cpu.set(r.group, cpu.get(r.group) + r.cpu - before.cpu);
+      else if (dt !== null && r.etime <= dt) cpu.set(r.group, cpu.get(r.group) + r.cpu);
       seen.set(r.pid, r);
     }
     prev.clear();
@@ -131,7 +136,8 @@ function main() {
   process.stdout.write(`${formatRow({ ...opts, run, probe })}\n\n${formatDetail(run)}\n`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// realpath: run through a symlink, argv[1] is the link while import.meta.url is the target.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     main();
   } catch (err) {
