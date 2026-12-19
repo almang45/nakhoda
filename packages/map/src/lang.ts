@@ -104,8 +104,29 @@ export function receiverType(recv: string): string | null {
 }
 
 /**
+ * The grammar folder shipped with a packaged app, looked up from the executable: `map-wasm/` beside it, then where
+ * Tauri puts resources (`../Resources` in a macOS .app, `../lib/Nakhoda` in a deb or AppImage). The CLI is usually
+ * started through a symlink, so the paths are taken from the real file.
+ */
+export function bundledWasmDir(exe: string = process.execPath): string {
+  let real = exe;
+  try {
+    real = fs.realpathSync(exe);
+  } catch {
+    // unreadable link target: the path as given is the only lead left
+  }
+  const bin = path.dirname(real);
+  const tried = [path.join(bin, "map-wasm"), path.join(bin, "..", "Resources", "map-wasm"), path.join(bin, "..", "lib", "Nakhoda", "map-wasm")];
+  const found = tried.find((dir) => fs.existsSync(path.join(dir, "tree-sitter.wasm")));
+  if (found) return found;
+  throw new Error(
+    `tree-sitter grammars not found: set NAKHODA_MAP_WASM_DIR to a folder with tree-sitter.wasm and tree-sitter-<lang>.wasm (tried ${tried.join(", ")})`,
+  );
+}
+
+/**
  * Directory holding tree-sitter.wasm and the tree-sitter-<lang>.wasm grammars: NAKHODA_MAP_WASM_DIR, else the
- * installed tree-sitter-wasms package, else `map-wasm/` next to the executable (a bun-compiled sidecar has no node_modules).
+ * installed tree-sitter-wasms package, else the packaged app's folder (a bun-compiled sidecar has no node_modules).
  */
 export function wasmDir(): string {
   const pinned = process.env.NAKHODA_MAP_WASM_DIR;
@@ -113,9 +134,7 @@ export function wasmDir(): string {
   try {
     return path.join(path.dirname(createRequire(import.meta.url).resolve("tree-sitter-wasms/package.json")), "out");
   } catch {
-    const beside = path.join(path.dirname(process.execPath), "map-wasm");
-    if (fs.existsSync(beside)) return beside;
-    throw new Error("tree-sitter grammars not found: set NAKHODA_MAP_WASM_DIR to a folder with tree-sitter.wasm and tree-sitter-<lang>.wasm");
+    return bundledWasmDir();
   }
 }
 
