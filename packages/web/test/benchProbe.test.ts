@@ -1,6 +1,9 @@
+import { statSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import {
+  FIXTURE_BYTES,
   clickWorkspace,
   createBenchProbe,
   installBenchProbe,
@@ -16,6 +19,8 @@ import { registerTerminal } from "../src/terminalRegistry";
 class FakeTerm {
   line = "";
   inputs: string[] = [];
+  /** One visible row: the probe scans the viewport, which here is the single line. */
+  readonly rows = 1;
   private parsed = new Set<() => void>();
   private rendered = new Set<() => void>();
   readonly buffer: { active: object };
@@ -25,6 +30,7 @@ class FakeTerm {
       active: {
         baseY: 0,
         cursorY: 0,
+        viewportY: 0,
         get cursorX() {
           return line().length;
         },
@@ -144,6 +150,45 @@ describe("measureSwitch", () => {
     expect(stats).toEqual({ n: 4, rejected: 0, p50: 30, p95: 50, max: 50 });
   });
 
+  it("watches the pane that re-registered right after mounting, not the disposed first one", async () => {
+    const c = clock();
+    const live = fakeTerm();
+    let offs: (() => void)[] = [];
+    const click = (id: string) =>
+      queueMicrotask(() => {
+        offs = [registerTerminal(id, fakeTerm().asTerminal()), registerTerminal(id, live.asTerminal())];
+        setTimeout(() => {
+          c.advance(40);
+          live.write("snapshot");
+        }, 0);
+      });
+    const stats = await measureSwitch(["ws-s"], 1, { now: c.now, click, settleMs: 0 });
+    cleanups.push(() => offs.forEach((off) => off()));
+    expect(stats).toMatchObject({ n: 1, rejected: 0, p50: 40 });
+  });
+
+  it("rejects an attach that shows an error or an exit note instead of, or right after, its snapshot", async () => {
+    let offs: (() => void)[] = [];
+    const attach = (lines: string[]) => (id: string) =>
+      queueMicrotask(() => {
+        const t = fakeTerm();
+        offs.push(registerTerminal(id, t.asTerminal()));
+        setTimeout(() => {
+          for (const line of lines) {
+            t.line = "";
+            t.write(line);
+          }
+        }, 0);
+      });
+    const failed = await measureSwitch(["ws-e"], 1, { click: attach(["[terminal error: refused]"]), timeoutMs: 20, settleMs: 0 });
+    offs.forEach((off) => off());
+    offs = [];
+    const ended = await measureSwitch(["ws-x"], 1, { click: attach(["$ ", "[session ended]"]), settleMs: 5 });
+    cleanups.push(() => offs.forEach((off) => off()));
+    expect(failed).toMatchObject({ n: 0, rejected: 1 });
+    expect(ended).toMatchObject({ n: 0, rejected: 1 });
+  });
+
   it("rejects a workspace already on screen and a click that mounts nothing", async () => {
     cleanups.push(registerTerminal("ws-a", fakeTerm().asTerminal()));
     const clicked: string[] = [];
@@ -166,6 +211,14 @@ describe("clickWorkspace", () => {
     expect(() => clickWorkspace('x"] , *')).toThrow(/not a workspace id/);
     expect(() => clickWorkspace("ws-missing")).toThrow(/no sidebar row/);
   });
+
+  it("checks every row exists before the first switch, so no samples are lost midway", async () => {
+    document.body.innerHTML = '<button data-workspace-id="ws-a1"></button>';
+    let clicks = 0;
+    document.querySelector("button")!.addEventListener("click", () => clicks++);
+    await expect(createBenchProbe().switch(["ws-a1", "ws-hidden"], 1)).rejects.toThrow(/no sidebar row for workspace ws-hidden/);
+    expect(clicks).toBe(0);
+  });
 });
 
 describe("measureFlood", () => {
@@ -185,7 +238,13 @@ describe("measureFlood", () => {
       fixtureBytes: 1024 * 1024,
     });
     expect(result).toEqual({ ms: 2000, mib: 2, mibPerSec: 1 });
-    expect(t.inputs[0]).toBe("for i in $(seq 2); do cat '/repo/docs/bench/fixtures/claude-session.typescript'; done; printf '%s_%s\\n' BENCH DONE\r");
+    expect(t.inputs[0]).toBe("clear; for i in $(seq 2); do cat '/repo/docs/bench/fixtures/claude-session.typescript'; done; printf '%s_%s\\n' BENCH DONE\r");
+  });
+
+  it("knows the committed fixture's size, so MiB/s stays right if the fixture is regenerated", () => {
+    // Vitest runs from packages/web; under jsdom import.meta.url is not a file: URL.
+    const fixture = path.resolve(process.cwd(), "../../docs/bench/fixtures/claude-session.typescript");
+    expect(statSync(fixture).size).toBe(FIXTURE_BYTES);
   });
 
   it("refuses a path that could break out of the quotes and fails on timeout", async () => {

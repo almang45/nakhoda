@@ -45,7 +45,7 @@ declare global {
   }
 }
 
-type ProbeTerminal = Pick<Terminal, "input" | "onWriteParsed" | "onRender" | "buffer">;
+type ProbeTerminal = Pick<Terminal, "input" | "onWriteParsed" | "onRender" | "buffer" | "rows">;
 
 const ECHO_CHARS = "abcdefghijklmnopqrstuvwxyz";
 const ERASE = "\x7f";
@@ -55,6 +55,10 @@ export const FIXTURE_BYTES = 108_954;
 export const FLOOD_LOOPS = 193;
 const WORKSPACE_ID = /^[\w-]+$/;
 const PLAIN_PATH = /^[\w./ -]+$/;
+// shortcut: TerminalPane writes its exit/error note as a line of its own in brackets ("[session ended]",
+// "[terminal error: …]"); a snapshot line that is only bracketed text would look the same. Upgrade to a pane
+// state flag in the registry if that ever misfires.
+const PANE_END_LINE = /^\[[^\]]+\]$/;
 
 const defaultNow = () => performance.now();
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -109,13 +113,19 @@ function cellBeforeCursor(term: ProbeTerminal): string {
   return b.getLine(b.baseY + b.cursorY)?.getCell(b.cursorX - 1)?.getChars() ?? "";
 }
 
-function screenHas(term: ProbeTerminal, text: string): boolean {
+function viewportLines(term: ProbeTerminal): string[] {
   const b = term.buffer.active;
-  const row = b.baseY + b.cursorY;
-  for (let y = Math.max(0, row - 2); y <= row; y++) {
-    if (b.getLine(y)?.translateToString(true).includes(text)) return true;
-  }
-  return false;
+  const lines: string[] = [];
+  for (let y = b.viewportY; y < b.viewportY + term.rows; y++) lines.push(b.getLine(y)?.translateToString(true) ?? "");
+  return lines;
+}
+
+function screenHas(term: ProbeTerminal, text: string): boolean {
+  return viewportLines(term).some((line) => line.includes(text));
+}
+
+function paneEnded(term: ProbeTerminal): boolean {
+  return viewportLines(term).some((line) => PANE_END_LINE.test(line.trim()));
 }
 
 /**
@@ -141,16 +151,22 @@ export async function measureEcho(term: ProbeTerminal, n: number, opts: ProbeOpt
   return latencyStats(samples, rejected);
 }
 
-export function clickWorkspace(id: string): void {
+export function workspaceRow(id: string): HTMLButtonElement {
   if (!WORKSPACE_ID.test(id)) throw new Error(`not a workspace id: ${id}`);
   const row = document.querySelector<HTMLButtonElement>(`button[data-workspace-id="${id}"]`);
-  if (!row) throw new Error(`no sidebar row for workspace ${id}`);
-  row.click();
+  if (!row) throw new Error(`no sidebar row for workspace ${id} (collapsed or filtered out?)`);
+  return row;
+}
+
+export function clickWorkspace(id: string): void {
+  workspaceRow(id).click();
 }
 
 /**
- * Clicks each workspace in turn and times click → first render after the attach snapshot is parsed (#62's
- * acceptance number). A workspace already on screen mounts no new pane, so it counts as rejected.
+ * Clicks each workspace in turn and times click → first render after the first parsed chunk of the attach snapshot
+ * (#62's acceptance number; later snapshot chunks are not waited for). A workspace already on screen mounts no new
+ * pane, and a pane that shows an exit/error note instead of (or right after) its snapshot is a failed attach: both
+ * count as rejected.
  */
 export async function measureSwitch(
   ids: string[],
@@ -169,11 +185,14 @@ export async function measureSwitch(
       const start = now();
       const registered = nextRegistration(id, timeoutMs);
       click(id);
-      const term = await registered;
-      const ms = term ? await renderAfterWrite(term, start, Math.max(0, timeoutMs - (now() - start)), now) : null;
-      if (ms === null) rejected++;
-      else samples.push(ms);
+      const first = await registered;
+      // The pane may register again right after mounting (StrictMode, an effect re-run); watch the live one.
+      const term = first ? (getTerminal(id) ?? first) : null;
+      const left = Math.max(0, timeoutMs - (now() - start));
+      const ms = term ? await renderAfterWrite(term, start, left, now, () => !paneEnded(term)) : null;
       await sleep(settleMs);
+      if (ms === null || !term || paneEnded(term)) rejected++;
+      else samples.push(ms);
     }
   }
   return latencyStats(samples, rejected);
@@ -191,7 +210,8 @@ export async function measureFlood(
   const start = now();
   const done = renderAfterWrite(term, start, timeoutMs, now, () => screenHas(term, FLOOD_MARKER));
   // printf joins the marker's halves, so the echoed command line itself never matches.
-  term.input(`for i in $(seq ${loops}); do cat '${fixturePath}'; done; printf '%s_%s\\n' BENCH DONE\r`, true);
+  // clear first, so the marker lands in the viewport whatever the prompt looks like.
+  term.input(`clear; for i in $(seq ${loops}); do cat '${fixturePath}'; done; printf '%s_%s\\n' BENCH DONE\r`, true);
   const ms = await done;
   if (ms === null) throw new Error(`flood did not finish within ${timeoutMs} ms`);
   const mib = (loops * fixtureBytes) / (1024 * 1024);
@@ -219,6 +239,8 @@ export function createBenchProbe(): BenchProbe {
       return results.echo;
     },
     async switch(ids, rounds = 10) {
+      // Fail before round 1 rather than lose the samples taken so far to a row that is not in the sidebar.
+      for (const id of ids) workspaceRow(id);
       results.switch = await measureSwitch(ids, rounds);
       return results.switch;
     },
