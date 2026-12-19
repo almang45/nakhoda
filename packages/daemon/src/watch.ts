@@ -8,6 +8,8 @@ import { errorMessage, logEvent } from "./log.js";
 export const WATCH_CHECK_TIMEOUT_MS = 30_000;
 export const WATCH_MAX_OUTPUT_BYTES = 256 * 1024;
 export const WATCH_MAX_ERRORS = 3;
+/** Well under the daemon's 5 s shutdown backstop, so the last state write still runs. */
+export const WATCH_DRAIN_MS = 3_000;
 const MIN_EVERY_MS = 10_000;
 const MAX_EVERY_MS = 24 * 3600_000;
 const DEFAULT_EVERY_MS = 5 * 60_000;
@@ -173,7 +175,7 @@ export function parseWatchRequest(args: Record<string, unknown>): WatchRequest {
   return { command, until, everyMs: parseEvery(args.every) };
 }
 
-export type RunCheck = (command: string[], opts: { cwd: string; env: Record<string, string> }) => Promise<string>;
+export type RunCheck = (command: string[], opts: { cwd: string; env: Record<string, string>; signal?: AbortSignal }) => Promise<string>;
 
 /** execFile of the resolved absolute path without a shell, a per-check timeout, and stdout capped (the cap truncates, it does not fail). */
 export const runCheck: RunCheck = async (command, opts) => {
@@ -183,9 +185,11 @@ export const runCheck: RunCheck = async (command, opts) => {
     execFile(
       bin,
       command.slice(1),
-      { cwd: opts.cwd, env: opts.env, timeout: WATCH_CHECK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: WATCH_MAX_OUTPUT_BYTES },
+      // The signal kills the child on shutdown; its timeout timer dies with the daemon.
+      { cwd: opts.cwd, env: opts.env, timeout: WATCH_CHECK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: WATCH_MAX_OUTPUT_BYTES, signal: opts.signal },
       (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
+        if (err.name === "AbortError") return reject(new Error("aborted"));
         if ((err as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(stdout);
         if (err.killed) return reject(new Error(`timed out after ${WATCH_CHECK_TIMEOUT_MS / 1000}s`));
         const detail = String(stderr).trim().slice(-500);
@@ -247,7 +251,9 @@ function assertStored(w: WatchInfo): void {
 export class WatchService {
   private readonly entries = new Map<string, Entry>();
   private disposed = false;
+  /** Wakes being delivered: the only phase of a check that still changes saved state after dispose(). */
   private readonly inflight = new Set<Promise<CheckResult>>();
+  private readonly abort = new AbortController();
 
   constructor(private readonly deps: WatchDeps) {}
 
@@ -326,6 +332,7 @@ export class WatchService {
   /** Daemon shutdown: timers stop, the persisted watches stay for the next start. */
   dispose(): void {
     this.disposed = true;
+    this.abort.abort();
     for (const entry of this.entries.values()) entry.timer?.clear();
     this.entries.clear();
   }
@@ -358,8 +365,8 @@ export class WatchService {
     return this.disposed || this.entries.get(id) !== entry;
   }
 
-  /** Shutdown: waits (bounded) for checks still running, so what a delivered wake changed is saved before the last write. */
-  async drain(ms = WATCH_CHECK_TIMEOUT_MS): Promise<void> {
+  /** Shutdown: waits (bounded) for wakes in delivery, so what a delivered wake changed is saved before the last write. */
+  async drain(ms = WATCH_DRAIN_MS): Promise<void> {
     if (this.inflight.size === 0) return;
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Promise<boolean>((resolve) => {
@@ -370,8 +377,7 @@ export class WatchService {
     clearTimeout(timer);
   }
 
-  check(id: string): Promise<CheckResult> {
-    const run = this.checkOnce(id);
+  private track(run: Promise<CheckResult>): Promise<CheckResult> {
     this.inflight.add(run);
     const forget = (): void => {
       this.inflight.delete(run);
@@ -380,7 +386,7 @@ export class WatchService {
     return run;
   }
 
-  private async checkOnce(id: string): Promise<CheckResult> {
+  async check(id: string): Promise<CheckResult> {
     const entry = this.entries.get(id);
     if (!entry) return "gone";
     const { info } = entry;
@@ -389,18 +395,18 @@ export class WatchService {
       this.stop(id);
       return "gone";
     }
-    if (info.pendingNotice) return this.deliverNotice(entry);
+    if (info.pendingNotice) return this.track(this.deliverNotice(entry));
     info.lastCheckAt = Date.now();
     let out: string;
     try {
-      out = await (this.deps.run ?? runCheck)(info.command, ctx);
+      out = await (this.deps.run ?? runCheck)(info.command, { cwd: ctx.cwd, env: ctx.env, signal: this.abort.signal });
     } catch (err) {
       if (this.stale(id, entry)) return "gone";
       info.consecutiveErrors++;
       logEvent("warn", "watch", "watch_check_failed", { watchId: id, consecutiveErrors: info.consecutiveErrors, error: errorMessage(err) });
       if (info.consecutiveErrors < WATCH_MAX_ERRORS) return "error";
       info.pendingNotice = `[watch ${id}] stopped after ${WATCH_MAX_ERRORS} failed checks of \`${info.command.join(" ")}\`: ${errorMessage(err)}`;
-      return this.deliverNotice(entry);
+      return this.track(this.deliverNotice(entry));
     }
     if (this.stale(id, entry)) return "gone";
     info.consecutiveErrors = 0;
@@ -416,6 +422,12 @@ export class WatchService {
     }
     const why = matched ? `matched "${info.until}"` : "output changed";
     const text = `[watch ${id}] ${why}: \`${info.command.join(" ")}\`\n${out.slice(-WAKE_OUTPUT_CHARS)}`;
+    return this.track(this.deliverNews(entry, text, digest, matched));
+  }
+
+  private async deliverNews(entry: Entry, text: string, digest: string, matched: boolean): Promise<CheckResult> {
+    const { info } = entry;
+    const id = info.id;
     try {
       await this.deps.wake(info.workspaceId, text);
     } catch (err) {
@@ -441,6 +453,8 @@ export class WatchService {
       await this.deps.wake(info.workspaceId, info.pendingNotice ?? "");
     } catch (err) {
       if (err instanceof ChatBusyError) return "busy";
+      // Refused by shutdown: the watch and its notice stay saved for the next start.
+      if (this.disposed) return "gone";
       logEvent("warn", "watch", "watch_wake_failed", { watchId: info.id, error: errorMessage(err) });
     }
     if (!this.stop(info.id)) this.remove(info);

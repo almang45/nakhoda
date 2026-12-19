@@ -503,8 +503,11 @@ export class NakhodaHarness {
 
   /** After stop(): waits for watch checks still running, then writes the state for the last time. */
   async flushAfterStop(): Promise<void> {
-    await this.watches.drain();
-    await this.store.flush();
+    try {
+      await this.watches.drain();
+    } finally {
+      await this.store.flush();
+    }
   }
 
   async usageReport(range: { from: number; to: number }): Promise<UsageReport> {

@@ -1060,6 +1060,8 @@ describe("NakhodaHarness", () => {
           return sent;
         });
       };
+      /** Shutdown drains only wakes already being delivered, so a test stops once the wake has begun. */
+      const wakeBegun = (): Promise<void> => vi.waitFor(() => expect(vi.mocked(harness.sendMessage)).toHaveBeenCalled());
 
       it("writes the new baseline of a wake that reached the chat", async () => {
         let out = "a";
@@ -1091,10 +1093,53 @@ describe("NakhodaHarness", () => {
         await harness.watches.check(w.id);
         stopAround("after");
         const pending = harness.watches.check(w.id);
+        await wakeBegun();
         await harness.flushAfterStop();
         expect(await pending).toBe("failed");
         expect(lastTurn().prompt).toMatch(/stopped after 3 failed checks/);
         expect((await onDisk()).watches).toEqual([]);
+      });
+
+      it("keeps a stop notice that shutdown refused", async () => {
+        watchOut = async () => {
+          throw new Error("exit 1");
+        };
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.consecutiveErrors).toBe(1));
+        await harness.watches.check(w.id);
+        const turns = chat().turns.length;
+        stopAround("before");
+        const pending = harness.watches.check(w.id);
+        await wakeBegun();
+        await harness.flushAfterStop();
+        expect(await pending).toBe("gone");
+        expect(chat().turns).toHaveLength(turns);
+        const [saved] = (await onDisk()).watches;
+        expect(saved).toMatchObject({ id: w.id, pendingNotice: expect.stringMatching(/stopped after 3 failed checks/) });
+      });
+
+      it("still writes the state when a wake outlasts the drain", async () => {
+        let out = "a";
+        watchOut = async () => out;
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.checks).toBe(1));
+        let sending = false;
+        vi.spyOn(harness, "sendMessage").mockImplementationOnce(() => {
+          sending = true;
+          return new Promise(() => undefined);
+        });
+        out = "b";
+        void harness.watches.check(w.id);
+        await vi.waitFor(() => expect(sending).toBe(true));
+        harness.stop();
+        vi.spyOn(process.stderr, "write").mockReturnValue(true);
+        const closed = harness.flushAfterStop();
+        await vi.advanceTimersByTimeAsync(3_000);
+        await closed;
+        // checks=2 was set by the hung check and only the final write can have put it on disk.
+        expect((await onDisk()).watches[0]).toMatchObject({ id: w.id, checks: 2 });
       });
 
       it("starts no turn once stopped, and keeps the news for the next start", async () => {
@@ -1109,6 +1154,7 @@ describe("NakhodaHarness", () => {
         out = "b";
         vi.spyOn(process.stderr, "write").mockReturnValue(true);
         const pending = harness.watches.check(w.id);
+        await wakeBegun();
         await harness.flushAfterStop();
         expect(await pending).toBe("failed");
         expect(chat().turns).toHaveLength(turns);

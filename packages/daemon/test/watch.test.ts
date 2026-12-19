@@ -86,6 +86,15 @@ describe("runCheck", () => {
     await expect(runCheck(["no-such-bin-xyz"], { cwd: os.tmpdir(), env })).rejects.toThrow(/not found/);
   });
 
+  it("kills the child when its signal aborts", async () => {
+    const ac = new AbortController();
+    const started = Date.now();
+    const run = runCheck([process.execPath, "-e", "setTimeout(() => {}, 20000)"], { cwd: os.tmpdir(), env, signal: ac.signal });
+    setTimeout(() => ac.abort(), 200);
+    await expect(run).rejects.toThrow(/aborted/);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
   it("returns stdout, caps it, and rejects a failing command with its stderr", async () => {
     expect(await runCheck([process.execPath, "-e", "console.log('hi')"], { cwd: os.tmpdir(), env })).toBe("hi\n");
     const big = await runCheck([process.execPath, "-e", `process.stdout.write("x".repeat(${WATCH_MAX_OUTPUT_BYTES * 2}))`], { cwd: os.tmpdir(), env });
@@ -241,6 +250,25 @@ describe("WatchService", () => {
     delivered();
     expect(await pending).toBe("failed");
     expect(stored).toEqual([]);
+  });
+
+  it("aborts a running check on dispose and does not wait for it in drain", async () => {
+    let signal: AbortSignal | undefined;
+    const { svc, deps } = service({
+      run: (_c, opts) => {
+        signal = opts.signal;
+        return new Promise(() => undefined);
+      },
+    });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr checks 7" }));
+    void svc.check(w.id);
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    svc.dispose();
+    expect(signal?.aborted).toBe(true);
+    const started = Date.now();
+    await svc.drain();
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(deps.wake).not.toHaveBeenCalled();
   });
 
   it("does nothing with a check that finishes after stop or dispose", async () => {
