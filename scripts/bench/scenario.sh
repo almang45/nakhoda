@@ -47,9 +47,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case "$sessions$bps$warmup$duration$port$attach" in
-  *[!0-9]*) echo "scenario.sh: numeric options take whole numbers" >&2; exit 2 ;;
-esac
+for n in "$sessions" "$bps" "$warmup" "$duration" "$port" "$attach"; do
+  case "$n" in
+    ''|*[!0-9]*) echo "scenario.sh: numeric options take whole numbers, got '${n}'" >&2; exit 2 ;;
+  esac
+done
 # Base 10, so 03210 is caught as 3210 (the daemon's Number() would bind it) rather than compared as a string.
 port=$(( 10#$port ))
 if [ -z "$variant" ]; then
@@ -126,8 +128,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-mkdir -p "${tmp}/data" "$out"
-"$node_bin" "$daemon_js" --port "$port" --data "${tmp}/data" > "${tmp}/daemon.log" 2>&1 &
+mkdir -p "${tmp}/data" "${tmp}/home" "$out"
+# Own HOME: the daemon mirrors its sessions into ~/.cache/claude-andon/sessions and prunes other nakhoda-*.json
+# there, so with the real HOME it would rewrite the live daemon's Andon files. It also keeps the user's shell rc
+# (prompts, plugins) out of the bench shells, whose HOME the tmux server inherits.
+HOME="${tmp}/home" "$node_bin" "$daemon_js" --port "$port" --data "${tmp}/data" > "${tmp}/daemon.log" 2>&1 &
 daemon_pid=$!
 
 for _ in $(seq 1 40); do
@@ -151,6 +156,25 @@ for i in $(seq 1 "$idle"); do
 done
 new_ws "bench-echo" "exec cat"
 echo "created ${sessions} workspaces (${producers} replay at ${bps} B/s, ${idle} idle, 1 cat) on tmux -L ${sock}" >&2
+
+# The replay command is typed into a shell; make sure every producer really runs it before measuring.
+replaying() {
+  local n=0 tty
+  for tty in $(tmux -L "$sock" list-panes -a -F '#{pane_tty}'); do
+    # Not pgrep -t: macOS pgrep does not match these ptys. A here-string avoids grep -q's SIGPIPE race.
+    if grep -qF "${bench}/replay.sh" <<< "$(ps -o command= -t "${tty#/dev/}")"; then n=$(( n + 1 )); fi
+  done
+  echo "$n"
+}
+for _ in $(seq 1 20); do
+  [ "$(replaying)" -ge "$producers" ] && break
+  sleep 0.5
+done
+running="$(replaying)"
+if [ "$running" -lt "$producers" ]; then
+  echo "scenario.sh: only ${running} of ${producers} producers run replay.sh after 10 s" >&2
+  exit 1
+fi
 
 if [ "$attach" -gt 0 ]; then
   names=(bench-echo)
@@ -200,6 +224,19 @@ bash "${bench}/sample.sh" --out "${csv}.part" --warmup "$warmup" --duration "$du
 sample_pid=$!
 wait "$sample_pid"
 sample_pid=""
+# A daemon or tmux server that died mid-run stops its rows; the missing ticks would read as 0% CPU.
+if ! kill -0 "$daemon_pid" 2>/dev/null || ! tmux -L "$sock" has-session 2>/dev/null; then
+  echo "scenario.sh: the bench daemon or its tmux server died during sampling, discarding this run" >&2
+  exit 1
+fi
+if [ "$hold" -eq 1 ]; then
+  # A WebContent swapped on reload (or a helper that quit) would have been sampled as a frozen, wrong pid set.
+  after_webkit="$(bash "${bench}/sample.sh" webkit-pids --new-since "${tmp}/webkit-before")"
+  if [ "$after_webkit" != "$new_webkit" ]; then
+    echo "scenario.sh: the UI's WebKit processes changed during sampling (${new_webkit} -> ${after_webkit}), discarding this run" >&2
+    exit 1
+  fi
+fi
 if [ -n "$attach_pid" ] && ! kill -0 "$attach_pid" 2>/dev/null; then
   echo "scenario.sh: attach.mjs died during sampling; this run was not attached, discarding it" >&2
   exit 1
