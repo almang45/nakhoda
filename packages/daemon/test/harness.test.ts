@@ -1156,7 +1156,7 @@ describe("NakhodaHarness", () => {
         const pending = harness.watches.check(w.id);
         await wakeBegun();
         await harness.flushAfterStop();
-        expect(await pending).toBe("failed");
+        expect(await pending).toBe("gone");
         expect(chat().turns).toHaveLength(turns);
         const [saved] = (await onDisk()).watches;
         expect(saved).toMatchObject({ id: w.id, baseline: before });

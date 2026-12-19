@@ -185,7 +185,7 @@ export const runCheck: RunCheck = async (command, opts) => {
     execFile(
       bin,
       command.slice(1),
-      // The signal kills the child on shutdown; its timeout timer dies with the daemon.
+      // The signal kills the child on shutdown (gh only, not its children: its git calls are short-lived).
       { cwd: opts.cwd, env: opts.env, timeout: WATCH_CHECK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: WATCH_MAX_OUTPUT_BYTES, signal: opts.signal },
       (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
@@ -433,6 +433,8 @@ export class WatchService {
     } catch (err) {
       // The chat is mid-turn: keep the old baseline so the next check reports the same news.
       if (err instanceof ChatBusyError) return "busy";
+      // Refused by shutdown: keep the watch and its baseline, so the news is sent after the restart.
+      if (this.disposed) return "gone";
       logEvent("warn", "watch", "watch_wake_failed", { watchId: id, error: errorMessage(err) });
       this.stop(id);
       return "failed";

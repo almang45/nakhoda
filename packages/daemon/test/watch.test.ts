@@ -252,6 +252,23 @@ describe("WatchService", () => {
     expect(stored).toEqual([]);
   });
 
+  it("keeps a watch and its baseline when shutdown refuses the news wake", async () => {
+    let refuse: (e: Error) => void = () => undefined;
+    const wake = vi.fn(() => new Promise<void>((_r, j) => (refuse = j)));
+    const { svc, stored } = service({ run: vi.fn().mockResolvedValueOnce("a").mockResolvedValue("b"), wake });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
+    expect(await svc.check(w.id)).toBe("avoided");
+    const before = stored[0].baseline;
+    const pending = svc.check(w.id);
+    await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+    svc.dispose();
+    refuse(new Error("Nakhoda is shutting down"));
+    expect(await pending).toBe("gone");
+    // Still persisted with the old baseline, so the restart sends the news again.
+    expect(stored).toHaveLength(1);
+    expect(stored[0].baseline).toBe(before);
+  });
+
   it("aborts a running check on dispose and does not wait for it in drain", async () => {
     let signal: AbortSignal | undefined;
     const { svc, deps } = service({
