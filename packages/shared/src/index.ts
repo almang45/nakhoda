@@ -702,3 +702,90 @@ export interface PullRequestDiff {
   diff: string;
   truncated: boolean;
 }
+
+export * from "./pricing.js";
+
+/**
+ * One line of `<data dir>/usage/<yyyy-mm>.jsonl`. A "turn" is a finished Claude chat turn with the cost Claude
+ * reported; "avoided" is a watch check that found nothing new, priced as the turn it replaced (an estimate).
+ */
+export interface UsageRecord {
+  ts: number;
+  kind: "turn" | "avoided";
+  workspaceId: string;
+  engine: AgentEngine;
+  account?: string;
+  crewId?: string;
+  jobId?: string;
+  /** Git top level of the workspace's cwd; null outside a repo. */
+  repo?: string | null;
+  /** The project map (MCP tools and brief) was on for this turn. */
+  mapEnabled?: boolean;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Prompt size (input + cache read + cache write) of the turn's last API call; the token fields sum every call. */
+  contextTokens?: number;
+  /** null: no price for the model ("unknown"); tokens still count. */
+  costUsd: number | null;
+  watchId?: string;
+  intervalSec?: number;
+}
+
+/** A zero-token watch (`nakhoda watch`): the daemon runs a read-only command and wakes the chat only on news. */
+export interface WatchInfo {
+  id: string;
+  workspaceId: string;
+  /** argv run without a shell. */
+  command: string[];
+  /** Regex source; a match wakes the chat and ends the watch. */
+  until?: string;
+  everySec: number;
+  createdAt: number;
+  checks: number;
+  /** No-change checks, each one AI turn not taken. */
+  avoided: number;
+  consecutiveErrors: number;
+  lastCheckAt?: number;
+  /** sha256 of the last output the chat knows; persisted instead of the output itself. */
+  baseline?: string;
+  /** The watch has stopped; this notice still has to reach the chat (it was busy). */
+  pendingNotice?: string;
+}
+
+export interface UsageTotals {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Sum of the priced turns; see unpricedTurns for the ones whose cost is unknown. */
+  costUsd: number;
+  unpricedTurns: number;
+}
+
+/** One arm of the per-repo map A/B: prompt tokens (input + cache read + cache write) per turn. */
+export interface UsageMapArm {
+  turns: number;
+  promptTokensPerTurn: number;
+}
+
+/** GET /api/usage: Claude chat turns in [from, to), and the turns watches avoided (estimates). */
+export interface UsageReport {
+  from: number;
+  to: number;
+  used: UsageTotals;
+  byEngine: Record<string, UsageTotals>;
+  byAccount: Record<string, UsageTotals>;
+  byCrew: Record<string, UsageTotals>;
+  byJob: Record<string, UsageTotals>;
+  /** Estimated: what the no-change watch checks would have cost as chat turns. */
+  avoided: UsageTotals;
+  /** Estimated cost of the same work driven by a bare CLI: used + avoided. */
+  bareCliUsd: number;
+  mapAb: Array<{ repo: string; on: UsageMapArm; off: UsageMapArm }>;
+  /** Says the map comparison is not a controlled experiment; shown wherever mapAb is. */
+  mapAbNote: string;
+}

@@ -37,6 +37,8 @@ nakhoda/
 │   │       ├── scheduleEdit.ts  # PATCH /api/schedules/:id validation (all fields checked before any is applied)
 │   │       ├── crewEdit.ts      # PATCH /api/crew/:id validation (same all-or-nothing rule); DELETE refuses crew with open jobs or schedules
 │   │       ├── scheduleRuns.ts  # Tracks one in-flight run per schedule until it finishes (chat turn end, tmux quiet, timeout)
+│   │       ├── usage.ts         # Append-only usage/<yyyy-mm>.jsonl (one line per Claude chat turn or avoided watch check)
+│   │       ├── watch.ts         # Zero-token watches: positive allow-list of read-only gh subcommands and their exact flags (`assertReadOnlyCommand`, re-checked on resume; git is refused because repo config and .gitattributes can make it run programs), chat workspaces only; the own-workspace rule is advisory (fromWorkspace is client-sent, as for `send`; list/stop are not owner-checked); execFile of the resolved path (no shell, 30 s timeout, 256 KiB cap); shutdown aborts running checks and waits up to 3 s for wakes being delivered (`drain`) before the last state write and a stopped harness starts no turn; wake the chat on change or a literal --until substring only; kept in state.json (output hash only), resumed on start
 │   │       ├── delivery/        # channels.ts (env + 0600 channels.json), format.ts, transport.ts (retry/backoff), index.ts
 │   │       ├── server.ts        # REST API, static web app, /ws/events, /ws/terminal/:id, Unix socket
 │   │       ├── stateMigration.ts # One-shot removal of legacy herdr state + viewer sessions
@@ -99,6 +101,9 @@ nakhoda checkpoints "$NAKHODA_WORKSPACE"
 nakhoda rollback "$NAKHODA_WORKSPACE" 3     # refuses while working unless --force; saves a pre-rollback checkpoint
 nakhoda changes "$NAKHODA_WORKSPACE"        # uncommitted changes against HEAD
 nakhoda diff "$NAKHODA_WORKSPACE" src/a.ts  # unified diff; every changed file without a path
+nakhoda watch --cmd "gh run list -L 1" --until completed --every 5m   # daemon-side read-only gh check; wakes this chat only on change or when the output contains the text
+nakhoda watch --pr https://github.com/acme/app/pull/7 | watch list | watch stop <id>
+nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]   # same report as GET /api/usage and the Usage page; avoided turns are estimates
 nakhoda schedule list
 nakhoda schedule pause|resume|run <id|name>
 nakhoda login-url   # Web UI login URL (contains the API token)

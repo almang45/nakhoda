@@ -34,6 +34,8 @@ import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
+import { parseWatchRequest } from "./watch.js";
+import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
 import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
@@ -320,6 +322,11 @@ export async function startServer(options: {
         const ref = parsePullRequestUrl(url.searchParams.get("url") ?? "");
         if (!ref) throw new ValidationError("url must be a https://github.com/<owner>/<repo>/pull/<number> link");
         sendJson(res, 200, await fetchPullRequest(ref));
+        return;
+      }
+
+      if (pathname === "/api/usage" && req.method === "GET") {
+        sendJson(res, 200, await harness.usageReport(parseUsageRange(url.searchParams.get("from"), url.searchParams.get("to"))));
         return;
       }
 
@@ -1096,7 +1103,7 @@ export async function startServer(options: {
     httpServer.close();
     // Upgraded and keep-alive sockets would otherwise keep close() pending forever.
     httpServer.closeAllConnections();
-    await harness.store.flush();
+    await harness.flushAfterStop();
   };
 
   return { harness, httpServer, unixServer, loginUrl: login, close };
@@ -1208,6 +1215,22 @@ async function handleSocketCommand(
     }
     case "schedule.run":
       return harness.triggerSchedule(typeof args.target === "string" ? args.target : "");
+    case "watch.add": {
+      // Advisory, as for send: fromWorkspace comes from the client, and watch.list/watch.stop check no owner.
+      const from = optionalString(args.fromWorkspace);
+      const target = optionalString(args.target) ?? from;
+      if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");
+      return harness.addWatch(target, parseWatchRequest(args), from);
+    }
+    case "usage":
+      return harness.usageReport(parseUsageRange(args.from, args.to));
+    case "watch.list":
+      return harness.watches.list();
+    case "watch.stop": {
+      const id = optionalString(args.id) ?? "";
+      if (!harness.watches.stop(id)) throw new Error(`Watch not found: ${id}`);
+      return { ok: true };
+    }
     case "ops":
       return harness.refreshOps();
     case "login-url":

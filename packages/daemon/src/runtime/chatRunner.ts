@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import type { ChatMessage, Workspace } from "@nakhoda/shared";
+import type { ChatMessage, TokenCounts, Workspace } from "@nakhoda/shared";
 import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
 
 export interface ChatTurnCallbacks {
@@ -11,6 +11,27 @@ export interface ChatTurnCallbacks {
   /** The turn was stopped by a signal (user interrupt, shutdown); partialText may be empty. */
   onInterrupted: (partialText: string) => void;
   onError: (err: string) => void;
+  /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
+  onUsage?: (usage: TurnUsage) => void;
+}
+
+export interface TurnUsage extends TokenCounts {
+  model?: string;
+  costUsd: number;
+  /** Prompt size of the turn's last main-chain API call; absent when no assistant event carried usage. */
+  contextTokens?: number;
+}
+
+/** The model that cost the most in a turn's `modelUsage` (subagents may run on a cheaper one). */
+export function primaryModel(modelUsage: unknown): string | undefined {
+  if (!modelUsage || typeof modelUsage !== "object") return undefined;
+  let best: string | undefined;
+  let bestCost = -1;
+  for (const [model, u] of Object.entries(modelUsage as Record<string, { costUSD?: unknown }>)) {
+    const cost = Number(u?.costUSD ?? 0) || 0;
+    if (cost > bestCost) [best, bestCost] = [model, cost];
+  }
+  return best;
 }
 
 /** A second turn on a workspace would race the first for sessionId, messages and status. */
@@ -153,6 +174,7 @@ export class ChatRunner {
 
     const assistantMsgId = crypto.randomUUID();
     let emittedAssistant = false;
+    let contextTokens: number | undefined;
 
     const appendPlainLine = (line: string): void => {
       fullReply += (fullReply ? "\n" : "") + line;
@@ -183,7 +205,12 @@ export class ChatRunner {
       }
 
       if (evt.type === "assistant" && evt.message && typeof evt.message === "object") {
-        const message = evt.message as { content?: Array<Record<string, unknown>> };
+        const message = evt.message as { content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
+        // The result event sums every call; one call's prompt is the context a next turn would re-read. Subagent calls carry parent_tool_use_id.
+        if (message.usage && !evt.parent_tool_use_id) {
+          const u = message.usage;
+          contextTokens = Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0);
+        }
         for (const block of message.content ?? []) {
           if (block.type === "text" && typeof block.text === "string") {
             fullReply = block.text;
@@ -227,6 +254,15 @@ export class ChatRunner {
             },
           });
         }
+        cb.onUsage?.({
+          model: primaryModel(evt.modelUsage),
+          inputTokens: Number(usage.input_tokens ?? 0),
+          outputTokens: Number(usage.output_tokens ?? 0),
+          cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+          cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
+          costUsd: cost,
+          ...(contextTokens === undefined ? {} : { contextTokens }),
+        });
         cb.onUpdateWorkspace({
           usage: {
             inputTokens: workspace.usage.inputTokens + Number(usage.input_tokens ?? 0),
