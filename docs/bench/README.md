@@ -81,6 +81,22 @@ for Split View rows, one `bench-out-*` beside it.
 
 `--sessions 5` / `30` gives the #62 RSS-growth rows.
 
+### In-app probe (`?bench=1`, Nakhoda only)
+
+Append `&bench=1` to the isolated daemon's login URL (`scenario.sh --hold` prints it). Then, from the Safari Web
+Inspector console, `window.__nakhodaBench` gives you the following (the module only loads with that flag, so
+normal sessions don't carry it):
+
+| Call | Measures |
+|---|---|
+| `await __nakhodaBench.echo(200)` | `bench-echo` must be the only pane on screen (`cat`). It types one letter per 100 ms and times `term.input()` → the `onRender` after that letter's echo is parsed. A sample pairs only with its own letter, which must sit just before the cursor. Each letter is erased again, so there are no wraps and no late-echo mix-ups. A sample with no echo within 1 s is rejected. |
+| `await __nakhodaBench.switch(["ws-…", "ws-…"], 10)` | It clicks each sidebar row in turn (`data-workspace-id`) and times click → the first render after the new pane has parsed its attach snapshot (#62's number). A workspace that is already on screen counts as rejected. Ids come from `nakhoda list` against the isolated daemon. |
+| `await __nakhodaBench.flood("/abs/path/docs/bench/fixtures/claude-session.typescript")` | It runs in an idle shell pane (`bench-idle-1`, the only pane on screen): it cats the fixture 193 times (20 MiB) and times that to the rendered end marker. The result is MiB/s, so it shows whether the parser or the renderer is the limit. |
+
+`copy(__nakhodaBench.json())` copies the results in the shape `summarize.mjs --probe FILE` reads. The probe reports
+p50 / p95 / max plus `n` and `rejected`. Run `echo` and `switch` with only the measured pane visible (no Split View)
+unless the row says otherwise.
+
 ### Typometer (manual, cross-app echo latency)
 
 Not run yet: needs a display, Accessibility and Screen Recording permission.
@@ -135,7 +151,7 @@ resolution/scale, window size, power source, fixture pace.
 | Nakhoda WebGL + #62 | 5 / 15 / 30 | | | | | |
 | Herdr | 15 | n/a | | n/a | | |
 
-The in-app columns come from the `?bench=1` probe (PR 2); they measure to xterm's render callback, not to photons,
+The in-app columns come from the `?bench=1` probe; they measure to xterm's render callback, not to photons,
 so they only compare Nakhoda variants with each other. Typometer is the only cross-app latency number.
 
 Measured results: [`results/`](results/).
