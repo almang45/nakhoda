@@ -28,6 +28,7 @@ vi.mock("../src/components/ChangesPanel", () => ({ ChangesPanel: () => null }));
 vi.mock("../src/components/CheckpointsButton", () => ({ CheckpointsButton: () => null }));
 
 const { TerminalPane } = await import("../src/components/TerminalPane");
+const { getTerminal } = await import("../src/terminalRegistry");
 
 interface FakeSocket {
   url: string;
@@ -88,5 +89,17 @@ describe("TerminalPane after an exit", () => {
     expect(onDelete).toHaveBeenCalled();
     fireEvent.click(screen.getByText("Restart"));
     expect(sockets.at(-1)!.url).toContain("?launch=agent");
+  });
+
+  it("hands its terminal to the registry while mounted, for the ?bench=1 probe", () => {
+    const { rerender, unmount } = render(<TerminalPane workspace={base} />);
+    const first = getTerminal("ws-a");
+    expect(first).toBeDefined();
+    rerender(<TerminalPane workspace={{ ...base, id: "ws-b" }} />);
+    expect(getTerminal("ws-a")).toBeUndefined();
+    expect(getTerminal("ws-b")).toBeDefined();
+    expect(getTerminal("ws-b")).not.toBe(first);
+    unmount();
+    expect(getTerminal("ws-b")).toBeUndefined();
   });
 });

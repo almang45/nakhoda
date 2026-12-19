@@ -71,6 +71,7 @@ function Row({
       >
         <button
           onClick={(e) => onSelect(w, e.shiftKey)}
+          data-workspace-id={w.id}
           // Herdr-style: rows never take focus, so the terminal keeps the cursor and Tab stays in it.
           onMouseDown={(e) => e.preventDefault()}
           tabIndex={-1}
