@@ -28,7 +28,7 @@ export function formatUsageReport(r: UsageReport): string[] {
     const keys = Object.keys(map);
     if (keys.length === 0) continue;
     out.push(`${title}:`);
-    for (const k of keys.sort()) out.push(line(k, map[k]));
+    for (const k of keys.sort((a, b) => Number(a > b) - Number(a < b))) out.push(line(k, map[k]));
   }
   out.push(`Avoided by watches (estimate): ${r.avoided.turns} turns, ${cost(r.avoided)}`);
   const saved = r.bareCliUsd > 0 ? ` (${Math.round((r.avoided.costUsd / r.bareCliUsd) * 100)}% saved)` : "";

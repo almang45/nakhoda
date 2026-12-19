@@ -194,7 +194,7 @@ const MAX_RANGE_DAYS = 3 * 366;
 export function parseUsageRange(fromArg: unknown, toArg: unknown, now = Date.now()): { from: number; to: number } {
   const day = (v: unknown, name: string): number | undefined => {
     if (v === undefined || v === null || v === "") return undefined;
-    const ms = typeof v === "string" && DATE.test(v) ? Date.parse(`${v}T00:00:00Z`) : NaN;
+    const ms = typeof v === "string" && DATE.test(v) ? Date.parse(`${v}T00:00:00Z`) : Number.NaN;
     if (Number.isNaN(ms)) throw new ValidationError(`${name} must be a date like 2026-01-31`);
     return ms;
   };
