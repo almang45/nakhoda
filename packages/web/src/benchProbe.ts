@@ -45,20 +45,23 @@ declare global {
   }
 }
 
-type ProbeTerminal = Pick<Terminal, "input" | "onWriteParsed" | "onRender" | "buffer" | "rows">;
+type ProbeTerminal = Pick<Terminal, "input" | "write" | "onWriteParsed" | "onRender" | "buffer" | "rows">;
 
 const ECHO_CHARS = "abcdefghijklmnopqrstuvwxyz";
 const ERASE = "\x7f";
-const FLOOD_MARKER = "BENCH_DONE";
-/** docs/bench/fixtures/claude-session.typescript; 193 loops of it are 20 MiB. */
-export const FIXTURE_BYTES = 108_954;
-export const FLOOD_LOOPS = 193;
+/** docs/bench/fixtures/claude-session.typescript; 190 loops of it are about 20 MiB. */
+export const FIXTURE_BYTES = 110_887;
+export const FLOOD_LOOPS = 190;
+/** The daemon's resync frame (tmuxControl sync()) starts with a terminal reset; the fixture has none. */
+const RESYNC = "\x1bc";
 const WORKSPACE_ID = /^[\w-]+$/;
 const PLAIN_PATH = /^[\w./ -]+$/;
 // shortcut: TerminalPane writes its exit/error note as a line of its own in brackets ("[session ended]",
-// "[terminal error: …]"); a snapshot line that is only bracketed text would look the same. Upgrade to a pane
-// state flag in the registry if that ever misfires.
-const PANE_END_LINE = /^\[[^\]]+\]$/;
+// "[terminal error: …]"); a snapshot line that is only bracketed text would look the same, and a note that
+// wraps past the pane width or holds "]" (other than an error) is missed. Upgrade to a pane state flag in the
+// registry if that ever misfires.
+const PANE_END_LINE = /^\[(?:[^\]]+\]$|terminal error: |exited with )/;
+let floodRuns = 0;
 
 const defaultNow = () => performance.now();
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -120,8 +123,8 @@ function viewportLines(term: ProbeTerminal): string[] {
   return lines;
 }
 
-function screenHas(term: ProbeTerminal, text: string): boolean {
-  return viewportLines(term).some((line) => line.includes(text));
+function screenHasLine(term: ProbeTerminal, text: string): boolean {
+  return viewportLines(term).some((line) => line.trim() === text);
 }
 
 function paneEnded(term: ProbeTerminal): boolean {
@@ -207,15 +210,43 @@ export async function measureFlood(
   // The path is typed into a shell inside single quotes.
   if (!PLAIN_PATH.test(fixturePath)) throw new Error("fixture path may only contain letters, digits, spaces and _ . / -");
   const { now = defaultNow, timeoutMs = 120_000, loops = FLOOD_LOOPS, fixtureBytes = FIXTURE_BYTES } = opts;
+  // A marker per run, so a previous run's marker still on screen never ends this one.
+  const run = ++floodRuns;
+  const marker = `BENCH_DONE_${run}`;
+  const expected = loops * fixtureBytes;
+  // Count what reaches xterm: on a tmux pause the daemon drops output and redraws the pane, which would
+  // otherwise time a flood that never happened.
+  const encoder = new TextEncoder();
+  const write = term.write;
+  let written = 0;
+  let resynced = false;
+  term.write = (data, callback) => {
+    if (typeof data === "string") {
+      written += encoder.encode(data).length;
+      if (data.includes(RESYNC)) resynced = true;
+    } else {
+      written += data.length;
+    }
+    write.call(term, data, callback);
+  };
   const start = now();
-  const done = renderAfterWrite(term, start, timeoutMs, now, () => screenHas(term, FLOOD_MARKER));
-  // printf joins the marker's halves, so the echoed command line itself never matches.
-  // clear first, so the marker lands in the viewport whatever the prompt looks like.
-  term.input(`clear; for i in $(seq ${loops}); do cat '${fixturePath}'; done; printf '%s_%s\\n' BENCH DONE\r`, true);
-  const ms = await done;
-  if (ms === null) throw new Error(`flood did not finish within ${timeoutMs} ms`);
-  const mib = (loops * fixtureBytes) / (1024 * 1024);
-  return { ms, mib, mibPerSec: mib / (ms / 1000) };
+  try {
+    const done = renderAfterWrite(term, start, timeoutMs, now, () => screenHasLine(term, marker));
+    // printf joins the marker's parts, so the echoed command line itself never matches.
+    // clear first, so the marker lands in the viewport whatever the prompt looks like.
+    term.input(`clear; for i in $(seq ${loops}); do cat '${fixturePath}'; done; printf '%s_%s_%s\\n' BENCH DONE ${run}\r`, true);
+    const ms = await done;
+    if (ms === null) throw new Error(`flood did not finish within ${timeoutMs} ms`);
+    const mib = (n: number) => n / (1024 * 1024);
+    if (resynced || written < expected) {
+      throw new Error(
+        `tmux dropped output (pane paused/resynced): wrote ${mib(written).toFixed(1)} of ${mib(expected).toFixed(1)} MiB`
+      );
+    }
+    return { ms, mib: mib(expected), mibPerSec: mib(expected) / (ms / 1000) };
+  } finally {
+    term.write = write;
+  }
 }
 
 function soleTerminal(): string {

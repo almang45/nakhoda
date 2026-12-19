@@ -180,7 +180,8 @@ describe("measureSwitch", () => {
           }
         }, 0);
       });
-    const failed = await measureSwitch(["ws-e"], 1, { click: attach(["[terminal error: refused]"]), timeoutMs: 20, settleMs: 0 });
+    // An error note whose message holds "]" still counts as an end note.
+    const failed = await measureSwitch(["ws-e"], 1, { click: attach(["[terminal error: [x] refused]"]), timeoutMs: 20, settleMs: 0 });
     offs.forEach((off) => off());
     offs = [];
     const ended = await measureSwitch(["ws-x"], 1, { click: attach(["$ ", "[session ended]"]), settleMs: 5 });
@@ -222,23 +223,47 @@ describe("clickWorkspace", () => {
 });
 
 describe("measureFlood", () => {
-  it("types the cat loop and times it to the rendered end marker", async () => {
-    const c = clock();
-    const t = fakeTerm((self) =>
+  const MiB = 1024 * 1024;
+  /** A shell that echoes the command, prints `bytes` of fixture (then `extra`) and its end marker. */
+  const flooder = (c: ReturnType<typeof clock>, bytes: number, extra = "") =>
+    fakeTerm((self, data) =>
       queueMicrotask(() => {
-        self.write("for i in ...; printf '%s_%s\\n' BENCH DONE");
+        self.write(data);
+        self.write("x".repeat(bytes) + extra);
         c.advance(2000);
         self.line = "";
-        self.write("BENCH_DONE");
+        self.write(`BENCH_DONE_${/BENCH DONE (\d+)/.exec(data)?.[1]}`);
       })
     );
-    const result = await measureFlood(t.asTerminal(), "/repo/docs/bench/fixtures/claude-session.typescript", {
-      now: c.now,
-      loops: 2,
-      fixtureBytes: 1024 * 1024,
-    });
+  const fixture = "/repo/docs/bench/fixtures/claude-session.typescript";
+
+  it("types the cat loop and times it to its own rendered end marker", async () => {
+    const c = clock();
+    const t = flooder(c, 2 * MiB);
+    const result = await measureFlood(t.asTerminal(), fixture, { now: c.now, loops: 2, fixtureBytes: MiB });
     expect(result).toEqual({ ms: 2000, mib: 2, mibPerSec: 1 });
-    expect(t.inputs[0]).toBe("clear; for i in $(seq 2); do cat '/repo/docs/bench/fixtures/claude-session.typescript'; done; printf '%s_%s\\n' BENCH DONE\r");
+    expect(t.inputs[0]).toMatch(
+      /^clear; for i in \$\(seq 2\); do cat '\/repo\/docs\/bench\/fixtures\/claude-session\.typescript'; done; printf '%s_%s_%s\\n' BENCH DONE \d+\r$/
+    );
+    // The probe's own write wrapper is gone afterwards.
+    expect(t.write).toBe(FakeTerm.prototype.write);
+  });
+
+  it("never ends on an earlier run's marker", async () => {
+    const t = fakeTerm((self) => queueMicrotask(() => self.write("BENCH_DONE_1")));
+    await expect(measureFlood(t.asTerminal(), fixture, { loops: 1, fixtureBytes: 1, timeoutMs: 20 })).rejects.toThrow(
+      /did not finish/
+    );
+  });
+
+  it("fails when tmux dropped output: fewer bytes than the loop prints, or a resync redraw", async () => {
+    const c = clock();
+    await expect(
+      measureFlood(flooder(c, MiB).asTerminal(), fixture, { now: c.now, loops: 2, fixtureBytes: MiB })
+    ).rejects.toThrow(/dropped output.*wrote 1\.0 of 2\.0 MiB/);
+    await expect(
+      measureFlood(flooder(c, 2 * MiB, "\x1bc$ ").asTerminal(), fixture, { now: c.now, loops: 2, fixtureBytes: MiB })
+    ).rejects.toThrow(/paused\/resynced/);
   });
 
   it("knows the committed fixture's size, so MiB/s stays right if the fixture is regenerated", () => {
