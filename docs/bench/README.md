@@ -53,6 +53,9 @@ not a recorded one.
 pnpm build
 # Headless: daemon + tmux cost with no UI attached (no control clients, no xterm).
 scripts/bench/scenario.sh --sessions 15
+# Headless with 2 "visible" panes: attach.mjs opens the terminal sockets of bench-echo and bench-out-1 and drains
+# them, so the daemon does its real fan-out (tmux -C client, %output parsing, JSON frames) with no renderer.
+scripts/bench/scenario.sh --sessions 15 --attach 2
 # With a UI: prints the login URL for the isolated daemon, waits for Enter, samples the new WebKit helpers too.
 scripts/bench/scenario.sh --sessions 15 --hold --variant "Nakhoda DOM"
 # Three runs per row; the median run (by total mean CPU) is reported:

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { formatRow, medianRun, parseCsv, percentile, summarizeRun } from "./summarize.mjs";
+import { formatDetail, formatRow, medianRun, parseCsv, percentile, summarizeRun } from "./summarize.mjs";
 
 const fixture = fileURLToPath(new URL("testdata/run.csv", import.meta.url));
 const script = fileURLToPath(new URL("summarize.mjs", import.meta.url));
@@ -55,6 +55,12 @@ test("formatRow fills missing groups and probe values with n/a", () => {
   const run = { daemon: { cpuMean: 12.34, rssPeakKb: 204800 }, tmux: { cpuMean: 1, rssPeakKb: 10240 } };
   const row = formatRow({ variant: "Nakhoda DOM", sessions: 15, run, probe: { echo: { p50: 3.21, p95: 8 } } });
   assert.equal(row, "| Nakhoda DOM | 15 | 3.2 / 8.0 ms | n/a | n/a | n/a / 12.3% / 1.0% | n/a / 200 MiB / 10 MiB |");
+});
+
+test("formatDetail lists ui, daemon, tmux, other groups, then total", () => {
+  const s = { cpuMean: 1, cpuP95: 2, rssPeakKb: 1024 };
+  const out = formatDetail({ total: s, extra: s, tmux: s, daemon: s });
+  assert.deepEqual(out.split("\n").slice(2).map((l) => l.split(" | ")[0]), ["| daemon", "| tmux", "| extra", "| total"]);
 });
 
 test("the CLI prints the row and the per-group detail", () => {

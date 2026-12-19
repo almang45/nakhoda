@@ -95,7 +95,10 @@ export function formatRow({ variant, sessions, run, probe = {}, typometer }) {
 
 export function formatDetail(run) {
   const lines = ["| Group | CPU mean | CPU p95 | RSS peak |", "|---|---|---|---|"];
-  for (const [g, s] of Object.entries(run)) lines.push(`| ${g} | ${pct(s.cpuMean)} | ${pct(s.cpuP95)} | ${mib(s.rssPeakKb)} |`);
+  // Fixed order (ui, daemon, tmux, others, total) so runs compare line by line.
+  const rank = (g) => (g === "total" ? Infinity : GROUPS.includes(g) ? GROUPS.indexOf(g) : GROUPS.length);
+  const entries = Object.entries(run).sort(([a], [b]) => rank(a) - rank(b));
+  for (const [g, s] of entries) lines.push(`| ${g} | ${pct(s.cpuMean)} | ${pct(s.cpuP95)} | ${mib(s.rssPeakKb)} |`);
   return lines.join("\n");
 }
 

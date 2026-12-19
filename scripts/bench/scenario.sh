@@ -2,14 +2,15 @@
 # Runs the #63 benchmark scenario against an isolated Nakhoda daemon and prints one results row.
 #
 #   scenario.sh [--sessions N] [--bps BYTES] [--warmup S] [--duration S] [--port PORT] [--out DIR]
-#               [--variant NAME] [--hold] [--ui-pids PID,...] [--keep]
+#               [--variant NAME] [--attach K] [--hold] [--ui-pids PID,...] [--keep]
 #
 # N workspaces (default 15): floor((N-1)/2) run replay.sh, the rest minus one are idle shells, one runs `cat`
 # (pure echo for latency probes). The daemon gets its own data dir, port (default 3310) and tmux socket, and every
 # inherited NAKHODA_*/JIDOKA_* variable is dropped, so the live daemon and its tmux server are never touched.
 # --hold prints the login URL and waits for Enter before sampling, so a UI (Safari tab or the probe) can attach;
-# WebKit helpers started meanwhile are sampled as the "ui" group, plus any --ui-pids. --keep leaves the daemon,
-# tmux server and data dir running for inspection. Requires `pnpm build` first.
+# WebKit helpers started meanwhile are sampled as the "ui" group, plus any --ui-pids. --attach K opens K terminal
+# sockets headlessly (bench-echo plus K-1 producers, attach.mjs) so the daemon fans out output as for K visible
+# panes. --keep leaves the daemon, tmux server and data dir running for inspection. Requires `pnpm build` first.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,6 +22,7 @@ duration=120
 port=3310
 out="${TMPDIR:-/tmp}/nakhoda-bench-results"
 variant="Nakhoda headless (no UI attached)"
+attach=0
 hold=0
 keep=0
 ui_pids=""
@@ -34,18 +36,20 @@ while [ $# -gt 0 ]; do
     --port) port="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
     --variant) variant="$2"; shift 2 ;;
+    --attach) attach="$2"; shift 2 ;;
     --hold) hold=1; shift ;;
     --ui-pids) ui_pids="$2"; shift 2 ;;
     --keep) keep=1; shift ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "scenario.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-case "$sessions$bps$warmup$duration$port" in
+case "$sessions$bps$warmup$duration$port$attach" in
   *[!0-9]*) echo "scenario.sh: numeric options take whole numbers" >&2; exit 2 ;;
 esac
 [ "$sessions" -ge 3 ] || { echo "scenario.sh: --sessions must be >= 3" >&2; exit 2; }
+[ "$attach" -le $(( (sessions - 1) / 2 + 1 )) ] || { echo "scenario.sh: --attach exceeds bench-echo + producers" >&2; exit 2; }
 if [ "$port" = "3210" ]; then
   echo "scenario.sh: refusing port 3210, the live daemon's port" >&2
   exit 2
@@ -69,11 +73,16 @@ export NAKHODA_TMUX_SOCKET="$sock"
 export NAKHODA_ALLOWED_ORIGINS="http://127.0.0.1:${port},http://localhost:${port}"
 export NAKHODA_SOCKET="${tmp}/data/nakhoda.sock"
 daemon_pid=""
+attach_pid=""
 
 cleanup() {
   if [ "$keep" -eq 1 ]; then
     echo "kept: daemon pid ${daemon_pid:-none}, tmux -L ${sock}, data ${tmp}" >&2
     return
+  fi
+  if [ -n "$attach_pid" ] && kill -0 "$attach_pid" 2>/dev/null; then
+    kill -TERM "$attach_pid" 2>/dev/null || true
+    wait "$attach_pid" 2>/dev/null || true
   fi
   if [ -n "$daemon_pid" ] && kill -0 "$daemon_pid" 2>/dev/null; then
     kill -TERM "$daemon_pid" 2>/dev/null || true
@@ -113,6 +122,14 @@ for i in $(seq 1 "$idle"); do
 done
 new_ws "bench-echo" "exec cat"
 echo "created ${sessions} workspaces (${producers} replay at ${bps} B/s, ${idle} idle, 1 cat) on tmux -L ${sock}" >&2
+
+if [ "$attach" -gt 0 ]; then
+  names=(bench-echo)
+  for i in $(seq 1 $(( attach - 1 ))); do names+=("bench-out-${i}"); done
+  node "${bench}/attach.mjs" --port "$port" --data "${tmp}/data" "${names[@]}" &
+  attach_pid=$!
+  echo "attached ${attach} headless panes: ${names[*]}" >&2
+fi
 
 ui_group=()
 if [ "$hold" -eq 1 ]; then
