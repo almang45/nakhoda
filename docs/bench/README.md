@@ -20,11 +20,16 @@ Groups:
 
 | Group | Nakhoda | Herdr |
 |---|---|---|
-| ui | WebKit helpers that appeared after `--hold` (`com.apple.WebKit.*` pid diff), plus `--ui-pids` | the Herdr GUI process(es) |
+| ui | Safari and the WebKit helpers that appeared after `--hold` (`com.apple.WebKit.*` pid diff; Safari must not be running before), plus `--ui-pids` | the Herdr GUI process(es) |
 | daemon | the isolated `node packages/daemon/dist/index.js` | `herdr-core` |
 | tmux | the bench tmux server and its `tmux -C` control clients | n/a |
 
 Workload processes (`replay.sh`, `cat`, shells) are in no group in either app: they are the load, not its cost.
+
+CPU is the per-pid growth of ps CPU time between two 1 s snapshots. A pid first seen at a snapshot counts its whole
+CPU time only if its age (`etime`) shows it was born since the previous one. Processes that start and end between
+two snapshots are never seen, such as the short `tmux list-sessions`/`capture-pane` clients the daemon forks on each
+3 s status poll, so **CPU means are lower bounds**.
 
 ### Isolation
 
@@ -43,9 +48,9 @@ Never point the benchmark at the live daemon. `scenario.sh` enforces it:
 regenerate with `node scripts/bench/gen-fixture.mjs > docs/bench/fixtures/claude-session.typescript`). It has the
 character of a Claude Code turn: 24-bit colour, box drawing, a `\r`-redrawn spinner line, `⏺`/`⎿` tool blocks and
 red/green diff blocks. A real recording was not used because it costs a paid turn and would need scrubbing of
-paths and identities; the synthetic one contains none. It is 106 KiB; `replay.sh` paces it at `--bps` (default
-4000 B/s per producer, 28 KB/s for 7 producers) in 400-byte chunks every 100 ms, so the pace is the stated rate,
-not a recorded one.
+paths and identities; the synthetic one contains none. It is 106 KiB. `replay.sh` plays it at a **fixed 4000 B/s per producer** (`--bps`; 28 KB/s for 7 producers) in
+400-byte chunks every 100 ms. That is a constant rate, not a recorded agent's pace, which bursts, so state the
+pace with every result.
 
 ## How to run
 
@@ -56,16 +61,19 @@ scripts/bench/scenario.sh --sessions 15
 # Headless with 2 "visible" panes: attach.mjs opens the terminal sockets of bench-echo and bench-out-1 and drains
 # them, so the daemon does its real fan-out (tmux -C client, %output parsing, JSON frames) with no renderer.
 scripts/bench/scenario.sh --sessions 15 --attach 2
-# With a UI: prints the login URL for the isolated daemon, waits for Enter, samples the new WebKit helpers too.
+# With a UI (quit Safari first): prints the login URL, waits for Enter, samples Safari + its new WebKit helpers.
 scripts/bench/scenario.sh --sessions 15 --hold --variant "Nakhoda DOM"
-# Three runs per row; the median run (by total mean CPU) is reported:
-node scripts/bench/summarize.mjs --variant "Nakhoda DOM" --sessions 15 "$TMPDIR"/nakhoda-bench-results/*.csv
+# Each run lands in OUT/<variant slug>-n<N>/ (default OUT is $TMPDIR/nakhoda-bench-results); only completed runs
+# get a .csv. Three runs per row; the median run (by total mean CPU) is reported:
+node scripts/bench/summarize.mjs --variant "Nakhoda DOM" --sessions 15 "$TMPDIR"/nakhoda-bench-results/nakhoda-dom-n15/*.csv
 ```
 
 The desktop app cannot be pointed at the isolated daemon: `src-tauri/src/lib.rs` starts its sidecar with a fixed
 `--port 3210` and the default data dir. The UI rows are therefore measured in a **Safari** tab on the isolated
-daemon's login URL (same WebKit engine as the app's WKWebView; Safari's own `Safari` process is not in the ui group,
-only the WebKit helpers that appear while attaching). Keep only that tab open, show the `bench-echo` workspace and,
+daemon's login URL (same WebKit engine as the app's WKWebView). `--hold` refuses to start while Safari runs,
+because the before/after diff would miss Safari's shared GPU and Networking helpers (where WebGL cost lands). It
+prints every pid it will count, so a helper another app started meanwhile can be spotted, and fails if no new
+`WebContent` process appeared. Keep only that tab open, show the `bench-echo` workspace and,
 for Split View rows, one `bench-out-*` beside it.
 
 `--sessions 5` / `30` gives the #62 RSS-growth rows.
