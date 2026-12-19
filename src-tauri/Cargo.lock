@@ -2084,7 +2084,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nakhoda-desktop"
-version = "0.3.1"
+version = "0.3.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2094,6 +2094,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-shell",
  "tauri-plugin-updater",
+ "tauri-plugin-window-state",
 ]
 
 [[package]]
@@ -3724,6 +3725,21 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "tauri-plugin-window-state"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c7ac6e8c4ace7deb355d922d1fb82cce3d5b9801b1b64ce0243f2f2d0040219"
+dependencies = [
+ "bitflags",
+ "log",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

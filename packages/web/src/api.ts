@@ -5,11 +5,13 @@ import type {
   ChatPermissionMode,
   Checkpoint,
   FileDiff,
+  PullRequestDiff,
   WorkspaceChanges,
   CrewJob,
   CrewMember,
   DeliveryChannelsState,
   HerdrTerminalList,
+  BackgroundAgentList,
   NakhodaSettings,
   MemoryFile,
   MemoryKind,
@@ -26,10 +28,23 @@ import type {
   Space,
   StatusExplanation,
   TranscriptSearchHit,
+  UsageReport,
   Workspace,
   WorkspaceRemovalResult,
 } from "@nakhoda/shared";
 import { UnauthorizedError, authHeaders, markAuthorized, markUnauthorized } from "./auth";
+
+/** Fields editable via PATCH /api/crew/:id; templateSlug null detaches the template. */
+export interface CrewPatch {
+  name?: string;
+  role?: string;
+  engine?: AgentEngine;
+  engines?: AgentEngine[];
+  defaultCwd?: string;
+  templateSlug?: string | null;
+}
+
+export type TemplateDraft = Omit<RoleTemplate, "updatedAt">;
 
 /** Fields editable via PATCH /api/schedules/:id; the daemon validates them like create. */
 export interface SchedulePatch {
@@ -89,8 +104,19 @@ export const api = {
     markAuthorized();
   },
 
+  getUsage: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    const qs = q.toString();
+    return req<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
+  },
+
   listHerdrTerminals: () => req<HerdrTerminalList>("/api/herdr/terminals"),
 
+  listBackgroundAgents: () => req<BackgroundAgentList>("/api/claude-bg"),
+  attachBackgroundAgent: (account: string, id: string) =>
+    req<Workspace>("/api/claude-bg/attach", { method: "POST", body: JSON.stringify({ account, id }) }),
   importHerdrTerminal: (address: string) =>
     req<Workspace>("/api/herdr/import", { method: "POST", body: JSON.stringify({ address }) }),
 
@@ -131,6 +157,8 @@ export const api = {
   getFileDiff: (id: string, path: string) =>
     req<FileDiff>(`/api/workspaces/${encodeURIComponent(id)}/diff?path=${encodeURIComponent(path)}`),
 
+  getPullRequest: (url: string) => req<PullRequestDiff>(`/api/github/pull?url=${encodeURIComponent(url)}`),
+
   rollback: (id: string, checkpoint: number, force = false) =>
     req<RollbackResult>(`/api/workspaces/${encodeURIComponent(id)}/rollback`, {
       method: "POST",
@@ -146,6 +174,12 @@ export const api = {
   interruptWorkspace: (id: string) =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/interrupt`, {
       method: "POST",
+    }),
+
+  openPath: (id: string, path: string, reveal: boolean) =>
+    req<{ target: string; revealed: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/open-path`, {
+      method: "POST",
+      body: JSON.stringify({ path, reveal }),
     }),
 
   markRead: (id: string) =>
@@ -193,7 +227,28 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateCrew: (id: string, patch: CrewPatch) =>
+    req<CrewMember>(`/api/crew/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  removeCrew: (id: string) =>
+    req<{ ok: boolean }>(`/api/crew/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   listTemplates: () => req<RoleTemplate[]>("/api/templates"),
+
+  /** `create` POSTs a new slug; otherwise PUT replaces the whole template, so send every field. */
+  saveTemplate: (t: TemplateDraft, create: boolean) =>
+    create
+      ? req<RoleTemplate>("/api/templates", { method: "POST", body: JSON.stringify(t) })
+      : req<RoleTemplate>(`/api/templates/${encodeURIComponent(t.slug)}`, {
+          method: "PUT",
+          body: JSON.stringify(t),
+        }),
+
+  removeTemplate: (slug: string) =>
+    req<{ ok: boolean }>(`/api/templates/${encodeURIComponent(slug)}`, { method: "DELETE" }),
 
   getMemory: () => req<{ memory: MemoryFile; user: MemoryFile }>("/api/memory"),
 

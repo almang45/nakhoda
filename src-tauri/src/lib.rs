@@ -46,6 +46,15 @@ const OPEN_SETTINGS_EVENT: &str = "nakhoda://open-settings";
 const APP_MENU_CHECK_UPDATES: &str = "app_check_updates";
 #[cfg(target_os = "macos")]
 const APP_MENU_SETTINGS: &str = "app_settings";
+#[cfg(target_os = "macos")]
+const APP_MENU_NEW_WORKSPACE: &str = "app_new_workspace";
+#[cfg(target_os = "macos")]
+const APP_MENU_CLOSE_WORKSPACE: &str = "app_close_workspace";
+// Must match NEW_WORKSPACE_EVENT and CLOSE_WORKSPACE_EVENT in packages/web/src/updater.ts.
+#[cfg(target_os = "macos")]
+const NEW_WORKSPACE_EVENT: &str = "nakhoda://new-workspace";
+#[cfg(target_os = "macos")]
+const CLOSE_WORKSPACE_EVENT: &str = "nakhoda://close-workspace";
 
 fn focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -63,7 +72,8 @@ fn send_to_web_ui(app: &AppHandle, event: &str) {
     }
 }
 
-/// Adds Check for Updates… and Settings… (⌘,) to the macOS app menu, right after About.
+/// Adds Check for Updates… and Settings… (⌘,) to the macOS app menu, right after About, and gives ⌘T / ⌘W
+/// to New Agent or Terminal / Close Workspace instead of closing the whole window.
 #[cfg(target_os = "macos")]
 fn install_app_menu(app: &tauri::App, updates_enabled: bool) -> tauri::Result<()> {
     use tauri::menu::{MenuItemKind, PredefinedMenuItem};
@@ -79,10 +89,28 @@ fn install_app_menu(app: &tauri::App, updates_enabled: bool) -> tauri::Result<()
     app_menu.insert(&PredefinedMenuItem::separator(app)?, 1)?;
     app_menu.insert(&update, 2)?;
     app_menu.insert(&settings, 3)?;
+    for item in &items {
+        let MenuItemKind::Submenu(sub) = item else { continue };
+        for (pos, entry) in sub.items()?.iter().enumerate().rev() {
+            if let MenuItemKind::Predefined(p) = entry {
+                if p.text()? == "Close Window" {
+                    sub.remove_at(pos)?;
+                }
+            }
+        }
+        if sub.text()? == "File" {
+            let new_ws = MenuItem::with_id(app, APP_MENU_NEW_WORKSPACE, "New Agent or Terminal…", true, Some("CmdOrCtrl+T"))?;
+            let close_ws = MenuItem::with_id(app, APP_MENU_CLOSE_WORKSPACE, "Close Workspace", true, Some("CmdOrCtrl+W"))?;
+            sub.insert(&new_ws, 0)?;
+            sub.insert(&close_ws, 1)?;
+        }
+    }
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| match event.id().as_ref() {
         APP_MENU_CHECK_UPDATES => send_to_web_ui(app, UPDATE_CHECK_EVENT),
         APP_MENU_SETTINGS => send_to_web_ui(app, OPEN_SETTINGS_EVENT),
+        APP_MENU_NEW_WORKSPACE => send_to_web_ui(app, NEW_WORKSPACE_EVENT),
+        APP_MENU_CLOSE_WORKSPACE => send_to_web_ui(app, CLOSE_WORKSPACE_EVENT),
         _ => {}
     });
     Ok(())
@@ -158,6 +186,9 @@ fn hand_token_to_webview(app: &AppHandle, login_url: &str) {
     }
 }
 
+// Must match wasmDir() in packages/map/src/lang.ts.
+const MAP_WASM_ENV: &str = "NAKHODA_MAP_WASM_DIR";
+
 // Must match CLI_PATH_ENV in packages/daemon/src/cliBin.ts.
 const CLI_PATH_ENV: &str = "NAKHODA_CLI_PATH";
 
@@ -190,6 +221,15 @@ fn spawn_daemon(app: &tauri::App) {
     // Lets Claude hooks and agents run `nakhoda` on installs that have no CLI on PATH.
     if let Some(cli) = bundled_cli_path() {
         sidecar = sidecar.env(CLI_PATH_ENV, cli);
+    }
+    // The project map's tree-sitter grammars ship as a bundled resource (the sidecars have no node_modules).
+    if let Ok(dir) = app.path().resource_dir() {
+        let wasm = dir.join("map-wasm");
+        if wasm.is_dir() {
+            sidecar = sidecar.env(MAP_WASM_ENV, wasm);
+        } else {
+            eprintln!("[nakhoda] bundled map-wasm not found at {}; the project map is unavailable", wasm.display());
+        }
     }
     let (mut rx, child) = match sidecar.args(["--port", "3210"]).spawn() {
         Ok(pair) => pair,
@@ -232,7 +272,11 @@ fn spawn_daemon(app: &tauri::App) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let built = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Registered on the builder, not in setup, so it restores the main window's size, position and monitor when the window is created.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
+    let built = builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())

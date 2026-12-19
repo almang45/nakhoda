@@ -200,10 +200,18 @@ export function claudeSettingsArgs(settingsPath: string | null | undefined): str
   return settingsPath ? ["--settings", settingsPath] : [];
 }
 
-export function engineCommand(engine: AgentEngine, opts: { claudeSettingsPath?: string | null } = {}): string[] {
+/** `--mcp-config` takes a list; the `=` form binds exactly one path, so a following prompt or flag is never read as another config. */
+export function claudeMcpArgs(configPath: string | null | undefined): string[] {
+  return configPath ? [`--mcp-config=${configPath}`] : [];
+}
+
+export function engineCommand(
+  engine: AgentEngine,
+  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null } = {}
+): string[] {
   const home = os.homedir();
   const profile = claudeProfileFromEngine(engine);
-  const settings = claudeSettingsArgs(opts.claudeSettingsPath);
+  const settings = [...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath)];
   if (profile) {
     return ["env", `CLAUDE_CONFIG_DIR=${path.join(home, `.claude-${profile}`)}`, "claude", ...settings];
   }

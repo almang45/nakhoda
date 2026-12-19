@@ -4,10 +4,14 @@ import path from "node:path";
 import type { ScheduledPrompt, Space, StatusExplanation, Workspace, WorkspaceRemovalResult } from "@nakhoda/shared";
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
-import { resolveCliSocketPaths } from "@nakhoda/shared/paths";
+import { runJobCommand } from "./jobCommands.js";
+import { wantsHelp } from "./help.js";
+import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
+import { runWatch } from "./watchCommands.js";
+import { runUsage } from "./usageCommands.js";
 import { GIT_COMMANDS, reportRemoval, reportWorktree, runGitCommand } from "./gitCommands.js";
 
 // Same resolver as the daemon's DataStore, so both agree on NAKHODA_DATA and the XDG rules.
@@ -31,6 +35,14 @@ Usage:
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout)
+  nakhoda watch (--cmd "<command>" | --pr <url>) [--until <text>] [--every 5m] [--target WS]
+                            the daemon runs the check (no shell) and wakes this chat only on a change or when the
+                            output contains the --until text; no-change checks cost no tokens. Only read-only gh
+                            (pr view/checks/list/status/diff, run view/list, issue view/list, api GET), each with
+                            a fixed set of flags (no clusters; values as -L 5 or --limit=5); no git, use e.g.
+                            \`gh api repos/<owner>/<repo>/commits/<ref>\`; chat workspaces only. \`watch list\`, \`watch stop <id>\`
+  nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
+                            tokens and cost per engine, account, crew and job; avoided turns and map A/B (estimates)
   nakhoda send <target> [--wait] <message>
   nakhoda read <target> [--screen] [-n N]
   nakhoda explain <target>   why a workspace has its status (hook event or screen rule, and when)
@@ -38,7 +50,9 @@ Usage:
   nakhoda kill <target>
   nakhoda notify <message>
   nakhoda crew
-  nakhoda job add <title> <instructions> [--crew ID] [--worktree]
+  nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]  (exit 75: queued, all profiles over cap)
+  nakhoda job send-back <job-id> <feedback>
+                            follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)
@@ -50,6 +64,9 @@ Usage:
   nakhoda template list | show <slug>
   nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> <text>
   nakhoda search <query> [-n N]
+  nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
+                            symbol index of the current repo (--root DIR, --json); works without the daemon
+  nakhoda mcp                stdio MCP server (find_symbol, outline, who_uses, project_map) for the current repo
   nakhoda login-url          print the Web UI login URL (contains the API token)
   nakhoda hook <event>       internal: Claude Code hook entry point (reads hook JSON on stdin)
 `);
@@ -87,7 +104,7 @@ async function scheduleCommand(sub: string | undefined, target: string | undefin
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  if (!cmd || cmd === "-h" || cmd === "--help") {
+  if (wantsHelp(argv)) {
     usage();
     return;
   }
@@ -133,6 +150,11 @@ async function main(): Promise<void> {
       else if (a === "--outlive-parent") outliveParent = true;
       else if (a === "--worktree") worktree = true;
       else if (a === "--space" && argv[i + 1]) space = argv[++i];
+      // Help after other flags (new --name x --help) must not become the prompt; once prompt words start it is text.
+      else if ((a === "-h" || a === "--help") && rest.length === 0) {
+        usage();
+        return;
+      }
       else rest.push(a);
     }
     if (parent && noParent) throw new Error("--parent and --no-parent are mutually exclusive");
@@ -230,7 +252,23 @@ async function main(): Promise<void> {
     return;
   }
 
-  const consoleIo = { log: (line: string) => console.log(line), error: (line: string) => console.error(line) };
+  const consoleIo = {
+    log: (line: string) => console.log(line),
+    error: (line: string) => console.error(line),
+    setExitCode: (code: number) => {
+      process.exitCode = code;
+    },
+  };
+
+  if (cmd === "usage") {
+    await runUsage(argv.slice(1), callSocket, consoleIo);
+    return;
+  }
+
+  if (cmd === "watch") {
+    await runWatch(argv.slice(1), fromWorkspace, callSocket, consoleIo);
+    return;
+  }
 
   if (cmd === "report") {
     await runReport(argv.slice(1), fromWorkspace, callSocket, consoleIo);
@@ -274,26 +312,15 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (cmd === "job" && argv[1] === "add") {
-    const title = argv[2];
-    const instructions = argv[3] || "";
-    let crewId: string | undefined;
-    let worktree = false;
-    for (let i = 4; i < argv.length; i++) {
-      if (argv[i] === "--crew" && argv[i + 1]) crewId = argv[++i];
-      else if (argv[i] === "--worktree") worktree = true;
-    }
-    const job = await callSocket("job.add", {
-      title,
-      instructions,
-      crewId,
-      cwd: process.cwd(),
-      worktree,
-    });
-    console.log(JSON.stringify(job, null, 2));
+  if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
+  if (cmd === "map" || cmd === "mcp") {
+    // Lazy: @nakhoda/map needs node:sqlite, which must not take down hooks and every other command when it can't load.
+    const { runMapCommand, runMcpCommand } = await import("./mapCommands.js");
+    const dataDir = resolveNakhodaPaths().dataDir;
+    if (cmd === "map") await runMapCommand(argv, consoleIo, process.cwd(), dataDir);
+    else await runMcpCommand(argv, process.cwd(), dataDir);
     return;
   }
-
   if (await runKnowledgeCommand(argv, callSocket)) return;
   if (await runSpaceCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "schedule") {

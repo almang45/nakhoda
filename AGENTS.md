@@ -35,7 +35,10 @@ nakhoda/
 │   │       ├── harness.ts       # Core state machine & event emitter
 │   │       ├── scheduler.ts     # 5-field cron prompt scheduler
 │   │       ├── scheduleEdit.ts  # PATCH /api/schedules/:id validation (all fields checked before any is applied)
+│   │       ├── crewEdit.ts      # PATCH /api/crew/:id validation (same all-or-nothing rule); DELETE refuses crew with open jobs or schedules
 │   │       ├── scheduleRuns.ts  # Tracks one in-flight run per schedule until it finishes (chat turn end, tmux quiet, timeout)
+│   │       ├── usage.ts         # Append-only usage/<yyyy-mm>.jsonl (one line per Claude chat turn or avoided watch check)
+│   │       ├── watch.ts         # Zero-token watches: positive allow-list of read-only gh subcommands and their exact flags (`assertReadOnlyCommand`, re-checked on resume; git is refused because repo config and .gitattributes can make it run programs), chat workspaces only; the own-workspace rule is advisory (fromWorkspace is client-sent, as for `send`; list/stop are not owner-checked); execFile of the resolved path (no shell, 30 s timeout, 256 KiB cap); shutdown aborts running checks and waits up to 3 s for wakes being delivered (`drain`) before the last state write and a stopped harness starts no turn; wake the chat on change or a literal --until substring only; kept in state.json (output hash only), resumed on start
 │   │       ├── delivery/        # channels.ts (env + 0600 channels.json), format.ts, transport.ts (retry/backoff), index.ts
 │   │       ├── server.ts        # REST API, static web app, /ws/events, /ws/terminal/:id, Unix socket
 │   │       ├── stateMigration.ts # One-shot removal of legacy herdr state + viewer sessions
@@ -49,6 +52,7 @@ nakhoda/
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move
 │   │       ├── spaceRoutes.ts   # REST + socket handlers for spaces
 │   │       └── store.ts         # Persistent JSON state & memory files (data dir, see README)
+│   ├── map/                     # @nakhoda/map — per-repo SQLite symbol index (node:sqlite + web-tree-sitter): lang.ts (extractors), indexer.ts (git-aware incremental update), resolve.ts (imports), query.ts (capped answers)
 │   ├── cli/                     # @nakhoda/cli — `nakhoda` CLI client talking over the Unix control socket
 │   └── web/                     # @nakhoda/web — React 19 + Vite + Tailwind v4 + xterm.js PWA
 └── AGENTS.md
@@ -89,6 +93,7 @@ nakhoda report "Suite green"               # child -> parent, tagged [from tests
 nakhoda wait --children all --timeout 600  # daemon-side waiter; exit 124 on timeout
 nakhoda crew
 nakhoda job add "Fix auth bug" "Verify token refresh flow" --crew crew-concierge
+nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # follow-up in the job's own workspace
 nakhoda ops
 nakhoda new --name fixer --worktree        # own git worktree at <repo>/.nakhoda/worktrees/fixer, branch nakhoda/fixer
 nakhoda checkpoint "$NAKHODA_WORKSPACE" "before risky change"
@@ -96,6 +101,9 @@ nakhoda checkpoints "$NAKHODA_WORKSPACE"
 nakhoda rollback "$NAKHODA_WORKSPACE" 3     # refuses while working unless --force; saves a pre-rollback checkpoint
 nakhoda changes "$NAKHODA_WORKSPACE"        # uncommitted changes against HEAD
 nakhoda diff "$NAKHODA_WORKSPACE" src/a.ts  # unified diff; every changed file without a path
+nakhoda watch --cmd "gh run list -L 1" --until completed --every 5m   # daemon-side read-only gh check; wakes this chat only on change or when the output contains the text
+nakhoda watch --pr https://github.com/acme/app/pull/7 | watch list | watch stop <id>
+nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]   # same report as GET /api/usage and the Usage page; avoided turns are estimates
 nakhoda schedule list
 nakhoda schedule pause|resume|run <id|name>
 nakhoda login-url   # Web UI login URL (contains the API token)
@@ -105,9 +113,13 @@ nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space>
 nakhoda template list | show <slug>
 nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> "<fact>"
 nakhoda search "<query>" [-n N]
+nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]   # symbol index of the current repo; works without the daemon
+nakhoda mcp   # stdio MCP server (find_symbol, outline, who_uses, project_map) for the current repo; injected into Claude agents, not run by hand
 ```
 
 Child agents additionally get `NAKHODA_PARENT`. The parent/child tree lives in `packages/daemon/src/hierarchy.ts` (`AgentHierarchy`): it validates parents (exists, no cycles, `NAKHODA_MAX_TREE_DEPTH` default 4 levels, `NAKHODA_MAX_CHILDREN` default 10), turns `workspace_updated`/`workspace_removed` events into debounced `[from <child>] status: …` notes (opt-out `--no-notify`; never to `shell` parents; held after the parent is interrupted until its next turn ends), owns `wait --children` waiters (aborted on socket disconnect) and the cascade kill (`--outlive-parent` children re-parent to null). It never detects status itself. Persisted `parentId` is normalized on load (absent/dangling/cyclic → `null`).
+
+Claude agents (tmux and chat) also get the `nakhoda-map` MCP server through `claude --mcp-config <data dir>/hooks/claude-mcp.json` (`mapMcp.ts`, running `nakhoda mcp` via `sh -c exec`; `--mcp-config` precedes `--settings` because it takes a list). The daemon loads `@nakhoda/map` lazily (a missing `node:sqlite` or grammar logs `map_library_unavailable` and only disables the brief), and builds the index for the brief in a child `nakhoda map build` (never on its event loop, 5 s budget; batches are committed so a cut-off build resumes). Claude agents also get a repo brief (`packages/map/src/brief.ts`, ≤ 6 KB: name, `package.json`/`pyproject.toml` description (never README prose), languages, commands from manifests/Makefile/CI (CI words limited to known subcommands, scripts and flags), entry points, `AGENTS.md`/`CLAUDE.md` pointers, main folders) in `<project-brief>` via `Harness.projectBrief()`, placed before the memory files in `assembleAgentContext`. It is a pure function of the repo's files with no counts, dates or git history, so it is byte-identical until structure or manifests change; the 90-day hot spots live in `project_map` only. #89 (freezing the context per chat session) is separate and not relied on. Settings `projectBrief` (default on) turns the brief off; `projectMap` (default on) off drops the flag and the brief; answers are capped at 3-5 KB and a failing index answers "map unavailable" without blocking the turn. `lang.ts` reads and validates every wasm itself (emscripten loading a missing or broken `tree-sitter.wasm` leaves an unhandled rejection that kills the process); a load failure is remembered per grammar folder, MCP tools and `nakhoda map` then answer "map unavailable", and the daemon logs `map_parser_unavailable` once per reason.
 
 Every agent Nakhoda launches receives a context built by `packages/daemon/src/agentContext.ts`: harness/CLI notes, its role template body (`templates.ts`, `<data dir>/templates/<slug>.md`), skill names, crew persona and crew memory, then `MEMORY.md` and `USER.md` (`memory.ts`, 8 KB each). Record durable facts with `nakhoda memory append` rather than editing those files wholesale. Transcripts (`transcripts.ts`) are snapshotted to `<data dir>/transcripts/` and searched with `nakhoda search`. REST routes for these live in `knowledgeRoutes.ts`.
 
@@ -122,8 +134,10 @@ Every agent Nakhoda launches receives a context built by `packages/daemon/src/ag
   - `NAKHODA_WORKTREE_ROOTS`: colon-separated directories to scan for `.claude/worktrees`
   - `NAKHODA_BOT_PREFIXES`: comma-separated launchd label (macOS) or systemd user unit (Linux) prefixes
   - `NAKHODA_MAX_CHECKPOINTS`: checkpoint refs kept per workspace (default 20)
+  - `NAKHODA_CONTEXT_SNAPSHOT`: `0` rebuilds a Claude chat's `--append-system-prompt` every turn. By default a resumed session keeps the prompt it began with (prompt cache stays valid) and a changed role/memory is pointed to once via the context file (`harness.ts` `chatContexts`; each Claude chat turn gets `--allowedTools=Read(/<its context file>)`, since the file lies outside the cwd and the folder holds other workspaces' context). A chat's own `memory append` and a context with a part that failed to read trigger no pointer.
   - Checkpoint commits honour the repo's `commit.gpgsign`/signing config; run the daemon with the signing agent reachable (e.g. `SSH_AUTH_SOCK`). Signing failures fail the checkpoint, never fall back to unsigned.
   - `NAKHODA_SSH_AUTH_SOCK`: absolute path to an SSH agent unix socket (e.g. 1Password's) that only the daemon's git commands use as `SSH_AUTH_SOCK` (`git/sshAuthSock.ts`, read once at startup; invalid values are logged and ignored, never fatal). It is stripped from agent envs; agents keep their inherited `SSH_AUTH_SOCK`.
+  - `NAKHODA_MAP_WASM_DIR`: folder with `tree-sitter.wasm` + `tree-sitter-<lang>.wasm` for the project map; default is the installed `tree-sitter-wasms` package, then `map-wasm/` next to the executable (a bun-compiled sidecar has no `node_modules`). The release stages the grammars with `scripts/stage-map-wasm.sh` into `src-tauri/map-wasm/`, bundled as a Tauri resource, and the desktop shell sets this variable for the daemon sidecar
   - `NAKHODA_TMUX_SOCKET`: dedicated tmux socket name (default `nakhoda`)
   - `NAKHODA_TOKEN`: pin the HTTP/WS bearer token instead of `$NAKHODA_DATA/token` (32-256 chars of `[A-Za-z0-9._~-]`)
   - `NAKHODA_ALLOWED_ORIGINS`: comma-separated extra browser origins allowed for CORS and WebSocket upgrades
@@ -137,4 +151,4 @@ Every agent Nakhoda launches receives a context built by `packages/daemon/src/ag
   - `NAKHODA_CHAT_RUNTIME=legacy`: Claude Chat runs `claude -p <prompt>` without the stdio permission protocol (permission tools refused); default answers permission, AskUserQuestion and ExitPlanMode requests from the Web UI (`runtime/chatRunner.ts` + `agentStatus/chatApprovals.ts`)
 - **Security invariants** (do not regress): no `Access-Control-Allow-Origin: *`; every `/api/*` route except `/api/health` goes through the bearer check in `packages/daemon/src/auth.ts`; WebSocket upgrades check Origin and the `token.<value>` subprotocol; request bodies are capped at 1 MiB and engine/backend values are validated (`parseEngine`/`parseBackend`); agent markdown is sanitized with DOMPurify before rendering; never log the token. Delivery channel secrets (bot tokens, webhook/topic URLs) stay in memory only: never persisted to `state.json`, never logged, never returned by the API (`maskChannel` only), and outbound URLs must be https (http only to loopback for ntfy/webhook).
 - **Agent status**: Claude engines report through hooks (`nakhoda hook <event>` → control socket `hook` command, validated in `agentStatus/hookPayload.ts`); other engines use the data-driven table in `agentStatus/screenRules.ts`. Every status change goes through `AgentStatusService.transition()` (or `runtimeTransition()` for runtime-set statuses, whose caller broadcasts), which records `statusSource` and notifies once per transition into `blocked`/`done`. Never write to the user's `~/.claude*` settings: hooks live in `$NAKHODA_DATA/hooks/claude-settings.json` passed via `--settings`. Permission approvals never auto-allow; a timeout or disconnect returns no decision so Claude prompts in the terminal.
-- **Zero native C++ addons, no PTY in the daemon**: terminals are tmux sessions. `runtime/tmuxControl.ts` attaches one `tmux -C attach-session` control client per terminal WebSocket over plain pipes and `runtime/controlProtocol.ts` parses its protocol (`%output` octal escapes decoded to bytes then a streaming UTF-8 decoder; `%begin/%end/%error` replies correlated in order; `%exit`, `%session-changed`, `%window-pane-changed`, `%pause` with `pause-after` flow control). Input is `send-keys -H` (raw bytes, chunked), resize is `refresh-client -C WxH`, and a reload replays `capture-pane -e -J` plus cursor/terminal modes. Closing a WebSocket or stopping the daemon detaches only; never kill sessions from the terminal path. Chat workspaces (`claude -p` stream-json) have no terminal.
+- **Zero native C++ addons, no PTY in the daemon**: terminals are tmux sessions. `runtime/tmuxControl.ts` attaches one `tmux -C attach-session` control client per terminal WebSocket over plain pipes and `runtime/controlProtocol.ts` parses its protocol (`%output` octal escapes decoded to bytes then a streaming UTF-8 decoder; `%begin/%end/%error` replies correlated in order; `%exit`, `%session-changed`, `%window-pane-changed`, `%pause` with `pause-after` flow control). Input is `send-keys -H` (raw bytes, chunked), resize is `refresh-client -C WxH`, and a reload replays `capture-pane -e -J` plus cursor/terminal modes. The pane command is wrapped by `runtime/paneLifecycle.ts` (agent, then the user's shell), which records the exit phase in `$NAKHODA_DATA/panes/<workspaceId>`; `sendMessage` must keep refusing agent workspaces that have such a marker, or prompts run as shell commands. Closing a WebSocket or stopping the daemon detaches only; never kill sessions from the terminal path, except the leftover shell of an exited agent on an explicit `?launch=agent|resume`. Chat workspaces (`claude -p` stream-json) have no terminal.

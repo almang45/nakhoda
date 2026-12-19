@@ -27,14 +27,24 @@ vi.mock("../src/osNotify", () => ({
   maybeOsNotify: vi.fn(),
   requestOsNotifyPermissionOnFirstGesture: () => () => undefined,
 }));
-vi.mock("../src/components/TopOpsBar", () => ({ TopOpsBar: () => null }));
+vi.mock("../src/components/TopOpsBar", () => ({
+  TopOpsBar: ({ onToggleSplit }: { onToggleSplit: () => void }) => <button onClick={onToggleSplit}>toggle split</button>,
+  workspaceAccount: () => null,
+}));
 vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
 vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => null }));
 vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
 vi.mock("../src/components/TerminalPane", () => ({
-  TerminalPane: ({ workspace }: { workspace: Workspace }) => <div data-testid="pane">{workspace.name}</div>,
+  TerminalPane: ({ workspace, focusRequest }: { workspace: Workspace; focusRequest?: number | null }) => (
+    <div>
+      <div data-testid="pane" data-focus={String(focusRequest)}>
+        {workspace.name}
+      </div>
+      <textarea aria-label={`${workspace.name} input`} className="xterm-helper-textarea" />
+    </div>
+  ),
 }));
 vi.mock("../src/components/ChatPane", () => ({ ChatPane: () => null }));
 vi.mock("../src/components/WelcomeScreen", () => ({
@@ -82,6 +92,7 @@ function snapshot(workspaces: Workspace[], spaces: Space[]): ServerEvent {
   return { type: "snapshot", workspaces, spaces, crew: [], jobs: [], schedules: [], ops: null as never };
 }
 
+const focusOf = () => screen.getAllByTestId("pane").map((p) => `${p.textContent}:${p.dataset.focus}`);
 const sidebar = () => screen.getByLabelText("Spaces").parentElement as HTMLElement;
 
 beforeEach(() => {
@@ -116,6 +127,87 @@ describe("App spaces", () => {
     expect(screen.getByRole("region", { name: "No space" })).toBeTruthy();
   });
 
+  it("hides quiet crew job workspaces until asked, keeping the ones that need a decision", () => {
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("lead"), ws("job-done", { jobId: "job-1", status: "done" }), ws("job-blocked", { jobId: "job-2", status: "blocked" })], [])
+    );
+    expect(within(sidebar()).queryByText("job-done")).toBeNull();
+    expect(within(sidebar()).getByText("job-blocked")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Crew jobs (2)" }));
+    expect(within(sidebar()).getByText("job-done")).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.showCrewJobs")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Hide crew jobs" }));
+    expect(within(sidebar()).queryByText("job-done")).toBeNull();
+  });
+
+  it("folds a parent's child agents, keeps child jobs under it and skips them with Alt+Up/Down", () => {
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("boss"), ws("kid-job", { parentId: "boss", jobId: "job-1", status: "done" }), ws("next")], [])
+    );
+    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Crew jobs/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide children of boss" }));
+    expect(within(sidebar()).queryByText("kid-job")).toBeNull();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["boss"]');
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
+    expect(screen.getByTestId("pane").textContent).toBe("next");
+    fireEvent.click(screen.getByRole("button", { name: "Show children of boss" }));
+    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+  });
+
+  it("lists a quiet crew job while it is the pane shown, and Alt+Up from a hidden row goes to the bottom", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("job-a", { jobId: "job-1", status: "done" }), ws("lead"), ws("last")], []));
+    // Nothing picked yet: the pane falls back to the first workspace, so its row stays listed.
+    expect(screen.getByTestId("pane").textContent).toBe("job-a");
+    expect(within(sidebar()).getByText("job-a")).toBeTruthy();
+    fireEvent.click(within(sidebar()).getByText("lead"));
+    expect(within(sidebar()).queryByText("job-a")).toBeNull();
+
+    FakeSocket.last?.emit(snapshot([ws("lead", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
+    fireEvent.click(screen.getByRole("button", { name: /Work/, expanded: true }));
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowUp" });
+    expect(screen.getByTestId("pane").textContent).toBe("c");
+  });
+
+  it("keeps a quiet crew job that has children as their parent row, and forgets folds of removed workspaces", () => {
+    window.localStorage.setItem("nakhoda.collapsedTrees", '["gone","job-lead"]');
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("lead"), ws("job-lead", { jobId: "job-1", status: "done" }), ws("kid", { parentId: "job-lead" })], [])
+    );
+    expect(within(sidebar()).getByText("job-lead")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show children of job-lead" })).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["job-lead"]');
+  });
+
+  it("unfolds the space and parent hiding urgent work on Alt+U", () => {
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '["sp-1"]');
+    window.localStorage.setItem("nakhoda.collapsedTrees", '["boss"]');
+    render(<App />);
+    FakeSocket.last?.emit(
+      snapshot([ws("other", { spaceId: "sp-2" }), ws("boss", { spaceId: "sp-1" }), ws("kid", { spaceId: "sp-1", parentId: "boss", status: "blocked" })], [work, pro])
+    );
+    expect(within(sidebar()).queryByText("kid")).toBeNull();
+    fireEvent.keyDown(window, { altKey: true, key: "u" });
+    expect(within(screen.getByRole("region", { name: "Work" })).getByText("kid")).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe("[]");
+  });
+
+  it("collapses a space section, skips it with Alt+Up/Down and remembers it", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
+    fireEvent.click(screen.getByRole("button", { name: /Pro/, expanded: true }));
+    expect(within(screen.getByRole("region", { name: "Pro" })).queryByText("b")).toBeNull();
+    expect(window.localStorage.getItem("nakhoda.collapsedSpaces")).toBe('["sp-2"]');
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
+    expect(screen.getByTestId("pane").textContent).toBe("c");
+    fireEvent.click(screen.getByRole("button", { name: /Pro/, expanded: false }));
+    expect(within(screen.getByRole("region", { name: "Pro" })).getByText("b")).toBeTruthy();
+  });
+
   it("steps through workspaces with Alt+Up/Down in the grouped order shown", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b"), ws("c", { spaceId: "sp-1" })], [work, pro]));
@@ -126,6 +218,62 @@ describe("App spaces", () => {
     expect(screen.getByTestId("pane").textContent).toBe("b");
     fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
     expect(screen.getByTestId("pane").textContent).toBe("a");
+  });
+
+  it("sends Tab from the sidebar to the terminal instead of walking focus", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    const row = within(sidebar()).getByText("a").closest("button") as HTMLButtonElement;
+    expect(row.tabIndex).toBe(-1);
+    const chip = within(sidebar()).getAllByRole("button")[0];
+    chip.focus();
+    expect(fireEvent.keyDown(chip, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(screen.getByLabelText("a input"));
+  });
+
+  it("leaves Tab alone when there is no terminal, focus is not in the sidebar, or with Shift", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    const settings = screen.getByRole("button", { name: "Settings" });
+    expect(fireEvent.keyDown(settings, { key: "Tab", shiftKey: true })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
+    fireEvent.click(settings);
+    expect(fireEvent.keyDown(settings, { key: "Tab" })).toBe(true);
+  });
+
+  it("focuses the pane actually shown after split off, a space switch or a removal", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c", { spaceId: "sp-2" })], [work, pro]));
+    fireEvent.click(screen.getByText("toggle split"));
+    fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
+    fireEvent.click(screen.getByText("toggle split"));
+    expect(focusOf()).toEqual(["a:1"]);
+
+    fireEvent.click(screen.getByTitle("Pro (Alt+2)"));
+    expect(focusOf()).toEqual(["b:1"]);
+
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "b" });
+    expect(focusOf()).toEqual(["c:1"]);
+  });
+
+  it("in split mode focuses only the picked pane and sends Tab to the terminal last typed in", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    fireEvent.click(screen.getByText("toggle split"));
+    expect(focusOf()).toEqual(["a:0", "b:null"]);
+    fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
+    expect(focusOf()).toEqual(["a:null", "b:1"]);
+    fireEvent.click(within(sidebar()).getByText("a"));
+    expect(focusOf()).toEqual(["a:2", "b:null"]);
+    // Picking the same pane again asks for focus again.
+    fireEvent.click(within(sidebar()).getByText("a"));
+    expect(focusOf()).toEqual(["a:3", "b:null"]);
+
+    screen.getByLabelText("b input").focus();
+    const chip = within(sidebar()).getAllByRole("button")[0];
+    chip.focus();
+    expect(fireEvent.keyDown(chip, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(screen.getByLabelText("b input"));
   });
 
   it("jumps to urgent work in another space with Alt+U", () => {

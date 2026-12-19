@@ -21,7 +21,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 - **Multi-Backend Multiplexer**:
   - **Tmux** (`tmux -L nakhoda`) persistent sessions & horizontal/vertical splits, streamed to `xterm.js` through a tmux control-mode client (`tmux -C`). Sessions survive page reloads and daemon restarts.
   - **Structured Chat Stream** (`claude -p --output-format stream-json --verbose` with `--resume`, tool call accordions, token & cost tracking).
-- **Cmux-Style Workspace UI**: Vertical sidebar with live status dots (`working`, `blocked`, `done`, `idle`, `error`), orange notification rings, unread counters, side-by-side Split View, rows labeled with the session name the agent sets as its terminal title (Claude Code's session title, also through Herdr; the workspace name stays on hover), and keyboard shortcuts (`Alt+U` jump to urgent, `Alt+↑/↓` navigate).
+- **Cmux-Style Workspace UI**: Vertical sidebar with live status dots (`working`, `blocked`, `done`, `idle`, `error`), orange notification rings, unread counters, side-by-side Split View, rows labeled with the session name the agent sets as its terminal title (Claude Code's session title, also through Herdr; the workspace name stays on hover; a raw shell is labeled with the program in its foreground, and Claude started by hand in it with Claude's session title), and keyboard shortcuts (`Alt+U` jump to urgent, `Alt+↑/↓` navigate; in the macOS app `⌘T` opens Launch Agent / Terminal and `⌘W` closes the open dialog or view, or the active workspace on a second press within 3 s).
 - **Spaces**: Group workspaces (e.g. Work / Personal) as chips above the sidebar list: `All` shows one section per space, a space chip shows only its workspaces, and each chip counts its workspaces and marks the ones that need you. `Alt+0` is All, `Alt+1`…`Alt+9` the spaces in order; `Alt+U` jumps to urgent work in any space. A space can pin plain `claude` to an account (its workspaces start on `claude:<account>`, overriding the global default). Right-click a workspace to move it (with its children); children always live in their root's space. Deleting a space moves its workspaces to *No space*. Herdr imports land in a space named after their Herdr space, created on first use. See [Spaces](#spaces).
 - **Registered working directories**: the Launch and Hire Crew forms suggest registered folders, then the folders of existing workspaces, and still take any typed path. The bookmark button beside the field registers or removes the typed folder (`settings.workdirs` in `state.json`, via `PATCH /api/settings {"workdirs": [...]}`; absolute paths or `~/…`, at most 50, each must exist when added). Esc closes the Launch form.
 - **Settings page** (sidebar, or **Settings…** / ⌘, in the macOS app menu and the tray): app version and **Check for updates** (desktop), the default Claude account, registered working directories (add, reorder, remove), and **Mods**: switch the built-in Andon bridge, Infra chip, Background jobs, Bots and Worktrees board on or off (`settings.disabledMods`; a mod that is off is not polled, and the Andon bridge removes its files). User-installed mods are planned for 0.4 (`docs/design/mods.md`).
@@ -30,6 +30,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 - **Find in terminal & Changes view**: ⌘F (Ctrl+Shift+F on Linux) searches the terminal's scrollback with match case and regex toggles; the Changes drawer shows a workspace's uncommitted files and their diffs.
 - **Git Worktrees, Checkpoints & Rollback**: Launch any workspace or crew job in its own `git worktree` (`<repo>/.nakhoda/worktrees/<slug>` on branch `nakhoda/<slug>`), snapshot its files on job start or on demand, and roll back with an automatic "pre-rollback" checkpoint. See [Worktrees & checkpoints](#worktrees--checkpoints).
 - **Role Templates, Shared Memory & Transcript Search**: Reusable roles in `<data dir>/templates/<slug>.md` (frontmatter: `name`, `description`, `engine`, `skills`, `personality`; body = role instructions; `reviewer`, `implementer` and `researcher` are seeded into an empty dir). `MEMORY.md` (shared facts) and `USER.md` (user profile), 8 KB each, are injected into every agent Nakhoda launches together with the role and crew memory. Chat history and tmux scrollback are snapshotted into `<data dir>/transcripts/` and searchable from the **Memory & Search** view or `nakhoda search`. See [Role templates, memory & transcripts](#role-templates-memory--transcripts).
+- **Attach Claude background sessions**: List every account's `claude --bg` sessions (`claude agents --json --all`) and open one as a tmux workspace running `claude attach <id>`, from the welcome screen or the Launch dialog (`GET /api/claude-bg`, `POST /api/claude-bg/attach {account, id}`). Leaving it or deleting the workspace keeps the background session.
 - **Import from Herdr**: Reattach live Herdr terminals (`hc ls`) as tmux workspaces running `hc attach <address>`, from the welcome screen or the Launch dialog (`GET /api/herdr/terminals`, `POST /api/herdr/import {address}`). Detaching (ctrl+\\) or deleting the workspace leaves the Herdr terminal running. Herdr workspace records from 0.1.x are dropped when 0.2+ first starts; import the terminals again from here.
 - **Scheduled Prompts & Skills**: 5-field cron scheduled prompts (pause/resume, run now, last run status) with result delivery to Telegram, Slack, ntfy or a generic webhook, plus unified discovery of installed skills (`~/.config/skillshare/skills`, `~/.agents/skills`, `~/.gemini/config/skills`, `<data dir>/skills`). With the [skillshare](https://github.com/runkids/skillshare) CLI on PATH the Skills panel can add (`owner/repo`, git URL or local path), check, update, remove and sync skillshare skills; every change runs `skillshare sync` so all targets see it. Skills in `<data dir>/skills` can be removed; `~/.agents` and `~/.gemini` skills belong to other tools and stay read-only.
 - **Built-In Ops**:
@@ -42,7 +43,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 
 ## Quick Start
 
-Requirements: **macOS or Linux** (Windows is not supported), Node.js >= 20, and **tmux >= 3.2** on `PATH` (every terminal workspace is a tmux session).
+Requirements: **macOS or Linux** (Windows is not supported), Node.js >= 22.13 (the project map uses the built-in `node:sqlite`), and **tmux >= 3.2** on `PATH` (every terminal workspace is a tmux session).
 
 ```bash
 pnpm install
@@ -78,10 +79,10 @@ Windows is not supported: terminals and agent sessions run on tmux (>= 3.2, cont
 
 ### Cutting a release
 
-1. Bump `version` in `src-tauri/tauri.conf.json` (and `src-tauri/Cargo.toml`) and merge to `main`.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0` (the tag must equal `v` + the app version), or run **Actions → Release Desktop Apps (macOS + Linux, Tauri v2)** manually.
-3. The workflow creates **one draft** release. Each build job (macOS universal, Linux x86_64, Linux aarch64) uploads its bundles and `.sig` updater signatures to it. A final job then builds `latest.json` once from those signatures. It requires `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and `linux-aarch64-deb`, plus `linux-x86_64-deb` when that `.deb` signature exists, and fails if any required platform is missing. If it fails, re-run the failed build job, then the assemble job.
-4. Review the draft and publish it. Installed apps only see the update once the release is published.
+1. Bump every version field (root and `packages/*/package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `nakhoda-desktop` in `src-tauri/Cargo.lock`) in a `chore: release vX.Y.Z` PR to the release branch (`release/0.3.x` for 0.3 patches) and merge it.
+2. Tag the merge commit with a signed tag and push it: `git tag -s v0.3.5 -m "Nakhoda v0.3.5" origin/release/0.3.x && git push origin v0.3.5` (the tag must equal `v` + the app version), or run **Actions → Release Desktop Apps (macOS + Linux, Tauri v2)** manually.
+3. The workflow creates **one draft** release, with a changelog of the PRs merged since the previous `v*` tag on that branch. Each build job (macOS universal, Linux x86_64, Linux aarch64) uploads its bundles and `.sig` updater signatures to it. A final job then builds `latest.json` once from those signatures. It requires `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and `linux-aarch64-deb`, plus `linux-x86_64-deb` when that `.deb` signature exists, and fails if any required platform is missing. If it fails, re-run the failed build job, then the assemble job.
+4. Review the draft and publish it. Installed apps only see the update once the release is published. `latest.json` copies the release notes when the assemble job runs, so after editing the notes, re-run **Assemble latest.json** to update the notes the in-app updater shows.
 
 ### Local desktop dev
 
@@ -106,6 +107,7 @@ node packages/cli/dist/index.js read reviewer --screen
 node packages/cli/dist/index.js explain reviewer   # status, its source (hook event / screen rule) and since when
 node packages/cli/dist/index.js notify "Build & tests passed"
 node packages/cli/dist/index.js job add "Fix auth bug" "Check token refresh" --crew crew-concierge
+node packages/cli/dist/index.js job send-back job-1a2b3c4d "Re-review at the new head"   # same workspace, keeps context
 node packages/cli/dist/index.js ops
 node packages/cli/dist/index.js new --name fixer --worktree --cwd ~/repo   # isolated git worktree
 node packages/cli/dist/index.js checkpoint fixer "before refactor"
@@ -119,6 +121,12 @@ node packages/cli/dist/index.js search "flaky integration test" -n 5
 node packages/cli/dist/index.js schedule list
 node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 ```
+
+### Crew engines and job parents
+
+- A crew member can hold an ordered `engines` allowlist (order = preference; `engine` stays `engines[0]`). When a workspace starts for the member, the first profile under its Account Guard cap wins; null or stale (>15 min) usage ranks after fresh profiles. With every profile over cap a job stays `todo` with `waitingReason`/`blockedUntil`, and `job add` exits 75 after printing `queued: ...`.
+- **Old clients:** a `PATCH /api/crew/:id` that sets only `engine` replaces the allowlist with `[engine]`, dropping any fallbacks. Clients that know `engines` should send it instead.
+- `job add` reports back to the calling workspace (`NAKHODA_WORKSPACE`) unless `--no-parent`; `--parent TARGET` must exist, a defaulted parent that is gone is dropped.
 
 ### Spaces
 
@@ -146,8 +154,8 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
 - `nakhoda new` inside a workspace (`NAKHODA_WORKSPACE` set) creates a child of it; `--parent <target>` picks one
   explicitly and `--no-parent` opts out. Trees are capped at `NAKHODA_MAX_TREE_DEPTH` levels (default 4, root
   included) and `NAKHODA_MAX_CHILDREN` children per parent (default 10).
-- When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed or
-  tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
+- When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed,
+  agent exited to its shell, or tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
   to a chat parent that is mid-turn are queued and delivered together when its turn ends. After a parent is
   interrupted, its notes are held until a new turn is started by other means (e.g. you send it a message) and go
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
@@ -177,11 +185,13 @@ personality: { verbosity: 2, directness: 5 }
 Role instructions…
 ```
 
-The frontmatter is a strict YAML subset (scalars, quoted strings, `[flow, lists]`, `- block` lists, `{flow: maps}`); unknown keys are rejected. CRUD: `GET/POST /api/templates`, `GET/PUT/DELETE /api/templates/<slug>`. Launch with `nakhoda new --template <slug>` (or the template picker in the UI) or hire crew from a template (crew accept `claude`, `claude:<profile>` and `agy`; a `shell` template is for workspaces only); crew cards show the role's skills, which are named in the agent's context (Claude discovers the skills itself).
+The frontmatter is a strict YAML subset (scalars, quoted strings, `[flow, lists]`, `- block` lists, `{flow: maps}`); unknown keys are rejected. CRUD: `GET/POST /api/templates`, `GET/PUT/DELETE /api/templates/<slug>`. Templates can also be created, edited and deleted from the Memory view. Crew members are edited or removed from their card (`PATCH/DELETE /api/crew/<id>`; removal is refused while a job is open or a schedule targets the member, and the memory file is kept). Launch with `nakhoda new --template <slug>` (or the template picker in the UI) or hire crew from a template (crew accept `claude`, `claude:<profile>` and `agy`; a `shell` template is for workspaces only); crew cards show the role's skills, which are named in the agent's context (Claude discovers the skills itself).
 
 **Memory**: `<data dir>/memory/MEMORY.md` and `USER.md`, 8 KB each (enforced on write and on injection). Agents add entries with `nakhoda memory append <MEMORY|USER> <text>` (one bullet, ≤ 1 KiB, refused when the file is full). REST: `GET /api/memory`, `GET/PUT /api/memory/<MEMORY|USER>`, `POST /api/memory/<kind>/append`.
 
 **Context injection**: Claude gets the assembled context (harness/CLI notes, role body, skills, crew persona + crew memory, MEMORY.md, USER.md; ≤ 48 KiB) via `--append-system-prompt`. Chat turns pass it directly; tmux sessions read it from a `0600` file in `<data dir>/context/` because tmux rejects commands over ~16 KiB. `agy` has no system-prompt flag: chat turns prepend the context to every prompt (`agy -p` is stateless), tmux sessions get a one-line pointer to the context file in front of the initial prompt. Shell workspaces get no injection (their prompt is a command). The context file is rebuilt from current memory whenever a tmux session is (re)created, not on every attach.
+
+**Project map**: `nakhoda map build|stats|find|outline|uses|tree` keeps one disposable SQLite index per repository (`<data dir>/maps/<repo>-<hash>.db`) of symbols, references and imports for TypeScript/JavaScript, Java, Go and Python, built with tree-sitter (WASM grammars, no native addon). It works without the daemon, ignores hidden folders, `node_modules`/`target`/`build`/`dist` and `.gitignore`d paths, indexes at most 20,000 files, and updates incrementally from `git diff` + `git status` (a full walk once a day or outside git). `uses` lists callers that can see the definition (same file, import, same package) first and the remaining name matches under "by name only". `nakhoda mcp` serves the same index to Claude agents as MCP tools `find_symbol`, `outline`, `who_uses` and `project_map` (added to every Claude workspace via `--mcp-config`; each answer is capped at 3-5 KB). Claude agents also start with a short repo brief (name, README paragraph, languages, build/test commands, entry points, main folders; ≤ 6 KB, identical until the structure or manifests change so the prompt cache is reused) telling them to look symbols up before opening files. Settings (`PATCH /api/settings`): `projectBrief: false` drops the brief, `projectMap: false` removes the MCP server and the brief. Delete the `.db` any time; it is rebuilt. `NAKHODA_MAP_WASM_DIR` points at a folder with `tree-sitter.wasm` and the `tree-sitter-<lang>.wasm` grammars when `node_modules` is not available (compiled sidecar).
 
 **Transcripts**: on kill, a tmux workspace's whole scrollback (`capture-pane -J -S -`) is saved to `<data dir>/transcripts/<workspace-id>.txt` (ANSI stripped, newest 256 KiB, oldest files pruned beyond 300), plus a throttled snapshot every ~2 min while a session produces output, so sessions that exit on their own still leave a transcript. Chat history is saved on removal and searched live from state until then. `GET /api/search?q=…&n=N` / `nakhoda search` rank by distinct query words matched, then exact phrase, then frequency, newest first on ties.
 
@@ -257,6 +267,15 @@ Each browser terminal attaches a `tmux -C` control client over plain pipes — n
 addon. On connect the daemon replays the pane with `capture-pane` (last 1000 lines plus cursor and
 terminal modes), then streams `%output`; keystrokes go in as `send-keys -H` byte batches and resizes
 as `refresh-client -C`. Closing the tab or stopping the daemon only detaches the control client.
+
+**When the agent exits**, its pane drops to your shell in the same folder, and the pane offers **Resume** (Claude) and
+**New session**, which replace that shell. Until then the agent counts as exited and prompts to it (`nakhoda send`,
+jobs, schedules, notes) are refused, because the shell would run them as commands. A `claude` you start by hand in
+that shell has no status hooks and still receives no prompts; use the buttons instead. **Exiting the shell** closes the
+workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a
+schedule stays, with **Restart**/**New session** and **Close**. A killed session or tmux server never closes workspaces.
+Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
+their old behaviour until they are relaunched.
 
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.

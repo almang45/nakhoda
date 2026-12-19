@@ -110,8 +110,8 @@ describe("agent hierarchy", () => {
       const opts = vi.mocked(harness.tmux.createSession).mock.calls[1][0];
       expect(opts.sessionEnv).toMatchObject({ NAKHODA_PARENT: parent.id, NAKHODA_WORKSPACE: child.id });
       // Claude reads its context (which carries the tree note) through the --append-system-prompt wrapper.
-      expect(opts.command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-      expect(await fs.readFile(opts.command[4], "utf8")).toContain("nakhoda report");
+      const agent = opts.command.slice(opts.command.indexOf("nakhoda-context"));
+      expect(await fs.readFile(agent[1], "utf8")).toContain("nakhoda report");
       expect(vi.mocked(harness.tmux.createSession).mock.calls[0][0].sessionEnv).not.toHaveProperty("NAKHODA_PARENT");
     });
 
@@ -224,6 +224,8 @@ describe("agent hierarchy", () => {
       expect(sentTo(parent)).toEqual(["[from kid] status: done · still ready"]);
       expect(parent.messages.at(-1)).toMatchObject({ fromWorkspace: "kid" });
 
+      // The note put the parent to work; the next one waits until its turn ends.
+      setStatus(parent, "done");
       // Leaving and re-entering a state is a new transition.
       setStatus(child, "working");
       setStatus(child, "error", "boom");
@@ -318,6 +320,96 @@ describe("agent hierarchy", () => {
       // wait --children still works for a shell parent; it needs no delivery.
       setStatus(kid2, "done");
       await expect(harness.hierarchy.waitChildren(sh.id, "all")).resolves.toMatchObject({ timedOut: false });
+    });
+  });
+
+  describe("busy tmux parent", () => {
+    it("queues notes while the parent is working and flushes them when it is done", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      const b = await harness.createWorkspace({ engine: "shell", name: "b", parent: parent.id });
+      setStatus(parent, "working");
+
+      await expect(harness.hierarchy.report(a.id, "half way")).resolves.toMatchObject({ queued: true });
+      setStatus(b, "done", "Ready");
+      await settle();
+      expect(sentTo(parent)).toEqual([]);
+
+      setStatus(parent, "done");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual(["[from a] half way\n[from b] status: done · Ready"]);
+      expect(vi.mocked(harness.tmux.sendText).mock.calls.at(-1)?.[2]).toBe(true);
+    });
+
+    it("treats a blocked tmux parent as busy: a note's Enter must not answer a permission prompt", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      setStatus(parent, "blocked", "permission");
+      await expect(harness.hierarchy.report(a.id, "hi")).resolves.toMatchObject({ queued: true });
+      setStatus(parent, "blocked", "still asking");
+      setStatus(parent, "error", "boom");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual([]);
+      setStatus(parent, "idle");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual(["[from a] hi"]);
+    });
+
+    it("drops queued notes when the flush hits an exited agent: no further transition would retry them", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      setStatus(parent, "working");
+      await harness.hierarchy.report(a.id, "one");
+      vi.mocked(harness.tmux.sendText).mockResolvedValueOnce(false);
+      setStatus(parent, "done");
+      await vi.advanceTimersByTimeAsync(0);
+      const calls = vi.mocked(harness.tmux.sendText).mock.calls.length;
+      setStatus(parent, "idle");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.mocked(harness.tmux.sendText).mock.calls.length).toBe(calls);
+    });
+
+    it("marks a tmux parent working while the paste is in flight, so a second note queues", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      setStatus(parent, "idle");
+      let release!: () => void;
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => { release = () => resolve(true); })
+      );
+      const first = harness.hierarchy.report(a.id, "first");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent.status).toBe("working");
+      await expect(harness.hierarchy.report(a.id, "second")).resolves.toMatchObject({ queued: true });
+      release();
+      await first;
+    });
+
+    it("a direct note cannot overtake a batch that is being flushed", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      setStatus(parent, "working");
+      await harness.hierarchy.report(a.id, "first");
+      let release!: () => void;
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => { release = () => resolve(true); })
+      );
+      setStatus(parent, "done");
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(harness.hierarchy.report(a.id, "second")).resolves.toMatchObject({ queued: true });
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual(["[from a] first"]);
+      setStatus(parent, "done");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual(["[from a] first", "[from a] second"]);
+    });
+
+    it("delivers straight away to an idle tmux parent", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      await expect(harness.hierarchy.report(a.id, "hi")).resolves.toMatchObject({ queued: false });
+      expect(sentTo(parent)).toEqual(["[from a] hi"]);
     });
   });
 

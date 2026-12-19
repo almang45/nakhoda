@@ -1,4 +1,4 @@
-import type { Checkpoint, Workspace, WorkspaceWorktree } from "@nakhoda/shared";
+import { type Checkpoint, type Workspace, type WorkspaceWorktree, workspaceLabel } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { createCheckpoint, deleteAllCheckpoints } from "./checkpoints.js";
 import { agentCwdIn, createNakhodaWorktree, gitTopLevel, isRegisteredWorktree, removeNakhodaWorktree } from "./worktree.js";
@@ -61,7 +61,7 @@ export async function releaseWorkspaceGit(ws: Workspace, opts: { worktreeInUse?:
     if (await gitTopLevel(ws.cwd)) await deleteAllCheckpoints(ws.cwd, ws.id);
     return undefined;
   } catch (err) {
-    const warning = `Git cleanup for ${ws.name} failed: ${errorMessage(err)}`;
+    const warning = `Git cleanup for ${workspaceLabel(ws)} failed: ${errorMessage(err)}`;
     logEvent("warn", "git", "workspace_git_cleanup_failed", { workspaceId: ws.id, error: errorMessage(err) });
     return warning;
   }

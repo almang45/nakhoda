@@ -54,3 +54,10 @@ export async function writeFileAtomic(file: string, content: string, opts: { mod
     throw err;
   }
 }
+
+export const MAX_PATH_LENGTH = 4096;
+
+/** A non-empty path string a request may carry: bounded, without NUL. */
+export function isPathString(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= MAX_PATH_LENGTH && !value.includes("\0");
+}

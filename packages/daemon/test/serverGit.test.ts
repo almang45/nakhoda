@@ -20,6 +20,7 @@ vi.mock("../src/ops/index.js", async () => ({
 }));
 
 const { startServer } = await import("../src/server.js");
+const { capDiff } = await import("../src/github/pullRequest.js");
 
 type Server = Awaited<ReturnType<typeof startServer>>;
 
@@ -39,6 +40,16 @@ function socketCommand(socketPath: string, cmd: string, args: Record<string, unk
     });
   });
 }
+
+describe("capDiff", () => {
+  it("keeps small diffs and cuts large ones back to a whole file", () => {
+    const one = "diff --git a/a b/a\n+1\n";
+    const two = "diff --git a/b b/b\n+2\n";
+    expect(capDiff(one + two, 1000)).toEqual({ diff: one + two, truncated: false });
+    expect(capDiff(one + two, one.length + 3)).toEqual({ diff: one, truncated: true });
+    expect(capDiff(one, 5)).toEqual({ diff: "", truncated: true });
+  });
+});
 
 describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
   let tmp: string;
@@ -114,6 +125,14 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await post(`/api/workspaces/${ws.id}/checkpoints`, { label: 42 })).status).toBe(400);
   });
 
+  it("refuses anything but a github.com pull request link on /api/github/pull", async () => {
+    for (const url of ["https://github.com/o/r/issues/1", "https://github.com/o/r/pull/1;rm", ""]) {
+      const res = await api<{ error: string }>(`/api/github/pull?url=${encodeURIComponent(url)}`);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/pull\/<number>/);
+    }
+  });
+
   it("answers 422 with the git error when a checkpoint cannot be signed", async () => {
     const ws = (await post<Workspace>("/api/workspaces", { engine: "shell", backend: "tmux", cwd: repo })).body;
     git(repo, "config", "commit.gpgsign", "true");
@@ -155,6 +174,10 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     const crew = server.harness.store.getState().crew[0];
     const job = await sock("job.add", { title: "Sock job", instructions: "x", crewId: crew.id, cwd: repo, worktree: true });
     expect((job.data as CrewJob).worktree).toBe(true);
+
+    const noFeedback = await sock("job.send_back", { jobId: (job.data as CrewJob).id, feedback: " " });
+    expect(noFeedback.error).toMatch(/feedback is required/);
+    expect((await sock("job.send_back", { jobId: "job-missing", feedback: "x" })).error).toMatch(/Job not found/);
   });
 
   it("serves uncommitted changes and per-file diffs over HTTP and the control socket", async () => {

@@ -1,0 +1,140 @@
+import { useCallback, useEffect, useState } from "react";
+import { useEscape } from "../escape";
+import type { BackgroundAgentList } from "@nakhoda/shared";
+import { RefreshCw, X } from "lucide-react";
+import { api } from "../api";
+
+interface Props {
+  onClose: () => void;
+  /** Called with the workspace id after an attach, or with the existing one for an attached session. */
+  onOpenWorkspace: (workspaceId: string) => void;
+}
+
+const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+function ago(ms: number | null): string {
+  if (!ms) return "";
+  const mins = Math.max(0, Math.round((Date.now() - ms) / 60_000));
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+}
+
+export function BackgroundAgentsDialog({ onClose, onOpenWorkspace }: Readonly<Props>) {
+  const [list, setList] = useState<BackgroundAgentList | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [attaching, setAttaching] = useState<string | null>(null);
+  useEscape(true, onClose);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      setList(await api.listBackgroundAgents());
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listBackgroundAgents()
+      .then((next) => {
+        if (!cancelled) setList(next);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(errorText(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleAttach = async (account: string, id: string) => {
+    setAttaching(`${account}/${id}`);
+    setError(null);
+    try {
+      const ws = await api.attachBackgroundAgent(account, id);
+      onOpenWorkspace(ws.id);
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setAttaching(null);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div className="w-full max-w-lg space-y-3 rounded-xl border border-slate-700 bg-[#111622] p-5 text-xs">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-100">Claude background sessions</h2>
+          <div className="flex items-center gap-2">
+            <button onClick={() => void load()} disabled={loading} title="Refresh" className="text-slate-400 hover:text-white">
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
+            <button onClick={onClose} title="Close (Esc)" aria-label="Close" className="text-slate-400 hover:text-white">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-400">
+          Attach opens a tmux workspace running <code className="text-slate-300">claude attach</code>. The background
+          session keeps running when you leave it or delete the workspace.
+        </p>
+        {error && <div className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-rose-300">{error}</div>}
+        {list?.errors.map((e) => (
+          <div key={e.account} className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-amber-200">
+            {e.account}: {e.error}
+          </div>
+        ))}
+        {list && list.agents.length === 0 && <div className="text-slate-400">No background sessions.</div>}
+        <div className="max-h-80 space-y-1.5 overflow-y-auto">
+          {list?.agents.map((a) => {
+            const key = `${a.account}/${a.id}`;
+            return (
+              <div key={key} className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-slate-100">
+                    {a.name ?? a.id} <span className="font-mono text-slate-500">{a.id}</span>
+                  </div>
+                  <div className="truncate text-[11px] text-slate-400">
+                    {a.account} · {a.state}
+                    {a.startedAt ? ` · started ${ago(a.startedAt)}` : ""}
+                    {a.cwd ? ` · ${a.cwd}` : ""}
+                  </div>
+                </div>
+                {a.importedAs ? (
+                  <button
+                    onClick={() => {
+                      if (a.importedAs) onOpenWorkspace(a.importedAs);
+                      onClose();
+                    }}
+                    className="shrink-0 rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-indigo-500"
+                  >
+                    Open
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => void handleAttach(a.account, a.id)}
+                    disabled={attaching !== null}
+                    className="shrink-0 rounded bg-indigo-600 px-2 py-1 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {attaching === key ? "Attaching…" : "Attach"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

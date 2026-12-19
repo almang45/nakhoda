@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OpsSnapshot } from "@nakhoda/shared";
+import type { OpsSnapshot, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({ api: { refreshOps: vi.fn(async () => ({})) } }));
 
-const { TopOpsBar } = await import("../src/components/TopOpsBar");
+const { TopOpsBar, workspaceAccount } = await import("../src/components/TopOpsBar");
 const { EngineSelect } = await import("../src/components/EngineSelect");
 
 const usage = { h5: 10, d7: 20, h5Reset: null, d7Reset: null, updated: null, cap: 90 };
@@ -63,5 +63,62 @@ describe("EngineSelect with a default account", () => {
   it("names the default on plain claude", () => {
     render(<EngineSelect value="claude" onChange={vi.fn()} accounts={["personal"]} defaultAccount="personal" ariaLabel="Engine" />);
     expect(screen.getByRole("option", { name: "Claude (default: personal)" })).toBeTruthy();
+  });
+});
+
+describe("Account Guard chip", () => {
+  const renderChip = (activeAccounts: string[]) =>
+    render(
+      <TopOpsBar
+        ops={ops(null)}
+        splitMode={false}
+        onToggleSplit={vi.fn()}
+        opsDrawerOpen={false}
+        onToggleOpsDrawer={vi.fn()}
+        onOpsUpdated={vi.fn()}
+        onOpenSettings={vi.fn()}
+        activeAccounts={activeAccounts}
+      />
+    );
+  const dimmed = (acc: string) => screen.getByText(acc).parentElement?.className?.includes("opacity-50") ?? false;
+
+  it("puts the icon on the active account, in its colour, and dims the others", () => {
+    renderChip(["work"]);
+    const icon = screen.getByLabelText("Active account: work");
+    expect(icon.getAttribute("class")).toContain("text-sky-300");
+    expect(icon.nextElementSibling?.textContent).toBe("work");
+    expect(screen.queryByLabelText(/Active account: personal/)).toBeNull();
+    expect(dimmed("work")).toBe(false);
+    expect(dimmed("personal")).toBe(true);
+  });
+
+  it("keeps both split panes' accounts lit", () => {
+    renderChip(["personal", "work"]);
+    expect(screen.getByLabelText("Active account: personal")).toBeTruthy();
+    expect(screen.getByLabelText("Active account: work")).toBeTruthy();
+    expect(dimmed("personal") || dimmed("work")).toBe(false);
+  });
+
+  it("stays neutral for an account Nakhoda does not know", () => {
+    renderChip(["default"]);
+    expect(screen.getByLabelText("No active account").getAttribute("class")).toContain("text-slate-400");
+    expect(dimmed("personal")).toBe(false);
+  });
+});
+
+describe("workspaceAccount", () => {
+  const ws = (engine: string, extra: Partial<Workspace> = {}) => ({ engine, ...extra }) as Workspace;
+
+  it("reads the profile from the engine, even without a saved account", () => {
+    expect(workspaceAccount(ws("claude:work"), "personal")).toBe("work");
+  });
+
+  it("gives plain claude the daemon's account, but not a herdr import", () => {
+    expect(workspaceAccount(ws("claude"), "personal")).toBe("personal");
+    expect(workspaceAccount(ws("claude", { herdr: { address: "a" } }), "personal")).toBeNull();
+  });
+
+  it("is null for other engines", () => {
+    expect(workspaceAccount(ws("agy"), "personal")).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import os from "node:os";
 import type http from "node:http";
+import { isLoopbackHost } from "@nakhoda/shared";
 
 export const WS_SUBPROTOCOL = "nakhoda.v1";
 const WS_TOKEN_PREFIX = "token.";
@@ -25,13 +26,24 @@ export function assertValidToken(token: string, source: string): void {
   }
 }
 
-export function isLoopbackHost(host: string): boolean {
-  const bare = host.replace(/^\[|\]$/g, "");
-  if (bare === "localhost") return true;
-  if (net.isIPv4(bare)) return bare.startsWith("127.");
-  if (net.isIPv6(bare)) return bare === "::1";
-  return false;
+export { isLoopbackHost };
+
+const PROXY_HEADERS = ["x-forwarded-for", "x-forwarded-host", "forwarded", "x-real-ip", "tailscale-user-login"];
+
+/** The TCP peer and the Host header are loopback and no proxy header is present: a proxy on 127.0.0.1 would otherwise make remote clients look local. */
+export function isLocalRequest(req: Pick<http.IncomingMessage, "headers" | "socket">): boolean {
+  const peer = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+  if (!isLoopbackHost(peer) || PROXY_HEADERS.some((h) => req.headers[h] !== undefined)) return false;
+  // shortcut: a header-less forwarder (ssh -L, socat) is indistinguishable from a local client; Origin catches browsers behind a plain proxy_pass.
+  try {
+    const origin = req.headers.origin;
+    if (origin !== undefined && !isLoopbackHost(new URL(origin).hostname)) return false;
+    return isLoopbackHost(new URL(`http://${req.headers.host ?? ""}`).hostname);
+  } catch {
+    return false;
+  }
 }
+
 
 function isWildcardHost(host: string): boolean {
   return host === "0.0.0.0" || host === "::" || host === "[::]";

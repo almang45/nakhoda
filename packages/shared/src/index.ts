@@ -8,10 +8,19 @@ export type RuntimeBackend = "tmux" | "chat";
 
 export type WorkspaceStatus = "idle" | "working" | "blocked" | "done" | "error";
 
+/**
+ * What a dead tmux session is relaunched with. "auto" (the default attach) starts the agent, unless a Claude
+ * session could be resumed: then the user chooses. "agent" starts it afresh, "resume" runs `--resume`, "shell" a shell.
+ */
+export const TERMINAL_LAUNCHES = ["auto", "agent", "resume", "shell"] as const;
+export type TerminalLaunch = (typeof TERMINAL_LAUNCHES)[number];
+
 export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens?: number;
+  /** Input written to the prompt cache (billed at 1.25x input); a changed system prompt shows up here. */
+  cacheWriteTokens?: number;
   costUsd: number;
 }
 
@@ -46,8 +55,12 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** The agent exited and its pane is a plain shell now: prompts are refused until the agent is relaunched. */
+  agentExited?: boolean;
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
   herdr?: HerdrLink;
+  /** Attached to a Claude Code background session (`claude attach <id>`) instead of starting an agent. */
+  claudeBg?: { id: string };
   account?: string;
   /** Parent workspace in the agent tree; null (or absent in pre-hierarchy state) for roots. */
   parentId?: string | null;
@@ -109,7 +122,10 @@ export interface CrewMember {
   name: string;
   role: string;
   avatarColor: string;
+  /** Always engines[0] when `engines` is set, for clients that predate it. */
   engine: AgentEngine;
+  /** Ordered allowlist of engines (order = preference); absent on legacy members, which mean [engine]. */
+  engines?: AgentEngine[];
   defaultCwd: string;
   personality: AgentPersonality;
   memoryPath: string;
@@ -131,6 +147,14 @@ export interface CrewJob {
   cwd: string;
   status: JobStatus;
   workspaceId?: string;
+  /** Workspace that handed the job off; the result is reported back to it. */
+  parentId?: string;
+  /** Set while a todo job waits (e.g. every profile over cap); cleared when it starts. */
+  waitingReason?: string;
+  /** Epoch ms of the earliest quota reset while waiting; absent when unknown. */
+  blockedUntil?: number;
+  /** Engine the job's workspace last started on (audit). */
+  engine?: AgentEngine;
   feedback?: string;
   resultSummary?: string;
   /** Run the job in its own git worktree (see WorkspaceWorktree). */
@@ -182,6 +206,11 @@ const SKILL_FOLDER_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 /** Whether a skill folder name can be passed to skillshare update/uninstall. */
 export function isSkillFolderName(name: string): boolean {
   return SKILL_FOLDER_PATTERN.test(name);
+}
+
+/** What the UI and notifications call a workspace: the session name its agent set, else its own name. */
+export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
+  return w.title ?? w.name;
 }
 
 /** Whether skills can be managed from the UI: skillshare's CLI, plus Nakhoda's own skills folder. */
@@ -284,6 +313,10 @@ export interface NakhodaSettings {
   workdirs: string[];
   /** Built-in mods switched off; every other one is on. */
   disabledMods: BuiltinModId[];
+  /** Project map: the `nakhoda-map` MCP server (find_symbol, outline, who_uses, project_map) on Claude agents. Off removes the brief too. */
+  projectMap: boolean;
+  /** Project brief injected into every Claude agent's context (needs `projectMap`). */
+  projectBrief: boolean;
 }
 
 export interface InfraState {
@@ -636,9 +669,157 @@ export interface HerdrTerminal {
   importedAs: string | null;
 }
 
+/** A Claude Code background session (`claude --bg`), as `claude agents --json --all` lists it. */
+export interface BackgroundAgent {
+  id: string;
+  name: string | null;
+  cwd: string | null;
+  /** e.g. "running", "done", "stopped". */
+  state: string;
+  startedAt: number | null;
+  /** Claude profile whose config dir holds the session ("gdn" for ~/.claude-gdn). */
+  account: string;
+  /** Workspace already attached to this session, if any. */
+  importedAs: string | null;
+}
+
+export interface BackgroundAgentList {
+  agents: BackgroundAgent[];
+  /** Accounts whose `claude agents` call failed, with the reason. */
+  errors: Array<{ account: string; error: string }>;
+}
+
 export interface HerdrTerminalList {
   available: boolean;
   /** Why the list is empty when hc is missing or failed. */
   error?: string;
   terminals: HerdrTerminal[];
+}
+
+const IPV4_LOOPBACK = /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
+/** True for localhost, 127.0.0.0/8 and ::1 (brackets allowed). Browser-safe: shared by the daemon and the web UI. */
+export function isLoopbackHost(host: string): boolean {
+  const bare = host.replace(/^\[|\]$/g, "");
+  return bare === "localhost" || bare === "::1" || IPV4_LOOPBACK.test(bare);
+}
+
+export interface PullRequestRef {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+// GitHub owner/repo names are [A-Za-z0-9._-]; anything else is not a PR link we may hand to `gh api`.
+const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/pull\/(\d+)(?:\/(?:files|commits|checks|changes))?\/?(?:[?#].*)?$/;
+
+/** The pull request a github.com PR URL points at, or null for any other URL. */
+export function parsePullRequestUrl(url: string): PullRequestRef | null {
+  const m = PR_URL.exec(url.trim());
+  if (!m || m[2] === "." || m[2] === "..") return null;
+  return { owner: m[1], repo: m[2], number: Number(m[3]) };
+}
+
+export interface PullRequestDiff {
+  url: string;
+  number: number;
+  title: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  author: string | null;
+  base: string;
+  head: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  /** Unified diff of the PR as GitHub serves it, cut at a file boundary when too large to render. */
+  diff: string;
+  truncated: boolean;
+}
+
+export * from "./pricing.js";
+
+/**
+ * One line of `<data dir>/usage/<yyyy-mm>.jsonl`. A "turn" is a finished Claude chat turn with the cost Claude
+ * reported; "avoided" is a watch check that found nothing new, priced as the turn it replaced (an estimate).
+ */
+export interface UsageRecord {
+  ts: number;
+  kind: "turn" | "avoided";
+  workspaceId: string;
+  engine: AgentEngine;
+  account?: string;
+  crewId?: string;
+  jobId?: string;
+  /** Git top level of the workspace's cwd; null outside a repo. */
+  repo?: string | null;
+  /** The project map (MCP tools and brief) was on for this turn. */
+  mapEnabled?: boolean;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Prompt size (input + cache read + cache write) of the turn's last API call; the token fields sum every call. */
+  contextTokens?: number;
+  /** null: no price for the model ("unknown"); tokens still count. */
+  costUsd: number | null;
+  watchId?: string;
+  intervalSec?: number;
+}
+
+/** A zero-token watch (`nakhoda watch`): the daemon runs a read-only command and wakes the chat only on news. */
+export interface WatchInfo {
+  id: string;
+  workspaceId: string;
+  /** argv run without a shell. */
+  command: string[];
+  /** Regex source; a match wakes the chat and ends the watch. */
+  until?: string;
+  everySec: number;
+  createdAt: number;
+  checks: number;
+  /** No-change checks, each one AI turn not taken. */
+  avoided: number;
+  consecutiveErrors: number;
+  lastCheckAt?: number;
+  /** sha256 of the last output the chat knows; persisted instead of the output itself. */
+  baseline?: string;
+  /** The watch has stopped; this notice still has to reach the chat (it was busy). */
+  pendingNotice?: string;
+}
+
+export interface UsageTotals {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Sum of the priced turns; see unpricedTurns for the ones whose cost is unknown. */
+  costUsd: number;
+  unpricedTurns: number;
+}
+
+/** One arm of the per-repo map A/B: prompt tokens (input + cache read + cache write) per turn. */
+export interface UsageMapArm {
+  turns: number;
+  promptTokensPerTurn: number;
+}
+
+/** GET /api/usage: Claude chat turns in [from, to), and the turns watches avoided (estimates). */
+export interface UsageReport {
+  from: number;
+  to: number;
+  used: UsageTotals;
+  byEngine: Record<string, UsageTotals>;
+  byAccount: Record<string, UsageTotals>;
+  byCrew: Record<string, UsageTotals>;
+  byJob: Record<string, UsageTotals>;
+  /** Estimated: what the no-change watch checks would have cost as chat turns. */
+  avoided: UsageTotals;
+  /** Estimated cost of the same work driven by a bare CLI: used + avoided. */
+  bareCliUsd: number;
+  mapAb: Array<{ repo: string; on: UsageMapArm; off: UsageMapArm }>;
+  /** Says the map comparison is not a controlled experiment; shown wherever mapAb is. */
+  mapAbNote: string;
 }

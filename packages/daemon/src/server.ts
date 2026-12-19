@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import type { NotificationToast } from "@nakhoda/shared";
+import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
+import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { NakhodaHarness } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
@@ -33,10 +34,16 @@ import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
+import { parseWatchRequest } from "./watch.js";
+import { parseUsageRange } from "./usage.js";
+import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
+import { isPathString } from "./safeFs.js";
+import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
   buildAllowedOrigins,
+  isLocalRequest,
   isLoopbackHost,
   logAuthRejection,
   loginUrl,
@@ -116,11 +123,9 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
-const MAX_PATH_LENGTH = 4096;
-
 /** A repo-relative path, kept verbatim: file names may start or end with spaces. */
 function parseDiffPath(value: unknown): string {
-  if (typeof value !== "string" || value === "" || value.length > MAX_PATH_LENGTH || value.includes("\0")) {
+  if (!isPathString(value)) {
     throw new ValidationError("path must be a non-empty repository-relative path");
   }
   return value;
@@ -148,8 +153,14 @@ function applyCors(res: http.ServerResponse, origin: string): void {
   res.setHeader("Access-Control-Max-Age", "600");
 }
 
-function rejectUpgrade(socket: Duplex, status: 401 | 403 | 404): void {
-  const text = { 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
+/** `?launch=` of a terminal socket; absent means "auto", anything unknown is null (rejected). */
+export function parseTerminalLaunch(value: string | null): TerminalLaunch | null {
+  if (value === null) return "auto";
+  return (TERMINAL_LAUNCHES as readonly string[]).includes(value) ? (value as TerminalLaunch) : null;
+}
+
+function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
+  const text = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
   socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
@@ -307,6 +318,18 @@ export async function startServer(options: {
         return;
       }
 
+      if (pathname === "/api/github/pull" && req.method === "GET") {
+        const ref = parsePullRequestUrl(url.searchParams.get("url") ?? "");
+        if (!ref) throw new ValidationError("url must be a https://github.com/<owner>/<repo>/pull/<number> link");
+        sendJson(res, 200, await fetchPullRequest(ref));
+        return;
+      }
+
+      if (pathname === "/api/usage" && req.method === "GET") {
+        sendJson(res, 200, await harness.usageReport(parseUsageRange(url.searchParams.get("from"), url.searchParams.get("to"))));
+        return;
+      }
+
       if (pathname === "/api/workspaces" && req.method === "GET") {
         sendJson(res, 200, harness.store.getState().workspaces);
         return;
@@ -410,6 +433,28 @@ export async function startServer(options: {
           sendJson(res, 200, { ok: true });
           return;
         }
+        if (action === "open-path" && req.method === "POST") {
+          // It opens on the daemon host, so a click from another device (Tailscale bind or a local proxy) must not reach an unattended screen.
+          if (!isLocalRequest(req)) throw new HttpError(403, "Opening files is only allowed from this machine");
+          const ws = harness.findWorkspace(id);
+          if (!ws) throw new HttpError(404, `Workspace not found: ${id}`);
+          const body = await readBody(req);
+          const reveal = parseOptionalBool(body.reveal, "reveal");
+          try {
+            const result = await openPath(resolveOpenTargets(body.path, ws.cwd), reveal);
+            logEvent("info", "open-path", "opened", { workspace: id, ...result, requestedReveal: reveal });
+            sendJson(res, 200, result);
+          } catch (err) {
+            logEvent("warn", "open-path", "open_failed", {
+              workspace: id,
+              path: typeof body.path === "string" ? body.path.slice(0, 256) : typeof body.path,
+              reveal,
+              error: errorMessage(err),
+            });
+            throw err;
+          }
+          return;
+        }
         if (action === "mark-read" && req.method === "POST") {
           harness.markRead(id);
           sendJson(res, 200, { ok: true });
@@ -444,12 +489,27 @@ export async function startServer(options: {
           name: String(body.name || "Crew"),
           role: typeof body.role === "string" ? body.role : undefined,
           engine: optionalEngine(body.engine),
+          engines: body.engines !== undefined ? parseCrewEngines(body.engines) : undefined,
           templateSlug: optionalTemplateSlug(body.templateSlug),
           defaultCwd: typeof body.defaultCwd === "string" ? body.defaultCwd : undefined,
           avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
           personality: (body.personality as Record<string, number>) || undefined,
         });
         sendJson(res, 201, member);
+        return;
+      }
+
+      const crewMatch = pathname.match(/^\/api\/crew\/([^/]+)$/);
+      if (crewMatch && (req.method === "PATCH" || req.method === "DELETE")) {
+        const crewId = decodeURIComponent(crewMatch[1]);
+        if (req.method === "DELETE") {
+          if (!harness.removeCrew(crewId)) throw new HttpError(404, `Crew member not found: ${crewId}`);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        const member = await harness.updateCrew(crewId, parseCrewPatch(await readBody(req)));
+        if (!member) throw new HttpError(404, `Crew member not found: ${crewId}`);
+        sendJson(res, 200, member);
         return;
       }
 
@@ -488,6 +548,8 @@ export async function startServer(options: {
           cwd: typeof body.cwd === "string" ? body.cwd : undefined,
           autoStart: body.autoStart !== false,
           worktree: parseOptionalBool(body.worktree, "worktree"),
+          parent: optionalString(body.parent),
+          parentImplicit: body.parentImplicit === true,
         });
         sendJson(res, 201, job);
         return;
@@ -608,6 +670,17 @@ export async function startServer(options: {
       if (pathname === "/api/herdr/import" && req.method === "POST") {
         const body = await readBody(req);
         sendJson(res, 201, await harness.importHerdrTerminal(body.address));
+        return;
+      }
+
+      if (pathname === "/api/claude-bg" && req.method === "GET") {
+        sendJson(res, 200, await harness.listBackgroundAgents());
+        return;
+      }
+
+      if (pathname === "/api/claude-bg/attach" && req.method === "POST") {
+        const body = await readBody(req);
+        sendJson(res, 201, await harness.attachBackgroundAgent(body.account, body.id));
         return;
       }
 
@@ -744,6 +817,10 @@ export async function startServer(options: {
         sendJson(res, 404, { error: err.message });
         return;
       }
+      if (err instanceof GitHubError) {
+        sendJson(res, err.status, { error: err.message });
+        return;
+      }
       if (err instanceof HerdrUnavailableError) {
         sendJson(res, 503, { error: err.message, code: "herdr_unavailable" });
         return;
@@ -760,7 +837,7 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "workspace_busy" });
         return;
       }
-      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError) {
+      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError || err instanceof PathNotFoundError) {
         sendJson(res, 404, { error: err.message });
         return;
       }
@@ -805,7 +882,8 @@ export async function startServer(options: {
 
   const attachTerminal = async (
     ws: WebSocket,
-    wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>
+    wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>,
+    launch: TerminalLaunch
   ): Promise<void> => {
     // The browser sends its size the moment the socket opens; hold frames until the bridge listens.
     const early: RawData[] = [];
@@ -815,10 +893,15 @@ export async function startServer(options: {
     ws.on("message", hold);
     try {
       const tmuxBin = await harness.tmux.ensureSupported();
-      const { sessionName } = await harness.ensureTerminalSession(wsModel);
+      const { sessionName, ended } = await harness.ensureTerminalSession(wsModel, launch);
 
       // The client may have gone away while the session was being prepared.
       if (ws.readyState !== ws.OPEN) return;
+      if (ended) {
+        ws.send(JSON.stringify({ type: "exit", code: 0, reason: "session ended" }));
+        ws.close(1000, "session ended");
+        return;
+      }
       const bridge = attachTmuxControl(ws, {
         tmuxBin,
         socketName: harness.tmux.getSocketName(),
@@ -878,9 +961,15 @@ export async function startServer(options: {
         rejectUpgrade(socket, 404);
         return;
       }
+      // Only consulted when the session is dead: picks how it is relaunched (agent, resume, shell).
+      const launch = parseTerminalLaunch(url.searchParams.get("launch"));
+      if (!launch) {
+        rejectUpgrade(socket, 400);
+        return;
+      }
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        attachTerminal(ws, wsModel).catch((err: unknown) => {
+        attachTerminal(ws, wsModel, launch).catch((err: unknown) => {
           const reason =
             err instanceof TmuxUnsupportedError
               ? "tmux_unsupported"
@@ -1020,7 +1109,7 @@ export async function startServer(options: {
     httpServer.close();
     // Upgraded and keep-alive sockets would otherwise keep close() pending forever.
     httpServer.closeAllConnections();
-    await harness.store.flush();
+    await harness.flushAfterStop();
   };
 
   return { harness, httpServer, unixServer, loginUrl: login, close };
@@ -1116,7 +1205,11 @@ async function handleSocketCommand(
         crewId: String(args.crewId || harness.store.getState().crew[0]?.id || ""),
         cwd: typeof args.cwd === "string" ? args.cwd : undefined,
         worktree: parseOptionalBool(args.worktree, "worktree"),
+        parent: optionalString(args.parent),
+        parentImplicit: args.parentImplicit === true,
       });
+    case "job.send_back":
+      return harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""));
     case "schedule.list":
       return harness.store.getState().schedules;
     case "schedule.pause":
@@ -1128,6 +1221,22 @@ async function handleSocketCommand(
     }
     case "schedule.run":
       return harness.triggerSchedule(typeof args.target === "string" ? args.target : "");
+    case "watch.add": {
+      // Advisory, as for send: fromWorkspace comes from the client, and watch.list/watch.stop check no owner.
+      const from = optionalString(args.fromWorkspace);
+      const target = optionalString(args.target) ?? from;
+      if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");
+      return harness.addWatch(target, parseWatchRequest(args), from);
+    }
+    case "usage":
+      return harness.usageReport(parseUsageRange(args.from, args.to));
+    case "watch.list":
+      return harness.watches.list();
+    case "watch.stop": {
+      const id = optionalString(args.id) ?? "";
+      if (!harness.watches.stop(id)) throw new Error(`Watch not found: ${id}`);
+      return { ok: true };
+    }
     case "ops":
       return harness.refreshOps();
     case "login-url":

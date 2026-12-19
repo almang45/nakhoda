@@ -1,0 +1,114 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
+  TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
+}));
+vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
+  ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
+}));
+vi.mock("../src/ops/index.js", async () => ({
+  OpsManager: (await import("./runtimeMocks.js")).MockOpsManager,
+}));
+const listAccountAgents = vi.fn();
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountAgents: (...args: unknown[]) => listAccountAgents(...args),
+}));
+
+const { startServer } = await import("../src/server.js");
+type MockOps = InstanceType<typeof import("./runtimeMocks.js").MockOpsManager>;
+type MockTmux = InstanceType<typeof import("./runtimeMocks.js").MockTmuxBackend>;
+
+const row = (account: string, id = "ef9e1f4f") => ({ id, name: "JCA", cwd: null, state: "done", startedAt: 1, account });
+
+describe("Claude background sessions", () => {
+  let home: string;
+  let dir: string;
+  let server: Awaited<ReturnType<typeof startServer>>;
+  const ops = (): MockOps => server.harness.ops as unknown as MockOps;
+
+  beforeEach(async () => {
+    home = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-home-"));
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("NAKHODA_TOKEN", "");
+    // Plain `claude` runs with the daemon's own config dir, which is ~/.claude under launchd.
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-bg-"));
+    server = await startServer({ host: "127.0.0.1", port: 0, dataDir: dir });
+    listAccountAgents.mockReset();
+  });
+
+  afterEach(async () => {
+    await server.close();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(home, { recursive: true, force: true });
+  });
+
+  it("lists plain ~/.claude as the default account and attaches with plain claude", async () => {
+    await fs.mkdir(path.join(home, ".claude"));
+    ops().discoverAccounts.mockResolvedValue([]);
+    server.harness.store.getState().settings.defaultClaudeAccount = "work";
+    listAccountAgents.mockImplementation(async (account: string, env: Record<string, string>) => {
+      expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+      return [row(account)];
+    });
+    const list = await server.harness.listBackgroundAgents();
+    expect(list.agents.map((a) => a.account)).toEqual(["default"]);
+
+    const ws = await server.harness.attachBackgroundAgent("default", "ef9e1f4f");
+    expect(ws).toMatchObject({ engine: "claude", account: "default", claudeBg: { id: "ef9e1f4f" } });
+    const tmux = server.harness.tmux as unknown as MockTmux;
+    expect(tmux.createSession.mock.calls[0][0].command).toEqual(["claude", "attach", "ef9e1f4f"]);
+    expect((await server.harness.listBackgroundAgents()).agents[0].importedAs).toBe(ws.id);
+  });
+
+  it("serves the list and attach over HTTP and rejects bad input", async () => {
+    ops().discoverAccounts.mockResolvedValue(["gdn"]);
+    listAccountAgents.mockImplementation(async (account: string) => [row(account)]);
+    const base = `http://127.0.0.1:${(server.httpServer.address() as AddressInfo).port}`;
+    const call = (pathname: string, body?: unknown) =>
+      fetch(`${base}${pathname}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: { authorization: `Bearer ${server.harness.store.getToken()}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    const list = await call("/api/claude-bg");
+    expect(list.status).toBe(200);
+    expect(((await list.json()) as { agents: unknown[] }).agents).toHaveLength(1);
+    expect((await call("/api/claude-bg/attach", { account: "gdn", id: "--help" })).status).toBe(400);
+    expect((await call("/api/claude-bg/attach", { account: "nope", id: "ef9e1f4f" })).status).toBe(400);
+    expect((await call("/api/claude-bg/attach", { account: "gdn", id: "ef9e1f4f" })).status).toBe(201);
+  });
+
+  it("reports a bad account as its own error and still lists the others", async () => {
+    ops().discoverAccounts.mockResolvedValue(["gdn", "my.work"]);
+    listAccountAgents.mockImplementation(async (account: string) => [row(account)]);
+    const list = await server.harness.listBackgroundAgents();
+    expect(list.agents.map((a) => a.account)).toEqual(["gdn"]);
+    expect(list.errors.map((e) => e.account)).toEqual(["my.work"]);
+  });
+
+  it("refuses a second attach of the same session while the first is in flight", async () => {
+    ops().discoverAccounts.mockResolvedValue(["gdn"]);
+    let release: (() => void) | undefined;
+    listAccountAgents.mockImplementation(
+      (account: string) => new Promise((resolve) => (release = () => resolve([row(account)])))
+    );
+    const first = server.harness.attachBackgroundAgent("gdn", "ef9e1f4f");
+    await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalled());
+    await expect(server.harness.attachBackgroundAgent("gdn", "ef9e1f4f")).rejects.toThrow(/being attached/);
+    release?.();
+    await expect(first).resolves.toMatchObject({ engine: "claude:gdn" });
+    await expect(server.harness.attachBackgroundAgent("gdn", "ef9e1f4f")).rejects.toThrow(/already attached/);
+  });
+});

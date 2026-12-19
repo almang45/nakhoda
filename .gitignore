@@ -9,3 +9,4 @@ src-tauri/target/
 src-tauri/binaries/nakhoda-daemon-*
 src-tauri/binaries/nakhoda-cli-*
 src-tauri/gen/
+src-tauri/map-wasm/

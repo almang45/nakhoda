@@ -1,11 +1,15 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, ServerEvent, Workspace } from "@nakhoda/shared";
+import type { AccountGuardState, AccountUsageWindow, CrewJob, OpsSnapshot, ScheduledPrompt, ServerEvent, Workspace } from "@nakhoda/shared";
 import type { ChatTurnCallbacks, PermissionRequestHandler } from "../src/runtime/chatRunner.js";
 import type { PersistedState } from "../src/store.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
+import { OverCapError } from "../src/crewEngine.js";
+import { parseWatchRequest, type RunCheck } from "../src/watch.js";
+import { HierarchyError, MAX_REPORT_CHARS, ParentGoneError } from "../src/hierarchy.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -26,6 +30,7 @@ const { ScheduleBusyError } = await import("../src/scheduleRuns.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
 const { ContextFiles } = await import("../src/agentContext.js");
+const { TemplateNotFoundError } = await import("../src/templates.js");
 
 type Harness = InstanceType<typeof NakhodaHarness>;
 
@@ -34,6 +39,8 @@ describe("NakhodaHarness", () => {
   let harness: Harness;
   let events: ServerEvent[];
   let inflightSaves: Array<Promise<void>>;
+  /** Stands in for the gh check a watch runs. */
+  let watchOut: RunCheck;
 
   const chat = (): MockChatRunner => harness.chat as unknown as MockChatRunner;
   const lastTurn = (): { workspace: Workspace; prompt: string; opts: { systemPrompt?: string }; cb: ChatTurnCallbacks } =>
@@ -46,7 +53,7 @@ describe("NakhodaHarness", () => {
     events.filter((e): e is Extract<ServerEvent, { type: T }> => e.type === type);
 
   const newHarness = async (): Promise<Harness> => {
-    const h = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+    const h = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0", watchRun: (c, o) => watchOut(c, o) });
     await h.store.init();
     // Track debounced flushes so cleanup waits for them instead of racing the rm below.
     const flush = h.store.flush.bind(h.store);
@@ -73,6 +80,7 @@ describe("NakhodaHarness", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-harness-"));
     inflightSaves = [];
+    watchOut = async () => "";
     events = [];
     harness = await newHarness();
   });
@@ -82,6 +90,110 @@ describe("NakhodaHarness", () => {
     vi.useRealTimers();
     await Promise.allSettled(inflightSaves);
     await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  /** What the pane wrapper writes when the agent, or the shell after it, exits. */
+  const mark = async (ws: Workspace, phase: "shell" | "closed"): Promise<void> => {
+    await fs.mkdir(path.join(dir, "panes"), { recursive: true });
+    await fs.writeFile(path.join(dir, "panes", ws.id), phase);
+  };
+
+  describe("exited panes", () => {
+    const session = (ws: Workspace) => ({ name: ws.externalRef!, currentCommand: "bash", activity: 0 });
+    const live = (...list: Workspace[]): void => {
+      vi.mocked(harness.tmux.listSessions).mockResolvedValue(list.map(session) as never);
+    };
+    const poll = (): Promise<void> => (harness as unknown as { pollAgentStatus(): Promise<void> }).pollAgentStatus();
+
+    it("refuses prompts for an agent that left a shell behind, even before the poll notices", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await mark(ws, "shell");
+      await expect(harness.sendMessage(ws.id, "rm -rf build")).rejects.toThrow(/plain shell/);
+      expect(harness.tmux.sendText).not.toHaveBeenCalled();
+      expect(ws.messages).toHaveLength(0);
+    });
+
+    it("reports the agent as exited while its shell stays open", async () => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss", cwd: dir });
+      const kid = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: boss.id, cwd: dir });
+      const wait = harness.hierarchy.waitChildren(boss.id, "all");
+      await mark(kid, "shell");
+      live(boss, kid);
+      await poll();
+      await poll();
+      expect(kid).toMatchObject({ agentExited: true, status: "idle" });
+      await expect(wait).resolves.toMatchObject({ timedOut: false, children: [{ outcome: "exited" }] });
+      await vi.waitFor(() => expect(harness.tmux.sendText).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(harness.tmux.sendText).mock.calls[0][1]).toContain("status: exited · agent exited");
+      expect(harness.findWorkspace(kid.id)).toBeDefined();
+    });
+
+    it("closes the workspace once its shell was exited", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      await mark(ws, "closed");
+      live(ws);
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeDefined();
+      live();
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeUndefined();
+      await expect(fs.stat(path.join(dir, "panes", ws.id))).rejects.toThrow(/ENOENT/);
+    });
+
+    it("never removes a workspace that is being relaunched, nor launches one that was closed", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      await mark(ws, "closed");
+      let alive = false;
+      live();
+      vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
+      vi.mocked(harness.tmux.ensureSession).mockImplementation(async () => (alive = true));
+      await Promise.all([harness.ensureTerminalSession(ws, "agent"), poll()]);
+      expect(harness.findWorkspace(ws.id)).toBe(ws);
+
+      alive = false;
+      await mark(ws, "closed");
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeUndefined();
+      await expect(harness.ensureTerminalSession(ws, "agent")).rejects.toThrow(/was closed/);
+      expect(alive).toBe(false);
+    });
+
+    it("keeps every workspace when tmux dies, since nobody exited those shells", async () => {
+      const raw = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      const agent = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await mark(agent, "shell");
+      live();
+      await poll();
+      expect(harness.store.getState().workspaces.map((w) => w.id)).toEqual(expect.arrayContaining([raw.id, agent.id]));
+    });
+
+    it.each<[string, (ws: Workspace) => unknown]>([
+      ["a job", (ws) => (ws.jobId = "job-1")],
+      ["a crew member", (ws) => (ws.crewId = "crew-1")],
+      ["a worktree", (ws) => (ws.worktree = { path: "/x", branch: "b", repoRoot: "/r" } as Workspace["worktree"])],
+      ["children", (ws) => harness.createWorkspace({ engine: "shell", parent: ws.id, cwd: dir })],
+      [
+        "a schedule",
+        (ws) => harness.addSchedule({ name: "s", cron: "0 9 * * *", prompt: "p", engine: "claude", targetWorkspaceId: ws.id }),
+      ],
+      [
+        "checkpoints",
+        async (ws) => {
+          const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "commit.gpgsign=false", ...args]);
+          git("init", "-q");
+          git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x");
+          git("update-ref", `refs/nakhoda/checkpoints/${ws.id}/1`, "HEAD");
+        },
+      ],
+    ])("keeps an exited workspace that has %s, and does not restart it on a plain attach", async (_what, arrange) => {
+      const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
+      await arrange(ws);
+      await mark(ws, "closed");
+      live();
+      await poll();
+      expect(harness.findWorkspace(ws.id)).toBeDefined();
+      await expect(harness.ensureTerminalSession(ws)).resolves.toMatchObject({ ended: true });
+    });
   });
 
   it("never touches the real data dir", () => {
@@ -196,6 +308,61 @@ describe("NakhodaHarness", () => {
       expect(harness.ops.snapshot).toHaveBeenCalledTimes(3);
     });
 
+    it("relights the andon lamp on a status change without waiting for the ops poll", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      await vi.advanceTimersByTimeAsync(300);
+      vi.mocked(harness.ops.syncAndonBridge).mockClear();
+      events.length = 0;
+      const snapshots = vi.mocked(harness.ops.snapshot).mock.calls.length;
+
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+      expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
+      expect(harness.ops.snapshot).toHaveBeenCalledTimes(snapshots);
+
+      // Updates that leave every lamp alone (streamed chat messages, titles) write no bridge files.
+      ws.activity = "Using Bash…";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+      expect(eventsOf("ops_updated")).toHaveLength(1);
+    });
+
+    it("still syncs a lamp change that arrived before the first ops snapshot", async () => {
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await harness.getSnapshot();
+      await vi.advanceTimersByTimeAsync(300);
+      vi.mocked(harness.ops.syncAndonBridge).mockClear();
+
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(harness.ops.syncAndonBridge).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a lamp change made while a slow ops poll was running", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      await vi.advanceTimersByTimeAsync(300);
+      let finishPoll!: (snap: OpsSnapshot) => void;
+      vi.mocked(harness.ops.snapshot).mockImplementationOnce(() => new Promise((resolve) => (finishPoll = resolve)));
+      await vi.advanceTimersByTimeAsync(15_000);
+
+      ws.status = "working";
+      harness.emit({ type: "workspace_updated", workspace: ws });
+      await vi.advanceTimersByTimeAsync(300);
+      finishPoll({ andon: { lamp: "green", workingCount: 0 } } as OpsSnapshot);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(eventsOf("ops_updated").at(-1)?.ops.andon).toMatchObject({ lamp: "yellow", workingCount: 1 });
+    });
+
     it("kills leftover herdr viewer sessions at startup", async () => {
       const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
       vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -265,6 +432,180 @@ describe("NakhodaHarness", () => {
       expect(chat().runTurn).not.toHaveBeenCalled();
     });
 
+    it("keeps a resumed Claude chat's system prompt and points to a changed context once", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      const turn = async (text: string, count: number) => {
+        await harness.sendMessage(ws.id, text);
+        await turnStarted(count);
+        const t = lastTurn();
+        t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        t.cb.onComplete("ok");
+        return t;
+      };
+      const first = await turn("one", 1);
+      await harness.memory.append("MEMORY", "fact learned by another agent", "test");
+      const second = await turn("two", 2);
+      expect(second.opts.systemPrompt).toBe(first.opts.systemPrompt);
+      expect(second.opts.systemPrompt).not.toContain("fact learned by another agent");
+      expect(second.prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed since this chat started: read the current version from .*\.md\.\n\ntwo$/);
+      expect(ws.messages.find((m) => m.role === "user" && m.content.startsWith("two"))?.content).toBe("two");
+      const file = /from (.*\.md)\./.exec(second.prompt)![1];
+      expect(await fs.readFile(file, "utf8")).toContain("fact learned by another agent");
+      // The file lies outside the chat's cwd: Claude may read it only through its own allow rule.
+      expect((second.opts as { readGrant?: string }).readGrant).toBe(`--allowedTools=Read(/${file})`);
+      const third = await turn("three", 3);
+      expect(third.prompt).toBe("three");
+      expect(third.opts.systemPrompt).toBe(first.opts.systemPrompt);
+    });
+
+    it("points to a changed context again when the turn that carried the pointer failed", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact from elsewhere", "test");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\ntwo$/);
+      lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\nthree$/);
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "four");
+      expect(lastTurn().prompt).toBe("four");
+    });
+
+    it("does not point to a context that is only missing a part that failed to read", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "real change", "test");
+      vi.spyOn(harness.memory, "readForInjection").mockRejectedValueOnce(new Error("EIO"));
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toBe("two");
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\] Your context \(role, memory, user profile or project brief\) changed.*\n\nthree$/);
+    });
+
+    it("does not point a chat to its own memory append, even one made mid-turn", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const [mine, other] = [await harness.createWorkspace({ engine: "claude" }), await harness.createWorkspace({ engine: "claude" })];
+      for (const ws of [mine, other]) {
+        await harness.sendMessage(ws.id, "one");
+        lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        lastTurn().cb.onComplete("ok");
+      }
+      await harness.memory.append("MEMORY", "change by someone else", "test");
+      await harness.sendMessage(mine.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my own note", fromWorkspace: mine.id });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(mine.id, "three");
+      expect(lastTurn().prompt).toBe("three");
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(other.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+    });
+
+    it("still points a chat to someone else's change made before its own memory append", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toBe("two");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      lastTurn().cb.onComplete("ok");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("resends the pointer when its turn fails after the chat's own memory append", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      lastTurn().cb.onError("api error");
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("sends no pointer, and keeps the change pending, when the context file cannot be granted", async () => {
+      const h = new NakhodaHarness({ dataDir: path.join(dir, "data (old)"), serverUrl: "http://127.0.0.1:0" });
+      await h.store.init();
+      try {
+        const turns = (h.chat as unknown as MockChatRunner).turns;
+        const ws = await h.createWorkspace({ engine: "claude" });
+        await h.sendMessage(ws.id, "one");
+        turns.at(-1)!.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        turns.at(-1)!.cb.onComplete("ok");
+        await h.memory.append("MEMORY", "change nobody can read", "test");
+        await h.sendMessage(ws.id, "two");
+        expect(turns.at(-1)!.prompt).toBe("two");
+        expect((turns.at(-1)!.opts as { readGrant?: string }).readGrant).toBeUndefined();
+        await expect(fs.access(path.join(dir, "data (old)", "context", `${ws.id}.md`))).rejects.toThrow();
+      } finally {
+        await h.store.flush();
+        h.stop();
+      }
+    });
+
+    it("saves a chat's own memory append even when reading its context fails", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      vi.spyOn(harness, "buildAgentContext").mockRejectedValueOnce(new Error("boom"));
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "kept anyway", fromWorkspace: ws.id });
+      expect((await harness.memory.read("MEMORY")).content).toContain("kept anyway");
+    });
+
+    it("marks nothing known when the turn fails while an own append re-reads the context", async () => {
+      const { handleKnowledgeSocketCommand } = await import("../src/knowledgeRoutes.js");
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      await harness.sendMessage(ws.id, "one");
+      lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      lastTurn().cb.onComplete("ok");
+      await harness.memory.append("MEMORY", "fact X from another chat", "other");
+      await harness.sendMessage(ws.id, "two");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\ntwo$/);
+      const real = harness.buildAgentContext.bind(harness);
+      let calls = 0;
+      vi.spyOn(harness, "buildAgentContext").mockImplementation(async (w, r) => {
+        if (++calls === 2) lastTurn().cb.onError("api error");
+        return real(w, r);
+      });
+      await handleKnowledgeSocketCommand(harness, "memory.append", { kind: "MEMORY", text: "my fact Y", fromWorkspace: ws.id });
+      vi.mocked(harness.buildAgentContext).mockRestore();
+      await harness.sendMessage(ws.id, "three");
+      expect(lastTurn().prompt).toMatch(/^\[nakhoda\].*\n\nthree$/);
+    });
+
+    it("rebuilds the system prompt every turn when NAKHODA_CONTEXT_SNAPSHOT=0", async () => {
+      vi.stubEnv("NAKHODA_CONTEXT_SNAPSHOT", "0");
+      try {
+        const ws = await harness.createWorkspace({ engine: "claude" });
+        await harness.sendMessage(ws.id, "one");
+        lastTurn().cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        lastTurn().cb.onComplete("ok");
+        await harness.memory.append("MEMORY", "fresh fact", "test");
+        await harness.sendMessage(ws.id, "two");
+        expect(lastTurn().opts.systemPrompt).toContain("fresh fact");
+        expect(lastTurn().prompt).toBe("two");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("sendMessage via chat runs a turn and tracks streamed messages", async () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await harness.sendMessage(ws.id, "hello");
@@ -307,9 +648,13 @@ describe("NakhodaHarness", () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await harness.sendMessage(ws.id, "first");
       const before = ws.messages.length;
+      const build = vi.spyOn(harness, "buildAgentContext");
 
       await expect(harness.sendMessage(ws.id, "second")).rejects.toBeInstanceOf(ChatBusyError);
       expect(ws.messages).toHaveLength(before);
+      // refused before the context build, which can wait on a map build
+      expect(build).not.toHaveBeenCalled();
+      build.mockRestore();
 
       lastTurn().cb.onComplete("ok");
       await expect(harness.sendMessage(ws.id, "third")).resolves.toMatchObject({ workspace: ws });
@@ -453,6 +798,140 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("workspace_updated")).toHaveLength(1);
     });
 
+    it("relaunches a dead Claude session with --resume and its context wrapper", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws, "resume");
+      const command = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command;
+      expect(command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
+      expect(command.at(-1)).toBe(`--resume=${ws.sessionId}`);
+    });
+
+    it("refuses to resume with a session id that is not a UUID", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "--dangerously-skip-permissions";
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+    });
+
+    it("refuses to resume a workspace with no recorded Claude session", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+      expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+    });
+
+    it("relaunches a dead agent session as a plain shell on request, labelled as a shell", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws, "shell");
+      const command = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command;
+      expect(command.join(" ")).not.toContain("claude");
+      expect(ws.agentExited).toBe(true);
+      expect(ws.activity).toBe("tmux · shell");
+    });
+
+    it("replaces the shell an exited agent left behind when asked to resume, but not on a plain attach", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      await mark(ws, "shell");
+      let alive = true;
+      vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
+      vi.mocked(harness.tmux.killSession).mockImplementation(async () => void (alive = false));
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+
+      await harness.ensureTerminalSession(ws);
+      expect(harness.tmux.killSession).not.toHaveBeenCalled();
+      await harness.ensureTerminalSession(ws, "resume");
+      expect(harness.tmux.killSession).toHaveBeenCalledWith(ws.externalRef);
+      expect(ws.agentExited).toBeUndefined();
+      await expect(harness.sendMessage(ws.id, "go on")).resolves.toBeDefined();
+    });
+
+    it("keeps refusing prompts when the old shell survives the kill", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await mark(ws, "shell");
+      vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
+      await expect(harness.ensureTerminalSession(ws, "agent")).rejects.toThrow(/old shell/);
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/plain shell/);
+    });
+
+    it("does not let a concurrent attach clear the marker of a shell that was just started", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      let alive = false;
+      vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
+      vi.mocked(harness.tmux.ensureSession).mockImplementation(async () => {
+        const created = !alive;
+        alive = true;
+        return created;
+      });
+      await Promise.all([harness.ensureTerminalSession(ws, "shell"), harness.ensureTerminalSession(ws)]);
+      expect(ws.agentExited).toBe(true);
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/plain shell/);
+    });
+
+    it("reports a send that tmux refused because the agent exited after the check", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.sendText).mockResolvedValue(false);
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(/plain shell/);
+      expect(ws.status).not.toBe("working");
+    });
+
+    const blockedWs = async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      harness.agentStatus.runtimeTransition(ws, { status: "blocked", activity: "permission" }, "test");
+      return ws;
+    };
+
+    it.each([
+      ["throws", () => vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("pane gone")), /pane gone/],
+      ["is refused", () => vi.mocked(harness.tmux.sendText).mockResolvedValueOnce(false), /plain shell/],
+    ])("restores status and attention when the tmux send %s", async (_n, arrange, msg) => {
+      const ws = await blockedWs();
+      expect(ws.needsAttention).toBe(true);
+      arrange();
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow(msg);
+      expect(ws).toMatchObject({ status: "blocked", activity: "permission", needsAttention: true });
+    });
+
+    it.each(["throws", "is refused"])("leaves a status that changed during the paste when the send %s", async (how) => {
+      const ws = await blockedWs();
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(async () => {
+        harness.agentStatus.transition(ws, { status: "done", activity: "Stop" }, { kind: "runtime", detail: "hook", at: Date.now() });
+        if (how === "throws") throw new Error("pane gone");
+        return false;
+      });
+      await expect(harness.sendMessage(ws.id, "x")).rejects.toThrow();
+      expect(ws.status).toBe("done");
+      expect(ws.activity).toBe("Stop");
+    });
+
+    it("never kills a live agent on a relaunch request, nor the shell when the relaunch is refused", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
+      await harness.ensureTerminalSession(ws, "agent");
+      await mark(ws, "shell");
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toBeInstanceOf(ValidationError);
+      expect(harness.tmux.killSession).not.toHaveBeenCalled();
+    });
+
+    it("leaves a dead resumable Claude session for the user to choose instead of starting afresh", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+
+      await expect(harness.ensureTerminalSession(ws)).resolves.toEqual({
+        sessionName: ws.externalRef,
+        created: false,
+        ended: true,
+      });
+      expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      await expect(harness.ensureTerminalSession(ws, "agent")).resolves.toMatchObject({ created: true });
+      expect(vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].command.join(" ")).not.toContain("--resume");
+    });
+
     it("leaves a live tmux session alone without rebuilding its context file", async () => {
       const ws = await harness.createWorkspace({ engine: "shell", cwd: dir });
       vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
@@ -545,6 +1024,189 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("jobs_updated").at(-1)?.jobs).toContain(job);
     });
 
+    it("wakes a chat once from a watch whose output changes on the 3rd check and logs 2 avoided turns", async () => {
+      const outputs = ["pending", "pending", "ready"];
+      watchOut = async (command) => (command.join(" ").startsWith("gh pr checks 7") ? (outputs.shift() ?? "") : "");
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const w = harness.addWatch(ws.name, parseWatchRequest({ cmd: "gh pr checks 7", every: "10m" }), ws.id);
+      // The first check runs on its own right away; the next ones would wait 10 minutes.
+      await vi.waitFor(() => expect(w.checks).toBe(1));
+      await harness.watches.check(w.id);
+      await harness.watches.check(w.id);
+      expect(chat().turns).toHaveLength(1);
+      expect(lastTurn().prompt).toMatch(/^\[watch watch-[0-9a-f]+\] output changed/);
+      // Avoided records are appended without being awaited by the check.
+      await vi.waitFor(async () => expect((await harness.usage.read(0, Date.now() + 1)).filter((r) => r.kind === "avoided")).toHaveLength(2));
+      const recs = await harness.usage.read(0, Date.now() + 1);
+      expect(recs[0]).toMatchObject({ workspaceId: ws.id, watchId: w.id, intervalSec: 600, costUsd: null });
+      await harness.removeWorkspace(ws.id);
+      expect(harness.watches.list()).toEqual([]);
+      expect(harness.store.getState().watches).toEqual([]);
+    });
+
+    it("adds watches only to chat workspaces, and from inside a workspace only to itself", async () => {
+      const a = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const b = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const pane = await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: dir });
+      const req = () => parseWatchRequest({ cmd: "gh pr status", every: "1h" });
+      expect(() => harness.addWatch(b.id, req(), a.id)).toThrow(/only add watches for itself/);
+      expect(() => harness.addWatch(pane.id, req())).toThrow(/chat/);
+      expect(harness.addWatch(b.id, req()).workspaceId).toBe(b.id);
+      expect(harness.addWatch(a.name, req(), a.id).workspaceId).toBe(a.id);
+    });
+
+    it("resumes persisted watches after a restart and drops those whose workspace is gone", async () => {
+      const keep = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const gone = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      const req = () => parseWatchRequest({ cmd: "gh pr status", every: "1h" });
+      const kept = harness.addWatch(keep.id, req());
+      harness.addWatch(gone.id, req());
+      await vi.waitFor(() => expect(harness.watches.list().every((w) => w.checks === 1)).toBe(true));
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      await restart((s) => {
+        s.workspaces = s.workspaces.filter((w) => w.id !== gone.id);
+      });
+      await harness.init();
+      expect(harness.watches.list().map((w) => w.id)).toEqual([kept.id]);
+      expect(harness.store.getState().watches.map((w) => w.id)).toEqual([kept.id]);
+      expect(stderr.mock.calls.map(String).join("")).toMatch(/watch_dropped.*workspace_gone/);
+    });
+
+    describe("a watch wake while the daemon stops", () => {
+      const onDisk = async (): Promise<PersistedState> => JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")) as PersistedState;
+      /** Runs harness.stop() before or after the real send, as a shutdown racing the wake would. */
+      const stopAround = (when: "before" | "after"): void => {
+        const send = harness.sendMessage.bind(harness);
+        vi.spyOn(harness, "sendMessage").mockImplementationOnce(async (...args) => {
+          if (when === "before") harness.stop();
+          const sent = await send(...args);
+          if (when === "after") harness.stop();
+          return sent;
+        });
+      };
+      /** Shutdown drains only wakes already being delivered, so a test stops once the wake has begun. */
+      const wakeBegun = (): Promise<void> => vi.waitFor(() => expect(vi.mocked(harness.sendMessage)).toHaveBeenCalled());
+
+      it("writes the new baseline of a wake that reached the chat", async () => {
+        let out = "a";
+        watchOut = async () => out;
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.checks).toBe(1));
+        const before = w.baseline;
+        const turns = chat().turns.length;
+        stopAround("after");
+        out = "b";
+        const pending = harness.watches.check(w.id);
+        await turnStarted(turns + 1);
+        await harness.flushAfterStop();
+        expect(await pending).toBe("woke");
+        const [saved] = (await onDisk()).watches;
+        expect(saved.id).toBe(w.id);
+        expect(saved.baseline).toBeDefined();
+        expect(saved.baseline).not.toBe(before);
+      });
+
+      it("writes the cleared stop notice of a wake that reached the chat", async () => {
+        watchOut = async () => {
+          throw new Error("exit 1");
+        };
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.consecutiveErrors).toBe(1));
+        await harness.watches.check(w.id);
+        stopAround("after");
+        const pending = harness.watches.check(w.id);
+        await wakeBegun();
+        await harness.flushAfterStop();
+        expect(await pending).toBe("failed");
+        expect(lastTurn().prompt).toMatch(/stopped after 3 failed checks/);
+        expect((await onDisk()).watches).toEqual([]);
+      });
+
+      it("keeps a stop notice that shutdown refused", async () => {
+        watchOut = async () => {
+          throw new Error("exit 1");
+        };
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.consecutiveErrors).toBe(1));
+        await harness.watches.check(w.id);
+        const turns = chat().turns.length;
+        stopAround("before");
+        const pending = harness.watches.check(w.id);
+        await wakeBegun();
+        await harness.flushAfterStop();
+        expect(await pending).toBe("gone");
+        expect(chat().turns).toHaveLength(turns);
+        const [saved] = (await onDisk()).watches;
+        expect(saved).toMatchObject({ id: w.id, pendingNotice: expect.stringMatching(/stopped after 3 failed checks/) });
+      });
+
+      it("still writes the state when a wake outlasts the drain", async () => {
+        let out = "a";
+        watchOut = async () => out;
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.checks).toBe(1));
+        let sending = false;
+        vi.spyOn(harness, "sendMessage").mockImplementationOnce(() => {
+          sending = true;
+          return new Promise(() => undefined);
+        });
+        out = "b";
+        void harness.watches.check(w.id);
+        await vi.waitFor(() => expect(sending).toBe(true));
+        harness.stop();
+        vi.spyOn(process.stderr, "write").mockReturnValue(true);
+        const closed = harness.flushAfterStop();
+        await vi.advanceTimersByTimeAsync(3_000);
+        await closed;
+        // checks=2 was set by the hung check and only the final write can have put it on disk.
+        expect((await onDisk()).watches[0]).toMatchObject({ id: w.id, checks: 2 });
+      });
+
+      it("starts no turn once stopped, and keeps the news for the next start", async () => {
+        let out = "a";
+        watchOut = async () => out;
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+        const w = harness.addWatch(ws.id, parseWatchRequest({ cmd: "gh pr checks 7", every: "1h" }));
+        await vi.waitFor(() => expect(w.checks).toBe(1));
+        const before = w.baseline;
+        const turns = chat().turns.length;
+        stopAround("before");
+        out = "b";
+        vi.spyOn(process.stderr, "write").mockReturnValue(true);
+        const pending = harness.watches.check(w.id);
+        await wakeBegun();
+        await harness.flushAfterStop();
+        expect(await pending).toBe("gone");
+        expect(chat().turns).toHaveLength(turns);
+        const [saved] = (await onDisk()).watches;
+        expect(saved).toMatchObject({ id: w.id, baseline: before });
+      });
+    });
+
+    it("records a job turn's usage with its account, crew, job and map flag", async () => {
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge" });
+      const counts = { inputTokens: 10, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 20 };
+      lastTurn().cb.onUsage?.({ model: "claude-opus-5-5", costUsd: 0.25, ...counts });
+      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(1));
+      const [rec] = await harness.usage.read(0, Date.now() + 1);
+      expect(rec).toMatchObject({
+        kind: "turn",
+        workspaceId: job.workspaceId,
+        crewId: "crew-concierge",
+        jobId: job.id,
+        model: "claude-opus-5-5",
+        costUsd: 0.25,
+        repo: null,
+        mapEnabled: false,
+        ...counts,
+      });
+      expect(rec.account).toBe(lastTurn().workspace.account);
+    });
+
     it.each([
       ["errors", (cb: ChatTurnCallbacks) => cb.onError("exit 2"), "Error: exit 2"],
       ["is interrupted", (cb: ChatTurnCallbacks) => cb.onInterrupted("partial"), "Interrupted before completion."],
@@ -557,6 +1219,338 @@ describe("NakhodaHarness", () => {
       await harness.startJob(job.id);
       expect(job.status).toBe("in_progress");
       expect(job.resultSummary).toBeUndefined();
+    });
+
+    it("names the job workspace at a word boundary with an ellipsis", async () => {
+      const job = await harness.addJob({ title: "fix: PR #97 follow-ups (schedule space)", instructions: "I", crewId: "crew-concierge" });
+      expect(harness.findWorkspace(job.workspaceId!)?.name).toMatch(/: fix: PR #97 follow-ups…$/);
+      const short = await harness.addJob({ title: "Short one", instructions: "I", crewId: "crew-concierge" });
+      expect(harness.findWorkspace(short.workspaceId!)?.name).toMatch(/: Short one$/);
+    });
+
+    describe("job names and titles", () => {
+      const nameOf = async (title: string, crewId = "crew-concierge") =>
+        harness.findWorkspace((await harness.addJob({ title, instructions: "I", crewId })).workspaceId!)!.name;
+      const hasLoneSurrogate = (s: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+
+      it("hard-cuts a long single word, trims a leading space, and drops the separator for an empty title", async () => {
+        expect(await nameOf("x".repeat(40))).toMatch(new RegExp(`: ${"x".repeat(24)}…$`));
+        expect(await nameOf("   spaced title")).toMatch(/: spaced title$/);
+        const member = await harness.hireCrew({ name: "Plain", engine: "claude" });
+        expect(await nameOf("   ", member.id)).toBe("Plain");
+      });
+
+      it("never splits a surrogate pair at the cut", async () => {
+        const name = await nameOf(`${"a".repeat(23)}😀bcdefghij`);
+        expect(name).toContain("😀…");
+        expect(hasLoneSurrogate(name)).toBe(false);
+      });
+
+      it("does not split an emoji when the reported result is truncated", async () => {
+        const parent = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        const room = MAX_REPORT_CHARS - `Job ready for review: T (${job.id})\n\n`.length - "\n[truncated]".length;
+        const before = chat().turns.length;
+        lastTurn().cb.onComplete(`${"x".repeat(room - 1)}${"😀".repeat(20)}`);
+        await vi.waitFor(() => expect(chat().turns.length).toBeGreaterThan(before));
+        const prompt = lastTurn().prompt;
+        expect(prompt.endsWith("[truncated]")).toBe(true);
+        expect(hasLoneSurrogate(prompt)).toBe(false);
+      });
+
+      it("rejects an over-long title so the report always has room", async () => {
+        await expect(
+          harness.addJob({ title: "t".repeat(201), instructions: "I", crewId: "crew-concierge" })
+        ).rejects.toBeInstanceOf(ValidationError);
+      });
+    });
+
+    describe("parent reporting", () => {
+      const boss = () => harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+
+      it("runs under the parent, outliving it, and reports the full result back", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: "boss" });
+        const ws = harness.findWorkspace(job.workspaceId!)!;
+        expect(job.parentId).toBe(parent.id);
+        expect(ws).toMatchObject({ parentId: parent.id, outliveParent: true });
+
+        const summary = `done: ${"x".repeat(300)}`;
+        const before = chat().turns.length;
+        lastTurn().cb.onComplete(summary);
+        await turnStarted(before + 1);
+        expect(lastTurn().workspace.id).toBe(parent.id);
+        expect(lastTurn().prompt).toContain(summary);
+      });
+
+      it("reports the full result to the parent, capped with a marker, while the board keeps 800 chars", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        const before = chat().turns.length;
+        const long = "x".repeat(20_000);
+        lastTurn().cb.onComplete(long);
+        await turnStarted(before + 1);
+        expect(job.resultSummary).toHaveLength(800);
+        const prompt = lastTurn().prompt;
+        expect(prompt).toContain("x".repeat(5000));
+        expect(prompt.endsWith("[truncated]")).toBe(true);
+        expect(prompt.length).toBeLessThan(16 * 1024 + 100);
+      });
+
+      it("reports a failure to the parent", async () => {
+        const parent = await boss();
+        await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        const before = chat().turns.length;
+        lastTurn().cb.onError("exit 2");
+        await turnStarted(before + 1);
+        expect(lastTurn().workspace.id).toBe(parent.id);
+        expect(lastTurn().prompt).toContain("Job failed: T");
+      });
+
+      it("starts without a parent when it is gone, without failing the job", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        await harness.removeWorkspace(parent.id);
+        await harness.startJob(job.id);
+        expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+      });
+
+      it("rejects an unknown parent and sends no note without one", async () => {
+        await expect(
+          harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: "nope" })
+        ).rejects.toBeInstanceOf(ValidationError);
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge" });
+        expect(job.parentId).toBeUndefined();
+      });
+
+      it("runs unparented when the parent is at the child cap", async () => {
+        vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+        const parent = await boss();
+        await harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: dir, parent: parent.id });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+        vi.unstubAllEnvs();
+      });
+
+      it("rejects an explicit shell parent but drops an implicit one", async () => {
+        const sh = await harness.createWorkspace({ engine: "shell", backend: "tmux", name: "sh", cwd: dir });
+        await expect(
+          harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id })
+        ).rejects.toBeInstanceOf(ValidationError);
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: sh.id, parentImplicit: true,
+        });
+        expect(job.parentId).toBeUndefined();
+      });
+
+      it("retries unparented when the parent dies during the engine pick", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        const spy = vi.spyOn(harness, "createWorkspace").mockImplementationOnce(async () => {
+          throw new ParentGoneError("parent gone");
+        });
+        await harness.startJob(job.id);
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect(job.status).toBe("in_progress");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+      });
+
+      it("keeps the job todo when the unparented retry finds every profile over cap", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        vi.spyOn(harness, "createWorkspace").mockRejectedValueOnce(new ParentGoneError("parent gone"));
+        vi.spyOn(harness as unknown as { pickEngineFor: () => Promise<string> }, "pickEngineFor")
+          .mockResolvedValueOnce("claude")
+          .mockRejectedValueOnce(new OverCapError("all profiles over cap; earliest reset unknown", null));
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(OverCapError);
+        expect(job.status).toBe("todo");
+        expect(job.waitingReason).toMatch(/over cap/);
+      });
+
+      it("keeps the job todo, with a reason, when the parent hits a child or depth cap at create", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id, autoStart: false,
+        });
+        const spy = vi.spyOn(harness, "createWorkspace").mockRejectedValueOnce(new HierarchyError("boss already has 1 children"));
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(HierarchyError);
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(job).toMatchObject({ status: "todo", waitingReason: "boss already has 1 children" });
+      });
+
+      it("addJob returns the todo job instead of throwing when the parent is at a cap", async () => {
+        const parent = await boss();
+        vi.spyOn(harness, "createWorkspace").mockRejectedValueOnce(new HierarchyError("capped"));
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        expect(job).toMatchObject({ status: "todo", waitingReason: "capped" });
+      });
+
+      it("drops an implicit parent that is gone but rejects an explicit one", async () => {
+        const job = await harness.addJob({
+          title: "T", instructions: "I", crewId: "crew-concierge", parent: "ws-gone", parentImplicit: true,
+        });
+        expect(job.parentId).toBeUndefined();
+        expect(job.status).toBe("in_progress");
+        await expect(
+          harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: "ws-gone" })
+        ).rejects.toBeInstanceOf(ValidationError);
+      });
+
+      it("keeps the parent when a job is sent back", async () => {
+        const parent = await boss();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", parent: parent.id });
+        lastTurn().cb.onComplete("first");
+        await harness.reviewJob(job.id, "send_back", "more");
+        expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBe(parent.id);
+      });
+    });
+
+    describe("engine failover", () => {
+      const window = (o: Partial<AccountUsageWindow> = {}): AccountUsageWindow => ({
+        h5: 10, d7: 10, h5Reset: null, d7Reset: null, updated: Date.now() / 1000, cap: 90, ...o,
+      });
+      // The real guard echoes the account it was asked about as defaultAccount.
+      const reply = (accounts: Record<string, AccountUsageWindow>, defaultAccount: string | null = null): AccountGuardState => ({
+        accounts, activeAccount: "", availableAccounts: [], migrationAvailable: false, defaultAccount,
+      });
+      const guard = (accounts: Record<string, AccountUsageWindow>) =>
+        vi.spyOn(harness.ops, "readAccountGuard").mockResolvedValue(reply(accounts));
+      const resolveTarget = (sched: ScheduledPrompt) =>
+        (harness as unknown as { resolveScheduleTarget(s: ScheduledPrompt): Promise<{ workspace: Workspace }> }).resolveScheduleTarget(sched);
+
+      it("starts on the first eligible profile and records it on workspace and job", async () => {
+        guard({ a: window({ h5: 95 }), b: window() });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
+        expect(member).toMatchObject({ engine: "claude:a", engines: ["claude:a", "claude:b"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.engine).toBe("claude:b");
+        expect(harness.findWorkspace(job.workspaceId!)?.engine).toBe("claude:b");
+      });
+
+      it("keeps the job todo, not failed, when every profile is over cap", async () => {
+        guard({ a: window({ h5: 95, h5Reset: 1_800_000_000 }), b: window({ d7: 99, d7Reset: 1_800_000_500 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job.status).toBe("todo");
+        expect(job.resultSummary).toBe(`all profiles over cap; earliest reset ${new Date(1_800_000_000_000).toISOString()}`);
+        expect(job.workspaceId).toBeUndefined();
+      });
+
+      it("addJob returns the todo job instead of throwing when over cap", async () => {
+        guard({ a: window({ h5: 95 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.status).toBe("todo");
+        expect(job.resultSummary).toMatch(/^all profiles over cap/);
+        expect(harness.store.getState().jobs.filter((j) => j.crewId === member.id)).toHaveLength(1);
+      });
+
+      it("does not overwrite a failed job's summary when started while over cap", async () => {
+        guard({ a: window({ h5: 95 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        job.status = "failed";
+        job.resultSummary = "Error: boom";
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job).toMatchObject({ status: "failed", resultSummary: "Error: boom" });
+      });
+
+      it("sets waitingReason and blockedUntil on an over-cap todo job, and clears them on start", async () => {
+        const g = guard({ a: window({ h5: 95, h5Reset: 1_800_000_000 }) });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.waitingReason).toBe(`all profiles over cap, earliest reset ${new Date(1_800_000_000_000).toISOString()}`);
+        expect(job.blockedUntil).toBe(1_800_000_000_000);
+        g.mockResolvedValue(reply({ a: window() }));
+        await harness.startJob(job.id);
+        expect(job).toMatchObject({ status: "in_progress", waitingReason: undefined, blockedUntil: undefined });
+      });
+
+      it("creates one workspace when two starts race, and the loser is refused", async () => {
+        guard({ a: window() });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a"] });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+        const results = await Promise.allSettled([harness.startJob(job.id), harness.startJob(job.id)]);
+        expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+        expect(harness.store.getState().workspaces.filter((w) => w.jobId === job.id)).toHaveLength(1);
+      });
+
+      it("checks plain claude against the space's account", async () => {
+        const g = guard({ main: window(), team: window({ h5: 95 }) });
+        g.mockImplementation(async (acc) => reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
+        harness.store.getState().settings.defaultClaudeAccount = "main";
+        vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
+        const space = await harness.spaces.create({ name: "Team", account: "team" });
+        const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir, space: space.id });
+        const member = await harness.hireCrew({ name: "Plain", engine: "claude" });
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, parent: boss.id, autoStart: false });
+        await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
+        expect(job.status).toBe("todo");
+        expect(g).toHaveBeenLastCalledWith("team");
+      });
+
+      it("a schedule moves its reused run workspace off a profile that is now over cap", async () => {
+        const g = guard({ a: window(), b: window() });
+        const member = await harness.hireCrew({ name: "Multi", engines: ["claude:a", "claude:b"] });
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude:a", targetCrewId: member.id });
+        const first = await resolveTarget(sched);
+        expect(first.workspace.engine).toBe("claude:a");
+        const again = await resolveTarget(sched);
+        expect(again.workspace.id).toBe(first.workspace.id);
+        g.mockResolvedValue(reply({ a: window({ h5: 95 }), b: window() }));
+        const moved = await resolveTarget(sched);
+        expect(moved.workspace.engine).toBe("claude:b");
+        expect(moved.workspace.id).not.toBe(first.workspace.id);
+        g.mockResolvedValue(reply({ a: window({ h5: 95 }), b: window({ d7: 95 }) }));
+        await expect(
+          resolveTarget(sched)
+        ).rejects.toThrow(/all profiles over cap/);
+      });
+
+      it("checks a reused schedule workspace against its space's account", async () => {
+        const g = vi.spyOn(harness.ops, "readAccountGuard").mockImplementation(async (acc) =>
+          reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
+        harness.store.getState().settings.defaultClaudeAccount = "main";
+        vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
+        const space = await harness.spaces.create({ name: "Team", account: "team" });
+        const member = await harness.hireCrew({ name: "Plain", engine: "claude" });
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "run", cwd: dir, space: space.id });
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", targetCrewId: member.id });
+        sched.runWorkspaceId = ws.id;
+        // The replacement is picked in the same space, so a single over-cap engine waits instead of leaking to the default account.
+        await expect(resolveTarget(sched)).rejects.toThrow(/over cap/);
+        expect(g).toHaveBeenCalledWith("team");
+      });
+
+      it("creates the cron fallback workspace in the reused workspace's space", async () => {
+        vi.spyOn(harness.ops, "readAccountGuard").mockImplementation(async (acc) =>
+          reply({ main: window(), team: window({ h5: 95 }) }, acc ?? null));
+        harness.store.getState().settings.defaultClaudeAccount = "main";
+        vi.spyOn(harness.ops, "discoverAccounts").mockResolvedValue(["main", "team"]);
+        const space = await harness.spaces.create({ name: "Team", account: "team" });
+        const member = await harness.hireCrew({ name: "Duo", engines: ["claude", "agy"] });
+        const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "run", cwd: dir, space: space.id });
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", targetCrewId: member.id });
+        sched.runWorkspaceId = ws.id;
+        const moved = await resolveTarget(sched);
+        expect(moved.workspace).toMatchObject({ engine: "agy", spaceId: space.id });
+      });
+
+      it("still runs a legacy engine-only member", async () => {
+        const member = await harness.hireCrew({ name: "Old", engine: "agy" });
+        expect(member.engines).toBeUndefined();
+        const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+        expect(job.engine).toBe("agy");
+      });
     });
 
     it("refuses to start a job that is already in progress", async () => {
@@ -621,6 +1615,49 @@ describe("NakhodaHarness", () => {
       const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", autoStart: false });
       job.crewId = "crew-gone";
       await expect(harness.startJob(job.id)).rejects.toThrow("Crew not found: crew-gone");
+    });
+
+    it("edits a crew member, taking skills from a new template and dropping them on detach", async () => {
+      const member = await harness.hireCrew({ name: "Ops", role: "ops", engine: "agy" });
+      const reviewer = await harness.templates.require("reviewer");
+
+      const updated = await harness.updateCrew(member.id, { name: "Simaris", engine: "claude:personal", templateSlug: "reviewer" });
+      expect(updated).toMatchObject({ name: "Simaris", engine: "claude:personal", templateSlug: "reviewer", skills: reviewer.skills });
+      expect(updated?.memoryPath).toBe(member.memoryPath);
+      expect(eventsOf("crew_updated").at(-1)?.crew).toContainEqual(updated);
+
+      await harness.updateCrew(member.id, { templateSlug: null });
+      expect(member.templateSlug).toBeUndefined();
+      expect(member.skills).toBeUndefined();
+
+      await expect(harness.updateCrew(member.id, { templateSlug: "no-such-role" })).rejects.toThrow(TemplateNotFoundError);
+      await expect(harness.updateCrew("crew-missing", { name: "X" })).resolves.toBeUndefined();
+    });
+
+    it("does not report an edit of a member removed while its template was loading", async () => {
+      const member = await harness.hireCrew({ name: "Gone", role: "temp", engine: "agy" });
+      const pending = harness.updateCrew(member.id, { templateSlug: "reviewer" });
+      expect(harness.removeCrew(member.id)).toBe(true);
+      await expect(pending).resolves.toBeUndefined();
+    });
+
+    it("removes crew only when no open job, workspace or schedule targets it, keeping its memory file", async () => {
+      const member = await harness.hireCrew({ name: "Temp", role: "temp", engine: "agy" });
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+      expect(() => harness.removeCrew(member.id)).toThrow("1 open job(s)");
+
+      job.status = "done";
+      const sched = harness.addSchedule({ name: "nightly", cron: "0 3 * * *", prompt: "p", engine: "agy", targetCrewId: member.id });
+      expect(() => harness.removeCrew(member.id)).toThrow("schedule(s): nightly");
+
+      harness.removeSchedule(sched.id);
+      harness.store.getState().workspaces.push({ id: "ws-live", name: "Temp chat", crewId: member.id } as never);
+      expect(() => harness.removeCrew(member.id)).toThrow("workspace(s): Temp chat");
+      harness.store.getState().workspaces.pop();
+      expect(harness.removeCrew(member.id)).toBe(true);
+      expect(harness.store.getState().crew.some((c) => c.id === member.id)).toBe(false);
+      await expect(fs.access(member.memoryPath)).resolves.toBeUndefined();
+      expect(harness.removeCrew(member.id)).toBe(false);
     });
   });
 

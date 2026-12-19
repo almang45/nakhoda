@@ -1,5 +1,7 @@
 import type { Workspace, WorkspaceStatus } from "@nakhoda/shared";
 
+export { workspaceLabel } from "@nakhoda/shared";
+
 export interface WorkspaceTreeRow {
   workspace: Workspace;
   depth: number;
@@ -32,6 +34,18 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
   return rows;
 }
 
+/** Drops the subtrees under collapsed parents; pre-order means a subtree is the run of deeper rows after its root. */
+export function foldWorkspaceTree(rows: WorkspaceTreeRow[], collapsed: ReadonlySet<string>): WorkspaceTreeRow[] {
+  const out: WorkspaceTreeRow[] = [];
+  let foldDepth = Infinity;
+  for (const row of rows) {
+    if (row.depth > foldDepth) continue;
+    foldDepth = collapsed.has(row.workspace.id) && row.children.length > 0 ? row.depth : Infinity;
+    out.push(row);
+  }
+  return out;
+}
+
 /** e.g. "3 children · 1 blocked · 2 done" */
 export function childStatusSummary(children: Workspace[]): string {
   const counts = new Map<WorkspaceStatus, number>();
@@ -39,9 +53,4 @@ export function childStatusSummary(children: Workspace[]): string {
   const parts = SUMMARY_ORDER.filter((s) => counts.has(s)).map((s) => `${counts.get(s)} ${s}`);
   const label = children.length === 1 ? "1 child" : `${children.length} children`;
   return [label, ...parts].join(" · ");
-}
-
-/** What the sidebar and pane header call a workspace: the session name its agent set, else its own name. */
-export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
-  return w.title ?? w.name;
 }

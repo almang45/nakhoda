@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
+import { AGENT_EXITED_OPTION } from "./paneLifecycle.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
 import { errorMessage, logEvent } from "../log.js";
 
@@ -29,6 +30,17 @@ export function sanitizeSessionName(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
 }
 
+const SEND_REFUSED = "nakhoda-send-refused";
+const PASTE_SETTLE_MS = 200;
+
+/**
+ * Literal string for tmux's command parser. Besides the quote itself, a raw newline is special even inside single
+ * quotes (the parser drops the next line's indentation and "# " lines), so newlines go in as "\n" escapes.
+ */
+export function tmuxQuote(text: string): string {
+  return `'${text.replaceAll("'", `'"'"'`).replaceAll("\n", `'"\\n"'`)}'`;
+}
+
 export interface TmuxSessionInfo {
   name: string;
   windows: number;
@@ -53,7 +65,7 @@ export class TmuxBackend {
 
   private async run(args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
     const tmux = await this.ensureSupported();
-    const { stdout } = await execFileAsync(tmux, ["-L", this.socket, ...args], {
+    const { stdout } = await execFileAsync(tmux, ["-u", "-L", this.socket, ...args], {
       // The first command starts the nakhoda tmux server, whose global env every pane inherits.
       env: tmuxClientEnv(),
       timeout: TMUX_TIMEOUT_MS,
@@ -131,7 +143,10 @@ export class TmuxBackend {
       args.push("-e", `${key}=${value}`);
     }
     // An already-running tmux server may hold the API key in its global env; env -u strips it.
-    args.push(...wrapCommandEnv(options.command, { unset }));
+    // tmux gives a new session's first process the client's PATH (the daemon's, minimal under launchd),
+    // overriding -e PATH, so the agent PATH is set again on the command itself.
+    const path = options.sessionEnv?.PATH;
+    args.push(...wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} }));
     await this.run(args);
     // -r removes the vars for panes created later (split-window) as well.
     for (const key of unset) {
@@ -149,15 +164,59 @@ export class TmuxBackend {
     await this.run(args);
   }
 
-  async sendText(sessionName: string, text: string, pressEnter = true): Promise<void> {
-    await this.run(["send-keys", "-t", sessionName, "-l", text]);
-    if (pressEnter) {
-      await this.run(["send-keys", "-t", sessionName, "Enter"]);
+  /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
+  async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
+    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter));
+  }
+
+  /** The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them. */
+  private chained<T>(sessionName: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.sendChains.get(sessionName) ?? Promise.resolve();
+    const run = prev.then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.sendChains.set(sessionName, tail);
+    void tail.then(() => {
+      if (this.sendChains.get(sessionName) === tail) this.sendChains.delete(sessionName);
+    });
+    return run;
+  }
+
+  private readonly sendChains = new Map<string, Promise<void>>();
+
+  /** Runs `command` in the pane unless its agent has exited, in one tmux step; false when refused. */
+  private async guardedSend(sessionName: string, command: string): Promise<boolean> {
+    const out = await this.run([
+      "if-shell",
+      "-F",
+      "-t",
+      sessionName,
+      `#{${AGENT_EXITED_OPTION}}`,
+      `display-message -p ${SEND_REFUSED}`,
+      command,
+    ]);
+    return !out.includes(SEND_REFUSED);
+  }
+
+  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
+    const target = tmuxQuote(sessionName);
+    const enterCmd = `send-keys -t ${target} Enter`;
+    // A multi-line paste is bracketed by the TUI; an Enter queued in the same tmux command lands inside it and is not a submit.
+    const splitEnter = pressEnter && text.includes("\n");
+    const enter = pressEnter && !splitEnter ? ` ; ${enterCmd}` : "";
+    if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}${enter}`))) return false;
+    if (splitEnter) {
+      await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
+      // The agent may have exited during the settle; Enter must not reach the shell either.
+      return this.guardedSend(sessionName, enterCmd);
     }
+    return true;
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {
-    await this.run(["send-keys", "-t", sessionName, ...keys]);
+    await this.chained(sessionName, () => this.run(["send-keys", "-t", sessionName, ...keys]));
   }
 
   async interrupt(sessionName: string): Promise<void> {

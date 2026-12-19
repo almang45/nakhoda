@@ -1,0 +1,62 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { BackgroundAgent } from "@nakhoda/shared";
+import { ValidationError } from "./runtime/engines.js";
+import { cleanPaneTitle } from "./runtime/paneTitle.js";
+
+const execFileAsync = promisify(execFile);
+const AGENTS_TIMEOUT_MS = 15_000;
+const AGENTS_MAX_BUFFER = 4 * 1024 * 1024;
+// `claude --bg` ids are short hex; anything else never reaches a command line.
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const MAX_LABEL_CHARS = 200;
+
+export type AgentsRunner = (env: Record<string, string>) => Promise<string>;
+
+const defaultRunner: AgentsRunner = async (env) => {
+  const { stdout } = await execFileAsync("claude", ["agents", "--json", "--all"], {
+    env,
+    timeout: AGENTS_TIMEOUT_MS,
+    maxBuffer: AGENTS_MAX_BUFFER,
+  });
+  return stdout;
+};
+
+export function parseBackgroundId(value: unknown): string {
+  if (typeof value !== "string" || !ID_PATTERN.test(value)) {
+    throw new ValidationError("id must be a Claude background session id");
+  }
+  return value;
+}
+
+const label = (value: unknown): string | null =>
+  typeof value === "string" ? (cleanPaneTitle(value, new Set())?.slice(0, MAX_LABEL_CHARS) ?? null) : null;
+
+/** Background sessions from `claude agents --json --all`; interactive sessions and malformed rows are skipped. */
+export function parseAgentsJson(stdout: string, account: string): Omit<BackgroundAgent, "importedAs">[] {
+  const rows: unknown = JSON.parse(stdout);
+  if (!Array.isArray(rows)) throw new Error("claude agents --json did not return an array");
+  return rows.flatMap((row) => {
+    if (typeof row !== "object" || row === null) return [];
+    const r = row as Record<string, unknown>;
+    if (r.kind !== "background" || typeof r.id !== "string" || !ID_PATTERN.test(r.id)) return [];
+    return [
+      {
+        id: r.id,
+        name: label(r.name),
+        cwd: typeof r.cwd === "string" && r.cwd.startsWith("/") ? r.cwd : null,
+        state: typeof r.state === "string" ? r.state.slice(0, 32) : "unknown",
+        startedAt: typeof r.startedAt === "number" ? r.startedAt : null,
+        account,
+      },
+    ];
+  });
+}
+
+export async function listAccountAgents(
+  account: string,
+  env: Record<string, string>,
+  run: AgentsRunner = defaultRunner
+): Promise<Omit<BackgroundAgent, "importedAs">[]> {
+  return parseAgentsJson(await run(env), account);
+}

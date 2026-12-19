@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { listAccountAgents, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
+
+describe("parseAgentsJson", () => {
+  it("keeps background sessions and drops interactive or malformed rows", () => {
+    const out = JSON.stringify([
+      { id: "ef9e1f4f", cwd: "/work", kind: "background", startedAt: 1, name: "✳ JCA build", state: "stopped" },
+      { id: "aaaa1111", cwd: "/work", kind: "interactive", name: "tui" },
+      { id: "bad id; rm -rf /", kind: "background" },
+      { id: "bbbb2222", kind: "background", cwd: "relative", name: 7 },
+      null,
+    ]);
+    expect(parseAgentsJson(out, "gdn")).toEqual([
+      { id: "ef9e1f4f", name: "JCA build", cwd: "/work", state: "stopped", startedAt: 1, account: "gdn" },
+      { id: "bbbb2222", name: null, cwd: null, state: "unknown", startedAt: null, account: "gdn" },
+    ]);
+  });
+
+  it("rejects output that is not an array", () => {
+    expect(() => parseAgentsJson("{}", "gdn")).toThrow(/array/);
+  });
+
+  it("passes the account env to the runner", async () => {
+    let seen: Record<string, string> | undefined;
+    const agents = await listAccountAgents("alm", { CLAUDE_CONFIG_DIR: "/h/.claude-alm" }, async (env) => {
+      seen = env;
+      return "[]";
+    });
+    expect(agents).toEqual([]);
+    expect(seen?.CLAUDE_CONFIG_DIR).toBe("/h/.claude-alm");
+  });
+});
+
+describe("parseBackgroundId", () => {
+  it("accepts ids and rejects anything that could reach a command line", () => {
+    expect(parseBackgroundId("ef9e1f4f")).toBe("ef9e1f4f");
+    for (const bad of ["", "--help", "a b", "x;y", 5, null]) {
+      expect(() => parseBackgroundId(bad)).toThrow();
+    }
+  });
+});

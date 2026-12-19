@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useEscape } from "../escape";
-import type { OpsSnapshot } from "@nakhoda/shared";
+import type { OpsSnapshot, Workspace } from "@nakhoda/shared";
 import {
   Activity,
   Cloud,
@@ -22,7 +22,18 @@ interface Props {
   onOpsUpdated: (ops: OpsSnapshot) => void;
   /** The default account is set on the Settings page. */
   onOpenSettings: () => void;
+  /** Claude profiles in use on screen (both panes in split mode); empty when unknown. */
+  activeAccounts?: string[];
 }
+
+/** The Claude profile a workspace runs on, read from its engine since older saved workspaces lack `account`. */
+export function workspaceAccount(ws: Workspace, daemonAccount: string | null): string | null {
+  if (ws.engine.startsWith("claude:")) return ws.engine.slice("claude:".length);
+  // Plain claude inherits the daemon's CLAUDE_CONFIG_DIR; a herdr import runs on whatever herdr used.
+  return ws.engine === "claude" && !ws.herdr ? daemonAccount : null;
+}
+
+const ACCOUNT_COLORS = ["text-fuchsia-300", "text-sky-300"];
 
 export function TopOpsBar({
   ops,
@@ -32,6 +43,7 @@ export function TopOpsBar({
   onToggleOpsDrawer,
   onOpsUpdated,
   onOpenSettings,
+  activeAccounts = [],
 }: Props) {
   const [infraOpen, setInfraOpen] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false);
@@ -56,6 +68,7 @@ export function TopOpsBar({
   const off = new Set(ops?.disabledMods ?? []);
   const drawerHasContent = !(off.has("worktrees") && off.has("bgJobs") && off.has("bots"));
   const defaultAccount = ops?.accountGuard.defaultAccount ?? null;
+  const active = accountNames.filter((a) => activeAccounts.includes(a));
 
   const handleSwitchKube = async (ctx: string) => {
     setBusy(true);
@@ -80,7 +93,7 @@ export function TopOpsBar({
   };
 
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
+    <header data-tauri-drag-region className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
       {/* Left: Andon Lamp + Tool badges */}
       <div className="flex items-center gap-2.5 shrink-0">
         {!off.has("andon") && (
@@ -133,17 +146,25 @@ export function TopOpsBar({
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 hover:bg-slate-800"
         >
-          <UserCheck className="h-3.5 w-3.5 text-indigo-400" />
+          {active.length === 0 && <UserCheck aria-label="No active account" className="h-3.5 w-3.5 text-slate-400" />}
           <span className="font-mono text-[11px]">
             {accountNames.length === 0 ? (
               <span className="text-slate-400">accounts</span>
             ) : (
               accountNames.map((acc, idx) => {
                 const u = ops?.accountGuard.accounts[acc];
+                const color = ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length];
                 return (
-                  <span key={acc}>
+                  <span key={acc} className={active.length > 0 && !active.includes(acc) ? "opacity-50" : undefined}>
                     {idx > 0 && <span className="mx-1.5 text-slate-600">|</span>}
-                    <span className={idx % 2 === 0 ? "text-fuchsia-300" : "text-sky-300"}>
+                    {/* The icon sits on the account it marks, not at the chip's start where it reads as the first one. */}
+                    {active.includes(acc) && (
+                      <UserCheck
+                        aria-label={`Active account: ${acc}`}
+                        className={`mr-1 inline h-3.5 w-3.5 align-[-3px] ${color}`}
+                      />
+                    )}
+                    <span className={color}>
                       {acc}
                     </span>{" "}
                     {pctStr(u?.h5)}/{pctStr(u?.d7)}

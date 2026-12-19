@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CrewJob,
   CrewMember,
@@ -12,6 +12,7 @@ import type {
   Workspace,
 } from "@nakhoda/shared";
 import {
+  BarChart3,
   Bell,
   Brain,
   Clock,
@@ -23,18 +24,20 @@ import {
 } from "lucide-react";
 import { api, getWsBase } from "./api";
 import { UnauthorizedError, getToken, markUnauthorized, useAuthState, wsProtocols } from "./auth";
-import { TopOpsBar } from "./components/TopOpsBar";
+import { TopOpsBar, workspaceAccount } from "./components/TopOpsBar";
 import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewBoard } from "./components/CrewBoard";
+import { UsageView } from "./components/UsageView";
 import { EngineSelect, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { HerdrImportDialog } from "./components/HerdrImportDialog";
+import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { flattenWorkspaceTree } from "./workspaceTree";
+import { flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { WorkspaceList } from "./components/WorkspaceList";
@@ -42,23 +45,45 @@ import {
   filterBySpace,
   filterFor,
   filterForDigit,
+  isQuietCrewJob,
+  loadCollapsedSpaces,
+  loadCollapsedTrees,
+  loadShowCrewJobs,
   loadSpaceFilter,
   needsYou,
+  saveCollapsedSpaces,
+  saveCollapsedTrees,
+  saveShowCrewJobs,
   saveSpaceFilter,
   type SpaceFilter,
   groupRowsBySpace,
 } from "./spaceView";
 import { MemoryView } from "./components/MemoryView";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { isDesktop, onOpenSettings } from "./updater";
+import {
+  CLOSE_WORKSPACE_EVENT,
+  NEW_WORKSPACE_EVENT,
+  hasOverlayTitleBar,
+  isDesktop,
+  onMenuEvent,
+  onOpenSettings,
+} from "./updater";
 import { SettingsView } from "./components/SettingsView";
-import { useEscape } from "./escape";
+import { closeTopOverlay, useEscape } from "./escape";
 
-type NavMode = "workspace" | "crew" | "schedules" | "memory" | "settings";
+type NavMode = "workspace" | "crew" | "schedules" | "memory" | "usage" | "settings";
+
+const TERMINAL_INPUT = "main .xterm-helper-textarea";
+
+/** Tab on a sidebar control would only walk the sidebar's buttons. */
+function isInSidebar(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("[data-sidebar]") !== null;
+}
 
 function UnauthorizedScreen() {
   return (
-    <div className="flex h-screen flex-col items-center justify-center bg-[#090b10] p-6 text-center">
+    // No top bar here, so the whole background moves the window under the macOS overlay title bar.
+    <div data-tauri-drag-region className="flex h-screen flex-col items-center justify-center bg-[#090b10] p-6 text-center">
       <div className="mb-4 flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl border border-slate-700/80 shadow-lg">
         <img src="/icon-192.png" alt="Nakhoda" className="h-full w-full object-cover" />
       </div>
@@ -70,6 +95,12 @@ function UnauthorizedScreen() {
       </p>
     </div>
   );
+}
+
+function toggled(set: ReadonlySet<string>, key: string): Set<string> {
+  const next = new Set(set);
+  if (!next.delete(key)) next.add(key);
+  return next;
 }
 
 export function App() {
@@ -86,12 +117,8 @@ export function App() {
     () => filterBySpace(workspaces, spaceFilter, spaces),
     [workspaces, spaceFilter, spaces]
   );
+  const workspaceIds = useMemo(() => new Set(workspaces.map((w) => w.id)), [workspaces]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
-  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
-  const treeRows = useMemo(() => {
-    const rows = flattenWorkspaceTree(visibleWorkspaces);
-    return groupedBySpace ? groupRowsBySpace(rows, spaces).flatMap((section) => section.rows) : rows;
-  }, [visibleWorkspaces, groupedBySpace, spaces]);
   const [crew, setCrew] = useState<CrewMember[]>([]);
   const [jobs, setJobs] = useState<CrewJob[]>([]);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
@@ -103,12 +130,78 @@ export function App() {
   const [nav, setNav] = useState<NavMode>("workspace");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
+  // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
+  const [focusPick, setFocusPick] = useState<{ id: string | null; n: number }>({ id: null, n: 0 });
+  const lastTerminalInput = useRef<HTMLElement | null>(null);
+  const [showCrewJobs, setShowCrewJobs] = useState(loadShowCrewJobs);
+  const [collapsedSpaces, setCollapsedSpaces] = useState(loadCollapsedSpaces);
+  const [collapsedTrees, setCollapsedTrees] = useState(loadCollapsedTrees);
+  useEffect(() => saveShowCrewJobs(showCrewJobs), [showCrewJobs]);
+  useEffect(() => saveCollapsedSpaces(collapsedSpaces), [collapsedSpaces]);
+  // Stores only folds of live workspaces so the set does not grow forever; before the snapshot every id is kept.
+  useEffect(() => {
+    const ids = new Set(workspaces.map((w) => w.id));
+    saveCollapsedTrees(snapshotLoaded ? new Set([...collapsedTrees].filter((id) => ids.has(id))) : collapsedTrees);
+  }, [collapsedTrees, workspaces, snapshotLoaded]);
   const [splitMode, setSplitMode] = useState(false);
+  // Switching space shows that space's workspaces; the selection elsewhere is kept for when you come back.
+  const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? visibleWorkspaces[0] ?? null;
+  const secondaryWs =
+    workspaces.find((w) => w.id === secondaryId) ??
+    visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
+    null;
+  const shownId = activeWs ? activeWs.id : null;
+  const shownSecondaryId = splitMode && secondaryWs ? secondaryWs.id : null;
+  // Child jobs fold with their parent instead; a root crew job on screen (e.g. opened from the Crew board) stays listed.
+  const allRows = useMemo(() => flattenWorkspaceTree(visibleWorkspaces), [visibleWorkspaces]);
+  // Plain per-render filter over a few dozen rows; a useMemo here trips react-hooks/preserve-manual-memoization.
+  const sidebarRows = foldWorkspaceTree(allRows, collapsedTrees).filter(
+    // A crew job with children stays as their parent row (foldable) rather than orphaning them.
+    ({ workspace: w, depth, children }) =>
+      showCrewJobs ||
+      depth > 0 ||
+      children.length > 0 ||
+      !isQuietCrewJob(w) ||
+      w.id === shownId ||
+      w.id === shownSecondaryId
+  );
+  const crewJobCount = useMemo(() => allRows.filter((r) => r.depth === 0 && r.workspace.jobId).length, [allRows]);
+  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
+  const treeRows = useMemo(
+    () =>
+      groupedBySpace
+        ? groupRowsBySpace(sidebarRows, spaces)
+            .filter((section) => !collapsedSpaces.has(section.key))
+            .flatMap((section) => section.rows)
+        : sidebarRows,
+    [sidebarRows, groupedBySpace, spaces, collapsedSpaces]
+  );
+  const toggleSpaceSection = (key: string) => setCollapsedSpaces((prev) => toggled(prev, key));
+  const toggleTree = (id: string) => setCollapsedTrees((prev) => toggled(prev, id));
+  const toggleCrewJobs = () => setShowCrewJobs((prev) => !prev);
+  /** Unfolds the space section and parent rows hiding `w`, so a jump to it lands on a visible row. */
+  const reveal = useCallback(
+    (w: Workspace) => {
+      const section = filterFor(w, spaces);
+      setCollapsedSpaces((prev) => (prev.has(section) ? toggled(prev, section) : prev));
+      const byId = new Map(workspaces.map((x) => [x.id, x]));
+      const ancestors = new Set<string>();
+      // The seen-check stops on a parent cycle the daemon has not repaired yet.
+      for (let p = byId.get(w.parentId ?? ""); p && !ancestors.has(p.id); p = byId.get(p.parentId ?? "")) {
+        ancestors.add(p.id);
+      }
+      setCollapsedTrees((prev) =>
+        [...ancestors].some((id) => prev.has(id)) ? new Set([...prev].filter((id) => !ancestors.has(id))) : prev
+      );
+    },
+    [workspaces, spaces]
+  );
   const [opsDrawerOpen, setOpsDrawerOpen] = useState(false);
 
   // New workspace modal
   const [showNew, setShowNew] = useState(false);
   const [showHerdr, setShowHerdr] = useState(false);
+  const [showBg, setShowBg] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEngine, setNewEngine] = useEngineChoice(accounts, defaultAccount);
   const [newBackend, setNewBackend] = useState<RuntimeBackend>("tmux");
@@ -143,6 +236,25 @@ export function App() {
     return () => {
       cancelled = true;
       unlisten?.();
+    };
+  }, []);
+
+  // File menu ⌘T / ⌘W; the ref keeps the once-registered listeners on this render's state.
+  const menuActions = useRef({ newWorkspace: () => {}, closeActive: () => {} });
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const stops: Array<() => void> = [];
+    let cancelled = false;
+    const subscribe = (event: string, run: () => void) =>
+      onMenuEvent(event, run).then(
+        (stop) => (cancelled ? stop() : stops.push(stop)),
+        (err: unknown) => console.warn(JSON.stringify({ component: "menu", event: "listen_failed", menuEvent: event, error: String(err) }))
+      );
+    void subscribe(NEW_WORKSPACE_EVENT, () => menuActions.current.newWorkspace());
+    void subscribe(CLOSE_WORKSPACE_EVENT, () => menuActions.current.closeActive());
+    return () => {
+      cancelled = true;
+      stops.forEach((stop) => stop());
     };
   }, []);
 
@@ -240,16 +352,42 @@ export function App() {
 
   useEffect(() => requestOsNotifyPermissionOnFirstGesture(), []);
 
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && e.target.matches(TERMINAL_INPUT)) lastTerminalInput.current = e.target;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  const pickFocus = useCallback((id: string) => setFocusPick((p) => ({ id, n: p.n + 1 })), []);
+  const showWorkspace = useCallback(
+    (id: string) => {
+      setActiveId(id);
+      pickFocus(id);
+    },
+    [pickFocus]
+  );
+
   // Keyboard shortcuts (cmux / awak style)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.key.toLowerCase() === "u") {
+      if (e.key === "Tab" && !e.shiftKey && isInSidebar(e.target)) {
+        // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
+        const last = lastTerminalInput.current;
+        const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
+        if (input) {
+          e.preventDefault();
+          input.focus();
+        }
+      } else if (e.altKey && e.key.toLowerCase() === "u") {
         e.preventDefault();
         // Urgent work in another space is still urgent: jump there, switching the filter if needed.
         const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
         if (urgent) {
           if (!visibleWorkspaces.includes(urgent)) setSpaceFilter(filterFor(urgent, spaces));
-          setActiveId(urgent.id);
+          reveal(urgent);
+          showWorkspace(urgent.id);
           setNav("workspace");
           api.markRead(urgent.id);
         }
@@ -266,16 +404,19 @@ export function App() {
         if (treeRows.length === 0) return;
         const idx = treeRows.findIndex((r) => r.workspace.id === activeId);
         const delta = e.key === "ArrowUp" ? -1 : 1;
-        const next = treeRows[(idx + delta + treeRows.length) % treeRows.length]?.workspace;
+        // Active row folded away or hidden: Down starts at the top, Up at the bottom.
+        let from = idx;
+        if (idx === -1) from = delta === 1 ? -1 : treeRows.length;
+        const next = treeRows[(from + delta + treeRows.length) % treeRows.length]?.workspace;
         if (next) {
-          setActiveId(next.id);
+          showWorkspace(next.id);
           setNav("workspace");
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId]);
+  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId, showWorkspace, reveal]);
 
   /** Shows a workspace, switching the space filter when it lives in another space. */
   const openWorkspace = (target: Workspace | string) => {
@@ -284,7 +425,8 @@ export function App() {
       const home = filterFor(w, spaces);
       if (home !== spaceFilter) setSpaceFilter(home);
     }
-    setActiveId(typeof target === "string" ? target : target.id);
+    if (w) reveal(w);
+    showWorkspace(typeof target === "string" ? target : target.id);
     setNav("workspace");
   };
 
@@ -292,8 +434,9 @@ export function App() {
     setNav("workspace");
     if (asSecondary && splitMode) {
       setSecondaryId(w.id);
+      pickFocus(w.id);
     } else {
-      setActiveId(w.id);
+      showWorkspace(w.id);
     }
     if (w.unread > 0 || w.needsAttention) {
       api.markRead(w.id).catch(() => {});
@@ -326,12 +469,18 @@ export function App() {
     setNewWorktree(false);
   };
 
-  // Switching space shows that space's workspaces; the selection elsewhere is kept for when you come back.
-  const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? visibleWorkspaces[0] ?? null;
-  const secondaryWs =
-    workspaces.find((w) => w.id === secondaryId) ??
-    visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
-    null;
+  // Focus follows the picked pane while it is on screen, else the primary pane actually shown.
+  const focusTargetId =
+    focusPick.id !== null && (focusPick.id === activeWs?.id || (splitMode && focusPick.id === secondaryWs?.id))
+      ? focusPick.id
+      : (activeWs?.id ?? null);
+
+  const daemonAccount = ops?.accountGuard.activeAccount ?? null;
+  // The chip follows the panes on screen; off the workspace view it shows where new launches go.
+  const shownWs = (nav === "workspace" ? [activeWs, splitMode ? secondaryWs : null] : []).filter((w): w is Workspace => !!w);
+  const activeAccounts = (
+    shownWs.length > 0 ? shownWs.map((w) => workspaceAccount(w, daemonAccount)) : [defaultAccount ?? daemonAccount]
+  ).filter((a): a is string => !!a);
 
   const openNewWorkspace = () => {
     setNewSpace(currentSpaceId ?? "");
@@ -348,6 +497,35 @@ export function App() {
     });
   };
 
+  const pushToast = (toast: Omit<NotificationToast, "timestamp">, ttlMs = 5000) => {
+    setToasts((prev) => [{ ...toast, timestamp: Date.now() }, ...prev].slice(0, 4));
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
+  };
+
+  // ⌘W closes what Escape would (popups, then views); closing an agent takes a second press within 3 s, since it stops the agent.
+  const closeArmed = useRef<{ id: string; at: number } | null>(null);
+  const closeActive = () => {
+    if (closeTopOverlay() || !activeWs) return;
+    const armed = closeArmed.current;
+    if (armed?.id === activeWs.id && Date.now() - armed.at < 3000) {
+      closeArmed.current = null;
+      api.deleteWorkspace(activeWs.id).catch((err: unknown) =>
+        pushToast({ id: `close-${activeWs.id}-${Date.now()}`, title: "Could not close workspace", body: err instanceof Error ? err.message : String(err), level: "error" })
+      );
+      return;
+    }
+    closeArmed.current = { id: activeWs.id, at: Date.now() };
+    pushToast({
+      id: `close-armed-${activeWs.id}-${Date.now()}`,
+      title: `Press ⌘W again to close ${activeWs.title ?? activeWs.name}`,
+      body: "Closing a workspace stops its agent.",
+      level: "warning",
+    }, 3000);
+  };
+  useEffect(() => {
+    menuActions.current = { newWorkspace: openNewWorkspace, closeActive };
+  });
+
   const reviewCount = jobs.filter((j) => j.status === "review").length;
 
   const renderWorkspacePane = (ws: Workspace | null) => {
@@ -361,6 +539,7 @@ export function App() {
             openWorkspace(created);
           }}
           onImportHerdr={() => setShowHerdr(true)}
+          onAttachBackground={() => setShowBg(true)}
         />
       );
     }
@@ -369,7 +548,7 @@ export function App() {
     return ws.backend === "chat" ? (
       <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
     ) : (
-      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} />
+      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} focusRequest={ws.id === focusTargetId ? focusPick.n : null} />
     );
   };
 
@@ -378,15 +557,15 @@ export function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#090b10] text-slate-100">
       {/* Left cmux-style Vertical Sidebar */}
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
+      <aside data-sidebar className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
         {/* Brand */}
-        <div className="flex h-11 items-center justify-between border-b border-slate-800/90 px-3.5">
-          <div className="flex items-center gap-2">
+        <div
+          data-tauri-drag-region
+          className={`flex h-11 items-center justify-between border-b border-slate-800/90 px-3.5 ${hasOverlayTitleBar() ? "pl-[78px]" : ""}`}
+        >
+          <div data-tauri-drag-region className="flex items-center gap-2">
             <img src="/icon-192.png" alt="Nakhoda" className="h-5 w-5 rounded" />
             <span className="text-sm font-bold tracking-tight text-slate-100">nakhoda</span>
-            <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-indigo-300">
-              harness
-            </span>
           </div>
           <button
             onClick={openNewWorkspace}
@@ -435,8 +614,19 @@ export function App() {
 
         {/* Live Workspaces List (cmux sidebar with status dots & orange notification rings) */}
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Active Agents & Terminals
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            <span className="truncate">Active Agents & Terminals</span>
+            {crewJobCount > 0 && (
+              <button
+                type="button"
+                onClick={toggleCrewJobs}
+                aria-pressed={showCrewJobs}
+                title={showCrewJobs ? "Hide crew job workspaces (they stay on the Crew board)" : "Show crew job workspaces"}
+                className="shrink-0 rounded px-1 font-normal normal-case tracking-normal text-slate-500 hover:bg-slate-800/60 hover:text-slate-200"
+              >
+                {showCrewJobs ? "Hide crew jobs" : `Crew jobs (${crewJobCount})`}
+              </button>
+            )}
           </div>
           <SpaceBar
             spaces={spaces}
@@ -455,9 +645,13 @@ export function App() {
             </div>
           ) : (
             <WorkspaceList
-              rows={treeRows}
+              rows={sidebarRows}
               spaces={spaces}
               grouped={groupedBySpace}
+              collapsed={collapsedSpaces}
+              onToggleSection={toggleSpaceSection}
+              collapsedTrees={collapsedTrees}
+              onToggleTree={toggleTree}
               selectedId={nav === "workspace" ? (activeWs?.id ?? null) : null}
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}
               onSelect={handleSelectWorkspace}
@@ -496,6 +690,19 @@ export function App() {
           </button>
 
           <button
+            onClick={() => setNav("usage")}
+            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium ${
+              nav === "usage"
+                ? "bg-indigo-600/20 text-indigo-200"
+                : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <BarChart3 className="h-3.5 w-3.5" /> Usage
+            </span>
+          </button>
+
+          <button
             onClick={() => setNav("settings")}
             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 font-medium ${
               nav === "settings"
@@ -526,6 +733,7 @@ export function App() {
           onToggleOpsDrawer={() => setOpsDrawerOpen((v) => !v)}
           onOpsUpdated={setOps}
           onOpenSettings={() => setNav("settings")}
+          activeAccounts={activeAccounts}
         />
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -534,6 +742,7 @@ export function App() {
               <CrewBoard
                 crew={crew}
                 jobs={jobs}
+                workspaceIds={workspaceIds}
                 accounts={accounts}
                 defaultAccount={defaultAccount}
                 onOpenWorkspace={(id) => {
@@ -542,10 +751,14 @@ export function App() {
               />
             ) : nav === "schedules" ? (
               <SchedulesSkillsView schedules={schedules} accounts={accounts} defaultAccount={defaultAccount} />
+            ) : nav === "usage" ? (
+              <UsageView />
             ) : nav === "settings" ? (
               <SettingsView ops={ops} />
             ) : nav === "memory" ? (
               <MemoryView
+                accounts={accounts}
+                defaultAccount={defaultAccount}
                 onOpenWorkspace={(id) => {
                   openWorkspace(id);
                 }}
@@ -599,6 +812,8 @@ export function App() {
         />
       )}
 
+      {showBg && <BackgroundAgentsDialog onClose={() => setShowBg(false)} onOpenWorkspace={(id) => openWorkspace(id)} />}
+
       {/* New Workspace Modal */}
       {showNew && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -614,6 +829,15 @@ export function App() {
                   className="text-[11px] text-indigo-300 hover:text-indigo-200"
                 >
                   Import from Herdr…
+                </button>
+                <button
+                  onClick={() => {
+                    setShowNew(false);
+                    setShowBg(true);
+                  }}
+                  className="text-[11px] text-indigo-300 hover:text-indigo-200"
+                >
+                  Attach background…
                 </button>
                 <button onClick={() => setShowNew(false)} title="Close (Esc)" aria-label="Close" className="text-slate-400">
                   <X className="h-4 w-4" />

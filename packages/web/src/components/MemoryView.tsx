@@ -1,10 +1,14 @@
 import { useEffect, useState } from "react";
 import type { MemoryFile, MemoryKind, RoleTemplate, TranscriptSearchHit } from "@nakhoda/shared";
-import { Brain, Save, Search } from "lucide-react";
+import { Brain, Pencil, Plus, Save, Search } from "lucide-react";
 import { api } from "../api";
+import { TemplateEditor } from "./TemplateEditor";
 
 interface Props {
   onOpenWorkspace: (workspaceId: string) => void;
+  /** Claude profiles the daemon discovered, for the template engine choice. */
+  accounts: string[];
+  defaultAccount: string | null;
 }
 
 const encoder = new TextEncoder();
@@ -68,9 +72,11 @@ function MemoryEditor({ file, onSaved }: { file: MemoryFile; onSaved: (f: Memory
   );
 }
 
-export function MemoryView({ onOpenWorkspace }: Props) {
+export function MemoryView({ onOpenWorkspace, accounts, defaultAccount }: Props) {
   const [files, setFiles] = useState<Record<MemoryKind, MemoryFile> | null>(null);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
+  // undefined: editor closed; null: creating a new template.
+  const [editingTemplate, setEditingTemplate] = useState<RoleTemplate | null | undefined>(undefined);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<TranscriptSearchHit[] | null>(null);
@@ -178,16 +184,36 @@ export function MemoryView({ onOpenWorkspace }: Props) {
       </section>
 
       <section>
-        <h2 className="mb-2 text-sm font-semibold text-slate-200">Role templates</h2>
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-slate-200">Role templates</h2>
+          <button
+            onClick={() => setEditingTemplate(null)}
+            className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+          >
+            <Plus className="h-3.5 w-3.5" /> New template
+          </button>
+        </div>
         <p className="mb-2 text-[11px] text-slate-500">
-          Markdown files in the data dir&apos;s <code>templates/</code>; edit them there or via <code>/api/templates</code>.
+          Markdown files in the data dir&apos;s <code>templates/</code>. Changes apply from the next turn of every agent
+          using the template. Crew members also keep the skills copied at hire time; saving the crew member again
+          refreshes them.
         </p>
         <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
           {templates.map((t) => (
             <div key={t.slug} className="rounded-lg border border-slate-800 bg-[#101521] p-3 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-slate-100">{t.name}</span>
-                <span className="font-mono text-[10px] text-indigo-300">{t.engine}</span>
+                <span className="flex items-center gap-2">
+                  <span className="font-mono text-[10px] text-indigo-300">{t.engine}</span>
+                  <button
+                    onClick={() => setEditingTemplate(t)}
+                    title="Edit template"
+                    aria-label={`Edit ${t.name}`}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                </span>
               </div>
               <p className="mt-1 text-[11px] text-slate-400">{t.description}</p>
               {t.skills.length > 0 && (
@@ -201,6 +227,26 @@ export function MemoryView({ onOpenWorkspace }: Props) {
           ))}
         </div>
       </section>
+
+      {editingTemplate !== undefined && (
+        <TemplateEditor
+          key={editingTemplate?.slug ?? "new"}
+          template={editingTemplate}
+          accounts={accounts}
+          defaultAccount={defaultAccount}
+          onClose={() => setEditingTemplate(undefined)}
+          onSaved={(saved) => {
+            setTemplates((prev) =>
+              [...prev.filter((x) => x.slug !== saved.slug), saved].sort((a, b) => a.slug.localeCompare(b.slug))
+            );
+            setEditingTemplate(undefined);
+          }}
+          onRemoved={(slug) => {
+            setTemplates((prev) => prev.filter((x) => x.slug !== slug));
+            setEditingTemplate(undefined);
+          }}
+        />
+      )}
     </div>
   );
 }

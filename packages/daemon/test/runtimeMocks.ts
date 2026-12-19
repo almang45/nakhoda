@@ -34,7 +34,7 @@ export class MockTmuxBackend {
 export interface RecordedTurn {
   workspace: Workspace;
   prompt: string;
-  opts: { systemPrompt?: string };
+  opts: { systemPrompt?: string; readGrant?: string };
   cb: ChatTurnCallbacks;
 }
 
@@ -75,4 +75,16 @@ export class MockOpsManager {
   snapshot = vi.fn(async (_workspaces: unknown): Promise<unknown> => ({ stub: true }));
   readWorktrees = vi.fn(async (_force?: boolean): Promise<unknown[]> => []);
   discoverAccounts = vi.fn(async (): Promise<string[]> => []);
+  readAccountGuard = vi.fn(async (_defaultAccount?: string | null): Promise<import("@nakhoda/shared").AccountGuardState> => ({
+    accounts: {},
+    activeAccount: "",
+    availableAccounts: [],
+    migrationAvailable: false,
+    defaultAccount: null,
+  }));
+  andonState = vi.fn((workspaces: Array<{ status: string }>) => {
+    const workingCount = workspaces.filter((w) => w.status === "working").length;
+    return { lamp: workingCount ? "yellow" : "green", blockedCount: 0, workingCount, totalCount: workspaces.length, bridgeDir: "" };
+  });
+  syncAndonBridge = vi.fn(async (workspaces: Array<{ status: string }>) => this.andonState(workspaces));
 }

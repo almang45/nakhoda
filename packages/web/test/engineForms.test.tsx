@@ -35,7 +35,7 @@ afterEach(cleanup);
 
 describe("account choices in engine forms", () => {
   it("Hire Crew offers each profile and hires on the picked one", async () => {
-    render(<CrewBoard crew={[]} jobs={[]} onOpenWorkspace={vi.fn()} accounts={["personal", "work"]} defaultAccount={null} />);
+    render(<CrewBoard crew={[]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} accounts={["personal", "work"]} defaultAccount={null} />);
     fireEvent.click(screen.getByRole("button", { name: /Hire Crew/ }));
     const engine = screen.getByLabelText("Engine");
     expect([...engine.querySelectorAll("option")].map((o) => o.getAttribute("value"))).toEqual([

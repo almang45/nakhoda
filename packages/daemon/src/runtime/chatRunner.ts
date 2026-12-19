@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import type { ChatMessage, ChatPermissionMode, Workspace } from "@nakhoda/shared";
-import { buildAgentEnv, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
+import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
+import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
 
 /**
  * Claude chat turns answer permission prompts over stdin/stdout (`--permission-prompt-tool stdio`, the
@@ -35,6 +35,27 @@ export interface ChatTurnCallbacks {
   /** The turn was stopped by a signal (user interrupt, shutdown); partialText may be empty. */
   onInterrupted: (partialText: string) => void;
   onError: (err: string) => void;
+  /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
+  onUsage?: (usage: TurnUsage) => void;
+}
+
+export interface TurnUsage extends TokenCounts {
+  model?: string;
+  costUsd: number;
+  /** Prompt size of the turn's last main-chain API call; absent when no assistant event carried usage. */
+  contextTokens?: number;
+}
+
+/** The model that cost the most in a turn's `modelUsage` (subagents may run on a cheaper one). */
+export function primaryModel(modelUsage: unknown): string | undefined {
+  if (!modelUsage || typeof modelUsage !== "object") return undefined;
+  let best: string | undefined;
+  let bestCost = -1;
+  for (const [model, u] of Object.entries(modelUsage as Record<string, { costUSD?: unknown }>)) {
+    const cost = Number(u?.costUSD ?? 0) || 0;
+    if (cost > bestCost) [best, bestCost] = [model, cost];
+  }
+  return best;
 }
 
 /** A second turn on a workspace would race the first for sessionId, messages and status. */
@@ -68,6 +89,32 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
   child.kill(signal);
 }
 
+/** `claude -p` arguments for one chat turn. */
+export function claudeChatArgs(
+  prompt: string,
+  sessionId: string | undefined,
+  opts: {
+    systemPrompt?: string;
+    readGrant?: string;
+    claudeSettingsPath?: string | null;
+    claudeMcpConfigPath?: string | null;
+    permissionMode?: ChatPermissionMode;
+    /** Prompts answered over stdin/stdout; the prompt itself is then written to stdin. */
+    stdio?: boolean;
+  }
+): string[] {
+  const args = opts.stdio
+    ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"]
+    : ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+  // Only a mode picked in Nakhoda; otherwise the user's own Claude settings (defaultMode) apply.
+  if (opts.stdio && opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
+  if (sessionId) args.push("--resume", sessionId);
+  if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
+  if (opts.readGrant) args.push(opts.readGrant);
+  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
+  return args;
+}
+
 export class ChatRunner {
   private active = new Map<string, ActiveTurn>();
 
@@ -98,8 +145,12 @@ export class ChatRunner {
       socketPath: string;
       serverUrl: string;
       systemPrompt?: string;
+      /** `--allowedTools` permission to read this chat's context file (outside the cwd), from contextReadGrant. */
+      readGrant?: string;
       /** Nakhoda hook settings for `claude --settings`; absent when hooks are off. */
       claudeSettingsPath?: string | null;
+      /** MCP config with the project map server; absent when the setting is off. */
+      claudeMcpConfigPath?: string | null;
       /** Directory with the bundled `nakhoda` CLI, put first on the agent's PATH. */
       cliBinDir?: string;
       /** Claude engines: the mode the turn starts in. */
@@ -126,18 +177,7 @@ export class ChatRunner {
 
     if (isClaudeEngine(workspace.engine)) {
       bin = "claude";
-      args = permissionHandler
-        ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"]
-        : ["-p", prompt, "--output-format", "stream-json", "--verbose"];
-      // Only a mode picked in Nakhoda; otherwise the user's own Claude settings (defaultMode) apply.
-      if (permissionHandler && opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
-      if (workspace.sessionId) {
-        args.push("--resume", workspace.sessionId);
-      }
-      if (opts.systemPrompt) {
-        args.push("--append-system-prompt", opts.systemPrompt);
-      }
-      args.push(...claudeSettingsArgs(opts.claudeSettingsPath));
+      args = claudeChatArgs(prompt, workspace.sessionId, { ...opts, stdio: Boolean(permissionHandler) });
     } else if (workspace.engine === "agy") {
       bin = "agy";
       args = ["-p", prompt];
@@ -206,6 +246,7 @@ export class ChatRunner {
 
     const assistantMsgId = crypto.randomUUID();
     let emittedAssistant = false;
+    let contextTokens: number | undefined;
 
     const appendPlainLine = (line: string): void => {
       fullReply += (fullReply ? "\n" : "") + line;
@@ -246,7 +287,12 @@ export class ChatRunner {
       }
 
       if (evt.type === "assistant" && evt.message && typeof evt.message === "object") {
-        const message = evt.message as { content?: Array<Record<string, unknown>> };
+        const message = evt.message as { content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
+        // The result event sums every call; one call's prompt is the context a next turn would re-read. Subagent calls carry parent_tool_use_id.
+        if (message.usage && !evt.parent_tool_use_id) {
+          const u = message.usage;
+          contextTokens = Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0);
+        }
         for (const block of message.content ?? []) {
           if (block.type === "text" && typeof block.text === "string") {
             fullReply = block.text;
@@ -287,10 +333,20 @@ export class ChatRunner {
               inputTokens: Number(usage.input_tokens ?? 0),
               outputTokens: Number(usage.output_tokens ?? 0),
               cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+              cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
               costUsd: cost,
             },
           });
         }
+        cb.onUsage?.({
+          model: primaryModel(evt.modelUsage),
+          inputTokens: Number(usage.input_tokens ?? 0),
+          outputTokens: Number(usage.output_tokens ?? 0),
+          cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+          cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
+          costUsd: cost,
+          ...(contextTokens === undefined ? {} : { contextTokens }),
+        });
         cb.onUpdateWorkspace({
           usage: {
             inputTokens: workspace.usage.inputTokens + Number(usage.input_tokens ?? 0),
@@ -298,6 +354,9 @@ export class ChatRunner {
             cacheReadTokens:
               (workspace.usage.cacheReadTokens ?? 0) +
               Number(usage.cache_read_input_tokens ?? 0),
+            cacheWriteTokens:
+              (workspace.usage.cacheWriteTokens ?? 0) +
+              Number(usage.cache_creation_input_tokens ?? 0),
             costUsd: workspace.usage.costUsd + cost,
           },
         });

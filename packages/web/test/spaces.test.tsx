@@ -127,11 +127,17 @@ describe("WorkspaceList", () => {
   const renderList = (props: Partial<Parameters<typeof WorkspaceList>[0]> = {}) => {
     const onSelect = vi.fn();
     const onMove = vi.fn();
+    const onToggleSection = vi.fn();
+    const onToggleTree = vi.fn();
     render(
       <WorkspaceList
         rows={flattenWorkspaceTree(list)}
         spaces={[work, pro]}
         grouped
+        collapsed={new Set()}
+        onToggleSection={onToggleSection}
+        collapsedTrees={new Set()}
+        onToggleTree={onToggleTree}
         selectedId="boss"
         secondaryId="loose"
         onSelect={onSelect}
@@ -139,8 +145,29 @@ describe("WorkspaceList", () => {
         {...props}
       />
     );
-    return { onSelect, onMove };
+    return { onSelect, onMove, onToggleSection, onToggleTree };
   };
+
+  it("toggles a parent's children from its summary line", () => {
+    const { onToggleTree } = renderList({ collapsedTrees: new Set(["boss"]) });
+    const toggle = screen.getByRole("button", { name: "Show children of boss" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(toggle).getByText("1 child · 1 working")).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(onToggleTree).toHaveBeenCalledWith("boss");
+  });
+
+  it("folds a collapsed space to a count with its attention marker, and toggles from the header", () => {
+    const { onToggleSection } = renderList({ collapsed: new Set(["sp-1"]) });
+    const workSection = screen.getByRole("region", { name: "Work" });
+    expect(within(workSection).queryByText("boss")).toBeNull();
+    expect(within(workSection).getByText("2")).toBeTruthy();
+    expect(within(workSection).getByLabelText("needs you")).toBeTruthy();
+    fireEvent.click(within(workSection).getByRole("button", { name: /Work/ }));
+    expect(onToggleSection).toHaveBeenCalledWith("sp-1");
+    const open = within(screen.getByRole("region", { name: "No space" })).getByRole("button", { name: /No space/ });
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+  });
 
   it("groups rows under space headers and selects on click", () => {
     const { onSelect } = renderList();
