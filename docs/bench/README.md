@@ -37,6 +37,9 @@ Never point the benchmark at the live daemon. `scenario.sh` enforces it:
 
 - own data dir (`mktemp -d`, passed as `--data`), own port (default 3310, 3210 refused), own tmux socket
   (`NAKHODA_TMUX_SOCKET=nakhoda-bench-<pid>`), `NAKHODA_ALLOWED_ORIGINS` set to that port;
+- own `HOME` (`<tmp>/home`) for the daemon and so for its tmux server and the bench shells. With the real HOME the
+  daemon would mirror its sessions into the live `~/.cache/claude-andon/sessions/` and delete the live daemon's
+  `nakhoda-*.json` there (Andon bridge). The fake HOME also keeps the user's shell rc out of the bench shells;
 - every inherited `NAKHODA_*`/`JIDOKA_*` variable is dropped first (an agent's `NAKHODA_SOCKET` would point the CLI
   at the live daemon), workspaces are created with `--no-parent`;
 - on exit it stops only that daemon, kills only the `nakhoda-bench-*` tmux server and deletes the data dir
@@ -48,7 +51,7 @@ Never point the benchmark at the live daemon. `scenario.sh` enforces it:
 regenerate with `node scripts/bench/gen-fixture.mjs > docs/bench/fixtures/claude-session.typescript`). It has the
 character of a Claude Code turn: 24-bit colour, box drawing, a `\r`-redrawn spinner line, `⏺`/`⎿` tool blocks and
 red/green diff blocks. A real recording was not used because it costs a paid turn and would need scrubbing of
-paths and identities; the synthetic one contains none. It is 106 KiB. `replay.sh` plays it at a **fixed 4000 B/s per producer** (`--bps`; 28 KB/s for 7 producers) in
+paths and identities; the synthetic one contains none. It is 108 KiB. `replay.sh` plays it at a **fixed 4000 B/s per producer** (`--bps`; 28 KB/s for 7 producers) in
 400-byte chunks every 100 ms. That is a constant rate, not a recorded agent's pace, which bursts, so state the
 pace with every result.
 
