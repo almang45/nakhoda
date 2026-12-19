@@ -82,6 +82,8 @@ export interface Workspace {
   statusSource?: StatusSource;
   /** Tool permission requests waiting on a decision from the web UI; never persisted across restarts. */
   pendingApprovals?: PendingApproval[];
+  /** Chat backend, Claude engines: the permission mode each turn starts in (absent = "default"). */
+  permissionMode?: ChatPermissionMode;
 }
 
 /** A named group of workspaces (e.g. work vs personal), optionally pinning plain `claude` to an account. */
@@ -453,18 +455,50 @@ export type StatusSource =
   | { kind: "screen"; rule: string; detail?: string; at: number }
   | { kind: "runtime"; detail: string; at: number };
 
-/** A tool permission request held by a Claude PermissionRequest hook until the user decides or it times out. */
+/** One AskUserQuestion question; every string comes from the agent, so render it as text only. */
+export interface ApprovalQuestion {
+  question: string;
+  header: string;
+  options: Array<{ label: string; description: string }>;
+  multiSelect: boolean;
+}
+
+/**
+ * Something Claude waits on the user for: a tool permission (tmux: held by the PermissionRequest hook;
+ * chat: by the stdio permission prompt), an AskUserQuestion (`question`) or an ExitPlanMode plan (`plan`).
+ */
 export interface PendingApproval {
   id: string;
+  /** Absent on approvals from older daemons: treat as "permission". */
+  kind?: "permission" | "question" | "plan";
   toolName: string;
   /** Plain-text, control-character-free summary of the tool input; render as text, never as HTML. */
   inputSummary: string;
+  /** kind "question": the questions to answer. */
+  questions?: ApprovalQuestion[];
+  /** kind "plan": the proposed plan (agent markdown; sanitize before rendering). */
+  plan?: string;
   createdAt: number;
   expiresAt: number;
 }
 
 /** "always" allows the same tool (Bash: the same command) for the rest of the Claude session. */
 export type ApprovalDecision = "allow" | "always" | "deny";
+
+/**
+ * Body of POST /api/workspaces/:id/approvals/:approvalId. A question is answered with `allow` plus
+ * `answers` (question text -> chosen label(s), comma-joined for multi-select, or free text); a plan is
+ * approved with `allow` or sent back with `deny` plus `message`.
+ */
+export interface ApprovalDecisionBody {
+  decision: ApprovalDecision;
+  answers?: Record<string, string>;
+  message?: string;
+}
+
+/** Claude Code permission modes a chat workspace can run in. */
+export type ChatPermissionMode = "default" | "acceptEdits" | "plan";
+export const CHAT_PERMISSION_MODES: readonly ChatPermissionMode[] = ["default", "acceptEdits", "plan"];
 
 export interface StatusExplanation {
   workspaceId: string;

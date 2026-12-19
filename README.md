@@ -17,7 +17,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 
 ## Features
 
-- **Multi-Engine Agent Launcher**: Run **Claude CLI** (including auto-discovered multi-account `~/.claude-*` profiles, offered as "Claude (<profile>)" wherever an engine is picked: welcome screen, New Workspace, Hire Crew, schedules; new forms start on the default account, and plain "Claude (default account)" is only offered when no profile is discovered), **Antigravity CLI (`agy`)**, or raw shells. **Claude Tmux** is the interactive Claude Code TUI in tmux (status hooks, web permission approvals, attachable); **Claude Chat** runs headless `claude -p` per message in the web chat, so tools that need permission are refused. Strips `ANTHROPIC_API_KEY` by default so Claude stays on your plan unless `NAKHODA_USE_API_KEY=1`.
+- **Multi-Engine Agent Launcher**: Run **Claude CLI** (including auto-discovered multi-account `~/.claude-*` profiles, offered as "Claude (<profile>)" wherever an engine is picked: welcome screen, New Workspace, Hire Crew, schedules; new forms start on the default account, and plain "Claude (default account)" is only offered when no profile is discovered), **Antigravity CLI (`agy`)**, or raw shells. **Claude Tmux** is the interactive Claude Code TUI in tmux (status hooks, web permission approvals, attachable); **Claude Chat** runs headless `claude -p` per message in the web chat; tools that need permission, `AskUserQuestion` and plan approval show up as cards in the chat, and a permission mode (Ask / Accept edits / Plan) can be picked per chat. Strips `ANTHROPIC_API_KEY` by default so Claude stays on your plan unless `NAKHODA_USE_API_KEY=1`.
 - **Multi-Backend Multiplexer**:
   - **Tmux** (`tmux -L nakhoda`) persistent sessions & horizontal/vertical splits, streamed to `xterm.js` through a tmux control-mode client (`tmux -C`). Sessions survive page reloads and daemon restarts.
   - **Structured Chat Stream** (`claude -p --output-format stream-json --verbose` with `--resume`, tool call accordions, token & cost tracking).
@@ -334,6 +334,19 @@ shows **Allow / Always / Deny** with the tool name and an input summary on the w
   matches on that hash; a `Bash` request without the hash is never remembered. A `PermissionRequest`
   whose hook input exceeds 1 MiB is not forwarded at all: Claude asks in the terminal. Deny returns a deny decision with a
   message, and Claude continues without running the tool.
+
+**Claude Chat** asks over the CLI's stdio permission protocol (`--permission-prompt-tool stdio`)
+instead of the hook, so the same card appears in the chat pane and on the workspace card, with two
+extra kinds: an **AskUserQuestion** card (pick options or type an answer; Skip denies) and a **plan**
+card for `ExitPlanMode` (the plan is sanitized markdown; Approve, or Send back with optional feedback;
+approving leaves Plan mode). With no Web UI connected (crew jobs, child agents) the tool is denied at
+once, without a card. A permission card waits `NAKHODA_APPROVAL_TIMEOUT_SEC`, a question or plan up to
+30 minutes; then, or on Stop, the tool is denied. Always works as above (same tool, for `Bash` the
+exact command) for the whole Claude session, across turns; Claude's broader rule suggestions are never
+applied. The permission mode is set with `POST /api/workspaces/:id/permission-mode {"mode":"default"|"acceptEdits"|"plan"}`
+and applies from the next turn; `default` passes no `--permission-mode`, so your own Claude settings
+(`permissions.defaultMode`) decide. `NAKHODA_CHAT_RUNTIME=legacy` restores the old `claude -p <prompt>`
+behaviour (permission tools refused).
 
 ### Worktrees & checkpoints
 

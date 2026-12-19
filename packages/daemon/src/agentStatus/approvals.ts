@@ -1,8 +1,14 @@
 import crypto from "node:crypto";
 import type { ApprovalDecision, PendingApproval } from "@nakhoda/shared";
 
+/** What the user sent with a decision: answers to a question, or why a plan was sent back. */
+export interface DecisionExtras {
+  answers?: Record<string, string>;
+  message?: string;
+}
+
 export type ApprovalOutcome =
-  | { kind: "decided"; decision: ApprovalDecision }
+  | ({ kind: "decided"; decision: ApprovalDecision } & DecisionExtras)
   /** Nobody decided in time: Claude falls back to its own terminal prompt. */
   | { kind: "timeout" }
   /** The hook process went away (Claude interrupted, session killed) or the daemon is stopping. */
@@ -65,17 +71,17 @@ export class ApprovalBroker {
    */
   request(
     workspaceId: string,
-    details: { toolName: string; inputSummary: string },
-    signal?: AbortSignal
+    details: Pick<PendingApproval, "toolName" | "inputSummary" | "kind" | "questions" | "plan">,
+    signal?: AbortSignal,
+    timeoutMs: number = this.timeoutMs
   ): { approval: PendingApproval; outcome: Promise<ApprovalOutcome> } | null {
     if (this.pendingFor(workspaceId).length >= MAX_PENDING_PER_WORKSPACE) return null;
     const now = Date.now();
     const approval: PendingApproval = {
       id: `ap-${crypto.randomBytes(8).toString("hex")}`,
-      toolName: details.toolName,
-      inputSummary: details.inputSummary,
+      ...details,
       createdAt: now,
-      expiresAt: now + this.timeoutMs,
+      expiresAt: now + timeoutMs,
     };
     const outcome = new Promise<ApprovalOutcome>((resolve) => {
       let timer: NodeJS.Timeout | null = null;
@@ -88,7 +94,7 @@ export class ApprovalBroker {
         resolve(result);
       };
       this.pending.set(approval.id, { workspaceId, approval, settle });
-      timer = setTimeout(() => settle({ kind: "timeout" }), this.timeoutMs);
+      timer = setTimeout(() => settle({ kind: "timeout" }), timeoutMs);
       if (signal?.aborted) settle({ kind: "cancelled" });
       else signal?.addEventListener("abort", onAbort, { once: true });
     });
@@ -96,11 +102,17 @@ export class ApprovalBroker {
   }
 
   /** Applies a UI decision; false when the request is unknown, already settled, or belongs to another workspace. */
-  decide(workspaceId: string, approvalId: string, decision: ApprovalDecision): boolean {
+  decide(workspaceId: string, approvalId: string, decision: ApprovalDecision, extras: DecisionExtras = {}): boolean {
     const entry = this.pending.get(approvalId);
     if (!entry || entry.workspaceId !== workspaceId) return false;
-    entry.settle({ kind: "decided", decision });
+    entry.settle({ kind: "decided", decision, ...extras });
     return true;
+  }
+
+  /** The pending request with this id, if it belongs to the workspace (used to validate a decision's extras). */
+  find(workspaceId: string, approvalId: string): PendingApproval | undefined {
+    const entry = this.pending.get(approvalId);
+    return entry?.workspaceId === workspaceId ? entry.approval : undefined;
   }
 
   isAlwaysAllowed(workspaceId: string, sessionId: string | undefined, key: string | null): boolean {
