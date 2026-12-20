@@ -251,9 +251,20 @@ describe("measureFlood", () => {
     expect(t.write).toBe(FakeTerm.prototype.write);
   });
 
-  it("never ends on an earlier run's marker", async () => {
-    const t = fakeTerm((self) => queueMicrotask(() => self.write("BENCH_DONE_1")));
-    await expect(measureFlood(t.asTerminal(), fixture, { loops: 1, fixtureBytes: 1, timeoutMs: 20 })).rejects.toThrow(
+  it("never ends on an earlier run's marker, from this page load or an earlier one", async () => {
+    const c = clock();
+    const first = flooder(c, 1);
+    await measureFlood(first.asTerminal(), fixture, { now: c.now, loops: 1, fixtureBytes: 1 });
+    const firstMarker = `BENCH_DONE_${markerOf(first.inputs[0])}`;
+    // After a reload the counter starts at 1 again; the reattach snapshot may still show the old marker.
+    const stale = fakeTerm((self) =>
+      queueMicrotask(() => {
+        self.write(firstMarker);
+        self.line = "";
+        self.write(`BENCH_DONE_${Date.now() - 60_000}_1`);
+      })
+    );
+    await expect(measureFlood(stale.asTerminal(), fixture, { loops: 1, fixtureBytes: 1, timeoutMs: 20 })).rejects.toThrow(
       /did not finish/
     );
   });
