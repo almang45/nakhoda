@@ -217,6 +217,7 @@ export async function measureFlood(
   const expected = loops * fixtureBytes;
   // Count what reaches xterm: on a tmux pause the daemon drops output and redraws the pane, which would
   // otherwise time a flood that never happened.
+  // Accepted cost: encode() copies each chunk (~20 MiB in all, tens of ms in a multi-second run) for exact bytes.
   const encoder = new TextEncoder();
   const write = term.write;
   let written = 0;
