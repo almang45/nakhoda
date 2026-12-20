@@ -39,7 +39,9 @@ Never point the benchmark at the live daemon. `scenario.sh` enforces it:
   (`NAKHODA_TMUX_SOCKET=nakhoda-bench-<pid>`), `NAKHODA_ALLOWED_ORIGINS` set to that port;
 - own `HOME` (`<tmp>/home`) for the daemon and so for its tmux server and the bench shells. With the real HOME the
   daemon would mirror its sessions into the live `~/.cache/claude-andon/sessions/` and delete the live daemon's
-  `nakhoda-*.json` there (Andon bridge). The fake HOME also keeps the user's shell rc out of the bench shells;
+  `nakhoda-*.json` there (Andon bridge). The fake HOME also keeps the user's shell rc out of the bench shells.
+  It is empty, so the daemon's 15 s ops poll (worktree `find`, `kubectl`, `gcloud`, `~/.claude-*` reads) finds
+  nothing and costs less than on a live daemon: on that axis the bench daemon CPU is a lower bound;
 - every inherited `NAKHODA_*`/`JIDOKA_*` variable is dropped first (an agent's `NAKHODA_SOCKET` would point the CLI
   at the live daemon), workspaces are created with `--no-parent`;
 - on exit it stops only that daemon, kills only the `nakhoda-bench-*` tmux server and deletes the data dir
