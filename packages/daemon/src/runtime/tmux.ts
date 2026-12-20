@@ -15,6 +15,9 @@ const MIN_TMUX_VERSION: readonly [number, number] = [3, 2];
 /** tmux is missing or too old; the message is safe to show the user as-is. */
 export class TmuxUnsupportedError extends Error {}
 
+/** The Enter's tmux command timed out: it may or may not have submitted the note, so nothing is cleared or retried. */
+export class TmuxDeliveryUnknownError extends Error {}
+
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
 export function parseTmuxVersion(output: string): [number, number] | null {
   const match = output.match(/(\d+)\.(\d+)/);
@@ -32,6 +35,7 @@ export function sanitizeSessionName(raw: string): string {
 
 const SEND_REFUSED = "nakhoda-send-refused";
 const PASTE_SETTLE_MS = 200;
+const GRAPHEMES = new Intl.Segmenter();
 
 /**
  * Literal string for tmux's command parser. Besides the quote itself, a raw newline is special even inside single
@@ -215,7 +219,9 @@ export class TmuxBackend {
       return await this.guardedSend(sessionName, enter);
     } catch (err) {
       // A timeout kill may come after tmux already ran the Enter; spawn errors and tmux's own failures never did.
-      if ((err as { killed?: boolean }).killed) return this.failEnter(sessionName, text, err);
+      if ((err as { killed?: boolean }).killed) {
+        throw new TmuxDeliveryUnknownError(`tmux Enter timed out, delivery unknown: ${errorMessage(err)}`, { cause: err });
+      }
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
     if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
@@ -227,6 +233,7 @@ export class TmuxBackend {
   }
 
   /** Stop came between the paste and its Enter (a C-c can even reach tmux before the paste): submit nothing, clear the text. */
+  // Returns true on purpose: losing the note after Stop is accepted (it is in the transcript and send_enter_dropped is logged).
   private async dropEnter(sessionName: string, text: string, reason: string): Promise<true> {
     logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason });
     await this.clearTyped(sessionName, text);
@@ -240,13 +247,14 @@ export class TmuxBackend {
 
   /**
    * Clears unsubmitted text so it does not merge into the next note. C-u clears only the current line of a multi-line
-   * input and Esc would interrupt a working agent, so backspace once per typed character (extra ones are no-ops).
-   * shortcut: Claude Code folds a long paste into one "[Pasted text]" token, so this can also eat text the user typed
-   * before the note; upgrade if the TUI gets a clear-input key that is safe while working.
+   * input and Esc would interrupt a working agent, so backspace once per grapheme (extra ones are no-ops).
+   * shortcut: a grapheme is assumed to be one backspace, and Claude Code folds input chunks of roughly 1000+ chars into
+   * "[Pasted text]" tokens (one backspace each; which chunks fold varies), so a long note can also eat the user's draft;
+   * upgrade by pasting with tmux paste-buffer -p (one fold per note, one backspace) or a safe clear-input key.
    */
   private async clearTyped(sessionName: string, text: string): Promise<void> {
     try {
-      await this.guardedSend(sessionName, `send-keys -t ${tmuxQuote(sessionName)} -N ${[...text].length} BSpace`);
+      await this.guardedSend(sessionName, `send-keys -t ${tmuxQuote(sessionName)} -N ${[...GRAPHEMES.segment(text)].length} BSpace`);
     } catch (err) {
       logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(err) });
     }
