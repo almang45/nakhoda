@@ -207,23 +207,48 @@ export class TmuxBackend {
     if (!pressEnter) return true;
     // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
-    // Stop during the settle cleared the input: the queued Enter would submit an empty prompt.
-    if (this.interrupts.get(sessionName) !== interruptsBefore) return true;
+    const interrupted = () => this.interrupts.get(sessionName) !== interruptsBefore;
+    if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
     // The agent may have exited during the settle; Enter must not reach the shell either.
     const enter = `send-keys -t ${target} Enter`;
     try {
       return await this.guardedSend(sessionName, enter);
     } catch (err) {
+      // A timeout kill may come after tmux already ran the Enter; spawn errors and tmux's own failures never did.
+      if ((err as { killed?: boolean }).killed) return this.failEnter(sessionName, text, err);
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
+    if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
     try {
       return await this.guardedSend(sessionName, enter);
     } catch (err) {
-      // The text is typed but unsubmitted; clear it so it does not merge into the next note.
-      await this.guardedSend(sessionName, `send-keys -t ${target} C-u`).catch((clearErr: unknown) =>
-        logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(clearErr) })
-      );
-      throw err;
+      return this.failEnter(sessionName, text, err);
+    }
+  }
+
+  /** Stop came between the paste and its Enter (a C-c can even reach tmux before the paste): submit nothing, clear the text. */
+  private async dropEnter(sessionName: string, text: string, reason: string): Promise<true> {
+    logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason });
+    await this.clearTyped(sessionName, text);
+    return true;
+  }
+
+  private async failEnter(sessionName: string, text: string, err: unknown): Promise<never> {
+    await this.clearTyped(sessionName, text);
+    throw err;
+  }
+
+  /**
+   * Clears unsubmitted text so it does not merge into the next note. C-u clears only the current line of a multi-line
+   * input and Esc would interrupt a working agent, so backspace once per typed character (extra ones are no-ops).
+   * shortcut: Claude Code folds a long paste into one "[Pasted text]" token, so this can also eat text the user typed
+   * before the note; upgrade if the TUI gets a clear-input key that is safe while working.
+   */
+  private async clearTyped(sessionName: string, text: string): Promise<void> {
+    try {
+      await this.guardedSend(sessionName, `send-keys -t ${tmuxQuote(sessionName)} -N ${[...text].length} BSpace`);
+    } catch (err) {
+      logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(err) });
     }
   }
 
@@ -257,6 +282,7 @@ export class TmuxBackend {
   }
 
   async killSession(sessionName: string): Promise<void> {
+    this.interrupts.delete(sessionName);
     await this.runBestEffort(["kill-session", "-t", `=${sessionName}`]);
   }
 

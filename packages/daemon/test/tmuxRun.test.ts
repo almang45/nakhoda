@@ -85,7 +85,15 @@ describe("TmuxBackend.sendText guards", () => {
     vi.useRealTimers();
   });
 
-  it("drops the delayed Enter when the session is interrupted during the settle", async () => {
+  type Cb = (e: null, r: { stdout: string }) => void;
+  const failWith = (err: Error) => (_b: string, _a: string[], _o: unknown, cb: Cb) =>
+    (cb as unknown as (e: Error) => void)(err);
+  const fail = failWith(new Error("tmux failed"));
+  const timedOut = failWith(Object.assign(new Error("tmux timed out"), { killed: true, signal: "SIGTERM" }));
+  const isEnter = (c: string) => /send-keys -t .s1. Enter/.test(c);
+  const isClear = (c: string, n: number) => new RegExp(`send-keys -t .s1. -N ${n} BSpace`).test(c);
+
+  it("drops the delayed Enter and clears the text when the session is interrupted during the settle", async () => {
     vi.useFakeTimers();
     execFile.mockClear();
     const b = backend();
@@ -95,21 +103,40 @@ describe("TmuxBackend.sendText guards", () => {
     await vi.advanceTimersByTimeAsync(500);
     await expect(done).resolves.toBe(true);
     const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
-    expect(cmds).toHaveLength(2);
+    expect(cmds).toHaveLength(3);
     expect(cmds[1]).toContain("C-c");
-    expect(cmds.some((c) => /send-keys -t .s1. Enter/.test(c))).toBe(false);
+    expect(cmds.some(isEnter)).toBe(false);
+    expect(execFile.mock.calls[2][1]).toContain("if-shell");
+    expect(isClear(cmds[2], 8)).toBe(true);
 
     execFile.mockClear();
     const next = b.sendText("s1", "after stop", true);
     await vi.advanceTimersByTimeAsync(500);
     await expect(next).resolves.toBe(true);
-    expect(execFile.mock.calls[1][1].join(" ")).toMatch(/send-keys -t .s1. Enter/);
+    expect(execFile.mock.calls).toHaveLength(2);
+    expect(isEnter(execFile.mock.calls[1][1].join(" "))).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("clears the text when a C-c reaches tmux before the paste it raced", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    const b = backend();
+    // Stop is pressed after sendText read the counter, and its C-c (another tmux client) lands first.
+    execFile.mockImplementationOnce((_bin, _args, _opts, cb) => {
+      void b.interrupt("s1");
+      cb(null, { stdout: "" });
+    });
+    const done = b.sendText("s1", "a\nb", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(true);
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds.some(isEnter)).toBe(false);
+    expect(isClear(cmds.at(-1) ?? "", 3)).toBe(true);
     vi.useRealTimers();
   });
 
   it("retries a failed Enter once, then clears the typed text and rethrows", async () => {
-    const fail = (_b: string, _a: string[], _o: unknown, cb: (e: null, r: { stdout: string }) => void) =>
-      (cb as unknown as (e: Error) => void)(new Error("tmux timeout"));
     vi.useFakeTimers();
     execFile.mockClear();
     execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail);
@@ -117,18 +144,64 @@ describe("TmuxBackend.sendText guards", () => {
     await vi.advanceTimersByTimeAsync(500);
     await expect(retried).resolves.toBe(true);
     expect(execFile.mock.calls).toHaveLength(3);
-    expect(execFile.mock.calls[2][1].join(" ")).toMatch(/send-keys -t .s1. Enter/);
+    expect(isEnter(execFile.mock.calls[2][1].join(" "))).toBe(true);
 
     execFile.mockClear();
     execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail).mockImplementationOnce(fail);
     const failed = backend().sendText("s1", "one line", true);
-    const settled = expect(failed).rejects.toThrow("tmux timeout");
+    const settled = expect(failed).rejects.toThrow("tmux failed");
     await vi.advanceTimersByTimeAsync(500);
     await settled;
     const cmds = execFile.mock.calls.map((c) => c[1]);
     expect(cmds).toHaveLength(4);
     expect(cmds[3]).toContain("if-shell");
-    expect(cmds[3].join(" ")).toMatch(/send-keys -t .s1. C-u/);
+    expect(isClear(cmds[3].join(" "), 8)).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("does not retry an Enter that timed out, since tmux may already have run it", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce(timedOut);
+    const done = backend().sendText("s1", "one line", true);
+    const settled = expect(done).rejects.toThrow("tmux timed out");
+    await vi.advanceTimersByTimeAsync(500);
+    await settled;
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds).toHaveLength(3);
+    expect(cmds.filter(isEnter)).toHaveLength(1);
+    expect(isClear(cmds[2], 8)).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("does not retry the Enter when Stop comes while the first attempt fails", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    const b = backend();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce((_bin, _args, _opts, cb) => {
+      void b.interrupt("s1");
+      fail(_bin, _args, _opts, cb);
+    });
+    const done = b.sendText("s1", "one line", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(true);
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds.filter(isEnter)).toHaveLength(1);
+    expect(cmds.some((c) => c.includes("C-c"))).toBe(true);
+    expect(isClear(cmds.at(-1) ?? "", 8)).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("forgets a killed session's interrupts", async () => {
+    vi.useFakeTimers();
+    const b = backend();
+    await b.interrupt("s1");
+    await b.killSession("s1");
+    execFile.mockClear();
+    const done = b.sendText("s1", "fresh", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(true);
+    expect(isEnter(execFile.mock.calls[1][1].join(" "))).toBe(true);
     vi.useRealTimers();
   });
 
