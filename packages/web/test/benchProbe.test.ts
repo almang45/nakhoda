@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "@xterm/xterm";
 import {
   FIXTURE_BYTES,
@@ -232,10 +232,12 @@ describe("measureFlood", () => {
         self.write("x".repeat(bytes) + extra);
         c.advance(2000);
         self.line = "";
-        self.write(`BENCH_DONE_${/BENCH DONE (\d+)/.exec(data)?.[1]}`);
+        self.write(`BENCH_DONE_${markerOf(data)}`);
       })
     );
   const fixture = "/repo/docs/bench/fixtures/claude-session.typescript";
+  /** The run id the probe typed after `BENCH DONE`. */
+  const markerOf = (typed: string) => /BENCH DONE (\S+)\r$/.exec(typed)?.[1] ?? "none";
 
   it("types the cat loop and times it to its own rendered end marker", async () => {
     const c = clock();
@@ -243,7 +245,7 @@ describe("measureFlood", () => {
     const result = await measureFlood(t.asTerminal(), fixture, { now: c.now, loops: 2, fixtureBytes: MiB });
     expect(result).toEqual({ ms: 2000, mib: 2, mibPerSec: 1 });
     expect(t.inputs[0]).toMatch(
-      /^clear; for i in \$\(seq 2\); do cat '\/repo\/docs\/bench\/fixtures\/claude-session\.typescript'; done; printf '%s_%s_%s\\n' BENCH DONE \d+\r$/
+      /^clear; for i in \$\(seq 2\); do cat '\/repo\/docs\/bench\/fixtures\/claude-session\.typescript'; done; printf '%s_%s_%s\\n' BENCH DONE \d+_\d+\r$/
     );
     // The probe's own write wrapper is gone afterwards.
     expect(t.write).toBe(FakeTerm.prototype.write);
@@ -254,6 +256,18 @@ describe("measureFlood", () => {
     await expect(measureFlood(t.asTerminal(), fixture, { loops: 1, fixtureBytes: 1, timeoutMs: 20 })).rejects.toThrow(
       /did not finish/
     );
+  });
+
+  it("puts the time in the marker, so a reload never repeats it", async () => {
+    const c = clock();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      const t = flooder(c, 1);
+      await measureFlood(t.asTerminal(), fixture, { now: c.now, loops: 1, fixtureBytes: 1 });
+      expect(markerOf(t.inputs[0])).toMatch(/^1700000000000_\d+$/);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("fails when tmux dropped output: fewer bytes than the loop prints, or a resync redraw", async () => {

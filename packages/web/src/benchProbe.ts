@@ -211,7 +211,8 @@ export async function measureFlood(
   if (!PLAIN_PATH.test(fixturePath)) throw new Error("fixture path may only contain letters, digits, spaces and _ . / -");
   const { now = defaultNow, timeoutMs = 120_000, loops = FLOOD_LOOPS, fixtureBytes = FIXTURE_BYTES } = opts;
   // A marker per run, so a previous run's marker still on screen never ends this one.
-  const run = ++floodRuns;
+  // The timestamp keeps the marker unique across page loads, where the counter starts again at 1.
+  const run = `${Date.now()}_${++floodRuns}`;
   const marker = `BENCH_DONE_${run}`;
   const expected = loops * fixtureBytes;
   // Count what reaches xterm: on a tmux pause the daemon drops output and redraws the pane, which would
