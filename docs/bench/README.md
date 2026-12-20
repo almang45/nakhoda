@@ -83,6 +83,22 @@ for Split View rows, one `bench-out-*` beside it.
 
 `--sessions 5` / `30` gives the #62 RSS-growth rows.
 
+### In-app probe (`?bench=1`, Nakhoda only)
+
+Append `&bench=1` to the isolated daemon's login URL (`scenario.sh --hold` prints it). Then, from the Safari Web
+Inspector console, `window.__nakhodaBench` gives you the following (the module only loads with that flag, so
+normal sessions don't carry it):
+
+| Call | Measures |
+|---|---|
+| `await __nakhodaBench.echo(200)` | `bench-echo` must be the only pane on screen (`cat`). It types one letter per 100 ms and times `term.input()` → the `onRender` after that letter's echo is parsed. A sample pairs only with its own letter, which must sit just before the cursor. Each letter is erased again, so there are no wraps and no late-echo mix-ups. A sample with no echo within 1 s is rejected. |
+| `await __nakhodaBench.switch(["ws-…", "ws-…"], 10)` | It clicks each sidebar row in turn (`data-workspace-id`) and times click → the first render after the new pane has parsed the **first chunk** of its attach snapshot (#62's number; later chunks of the capture-pane replay are not waited for). A workspace that is already on screen counts as rejected, and so does a pane that shows an exit or error note (a failed attach). Every id needs a visible sidebar row; that is checked before round 1. Ids come from `nakhoda list` against the isolated daemon. |
+| `await __nakhodaBench.flood("/abs/path/docs/bench/fixtures/claude-session.typescript")` | It runs in an idle shell pane (`bench-idle-1`, the only pane on screen): it clears the screen, cats the fixture 190 times (about 20 MiB) and times that to the rendered end marker, which is new for every run and page load (`BENCH_DONE_<ms since epoch>_<n>`). The result is MiB/s, so it shows whether the parser or the renderer is the limit. The run fails instead of reporting a number when fewer bytes reached xterm than the loop printed, or the daemon redrew the pane after a tmux pause: either means output was dropped. |
+
+`copy(__nakhodaBench.json())` copies the results in the shape `summarize.mjs --probe FILE` reads. The probe reports
+p50 / p95 / max plus `n` and `rejected`. Run `echo` and `switch` with only the measured pane visible (no Split View)
+unless the row says otherwise.
+
 ### Typometer (manual, cross-app echo latency)
 
 Not run yet: needs a display, Accessibility and Screen Recording permission.
@@ -137,7 +153,7 @@ resolution/scale, window size, power source, fixture pace.
 | Nakhoda WebGL + #62 | 5 / 15 / 30 | | | | | |
 | Herdr | 15 | n/a | | n/a | | |
 
-The in-app columns come from the `?bench=1` probe (PR 2); they measure to xterm's render callback, not to photons,
+The in-app columns come from the `?bench=1` probe; they measure to xterm's render callback, not to photons,
 so they only compare Nakhoda variants with each other. Typometer is the only cross-app latency number.
 
 Measured results: [`results/`](results/).

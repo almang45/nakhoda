@@ -8,6 +8,14 @@ import { isDesktop, isPlainClick } from "./updater";
 // Before first render, so the token leaves the address bar before anything can read or log it.
 captureTokenFromUrl();
 
+// A dynamic import keeps the #63 latency probe out of the main bundle; it exists only with ?bench=1.
+if (new URLSearchParams(window.location.search).get("bench") === "1") {
+  import("./benchProbe").then(
+    (m) => m.installBenchProbe(window),
+    (err: unknown) => console.error("bench probe failed to load", err)
+  );
+}
+
 // The desktop app has no back button: a link left unhandled (approval plans) must not navigate it away.
 document.addEventListener("click", (e) => {
   if (!isDesktop() || e.defaultPrevented || !isPlainClick(e)) return;
