@@ -214,6 +214,7 @@ export class NakhodaHarness {
   private readonly chatContexts = new Map<string, { prompt: string; latest: string; pending?: string; brief?: string }>();
   /** Repos whose last map build did not finish: the warning is logged once per run of failures, not every turn. */
   private readonly incompleteMaps = new Set<string>();
+  private gitMissingLogged = false;
 
   /** watchRun replaces the watch command runner (tests). */
   constructor(options: { dataDir?: string; serverUrl: string; watchRun?: RunCheck }) {
@@ -1692,6 +1693,10 @@ export class NakhodaHarness {
     const lib = await this.loadMapLib();
     if (!lib) return "";
     const root = await lib.repoRoot(ws.cwd);
+    if (!this.gitMissingLogged && lib.gitMissing()) {
+      this.gitMissingLogged = true;
+      logEvent("warn", "map", "git_missing", { hint: "the project map runs without git: no ignore rules, no incremental updates" });
+    }
     if (!root) return "";
     if (build) {
       if (await this.refreshMap(this.mapMcp.prefix, root)) {

@@ -272,6 +272,8 @@ async function build(db: DatabaseSync, root: string, force: boolean, started: nu
         // Grammar already failed to load from this folder: record the file as failed without reading it.
         firstParseError ??= known;
         parseErrors++;
+        // Already stored as failed: nothing to rewrite, and no import resolution for an unchanged map.
+        if (stored.get(f.rel)?.mtime === -1) continue;
         parsed++;
         batch.push({ f, hash: "", lines: 0, same: false, p: null });
         continue;
