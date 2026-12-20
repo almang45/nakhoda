@@ -202,17 +202,12 @@ export class TmuxBackend {
 
   private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
     const target = tmuxQuote(sessionName);
-    const enterCmd = `send-keys -t ${target} Enter`;
-    // A multi-line paste is bracketed by the TUI; an Enter queued in the same tmux command lands inside it and is not a submit.
-    const splitEnter = pressEnter && text.includes("\n");
-    const enter = pressEnter && !splitEnter ? ` ; ${enterCmd}` : "";
-    if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}${enter}`))) return false;
-    if (splitEnter) {
-      await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
-      // The agent may have exited during the settle; Enter must not reach the shell either.
-      return this.guardedSend(sessionName, enterCmd);
-    }
-    return true;
+    if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}`))) return false;
+    if (!pressEnter) return true;
+    // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.
+    await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
+    // The agent may have exited during the settle; Enter must not reach the shell either.
+    return this.guardedSend(sessionName, `send-keys -t ${target} Enter`);
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {

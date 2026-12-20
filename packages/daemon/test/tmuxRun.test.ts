@@ -19,7 +19,7 @@ describe("TmuxBackend.run", () => {
 });
 
 describe("TmuxBackend.sendText", () => {
-  it("submits a multi-line paste with a separate, later Enter; single-line keeps it in one command", async () => {
+  it("submits single- and multi-line text with a separate, later Enter", async () => {
     vi.useFakeTimers();
     const backend = new TmuxBackend();
     vi.spyOn(backend, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
@@ -33,9 +33,20 @@ describe("TmuxBackend.sendText", () => {
     expect(calls[1]).toMatch(/send-keys -t .s1. Enter/);
 
     execFile.mockClear();
-    await backend.sendText("s1", "one line", true);
+    const single = backend.sendText("s1", "x".repeat(600), true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(single).resolves.toBe(true);
+    const singleCalls = execFile.mock.calls.map((c) => c[1]);
+    expect(singleCalls).toHaveLength(2);
+    expect(singleCalls[0]).toContain("if-shell");
+    expect(singleCalls[0].join(" ")).not.toContain("Enter");
+    expect(singleCalls[1]).toContain("if-shell");
+    expect(singleCalls[1].join(" ")).toMatch(/send-keys -t .s1. Enter/);
+
+    execFile.mockClear();
+    await expect(backend.sendText("s1", "no submit", false)).resolves.toBe(true);
     expect(execFile.mock.calls).toHaveLength(1);
-    expect(execFile.mock.calls[0][1].join(" ")).toContain("Enter");
+    expect(execFile.mock.calls[0][1].join(" ")).not.toContain("Enter");
     vi.useRealTimers();
   });
 });
@@ -59,6 +70,18 @@ describe("TmuxBackend.sendText guards", () => {
     const enter = execFile.mock.calls[1][1];
     expect(enter).toContain("if-shell");
     expect(enter.join(" ")).toMatch(/send-keys -t .s1. Enter/);
+    vi.useRealTimers();
+  });
+
+  it("sends no Enter after a single-line paste when the agent exited during the settle", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce(reply("nakhoda-send-refused"));
+    const done = backend().sendText("s1", "one line", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(false);
+    expect(execFile.mock.calls).toHaveLength(2);
+    expect(execFile.mock.calls[1][1]).toContain("if-shell");
     vi.useRealTimers();
   });
 
