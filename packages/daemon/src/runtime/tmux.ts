@@ -202,21 +202,42 @@ export class TmuxBackend {
 
   private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
     const target = tmuxQuote(sessionName);
+    const interruptsBefore = this.interrupts.get(sessionName);
     if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}`))) return false;
     if (!pressEnter) return true;
     // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
+    // Stop during the settle cleared the input: the queued Enter would submit an empty prompt.
+    if (this.interrupts.get(sessionName) !== interruptsBefore) return true;
     // The agent may have exited during the settle; Enter must not reach the shell either.
-    return this.guardedSend(sessionName, `send-keys -t ${target} Enter`);
+    const enter = `send-keys -t ${target} Enter`;
+    try {
+      return await this.guardedSend(sessionName, enter);
+    } catch (err) {
+      logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
+    }
+    try {
+      return await this.guardedSend(sessionName, enter);
+    } catch (err) {
+      // The text is typed but unsubmitted; clear it so it does not merge into the next note.
+      await this.guardedSend(sessionName, `send-keys -t ${target} C-u`).catch((clearErr: unknown) =>
+        logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(clearErr) })
+      );
+      throw err;
+    }
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {
     await this.chained(sessionName, () => this.run(["send-keys", "-t", sessionName, ...keys]));
   }
 
+  /** Stays outside the send chain so Stop is immediate; a pending delayed Enter sees the count change and is dropped. */
   async interrupt(sessionName: string): Promise<void> {
+    this.interrupts.set(sessionName, (this.interrupts.get(sessionName) ?? 0) + 1);
     await this.run(["send-keys", "-t", sessionName, "C-c"]);
   }
+
+  private readonly interrupts = new Map<string, number>();
 
   async captureScreen(sessionName: string, lines = 200): Promise<string> {
     return this.run([

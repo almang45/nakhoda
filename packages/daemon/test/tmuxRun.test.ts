@@ -85,6 +85,53 @@ describe("TmuxBackend.sendText guards", () => {
     vi.useRealTimers();
   });
 
+  it("drops the delayed Enter when the session is interrupted during the settle", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    const b = backend();
+    const done = b.sendText("s1", "one line", true);
+    await vi.advanceTimersByTimeAsync(50);
+    await b.interrupt("s1");
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe(true);
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds).toHaveLength(2);
+    expect(cmds[1]).toContain("C-c");
+    expect(cmds.some((c) => /send-keys -t .s1. Enter/.test(c))).toBe(false);
+
+    execFile.mockClear();
+    const next = b.sendText("s1", "after stop", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(next).resolves.toBe(true);
+    expect(execFile.mock.calls[1][1].join(" ")).toMatch(/send-keys -t .s1. Enter/);
+    vi.useRealTimers();
+  });
+
+  it("retries a failed Enter once, then clears the typed text and rethrows", async () => {
+    const fail = (_b: string, _a: string[], _o: unknown, cb: (e: null, r: { stdout: string }) => void) =>
+      (cb as unknown as (e: Error) => void)(new Error("tmux timeout"));
+    vi.useFakeTimers();
+    execFile.mockClear();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail);
+    const retried = backend().sendText("s1", "one line", true);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(retried).resolves.toBe(true);
+    expect(execFile.mock.calls).toHaveLength(3);
+    expect(execFile.mock.calls[2][1].join(" ")).toMatch(/send-keys -t .s1. Enter/);
+
+    execFile.mockClear();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail).mockImplementationOnce(fail);
+    const failed = backend().sendText("s1", "one line", true);
+    const settled = expect(failed).rejects.toThrow("tmux timeout");
+    await vi.advanceTimersByTimeAsync(500);
+    await settled;
+    const cmds = execFile.mock.calls.map((c) => c[1]);
+    expect(cmds).toHaveLength(4);
+    expect(cmds[3]).toContain("if-shell");
+    expect(cmds[3].join(" ")).toMatch(/send-keys -t .s1. C-u/);
+    vi.useRealTimers();
+  });
+
   it("serializes sends per session so a second paste cannot land between a paste and its Enter", async () => {
     vi.useFakeTimers();
     execFile.mockClear();
