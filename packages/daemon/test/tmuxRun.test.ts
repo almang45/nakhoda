@@ -174,6 +174,21 @@ describe("TmuxBackend.sendText guards", () => {
     vi.useRealTimers();
   });
 
+  it("does not clear when the retried Enter times out after a plain failure", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail).mockImplementationOnce(timedOut);
+    const done = backend().sendText("s1", "one line", true);
+    const settled = expect(done).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
+    await vi.advanceTimersByTimeAsync(500);
+    await settled;
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect(cmds).toHaveLength(3);
+    expect(cmds.filter(isEnter)).toHaveLength(2);
+    expect(cmds.some((c) => c.includes("BSpace"))).toBe(false);
+    vi.useRealTimers();
+  });
+
   it("clears one backspace per grapheme, not per code point", async () => {
     vi.useFakeTimers();
     execFile.mockClear();

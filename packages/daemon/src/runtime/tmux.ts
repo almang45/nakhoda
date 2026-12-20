@@ -219,9 +219,7 @@ export class TmuxBackend {
       return await this.guardedSend(sessionName, enter);
     } catch (err) {
       // A timeout kill may come after tmux already ran the Enter; spawn errors and tmux's own failures never did.
-      if ((err as { killed?: boolean }).killed) {
-        throw new TmuxDeliveryUnknownError(`tmux Enter timed out, delivery unknown: ${errorMessage(err)}`, { cause: err });
-      }
+      if ((err as { killed?: boolean }).killed) return this.failEnter(sessionName, text, err);
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
     if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
@@ -241,6 +239,10 @@ export class TmuxBackend {
   }
 
   private async failEnter(sessionName: string, text: string, err: unknown): Promise<never> {
+    // The Enter may have submitted the note: backspaces could then eat the user's next input.
+    if ((err as { killed?: boolean }).killed) {
+      throw new TmuxDeliveryUnknownError(`tmux Enter timed out, delivery unknown: ${errorMessage(err)}`, { cause: err });
+    }
     await this.clearTyped(sessionName, text);
     throw err;
   }
