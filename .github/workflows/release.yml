@@ -334,6 +334,27 @@ jobs:
           uploadUpdaterJson: false
           args: --verbose --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ env.TAURI_RELEASE_OVERRIDE }}
 
+      # The probe above pins the grammar folder. A CLI started from a plain shell has to find the bundled one itself,
+      # through the symlink the daemon leaves in <data dir>/bin, so this runs the CLI from the layout users install.
+      - name: Probe the bundled CLI without NAKHODA_MAP_WASM_DIR (project map)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle_dir="src-tauri/target/${TARGET}/release/bundle"
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            cli="${PWD}/${bundle_dir}/macos/Nakhoda.app/Contents/MacOS/nakhoda-cli"
+          else
+            root="${RUNNER_TEMP}/deb-root"
+            dpkg-deb -x "${bundle_dir}"/deb/*.deb "${root}"
+            cli="${root}/usr/bin/nakhoda-cli"
+          fi
+          [ -x "${cli}" ] || { echo "::error::no bundled CLI at ${cli}"; exit 1; }
+          ln -sf "${cli}" "${RUNNER_TEMP}/nakhoda"
+          report="$(env -u NAKHODA_MAP_WASM_DIR NAKHODA_DATA="${RUNNER_TEMP}/map-probe-bundle" "${RUNNER_TEMP}/nakhoda" map build --json)"
+          echo "${report}"
+          echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0'
+
   # Built in one place from the uploaded .sig assets so concurrent build jobs cannot clobber each
   # other's platforms (tauri-action's own latest.json merge is read-modify-write).
   assemble-updater-manifest:
