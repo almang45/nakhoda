@@ -1,4 +1,4 @@
-import { useId, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { useEscape } from "../escape";
 
 export interface PaletteItem {
@@ -41,6 +41,11 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
   useEscape(true, onClose);
   const shown = items.filter((item) => matches(query, `${item.label} ${item.detail ?? ""}`));
   const current = Math.min(active, shown.length - 1);
+  useEffect(() => {
+    const option = document.getElementById(`${listId}-${current}`);
+    // jsdom has no layout, so no scrollIntoView.
+    if (option && "scrollIntoView" in option) option.scrollIntoView({ block: "nearest" });
+  }, [listId, current]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // The filter is the dialog's only tab stop; Tab must not walk out of it while the dialog stays open.

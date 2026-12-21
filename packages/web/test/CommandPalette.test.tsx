@@ -60,6 +60,16 @@ describe("CommandPalette", () => {
     expect(onRun).toHaveBeenCalledExactlyOnceWith(items[1]);
   });
 
+  it("scrolls the active item into view", () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const { input } = open();
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(scroll).toHaveBeenLastCalledWith({ block: "nearest" });
+    expect(scroll.mock.contexts.at(-1)).toBe(screen.getAllByRole("option")[2]);
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
   it("runs a clicked item, follows the pointer, and closes on Escape or a click outside", () => {
     const { onRun, onClose } = open();
     fireEvent.mouseMove(screen.getAllByRole("option")[2]);
