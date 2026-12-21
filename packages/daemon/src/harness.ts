@@ -508,6 +508,9 @@ export class NakhodaHarness {
     this.agentStatus.stop();
     this.watches.dispose();
     this.chat.killAll();
+    // The 60 s cap is a timer in this process: an orphaned build child would run on and race the next daemon's.
+    for (const { abort } of this.mapBuilds.values()) abort.abort();
+    this.mapBuilds.clear();
   }
 
   /** After stop(): waits for watch checks still running, then writes the state for the last time. */
@@ -1724,12 +1727,15 @@ export class NakhodaHarness {
    * Builds of one repository are shared until the child exits, so concurrent session starts do not each spawn an
    * indexer. A caller waits BRIEF_TIMEOUT_MS at most (false: not finished); the child runs on to MAP_BUILD_CAP_MS.
    */
-  private readonly mapBuilds = new Map<string, Promise<boolean>>();
+  private readonly mapBuilds = new Map<string, { done: Promise<boolean>; abort: AbortController }>();
   protected refreshMap(prefix: string, root: string): Promise<boolean> {
-    let build = this.mapBuilds.get(root);
+    let build = this.mapBuilds.get(root)?.done;
     if (!build) {
-      build = buildMapInChild(prefix, this.store.dataDir, root, MAP_BUILD_CAP_MS).finally(() => this.mapBuilds.delete(root));
-      this.mapBuilds.set(root, build);
+      const abort = new AbortController();
+      build = buildMapInChild(prefix, this.store.dataDir, root, MAP_BUILD_CAP_MS, abort.signal).finally(() => {
+        if (this.mapBuilds.get(root)?.abort === abort) this.mapBuilds.delete(root);
+      });
+      this.mapBuilds.set(root, { done: build, abort });
     }
     let timer: NodeJS.Timeout | undefined;
     const cut = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), BRIEF_TIMEOUT_MS)));

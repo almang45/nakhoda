@@ -153,6 +153,19 @@ describe("project brief in the agent context", () => {
     }
   });
 
+  it("kills the build children still running when the daemon stops", async () => {
+    vi.mocked((harness as unknown as { refreshMap: () => Promise<boolean> }).refreshMap).mockRestore();
+    vi.mocked(buildMapInChild).mockImplementation((_p, _d, _r, _t, signal) => new Promise<boolean>((r) => signal?.addEventListener("abort", () => r(false))));
+    const refresh = (harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }).refreshMap.bind(harness);
+    const pending = refresh("p", "/repo");
+    void refresh("p", "/other");
+    const signals = vi.mocked(buildMapInChild).mock.calls.map((c) => c[4]);
+    harness.stop();
+    expect(signals.map((s) => s?.aborted)).toEqual([true, true]);
+    await expect(pending).resolves.toBe(false);
+    expect((harness as unknown as { mapBuilds: Map<string, unknown> }).mapBuilds.size).toBe(0);
+  });
+
   it("flags a cut-off build as degraded, so a frozen chat does not take the partial brief as known", async () => {
     vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
     const read = { degraded: false };
