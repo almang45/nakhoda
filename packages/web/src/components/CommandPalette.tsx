@@ -43,6 +43,8 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
   const current = Math.min(active, shown.length - 1);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // The filter is the dialog's only tab stop; Tab must not walk out of it while the dialog stays open.
+    if (e.key === "Tab") e.preventDefault();
     if (shown.length === 0) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();

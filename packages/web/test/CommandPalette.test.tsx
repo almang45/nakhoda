@@ -54,7 +54,8 @@ describe("CommandPalette", () => {
     expect(screen.getAllByRole("option")[2].getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "Tab" });
+    expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
+    expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(false);
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onRun).toHaveBeenCalledExactlyOnceWith(items[1]);
   });
