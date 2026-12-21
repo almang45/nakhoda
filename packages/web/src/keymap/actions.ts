@@ -13,7 +13,7 @@ export interface ActionContext {
   toggleSplit(): void;
   canFocusOther(): boolean;
   focusOther(): void;
-  /** Workspace of the terminal pane that has focus, else the one focus would go to; null without a terminal. */
+  /** Workspace of the terminal pane that has focus; null when focus is elsewhere. */
   terminalTarget(): string | null;
   openFind(workspaceId: string): void;
   interruptTarget(): string | null;

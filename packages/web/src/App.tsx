@@ -538,7 +538,8 @@ export function App() {
   };
   const terminalTarget = () => {
     if (nav !== "workspace") return null;
-    const id = paneContaining(document.activeElement) ?? focusTargetId;
+    // Only from a terminal: elsewhere the key stays the page's own find.
+    const id = paneContaining(document.activeElement);
     return id !== null && getPane(id) ? id : null;
   };
   const selectSpace = (digit: number) => {

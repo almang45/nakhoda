@@ -137,6 +137,10 @@ describe("App keymap (Linux defaults)", () => {
     press(window, { ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" });
     expect(screen.getAllByTestId("pane").map((p) => p.dataset.focus)).toEqual(["2", "null"]);
 
+    // Outside a terminal the browser keeps its own find.
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" })).toBe(true);
+    expect(screen.queryByText(/finding in/)).toBeNull();
     screen.getByLabelText("b input").focus();
     press(window, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" });
     expect(screen.getByText("finding in b")).toBeTruthy();
