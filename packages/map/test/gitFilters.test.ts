@@ -40,4 +40,18 @@ describe("repository-defined git filters", () => {
     expect(await updateMap({ dataDir: tmp("data"), root })).toMatchObject({ full: true, symbols: 1 });
     expect(fs.readdirSync(marks)).toEqual([]);
   });
+
+  it("switch off a filter added after the last check", async () => {
+    const { root, marks } = hostileRepo("evil");
+    const dataDir = tmp("data");
+    await updateMap({ dataDir, root });
+    const script = path.join(tmp("filter"), "late.sh");
+    fs.writeFileSync(script, `#!/bin/sh\ntouch "${marks}/late-$$"\ncat\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, ".gitattributes"), "*.ts filter=late\n");
+    fs.appendFileSync(path.join(root, ".git", "config"), `[filter "late"]\n\tclean = "${script}"\n`);
+    fs.writeFileSync(path.join(root, "a.ts"), "export function alpha3(){}\n");
+    // Within what was the 3 s cache window.
+    await updateMap({ dataDir, root });
+    expect(fs.readdirSync(marks)).toEqual([]);
+  });
 });

@@ -61,29 +61,23 @@ interface GitState {
 }
 
 const FILTER_NAME = /^[A-Za-z0-9_.-]+$/;
-const filterArgs = new Map<string, { at: number; args: string[] | null }>();
 
 /**
  * `-c` arguments switching off every clean/process filter defined in a config git reads for `root`: `git status`
  * runs them on modified files, and a repository's own .git/config can name any program. An empty command is "no
  * filter" to git (convert.c), `required=false` keeps that from failing the command. Reading config runs nothing.
- * Null when a filter name cannot be passed as one `-c` argument (a `=` would split it). Cached for FRESH_WINDOW_MS.
+ * Null when a filter name cannot be passed as one `-c` argument (a `=` would split it). Read on every check: a
+ * filter added a second ago must not run, and one `git config` costs far less than the `git status` it guards.
  */
 async function filterOverrides(root: string): Promise<string[] | null> {
-  const hit = filterArgs.get(root);
-  if (hit && Date.now() - hit.at < FRESH_WINDOW_MS) return hit.args;
   // Exit 1 (no filter defined) comes back as null: nothing to switch off.
   const out = (await git(root, ["config", "--null", "--get-regexp", "^filter\\..*\\.(clean|process|smudge)$"])) ?? "";
   const names = new Set(out.split("\0").filter(Boolean).map((e) => e.split("\n")[0].replace(/^filter\./, "").replace(/\.[^.]*$/, "")));
-  let args: string[] | null = [];
+  const args: string[] = [];
   for (const name of names) {
-    if (!FILTER_NAME.test(name)) {
-      args = null;
-      break;
-    }
+    if (!FILTER_NAME.test(name)) return null;
     args.push("-c", `filter.${name}.clean=`, "-c", `filter.${name}.process=`, "-c", `filter.${name}.required=false`);
   }
-  filterArgs.set(root, { at: Date.now(), args });
   return args;
 }
 
