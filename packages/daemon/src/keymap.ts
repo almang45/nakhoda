@@ -1,7 +1,7 @@
 import fs, { type FSWatcher } from "node:fs";
 import path from "node:path";
 import { validateKeymap, type KeymapIssue, type KeymapState } from "@nakhoda/shared";
-import { errorMessage, logEvent } from "./log.js";
+import { errorCode, errorMessage, logEvent } from "./log.js";
 import { readRegularFile, writeFileAtomic } from "./safeFs.js";
 
 export const KEYMAP_FILE = "keymap.json";
@@ -25,6 +25,12 @@ export class KeymapFileProblemsError extends KeymapInvalidError {
     this.message = "keymap.json has problems; fix it by hand, then save again";
   }
 }
+
+// Not followed (a symlink could point anywhere) and, through save's check, never replaced.
+const NOT_REGULAR: KeymapState = {
+  bindings: {},
+  issues: [{ chord: "", value: null, error: "keymap.json is a symlink or not a regular file; not loaded" }],
+};
 
 const sameState = (a: KeymapState, b: KeymapState): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -72,7 +78,7 @@ export class KeymapStore {
     } catch (err) {
       return { bindings: {}, issues: [{ chord: "", value: null, error: `keymap.json could not be read: ${errorMessage(err)}` }] };
     }
-    if (file === null) return { bindings: {}, issues: [] };
+    if (file === null) return (await this.exists()) ? NOT_REGULAR : { bindings: {}, issues: [] };
     if (file.size > MAX_KEYMAP_BYTES) {
       return { bindings: {}, issues: [{ chord: "", value: null, error: `keymap.json is larger than ${MAX_KEYMAP_BYTES} bytes` }] };
     }
@@ -84,6 +90,17 @@ export class KeymapStore {
       return { bindings: {}, issues: [{ chord: "", value: null, error: `keymap.json is not valid JSON: ${errorMessage(err)}` }] };
     }
     return validateKeymap(raw);
+  }
+
+  /** True when something is at the path: readRegularFile answers null for a symlink or a directory too. */
+  private async exists(): Promise<boolean> {
+    try {
+      await fs.promises.lstat(this.file);
+      return true;
+    } catch (err) {
+      if (errorCode(err) === "ENOENT") return false;
+      throw err;
+    }
   }
 
   /**

@@ -76,11 +76,16 @@ describe("KeymapStore.load", () => {
     expect((await new KeymapStore(dir, vi.fn()).load()).issues[0].error).toMatch(/larger than/);
     await fs.rm(file());
     await fs.mkdir(file());
-    expect(await new KeymapStore(dir, vi.fn()).load()).toEqual({ bindings: {}, issues: [] });
+    const notRegular = /^keymap.json is a symlink or not a regular file/;
+    expect((await new KeymapStore(dir, vi.fn()).load()).issues[0].error).toMatch(notRegular);
     await fs.rm(file(), { recursive: true });
-    await fs.writeFile(path.join(dir, "real.json"), "{}");
+    await fs.writeFile(path.join(dir, "real.json"), '{"ctrl-j":"workspace.next"}');
     await fs.symlink(path.join(dir, "real.json"), file());
-    expect(await new KeymapStore(dir, vi.fn()).load()).toEqual({ bindings: {}, issues: [] });
+    const store = new KeymapStore(dir, vi.fn());
+    expect((await store.load()).issues[0].error).toMatch(notRegular);
+    // A save never renames a regular file over the user's link.
+    await expect(store.save({})).rejects.toThrow(/has problems/);
+    expect((await fs.lstat(file())).isSymbolicLink()).toBe(true);
   });
 
   it("reports a file it cannot open", async () => {
