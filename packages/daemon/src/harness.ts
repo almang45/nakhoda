@@ -1730,6 +1730,8 @@ export class NakhodaHarness {
    */
   private readonly mapBuilds = new Map<string, { done: Promise<boolean>; abort: AbortController }>();
   protected refreshMap(prefix: string, root: string): Promise<boolean> {
+    // A send in flight across stop() gets here after mapBuilds was cleared: a child spawned now would never be aborted.
+    if (this.stopped) return Promise.resolve(false);
     let build = this.mapBuilds.get(root)?.done;
     if (!build) {
       const abort = new AbortController();

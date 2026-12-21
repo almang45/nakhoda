@@ -186,6 +186,15 @@ describe("project brief in the agent context", () => {
     expect((harness as unknown as { mapBuilds: Map<string, unknown> }).mapBuilds.size).toBe(0);
   });
 
+  it("spawns no build child once the daemon has stopped", async () => {
+    vi.mocked((harness as unknown as { refreshMap: () => Promise<boolean> }).refreshMap).mockRestore();
+    vi.mocked(buildMapInChild).mockClear();
+    harness.stop();
+    const refresh = (harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }).refreshMap.bind(harness);
+    await expect(refresh("p", "/repo")).resolves.toBe(false);
+    expect(buildMapInChild).not.toHaveBeenCalled();
+  });
+
   it("flags a cut-off build as degraded, so a frozen chat does not take the partial brief as known", async () => {
     vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
     const read = { degraded: false };
