@@ -261,7 +261,13 @@ async function build(db: DatabaseSync, root: string, force: boolean, started: nu
   const gone = [...stored.keys()].filter((p) => !seen.has(p) && (full || asked.has(p)));
 
   // While no parser loads, a stored good parse beats a failed row: queries answer from it, with the stale note.
-  const keepStale = (rel: string): boolean => runtimeError() !== null && (stored.get(rel)?.mtime ?? -1) !== -1;
+  // Kept rows go into the "dirty" meta, so the next update re-reads them even after HEAD moved past their commit.
+  const kept: string[] = [];
+  const keepStale = (rel: string): boolean => {
+    const keep = runtimeError() !== null && (stored.get(rel)?.mtime ?? -1) !== -1;
+    if (keep) kept.push(rel);
+    return keep;
+  };
   let parsed = 0;
   let parseErrors = 0;
   let firstParseError: string | undefined;
@@ -333,7 +339,7 @@ async function build(db: DatabaseSync, root: string, force: boolean, started: nu
       setMeta(db, "full_day", today());
     }
     if (g.head) setMeta(db, "commit", g.head);
-    setMeta(db, "dirty", JSON.stringify(g.dirty ?? []));
+    setMeta(db, "dirty", JSON.stringify([...new Set([...(g.dirty ?? []), ...kept])]));
     // With parse failures the map is not up to date: leave no signature so ensureFresh keeps trying.
     if (sig && parseErrors === 0) setMeta(db, "sig", sig);
     else db.prepare("DELETE FROM meta WHERE key = 'sig'").run();

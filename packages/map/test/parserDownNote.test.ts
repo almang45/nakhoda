@@ -2,10 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { updateMap } from "../src/indexer.js";
-import { gitRepo, tmp } from "./fixtures.js";
+import { afterFreshWindow, gitRepo, sh, tmp } from "./fixtures.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 describe("queries while tree-sitter.wasm cannot load", () => {
@@ -35,5 +36,25 @@ describe("queries while tree-sitter.wasm cannot load", () => {
     const empty = await callTool(tmp("data"), root, "find_symbol", { query: "beta" });
     expect(empty).toMatchObject({ isError: true });
     expect(empty.content[0].text).toMatch(/^map unavailable: the parser could not load/);
+  });
+
+  it("re-reads a file edited and committed while the parser was down once it loads again", async () => {
+    const root = gitRepo({ "a.ts": "export function alpha() {}\n", "b.ts": "export function beta() {}\n" });
+    const dataDir = tmp("data");
+    await updateMap({ dataDir, root });
+
+    vi.resetModules();
+    vi.stubEnv("NAKHODA_MAP_WASM_DIR", tmp("empty-grammars"));
+    const { callTool } = await import("../src/mcp.js");
+    fs.writeFileSync(path.join(root, "a.ts"), "export function alpha2() {}\n");
+    sh(root, "commit", "-qam", "edit");
+    // Parser down: the stale row is kept, while HEAD moves past the edit and a.ts is no longer dirty.
+    expect((await callTool(dataDir, root, "find_symbol", { query: "alpha" })).content[0].text).toMatch(/^note: the parser could not load/);
+
+    vi.unstubAllEnvs();
+    afterFreshWindow();
+    const r = await callTool(dataDir, root, "find_symbol", { query: "alpha2" });
+    expect(r.content[0].text).not.toMatch(/^note:/);
+    expect(r.content[0].text).toContain("a.ts:1");
   });
 });
