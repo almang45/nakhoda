@@ -211,7 +211,8 @@ export function App() {
   const [newPrompt, setNewPrompt] = useState("");
   const [newWorktree, setNewWorktree] = useState(false);
   const [newError, setNewError] = useState<string | null>(null);
-  const launchForm = useInFlight();
+  // One guard for every launcher, held here so it survives a launcher unmounting mid-launch.
+  const launches = useInFlight();
   const [newTemplate, setNewTemplate] = useState("");
   const [newSpace, setNewSpace] = useState("");
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
@@ -447,7 +448,7 @@ export function App() {
   };
 
   const handleCreateWorkspace = () =>
-    launchForm.run("form", async () => {
+    launches.run("form", async () => {
       setNewError(null);
       let ws: Workspace;
       try {
@@ -536,6 +537,7 @@ export function App() {
     if (!ws) {
       return (
         <WelcomeScreen
+          inFlight={launches}
           accounts={accounts}
           defaultAccount={defaultAccount}
           onCreate={async (engine, backend) => {
@@ -783,6 +785,7 @@ export function App() {
 
           {opsDrawerOpen && (
             <OpsDrawer
+              inFlight={launches}
               ops={ops}
               onClose={() => setOpsDrawerOpen(false)}
               onRefresh={async () => setOps(await api.refreshOps(true))}
@@ -948,10 +951,10 @@ export function App() {
             )}
             <button
               onClick={() => void handleCreateWorkspace()}
-              disabled={launchForm.pending !== null}
+              disabled={launches.pending !== null}
               className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-70"
             >
-              {launchForm.pending ? (
+              {launches.pending === "form" ? (
                 <>
                   <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden /> Launching…
                 </>

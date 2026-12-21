@@ -11,12 +11,14 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { useInFlight } from "../inFlight";
+import type { InFlight } from "../inFlight";
 
 interface Props {
   ops: OpsSnapshot | null;
   onClose: () => void;
   onRefresh: () => void;
+  /** App-owned launch guard: it must outlive the drawer, which unmounts on close. */
+  inFlight: InFlight;
   onSpawnWorkspace: (opts: {
     name: string;
     engine: AgentEngine;
@@ -29,10 +31,10 @@ type DrawerTab = "worktrees" | "jobs" | "bots";
 
 const TAB_MOD: Record<DrawerTab, BuiltinModId> = { worktrees: "worktrees", jobs: "bgJobs", bots: "bots" };
 
-export function OpsDrawer({ ops, onClose, onRefresh, onSpawnWorkspace }: Props) {
+export function OpsDrawer({ ops, onClose, onRefresh, inFlight, onSpawnWorkspace }: Props) {
   const [picked, setPicked] = useState<DrawerTab>("worktrees");
   const [spawnError, setSpawnError] = useState<string | null>(null);
-  const { pending, run } = useInFlight();
+  const { pending, run } = inFlight;
   const spawn = (key: string, opts: Parameters<Props["onSpawnWorkspace"]>[0]) =>
     void run(key, async () => {
       setSpawnError(null);

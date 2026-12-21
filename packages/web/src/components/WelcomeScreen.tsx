@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { AgentEngine, RuntimeBackend } from "@nakhoda/shared";
 import { LoaderCircle } from "lucide-react";
-import { useInFlight } from "../inFlight";
+import type { InFlight } from "../inFlight";
 
 interface Props {
   /** Claude profiles the daemon discovered. */
@@ -9,6 +9,8 @@ interface Props {
   /** Profile plain `claude` resolves to (settings); shown on the "default" choice. */
   defaultAccount?: string | null;
   onCreate: (engine: AgentEngine, backend: RuntimeBackend) => Promise<void>;
+  /** App-owned launch guard, shared with the other launchers. */
+  inFlight: InFlight;
   /** Opens the Herdr import dialog; the button is hidden when absent. */
   onImportHerdr?: () => void;
   /** Opens the Claude background sessions dialog; the button is hidden when absent. */
@@ -50,6 +52,7 @@ export function WelcomeScreen({
   accounts,
   defaultAccount = null,
   onCreate,
+  inFlight,
   onImportHerdr,
   onAttachBackground,
 }: Readonly<Props>) {
@@ -58,7 +61,7 @@ export function WelcomeScreen({
   const fallback = defaultAccount && accounts.includes(defaultAccount) ? defaultAccount : (accounts[0] ?? "");
   const account = accounts.includes(picked) ? picked : fallback;
   const [error, setError] = useState<string | null>(null);
-  const { pending, run } = useInFlight();
+  const { pending, run } = inFlight;
 
   const launch = (label: string, engine: AgentEngine, backend: RuntimeBackend) =>
     run(label, async () => {
