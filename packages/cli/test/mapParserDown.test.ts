@@ -49,7 +49,7 @@ describe("nakhoda map without tree-sitter.wasm", () => {
     expect(lines.join("\n")).toContain("b.ts:1");
     lines.length = 0;
     await fresh.runMapCommand(["map", "stats", "--json"], io, root, dataDir);
-    expect(() => JSON.parse(lines.join("\n")) as unknown).not.toThrow();
+    expect(JSON.parse(lines.join("\n"))).toMatchObject({ files: 2, stale: expect.stringMatching(/tree-sitter\.wasm/) as unknown });
   });
 
   it("exits 1 with the message through the entry point", async () => {
