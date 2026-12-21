@@ -1,3 +1,5 @@
+import type { KeymapState } from "./keymap.js";
+
 export type AgentEngine =
   | "claude"
   | `claude:${string}`
@@ -444,8 +446,11 @@ export type ServerEvent =
       jobs: CrewJob[];
       schedules: ScheduledPrompt[];
       ops: OpsSnapshot;
+      /** keymap.json overrides; absent from daemons before keymap support (the UI then uses its defaults). */
+      keymap?: KeymapState;
     }
   | { type: "spaces_updated"; spaces: Space[] }
+  | ({ type: "keymap_updated" } & KeymapState)
   | { type: "workspace_updated"; workspace: Workspace }
   | { type: "workspace_removed"; id: string }
   | { type: "crew_updated"; crew: CrewMember[] }

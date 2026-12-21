@@ -27,11 +27,17 @@ export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: Actio
   return true;
 }
 
+// While Settings records a chord, the key being recorded must not also run its current action.
+let suspended = false;
+export function suspendKeymap(on: boolean): void {
+  suspended = on;
+}
+
 /** The single keyboard dispatcher: one capture-phase listener on window, reading the latest context from `ctx`. */
 export function useKeymap(keymap: ResolvedKeymap, ctx: RefObject<ActionContext | null>): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (ctx.current) dispatchKey(e, keymap, ctx.current);
+      if (!suspended && ctx.current) dispatchKey(e, keymap, ctx.current);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);

@@ -46,6 +46,7 @@ nakhoda/
 │   │       ├── legacyDataDir.ts # Moves the 0.2 data dir to its nakhoda path (symlink left behind), rewrites stored paths
 │   │       ├── templates.ts     # Role templates (frontmatter parse/validate, CRUD, default seeds)
 │   │       ├── memory.ts        # MEMORY.md / USER.md with byte caps and serialized appends
+│   │       ├── keymap.ts        # keymap.json (UI key overrides): load/validate, atomic save, debounced fs.watch → keymap_updated
 │   │       ├── agentContext.ts  # Context assembly + tmux context files
 │   │       ├── transcripts.ts   # Transcript snapshots (ANSI strip, caps) and ranked search
 │   │       ├── knowledgeRoutes.ts # REST + socket handlers for templates, memory, search

@@ -101,6 +101,7 @@ import {
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
+import { KeymapStore } from "./keymap.js";
 
 export type EventListener = (event: ServerEvent) => void;
 
@@ -205,6 +206,7 @@ export class NakhodaHarness {
   readonly transcripts: TranscriptStore;
   readonly usage: UsageLog;
   readonly watches: WatchService;
+  readonly keymap: KeymapStore;
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
@@ -237,6 +239,7 @@ export class NakhodaHarness {
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
     this.usage = new UsageLog(path.join(this.store.dataDir, "usage"));
+    this.keymap = new KeymapStore(this.store.dataDir, (state) => this.emit({ type: "keymap_updated", ...state }));
     this.watches = new WatchService({
       wake: async (id, text) => {
         await this.sendMessage(id, text);
@@ -318,6 +321,8 @@ export class NakhodaHarness {
 
   async init(): Promise<void> {
     await this.store.init();
+    await this.keymap.load();
+    this.keymap.watch();
     const legacySessions = await this.tmux.adoptLegacySocket();
     this.cliBinDir = (await prepareCliBinDir(this.store.dataDir, { legacyLink: legacySessions })) ?? undefined;
     await this.agentStatus.prepare(this.store.dataDir);
@@ -508,6 +513,7 @@ export class NakhodaHarness {
     if (this.andonTimer) clearTimeout(this.andonTimer);
     this.agentStatus.stop();
     this.watches.dispose();
+    this.keymap.stop();
     this.chat.killAll();
   }
 
@@ -581,6 +587,7 @@ export class NakhodaHarness {
       jobs: s.jobs,
       schedules: s.schedules,
       ops: this.opsCache,
+      keymap: this.keymap.current(),
     };
   }
 

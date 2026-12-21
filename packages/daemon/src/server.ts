@@ -37,6 +37,7 @@ import { parseSchedulePatch } from "./scheduleEdit.js";
 import { parseWatchRequest } from "./watch.js";
 import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
+import { KeymapInvalidError } from "./keymap.js";
 import { isPathString } from "./safeFs.js";
 import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
@@ -665,6 +666,23 @@ export async function startServer(options: {
         return;
       }
 
+      if (pathname === "/api/keymap" && req.method === "GET") {
+        sendJson(res, 200, url.searchParams.get("reload") === "1" ? await harness.keymap.load() : harness.keymap.current());
+        return;
+      }
+
+      if (pathname === "/api/keymap" && req.method === "PUT") {
+        sendJson(res, 200, await harness.keymap.save(await readBody(req)));
+        return;
+      }
+
+      if (pathname === "/api/keymap/reveal" && req.method === "POST") {
+        // Same rule as open-path: the file manager opens on the daemon host.
+        if (!isLocalRequest(req)) throw new HttpError(403, "Opening files is only allowed from this machine");
+        sendJson(res, 200, await openPath([harness.keymap.file, harness.store.dataDir], true));
+        return;
+      }
+
       if (pathname === "/api/herdr/terminals" && req.method === "GET") {
         sendJson(res, 200, await harness.listHerdrTerminals());
         return;
@@ -826,6 +844,10 @@ export async function startServer(options: {
       }
       if (err instanceof HerdrUnavailableError) {
         sendJson(res, 503, { error: err.message, code: "herdr_unavailable" });
+        return;
+      }
+      if (err instanceof KeymapInvalidError) {
+        sendJson(res, 400, { error: err.message, issues: err.issues });
         return;
       }
       if (err instanceof HttpError || err instanceof ValidationError) {

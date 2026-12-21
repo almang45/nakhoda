@@ -76,3 +76,10 @@ export const UI_ACTIONS: Record<UiActionId, UiAction> = {
   "nav.usage": nav("usage", "Go to Usage"),
   "nav.settings": nav("settings", "Go to Settings"),
 };
+
+/** Palette and Settings label of a binding key ("terminal.find", "space.select:0"). */
+export function bindingTitle(key: string): string {
+  const [id, arg] = key.split(":");
+  if (id === "space.select") return arg === "0" ? "Show all spaces" : `Show space ${arg}`;
+  return UI_ACTIONS[id as UiActionId].title;
+}

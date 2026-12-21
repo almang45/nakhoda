@@ -11,6 +11,7 @@ vi.mock("../src/api", () => ({
     listTemplates: vi.fn(async () => []),
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
     interruptWorkspace: vi.fn(async () => ({ ok: true })),
+    saveKeymap: vi.fn(async () => ({ bindings: {}, issues: [] })),
     deleteWorkspace: vi.fn(async () => ({ ok: true })),
   },
 }));
@@ -85,7 +86,7 @@ class FakeSocket {
 const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 };
 const ws = (id: string, over: Partial<Workspace> = {}): Workspace =>
   ({ id, name: id, cwd: "/repo", status: "idle", activity: "Ready", backend: "tmux", needsAttention: false, unread: 0, parentId: null, spaceId: null, ...over }) as Workspace;
-const snapshot = (workspaces: Workspace[], spaces: Space[]): ServerEvent =>
+const snapshot = (workspaces: Workspace[], spaces: Space[]): Extract<ServerEvent, { type: "snapshot" }> =>
   ({ type: "snapshot", workspaces, spaces, crew: [], jobs: [], schedules: [], ops: null as never });
 const shown = () => screen.getAllByTestId("pane").map((p) => p.firstChild?.textContent);
 const press = (target: Element | Window, init: KeyboardEventInit) => fireEvent.keyDown(target, init);
@@ -176,5 +177,33 @@ describe("App keymap (Linux defaults)", () => {
     await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalledWith("a"));
     press(window, { altKey: true, shiftKey: true, key: "T", code: "KeyT" });
     expect(screen.getByText("Launch Agent / Terminal")).toBeTruthy();
+  });
+
+  it("applies keymap.json from the snapshot and live updates without a restart", () => {
+    render(<App />);
+    FakeSocket.last?.emit({ ...snapshot([ws("a"), ws("b")], []), keymap: { bindings: { "ctrl-j": "workspace.next", "alt-down": null }, issues: [] } });
+    expect(press(window, { altKey: true, key: "ArrowDown", code: "ArrowDown" })).toBe(true);
+    expect(shown()).toEqual(["a"]);
+    press(window, { ctrlKey: true, key: "j", code: "KeyJ" });
+    expect(shown()).toEqual(["b"]);
+
+    FakeSocket.last?.emit({ type: "keymap_updated", bindings: { "ctrl-j": "workspace.prev" }, issues: [{ chord: "x", value: 1, error: "bad" }] });
+    press(window, { ctrlKey: true, key: "j", code: "KeyJ" });
+    expect(shown()).toEqual(["a"]);
+    press(window, { ctrlKey: true, key: ",", code: "Comma" });
+    expect(screen.getByRole("list", { name: "keymap.json problems" }).textContent).toContain("x: bad");
+  });
+
+  it("does not run an action while Settings records its chord", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    press(window, { ctrlKey: true, key: ",", code: "Comma" });
+    fireEvent.click(screen.getByRole("button", { name: "Record a chord for Go to Crew" }));
+    press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
+    expect(screen.queryByText("Crew board")).toBeNull();
+    expect(api.saveKeymap).not.toHaveBeenCalled();
+    // Recording over: the chord runs its action again.
+    press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
+    expect(screen.getByText("Crew board")).toBeTruthy();
   });
 });

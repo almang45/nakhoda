@@ -24,7 +24,7 @@ export const ACTION_IDS = [
 export type UiActionId = (typeof ACTION_IDS)[number];
 
 /** Allowed arguments of the actions that take one; every other action takes none. */
-const ACTION_ARGS: Partial<Record<UiActionId, readonly string[]>> = {
+export const ACTION_ARGS: Partial<Record<UiActionId, readonly string[]>> = {
   "space.select": ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
 };
 

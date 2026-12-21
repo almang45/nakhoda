@@ -240,6 +240,23 @@ Optional `~/.config/nakhoda/config.json`:
 instances never share a socket. The CLI resolves the socket the same way, after `NAKHODA_SOCKET`
 (which the daemon sets for every agent it spawns).
 
+### Keymap
+
+Settings → Keyboard rebinds every UI action (Record captures the next chord and asks before taking one from another
+action; Reset drops the overrides of an action). Changes go to `<data dir>/keymap.json`, which holds overrides only
+and can be edited by hand while the daemon runs; it is reloaded on change (Settings has a Reload button for
+filesystems where the file watch does not fire) and applies without a restart:
+
+```json
+{ "cmd-shift-j": "workspace.next", "ctrl-1": null, "alt-9": "space.select:9" }
+```
+
+Chords are `ctrl`, `alt`, `cmd`, `shift` plus a key, joined by `-`; `null` unbinds a default. Invalid entries are listed
+in Settings and logged (`invalid_binding`), the rest still apply, and the file is never rewritten by a failed load.
+In the macOS app, chords of the app menu (`⌘T`, `⌘W`, `⌘,`, edit and window items) stay with the menu. REST:
+`GET /api/keymap[?reload=1]`, `PUT /api/keymap` (the whole file; any invalid entry answers 400 with `issues` and
+writes nothing); changes are pushed as `keymap_updated` events.
+
 ### Schedule delivery channels
 
 When a scheduled run finishes, Nakhoda can send `<schedule name> — <status>` plus a result excerpt
