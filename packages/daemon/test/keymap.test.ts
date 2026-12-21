@@ -139,6 +139,30 @@ describe("KeymapStore.save over a file with problems", () => {
   });
 });
 
+describe("KeymapStore load and save order", () => {
+  it("never lets a reload that read before a save put the old keymap back after it", async () => {
+    await fs.writeFile(file(), '{"ctrl-j":"workspace.next"}');
+    const store = new KeymapStore(dir, vi.fn());
+    const old: KeymapState = { bindings: { "ctrl-j": "workspace.next" }, issues: [] };
+    let release: (state: KeymapState) => void = () => undefined;
+    const reader = store as unknown as { read: () => Promise<KeymapState> };
+    const realRead = reader.read.bind(store);
+    vi.spyOn(reader, "read")
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockImplementation(realRead);
+    const reload = store.load();
+    const saved = store.save({ "ctrl-l": "nav.crew" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release(old);
+    await reload;
+    await saved;
+    expect(store.current().bindings).toEqual({ "ctrl-l": "nav.crew" });
+    // A failed task does not stall the next one.
+    await expect(store.save({ bogus: "x" })).rejects.toBeInstanceOf(KeymapInvalidError);
+    expect((await store.load()).bindings).toEqual({ "ctrl-l": "nav.crew" });
+  });
+});
+
 describe("KeymapStore.watch", () => {
   it("reloads after an edit, debounced, and only for keymap.json", async () => {
     const onChange = vi.fn();

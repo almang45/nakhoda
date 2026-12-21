@@ -32,6 +32,8 @@ const NOT_REGULAR: KeymapState = {
   issues: [{ chord: "", value: null, error: "keymap.json is a symlink or not a regular file; not loaded" }],
 };
 
+const ignore = (): void => undefined;
+
 const sameState = (a: KeymapState, b: KeymapState): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /**
@@ -43,6 +45,7 @@ export class KeymapStore {
   private state: KeymapState = { bindings: {}, issues: [] };
   private watcher: FSWatcher | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly dataDir: string,
@@ -56,13 +59,23 @@ export class KeymapStore {
   }
 
   /** Reads the file again; broadcasts when the result changed. Missing file = no overrides. */
-  async load(): Promise<KeymapState> {
-    const next = await this.read();
-    for (const issue of next.issues) {
-      logEvent("warn", "keymap", "invalid_binding", { chord: issue.chord, error: issue.error });
-    }
-    this.adopt(next);
-    return next;
+  load(): Promise<KeymapState> {
+    return this.serial(async () => {
+      const next = await this.read();
+      for (const issue of next.issues) {
+        logEvent("warn", "keymap", "invalid_binding", { chord: issue.chord, error: issue.error });
+      }
+      this.adopt(next);
+      return next;
+    });
+  }
+
+  /** One load or save at a time: a reload that read before a save's rename must not assign after it. */
+  private serial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(task);
+    // The queue only orders the next task; the caller gets this one's result or error.
+    this.queue = run.then(ignore, ignore);
+    return run;
   }
 
   private adopt(next: KeymapState): void {
@@ -107,18 +120,20 @@ export class KeymapStore {
    * Replaces the whole file; any issue rejects the save and leaves the file as it was. So does a file on disk
    * with problems: the overrides a client sends hold only the entries the daemon could read.
    */
-  async save(raw: unknown): Promise<KeymapState> {
-    const next = validateKeymap(raw);
-    if (next.issues.length > 0) throw new KeymapInvalidError(next.issues);
-    const onDisk = await this.read();
-    if (onDisk.issues.length > 0) {
-      this.adopt(onDisk);
-      throw new KeymapFileProblemsError(onDisk.issues);
-    }
-    await writeFileAtomic(this.file, `${JSON.stringify(next.bindings, null, 2)}\n`, { mode: 0o600 });
-    logEvent("info", "keymap", "saved", { bindings: Object.keys(next.bindings).length });
-    this.adopt(next);
-    return next;
+  save(raw: unknown): Promise<KeymapState> {
+    return this.serial(async () => {
+      const next = validateKeymap(raw);
+      if (next.issues.length > 0) throw new KeymapInvalidError(next.issues);
+      const onDisk = await this.read();
+      if (onDisk.issues.length > 0) {
+        this.adopt(onDisk);
+        throw new KeymapFileProblemsError(onDisk.issues);
+      }
+      await writeFileAtomic(this.file, `${JSON.stringify(next.bindings, null, 2)}\n`, { mode: 0o600 });
+      logEvent("info", "keymap", "saved", { bindings: Object.keys(next.bindings).length });
+      this.adopt(next);
+      return next;
+    });
   }
 
   /** Watches the data dir (editors replace the file by rename, which a watch on the file itself would miss). */
