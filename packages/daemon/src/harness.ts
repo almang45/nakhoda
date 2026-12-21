@@ -1046,7 +1046,7 @@ export class NakhodaHarness {
     const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
     const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
     // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
-    const read = { degraded: false };
+    const read: { degraded: boolean; noFullBuild?: boolean } = { degraded: false };
     const brief = ws.backend === "chat" ? await this.turnBrief(ws, frozen, read) : undefined;
     const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read, brief) : "";
     const readGrant = claudeChat ? contextReadGrant(this.contextFiles.pathFor(ws.id)) : undefined;
@@ -1064,7 +1064,7 @@ export class NakhodaHarness {
     if (this.stopped) throw new Error("Nakhoda is shutting down");
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
     if (!frozen && claudeChat && contextSnapshotEnabled()) {
-      this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief });
+      this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief: read.noFullBuild ? undefined : brief });
     }
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
@@ -1607,9 +1607,10 @@ export class NakhodaHarness {
 
   /** The repo brief from the current index without building it; undefined when it could not be read. */
   private async briefOnce(ws: Workspace): Promise<string | undefined> {
-    const read = { degraded: false };
+    const read: { degraded: boolean; noFullBuild?: boolean } = { degraded: false };
     const brief = await this.projectBrief(ws, read, false).catch((err: unknown) => this.ownContextFailed(ws, err));
-    return read.degraded ? undefined : brief;
+    // No full build yet: "" is the brief a turn sees too.
+    return read.degraded && !read.noFullBuild ? undefined : brief;
   }
 
   /** The workspace's context with the given brief, or undefined when a part failed to read. */
@@ -1622,11 +1623,16 @@ export class NakhodaHarness {
   /**
    * The repo brief for a chat turn. A build that did not finish leaves the chat's known brief in place, so a repo
    * whose index never completes holds back only the brief, and role or memory changes are still pointed to.
-   * A frozen chat with no known brief takes a partial one as known, but not the "" of a read that threw or of an index
-   * without a full build; a first snapshot is marked `read.degraded`.
+   * A frozen chat with no known brief takes a partial one as known, but not the "" of a read that threw (a first
+   * snapshot is marked `read.degraded`) or of an index without a full build (`read.noFullBuild`: no brief yet, so
+   * other changes are still pointed to and the first full build is pointed to once).
    */
-  private async turnBrief(ws: Workspace, frozen: { brief?: string } | undefined, read: { degraded: boolean }): Promise<string> {
-    const built = { degraded: false };
+  private async turnBrief(
+    ws: Workspace,
+    frozen: { brief?: string } | undefined,
+    read: { degraded: boolean; noFullBuild?: boolean },
+  ): Promise<string> {
+    const built: { degraded: boolean; noFullBuild?: boolean } = { degraded: false };
     let threw = false;
     const brief = await this.projectBrief(ws, built).catch((err: unknown) => {
       logEvent("warn", "harness", "context_part_unavailable", { workspaceId: ws.id, part: "project brief", error: errorMessage(err) });
@@ -1637,6 +1643,10 @@ export class NakhodaHarness {
     if (!built.degraded) return brief;
     // The "" of a read that threw or of a map without a full build is no brief at all, so it is not taken as known.
     if (frozen && (frozen.brief !== undefined || (!threw && brief !== ""))) return frozen.brief ?? brief;
+    if (built.noFullBuild && !threw) {
+      read.noFullBuild = true;
+      return "";
+    }
     read.degraded = true;
     return brief;
   }
@@ -1696,10 +1706,14 @@ export class NakhodaHarness {
    * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
    * event loop) with a BRIEF_TIMEOUT_MS wait; when it is cut off the brief comes from what is already indexed and
    * `report.degraded` is set, so a frozen chat does not count the partial brief as the context it knows. No brief
-   * ("", degraded) until the index has had one full build.
+   * ("", degraded and `report.noFullBuild`) until the index has had one full build.
    * `build: false` reads the current index only.
    */
-  private async projectBrief(ws: Pick<Workspace, "id" | "engine" | "cwd">, report?: { degraded: boolean }, build = true): Promise<string> {
+  private async projectBrief(
+    ws: Pick<Workspace, "id" | "engine" | "cwd">,
+    report?: { degraded: boolean; noFullBuild?: boolean },
+    build = true,
+  ): Promise<string> {
     const { projectMap, projectBrief } = this.store.getState().settings;
     if (!projectMap || !projectBrief || !this.mapMcp || !isClaudeEngine(ws.engine)) return "";
     const lib = await this.loadMapLib();
@@ -1718,7 +1732,7 @@ export class NakhodaHarness {
     }
     // Until one build has seen every file, no brief: it then appears once, complete, instead of partial then different.
     if (!lib.hasFullBuild(this.store.dataDir, root)) {
-      if (report) report.degraded = true;
+      if (report) Object.assign(report, { degraded: true, noFullBuild: true });
       return "";
     }
     return lib.readBrief({ dataDir: this.store.dataDir, root });

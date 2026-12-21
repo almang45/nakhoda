@@ -142,6 +142,31 @@ describe("project brief in the agent context", () => {
     expect(await turn("four")).toBe("four");
   });
 
+  it("points a frozen chat to memory changes while its repo never gets a full build, then to the first one once", async () => {
+    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
+    const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    const turn = async (text: string): Promise<string> => {
+      await harness.sendMessage(chatWs.id, text);
+      const t = chat.turns.at(-1)!;
+      t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      t.cb.onComplete("ok");
+      return t.prompt;
+    };
+    await turn("one");
+    expect(await turn("two")).toBe("two");
+    await harness.memory.append("MEMORY", "fact from elsewhere", "test");
+    expect(await turn("three")).toMatch(/changed since this chat started.*\n\nthree$/s);
+    expect(await turn("four")).toBe("four");
+    // An own append is no news, with or without a full build.
+    await harness.appendOwnMemory("MEMORY", "own fact", chatWs.id);
+    expect(await turn("five")).toBe("five");
+    refresh.mockResolvedValue(true);
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    expect(await turn("six")).toMatch(/changed since this chat started.*\n\nsix$/s);
+    expect(await turn("seven")).toBe("seven");
+  });
+
   it("forgets logged incomplete repos past MAX_INCOMPLETE_MAPS instead of growing", async () => {
     vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
     const seen = (harness as unknown as { incompleteMaps: Set<string> }).incompleteMaps;
