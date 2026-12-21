@@ -753,8 +753,12 @@ export interface UsageRecord {
   jobId?: string;
   /** Git top level of the workspace's cwd; null outside a repo. */
   repo?: string | null;
-  /** The project map (MCP tools and brief) was on for this turn. */
+  /** Same as `mapBrief` (lines written before it existed meant "MCP config passed and the brief setting on"). */
   mapEnabled?: boolean;
+  /** The map's MCP tools were offered to this turn. */
+  mapTools?: boolean;
+  /** This chat session's system prompt holds a non-empty project brief (fixed for the session, whatever the settings say later). */
+  mapBrief?: boolean;
   model?: string;
   inputTokens: number;
   outputTokens: number;
