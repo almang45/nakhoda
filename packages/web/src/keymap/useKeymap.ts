@@ -3,8 +3,14 @@ import { chordOf } from "./chord";
 import { UI_ACTIONS, type ActionContext } from "./actions";
 import type { ResolvedKeymap } from "./resolve";
 
+function isEditable(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
 /** Runs the action bound to this keydown; an unbound or disabled chord leaves the event untouched. */
 export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: ActionContext): boolean {
+  // A dead key starts a character there (Option+U then u types ü, also in xterm's textarea).
+  if (e.key === "Dead" && isEditable(e.target)) return false;
   const chord = chordOf(e);
   const binding = chord === null ? undefined : keymap.byChord.get(chord);
   if (binding === undefined) return false;

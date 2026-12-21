@@ -142,6 +142,23 @@ describe("dispatchKey", () => {
     expect(ctx.selectSpace).not.toHaveBeenCalled();
   });
 
+  it("leaves Option+U to a text field or the terminal so ü can be typed, and runs it elsewhere", () => {
+    const ctx = context();
+    for (const field of [document.createElement("textarea"), document.createElement("input")]) {
+      document.body.append(field);
+      const e = press({ altKey: true, key: "Dead", code: "KeyU" });
+      field.dispatchEvent(e);
+      expect(dispatchKey(e, keymap, ctx)).toBe(false);
+      expect(e.defaultPrevented).toBe(false);
+      field.remove();
+    }
+    expect(ctx.jumpToUrgent).not.toHaveBeenCalled();
+    const e = press({ altKey: true, key: "Dead", code: "KeyU" });
+    document.body.dispatchEvent(e);
+    expect(dispatchKey(e, keymap, ctx)).toBe(true);
+    expect(ctx.jumpToUrgent).toHaveBeenCalledOnce();
+  });
+
   it("passes the argument to the action", () => {
     const ctx = context();
     dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx);
