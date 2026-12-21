@@ -1,0 +1,20 @@
+Where is StringUtils.isBlank defined, and how does it differ from StringUtils.isEmpty?
+Which classes in src/main call StringUtils.isBlank? List up to ten with file and line.
+Explain how StringUtils.abbreviate handles a null string and a maxWidth smaller than 4.
+Which test class covers StringUtils.abbreviate, and which edge cases do its tests check?
+Where is ArrayUtils.toPrimitive defined for an Integer array, and how does it treat null elements?
+Which methods of ArrayUtils return ArrayUtils.EMPTY_INT_ARRAY?
+Where is the Validate class, and which exception does Validate.notNull throw when given a message?
+How does ObjectUtils.defaultIfNull work, and which other ObjectUtils methods call it?
+Explain how DateUtils.truncate works for Calendar.MONTH. Which private helper does the real work?
+Which tests cover DateUtils.truncate?
+Where is FastDateFormat defined, and how does it cache its instances?
+What does FastDatePrinter do differently from java.text.SimpleDateFormat? Point to the methods involved.
+Where is EqualsBuilder.reflectionEquals defined, and how does it skip transient fields?
+Which classes call EqualsBuilder.reflectionEquals?
+Explain how ToStringBuilder chooses its default ToStringStyle, and where that default can be changed.
+Where is the StopWatch class, and which states can a StopWatch be in?
+How does NumberUtils.createNumber decide between Integer, Long and BigInteger?
+Which tests cover NumberUtils.createNumber with hexadecimal input?
+Is StrSubstitutor still in this version, is it deprecated, and what replaces it?
+Which package holds the reflection utilities? List its five most important classes with one line each.

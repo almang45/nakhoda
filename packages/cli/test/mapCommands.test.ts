@@ -42,5 +42,14 @@ describe("nakhoda map", () => {
     await expect(run(["map", "find"], root, dataDir)).rejects.toThrow(/Usage/);
     await expect(run(["map", "find", "x", "--kind"], root, dataDir)).rejects.toThrow(/needs a value/);
     await expect(run(["map", "stats"], os.homedir(), dataDir)).rejects.toThrow(/No project here/);
+    await expect(run(["map", "stats", "--root", "no-such-dir"], root, dataDir)).rejects.toThrow(/--root .*no-such-dir: no such folder/);
+  });
+
+  it("keys a --root given through a symlink by its real path, as the daemon does", async () => {
+    const link = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nakhoda-cli-link-"))), "repo");
+    fs.symlinkSync(root, link);
+    const linkData = fs.mkdtempSync(path.join(os.tmpdir(), "nakhoda-cli-data-"));
+    expect(JSON.parse(await run(["map", "build", "--root", link, "--json"], root, linkData))).toMatchObject({ root });
+    expect(JSON.parse(await run(["map", "stats", "--json"], root, linkData))).toMatchObject({ root, files: 1 });
   });
 });
