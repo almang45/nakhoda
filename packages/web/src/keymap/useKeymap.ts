@@ -3,6 +3,8 @@ import { chordOf } from "./chord";
 import { UI_ACTIONS, type ActionContext } from "./actions";
 import type { ResolvedKeymap } from "./resolve";
 
+const REPEATABLE: ReadonlySet<string> = new Set(["workspace.next", "workspace.prev"]);
+
 function isEditable(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 }
@@ -19,6 +21,8 @@ export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: Actio
   // Stopped in the capture phase, so the terminal never sees a bound chord.
   e.preventDefault();
   e.stopPropagation();
+  // Holding a chord repeats only stepping; a repeated close would confirm its own "press again".
+  if (e.repeat && !REPEATABLE.has(binding.action)) return true;
   action.run(ctx, binding.arg);
   return true;
 }

@@ -159,6 +159,19 @@ describe("dispatchKey", () => {
     expect(ctx.jumpToUrgent).toHaveBeenCalledOnce();
   });
 
+  it("swallows a held close or new chord without running it again, but keeps stepping on repeat", () => {
+    const ctx = context();
+    for (const key of ["W", "T"]) {
+      const e = press({ ctrlKey: true, shiftKey: true, key, code: `Key${key}`, repeat: true });
+      expect(dispatchKey(e, keymap, ctx)).toBe(true);
+      expect(e.defaultPrevented).toBe(true);
+    }
+    expect(ctx.closeWorkspace).not.toHaveBeenCalled();
+    expect(ctx.newWorkspace).not.toHaveBeenCalled();
+    dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown", repeat: true }), keymap, ctx);
+    expect(ctx.moveWorkspace).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("passes the argument to the action", () => {
     const ctx = context();
     dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx);
