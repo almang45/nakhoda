@@ -142,6 +142,11 @@ const DEFAULT_BG_ACCOUNT = "default";
 const backgroundEngine = (account: string): AgentEngine =>
   account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
 
+/** Runs one createWorkspace await and records its duration under `phase`. */
+type Timed = <T>(phase: string, work: () => Promise<T>) => Promise<T>;
+/** What a launch got as far as resolving, for its timing event. */
+type LaunchInfo = { workspaceId?: string; engine?: AgentEngine; backend?: RuntimeBackend };
+
 interface TerminalSession {
   sessionName: string;
   created: boolean;
@@ -887,10 +892,11 @@ export class NakhodaHarness {
     /** Attach a Claude Code background session instead of starting an agent (tmux backend only). */
     claudeBg?: { id: string };
   }): Promise<Workspace> {
-    // Per-await durations, logged once per launch: a slow Launch must be attributable (#134).
+    // Per-await durations, logged once per launch, failed ones too: a slow Launch must be attributable (#134).
     const started = Date.now();
     const phaseMs: Record<string, number> = {};
-    const timed = async <T>(phase: string, work: () => Promise<T>): Promise<T> => {
+    const launch: LaunchInfo = {};
+    const timed: Timed = async (phase, work) => {
       const t = Date.now();
       try {
         return await work();
@@ -898,6 +904,21 @@ export class NakhodaHarness {
         phaseMs[phase] = Date.now() - t;
       }
     };
+    let ok = false;
+    try {
+      const ws = await this.launchWorkspace(opts, timed, launch);
+      ok = true;
+      return ws;
+    } finally {
+      logEvent("debug", "harness", "workspace_create_timing", { ...launch, ok, totalMs: Date.now() - started, phaseMs });
+    }
+  }
+
+  private async launchWorkspace(
+    opts: Parameters<NakhodaHarness["createWorkspace"]>[0],
+    timed: Timed,
+    launch: LaunchInfo
+  ): Promise<Workspace> {
     const templateSlug = opts.templateSlug;
     const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
@@ -920,6 +941,7 @@ export class NakhodaHarness {
       opts.backend || (engine === "shell" ? "tmux" : "chat");
     const name =
       opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
+    Object.assign(launch, { workspaceId: id, engine, backend });
 
     let worktree: WorkspaceWorktree | undefined;
     let worktreeCreated = false;
@@ -1018,13 +1040,6 @@ export class NakhodaHarness {
       await timed("prompt", () => this.sendMessage(ws.id, prompt, { preamble }));
     }
 
-    logEvent("debug", "harness", "workspace_create_timing", {
-      workspaceId: id,
-      engine,
-      backend,
-      totalMs: Date.now() - started,
-      phaseMs,
-    });
     return ws;
   }
 
