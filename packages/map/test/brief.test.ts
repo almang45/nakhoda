@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,10 +30,22 @@ const REPO = {
 describe("repo brief", () => {
   it("skips a FIFO named like a manifest instead of blocking on it", async () => {
     const root = gitRepo({ "src/a.ts": "export const a = 1;\n" });
-    execFileSync("mkfifo", [path.join(root, "package.json")]);
-    const brief = await repoBrief({ dataDir: tmp("data"), root });
-    expect(brief).toMatch(/^# Project brief: /);
-    expect(brief).not.toContain("About:");
+    const dataDir = tmp("data");
+    await repoBrief({ dataDir, root }); // the first map build is not what is timed
+    const fifo = path.join(root, "package.json");
+    execFileSync("mkfifo", [fifo]);
+    // A blocking open would hang the test runner forever; this writer unblocks every open after 2 s, so a regression fails
+    // the timing check instead. With O_NONBLOCK nobody reads, the writer waits, and is killed below.
+    const writer = spawn(process.execPath, ["-e", "const fs = require('fs'); const w = () => { fs.closeSync(fs.openSync(process.argv[1], 'w')); setImmediate(w); }; setTimeout(w, 2000)", fifo], { stdio: "ignore" });
+    try {
+      const started = Date.now();
+      const brief = await repoBrief({ dataDir, root });
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(brief).toMatch(/^# Project brief: /);
+      expect(brief).not.toContain("About:");
+    } finally {
+      writer.kill("SIGKILL");
+    }
   });
 
   it("summarises name, about, commands, entry points, agent docs and folders", async () => {
