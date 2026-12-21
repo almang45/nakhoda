@@ -1097,7 +1097,8 @@ export class NakhodaHarness {
         : formatted;
 
     const claudeMcpConfigPath = this.mapMcpConfigPath();
-    const mapEnabled = claudeMcpConfigPath !== null && this.store.getState().settings.projectBrief;
+    // What this turn really has, not what the settings say now: a frozen chat keeps the system prompt it started with.
+    const mapFlags = { mapTools: claudeMcpConfigPath !== null, mapBrief: /^<project-brief>\n/m.test(systemPrompt) };
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -1114,7 +1115,7 @@ export class NakhodaHarness {
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
-          onUsage: (u) => void this.recordTurnUsage(ws, u, mapEnabled),
+          onUsage: (u) => void this.recordTurnUsage(ws, u, mapFlags),
           onMessage: (msg) => {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
@@ -1195,7 +1196,7 @@ export class NakhodaHarness {
     await this.usage.append(rec);
   }
 
-  private async recordTurnUsage(ws: Workspace, u: TurnUsage, mapEnabled: boolean): Promise<void> {
+  private async recordTurnUsage(ws: Workspace, u: TurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
     const repo = await gitTopLevel(ws.cwd).catch(() => null);
     await this.usage.append({
       ts: Date.now(),
@@ -1206,7 +1207,9 @@ export class NakhodaHarness {
       crewId: ws.crewId,
       jobId: ws.jobId,
       repo,
-      mapEnabled,
+      ...map,
+      // Older readers (summarizeUsage's mapAb) know only this one.
+      mapEnabled: map.mapBrief,
       ...u,
     });
   }
