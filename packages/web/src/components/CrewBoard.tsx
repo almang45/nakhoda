@@ -63,6 +63,10 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     setEditEngines((l) => (l.some((x, j) => j !== i && x === e) ? l : l.map((x, j) => (j === i ? e : x))));
   const setFormEngine = editing ? (e: AgentEngine) => setEngineAt(0, e) : setHireEngine;
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // Launch settings, edited as text: KEY=value per line, tool rules one per line.
+  const [editEnv, setEditEnv] = useState("");
+  const [editAllowed, setEditAllowed] = useState("");
+  const [editDisallowed, setEditDisallowed] = useState("");
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
   const [crewError, setCrewError] = useState<string | null>(null);
 
@@ -126,6 +130,9 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     setEditEngines(crewEngineList(m));
     setHireCwd(m.defaultCwd);
     setHireTemplate(m.templateSlug ?? "");
+    setEditEnv(formatEnv(m.env));
+    setEditAllowed((m.allowedTools ?? []).join("\n"));
+    setEditDisallowed((m.disallowedTools ?? []).join("\n"));
     setConfirmRemove(false);
     setShowHire(true);
   };
@@ -161,7 +168,14 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     setCrewError(null);
     try {
       if (editing) {
+        const env = parseEnvLines(editEnv);
+        const allowedTools = toolLines(editAllowed);
+        const disallowedTools = toolLines(editDisallowed);
         await api.updateCrew(editing.id, {
+          // Only changed settings are sent, so an unrelated edit never trips over stored values.
+          ...(formatEnv(env) === formatEnv(editing.env) ? {} : { env }),
+          ...(allowedTools.join() === (editing.allowedTools ?? []).join() ? {} : { allowedTools }),
+          ...(disallowedTools.join() === (editing.disallowedTools ?? []).join() ? {} : { disallowedTools }),
           name: hireName.trim(),
           // An emptied role keeps the current one; the daemon refuses an empty role.
           ...(hireRole.trim() ? { role: hireRole.trim() } : {}),
@@ -560,6 +574,35 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
               </div>
             )}
             <WorkdirInput value={hireCwd} onChange={setHireCwd} placeholder="Default workspace folder (optional)" />
+            {editing && (
+              <details className="space-y-2" open={Boolean(editEnv || editAllowed || editDisallowed)}>
+                <summary className="cursor-pointer text-xs text-slate-400">Launch settings (env, Claude tool rules)</summary>
+                <textarea
+                  value={editEnv}
+                  onChange={(e) => setEditEnv(e.target.value)}
+                  aria-label="Environment variables"
+                  placeholder="Environment, one KEY=value per line"
+                  rows={2}
+                  className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
+                />
+                <textarea
+                  value={editAllowed}
+                  onChange={(e) => setEditAllowed(e.target.value)}
+                  aria-label="Allowed tools"
+                  placeholder="--allowedTools, one rule per line"
+                  rows={2}
+                  className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
+                />
+                <textarea
+                  value={editDisallowed}
+                  onChange={(e) => setEditDisallowed(e.target.value)}
+                  aria-label="Disallowed tools"
+                  placeholder="--disallowedTools, one rule per line"
+                  rows={2}
+                  className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
+                />
+              </details>
+            )}
             <button
               onClick={handleHire}
               className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500"
@@ -684,4 +727,25 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
       )}
     </div>
   );
+}
+
+function formatEnv(env: Record<string, string> | undefined): string {
+  return Object.entries(env ?? {})
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+/** KEY=value lines; the daemon validates keys, so only the shape is checked here. */
+function parseEnvLines(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of text.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) throw new Error(`Environment line "${line}" must be KEY=value`);
+    env[line.slice(0, eq).trim()] = line.slice(eq + 1);
+  }
+  return env;
+}
+
+function toolLines(text: string): string[] {
+  return text.split("\n").map((l) => l.trim()).filter(Boolean);
 }

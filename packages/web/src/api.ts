@@ -42,6 +42,10 @@ export interface CrewPatch {
   engines?: AgentEngine[];
   defaultCwd?: string;
   templateSlug?: string | null;
+  /** Empty clears the setting. */
+  env?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
 }
 
 export type TemplateDraft = Omit<RoleTemplate, "updatedAt">;

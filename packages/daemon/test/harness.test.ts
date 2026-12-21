@@ -996,6 +996,50 @@ describe("NakhodaHarness", () => {
       expect(path.basename(member.memoryPath)).toBe(`${member.id}.md`);
     });
 
+    it("launches a crew member's chat and tmux agents with its env and tool rules", async () => {
+      const member = await harness.hireCrew({
+        name: "Kart",
+        engine: "claude",
+        env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+        allowedTools: ["mcp__plugin_slack_slack__slack_read_*"],
+        disallowedTools: ["mcp__plugin_slack_slack__slack_send_message"],
+      });
+      const launch = {
+        env: { ENABLE_CLAUDEAI_MCP_SERVERS: "false" },
+        allowedTools: ["mcp__plugin_slack_slack__slack_read_*"],
+        disallowedTools: ["mcp__plugin_slack_slack__slack_send_message"],
+      };
+      await harness.addJob({ title: "T", instructions: "I", crewId: member.id });
+      expect(chat().runTurn).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ crew: launch }), expect.anything());
+
+      const crewWs = await harness.createWorkspace({ crewId: member.id, engine: "claude", backend: "tmux" });
+      const created = vi.mocked(harness.tmux.createSession).mock.calls[0][0];
+      expect(created.sessionEnv).toMatchObject({ ENABLE_CLAUDEAI_MCP_SERVERS: "false" });
+      expect(created.command.join(" ")).not.toContain("ENABLE_CLAUDEAI_MCP_SERVERS");
+      expect(created.command.join(" ")).toContain("--allowedTools=mcp__plugin_slack_slack__slack_read_*");
+
+      // Sub-agents of a crew agent keep its launch settings: as a child, or created by it with no parent.
+      const child = await harness.createWorkspace({ engine: "claude", parent: crewWs.id, prompt: "hi" });
+      expect(child).toMatchObject({ launchCrewId: member.id });
+      expect(chat().runTurn).toHaveBeenLastCalledWith(child, expect.anything(), expect.objectContaining({ crew: launch }), expect.anything());
+      const grandchild = await harness.createWorkspace({ engine: "claude", creator: child.id });
+      expect(grandchild).toMatchObject({ launchCrewId: member.id, parentId: null });
+      expect((await harness.createWorkspace({ engine: "claude" })).launchCrewId).toBeUndefined();
+
+      // Hand-edited state is re-validated at launch rather than passed through.
+      member.env = { lower: "x" };
+      await expect(harness.addJob({ title: "T2", instructions: "I", crewId: member.id })).rejects.toThrow(/must match/);
+    });
+
+    it("keeps a crew member while a workspace still runs on its launch settings", async () => {
+      const member = await harness.hireCrew({ name: "Kart", engine: "claude", disallowedTools: ["Bash"] });
+      const crewWs = await harness.createWorkspace({ crewId: member.id, engine: "claude" });
+      const child = await harness.createWorkspace({ engine: "claude", parent: crewWs.id, outliveParent: true, name: "sub" });
+      await harness.removeWorkspace(crewWs.id);
+      expect(harness.findWorkspace(child.id)).toMatchObject({ launchCrewId: member.id, parentId: null });
+      expect(() => harness.removeCrew(member.id)).toThrow(/still has workspace\(s\): sub/);
+    });
+
     it("runs todo → in_progress → review → done", async () => {
       const job = await harness.addJob({
         title: "Fix bug",
