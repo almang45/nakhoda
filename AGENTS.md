@@ -123,6 +123,8 @@ Claude agents (tmux and chat) also get the `nakhoda-map` MCP server through `cla
 
 Every agent Nakhoda launches receives a context built by `packages/daemon/src/agentContext.ts`: harness/CLI notes, its role template body (`templates.ts`, `<data dir>/templates/<slug>.md`), skill names, crew persona and crew memory, then `MEMORY.md` and `USER.md` (`memory.ts`, 8 KB each). Record durable facts with `nakhoda memory append` rather than editing those files wholesale. Transcripts (`transcripts.ts`) are snapshotted to `<data dir>/transcripts/` and searched with `nakhoda search`. REST routes for these live in `knowledgeRoutes.ts`.
 
+Map build for the brief (`Harness.refreshMap`): a session start waits 5 s for the child `nakhoda map build`, which runs on to a 60 s cap and is shared per repo until it exits. No brief is given until the index has had one full build (`hasFullBuild`), so it appears once, complete, instead of partial then different.
+
 `NAKHODA_URL` is the HTTP API; it requires `Authorization: Bearer <token>` (token in `$NAKHODA_DATA/token`). Prefer the CLI/socket for agent coordination.
 
 ## Configuration & Privacy Rules

@@ -56,6 +56,12 @@ function openRaw(file: string, busyMs: number): DatabaseSync {
   return db;
 }
 
+/** SQLITE_BUSY (5) and SQLITE_LOCKED (6): another connection holds the lock. */
+export function isBusy(err: unknown): boolean {
+  const code = (err as { errcode?: unknown })?.errcode;
+  return typeof code === "number" && [5, 6].includes(code & 0xff);
+}
+
 /** SQLITE_CORRUPT (11) and SQLITE_NOTADB (26): the file itself is unusable. Busy, I/O and permission errors are not. */
 function isCorrupt(err: unknown): boolean {
   const code = (err as { errcode?: unknown })?.errcode;

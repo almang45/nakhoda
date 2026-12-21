@@ -62,15 +62,17 @@ function logBuildFailure(err: Error, stderr: string): void {
  * Builds or updates a repository's map in a child `nakhoda map build`, so parsing never runs on the daemon's event
  * loop (HTTP, WebSocket and terminal streaming stay responsive). A build cut off by the timeout keeps what it has
  * committed (it writes in batches) and continues on the next call. Resolves false when it did not finish cleanly.
+ * `signal` kills the child (the daemon stopping), so no build outlives the daemon that started it.
  */
-export function buildMapInChild(prefix: string, dataDir: string, root: string, timeoutMs: number): Promise<boolean> {
+export function buildMapInChild(prefix: string, dataDir: string, root: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     execFile(
       "/bin/sh",
       ["-c", `exec ${prefix} map build --root "$1"`, "nakhoda-map", root],
-      { env: { ...process.env, NAKHODA_DATA: dataDir }, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 },
+      { env: { ...process.env, NAKHODA_DATA: dataDir }, timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, signal },
       (err, _stdout, stderr) => {
-        if (err) logBuildFailure(err, String(stderr));
+        // An abort is the daemon stopping, not a build failure.
+        if (err && !signal?.aborted) logBuildFailure(err, String(stderr));
         resolve(!err);
       }
     );

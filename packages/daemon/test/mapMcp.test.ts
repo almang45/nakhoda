@@ -61,6 +61,21 @@ describe("project map MCP injection", () => {
     expect(await buildMapInChild("'/nonexistent/nakhoda'", "/d", "/r", 5_000)).toBe(false);
   });
 
+  it("kills the build child on abort, without logging it as a failed build", async () => {
+    const slow = path.join(dir, "slow-nakhoda");
+    await fs.writeFile(slow, `#!/bin/sh\necho $$ > '${dir}/pid'\nexec sleep 30\n`, { mode: 0o755 });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const abort = new AbortController();
+    const build = buildMapInChild(`'${slow}'`, "/d", "/r", 60_000, abort.signal);
+    await vi.waitFor(async () => expect(await fs.readFile(path.join(dir, "pid"), "utf8")).toMatch(/^\d+\n$/));
+    const pid = Number((await fs.readFile(path.join(dir, "pid"), "utf8")).trim());
+    abort.abort();
+    expect(await build).toBe(false);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    expect(stderr.mock.calls.map(([l]) => String(l)).join("")).not.toMatch(/map_build_failed/);
+    stderr.mockRestore();
+  });
+
   it("logs a parser that cannot load once per reason, other build failures every time", async () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const down = path.join(dir, "down-nakhoda");
