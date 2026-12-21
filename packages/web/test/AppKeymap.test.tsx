@@ -231,6 +231,13 @@ describe("App command palette (Linux defaults)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(input);
 
+    // Opened from outside a terminal, focus goes back there, not to the terminal last typed in.
+    const launch = screen.getByTitle("New Agent or Terminal");
+    launch.focus();
+    palette();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(launch);
+
     palette();
     // Shortcuts stay off behind the palette: the key goes to its filter field.
     expect(press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" })).toBe(true);

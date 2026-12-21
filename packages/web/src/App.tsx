@@ -582,6 +582,8 @@ export function App() {
   const navigate = (target: NavTarget) => setNav(target);
   // Actions are listed as enabled when the palette opens; that state lives in the ref, read here outside render.
   const [palette, setPalette] = useState<{ mode: PaletteMode; actions: PaletteItem[] } | null>(null);
+  // Where the keyboard was when the palette opened: it goes back there on close.
+  const paletteReturn = useRef<HTMLElement | null>(null);
   const openPalette = (mode: PaletteMode) => {
     const ctx = actionCtx.current;
     const actions = BINDING_KEYS.filter((key) => {
@@ -589,6 +591,8 @@ export function App() {
       const def = UI_ACTIONS[action];
       return action !== "app.palette" && ctx !== null && (!def.enabled || def.enabled(ctx, arg));
     }).map((key) => ({ id: key, label: bindingTitle(key), detail: key, hint: chordHint(keymap, key, IS_MAC) }));
+    // Kept across a switch from the palette to the picker, which opens with the palette's input focused.
+    if (palette === null) paletteReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPalette({ mode, actions: mode === "actions" ? actions : [] });
   };
   useEffect(() => {
@@ -613,12 +617,12 @@ export function App() {
   });
   useKeymap(keymap, actionCtx);
 
-  /** Closes the palette and gives the keyboard back to the terminal last typed in, before the picked item runs. */
+  /** Closes the palette and gives the keyboard back to where it was, before the picked item runs. */
   const closePalette = () => {
     // Unmounted now, so its Escape entry is gone before the item runs: ⌘W would otherwise just close the palette again.
     flushSync(() => setPalette(null));
-    const last = lastTerminalInput.current;
-    if (last?.isConnected) last.focus();
+    const back = paletteReturn.current;
+    if (back?.isConnected) back.focus();
   };
   const runPaletteItem = (item: PaletteItem) => {
     const mode = palette?.mode;
