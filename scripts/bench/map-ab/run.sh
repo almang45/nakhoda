@@ -96,7 +96,9 @@ fi
 # An agent's environment points the CLI at the live daemon (NAKHODA_SOCKET) and parents new workspaces to it.
 for v in $(compgen -e | grep -E '^(NAKHODA|JIDOKA)_' || true); do unset "$v"; done
 
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/nakhoda-map-ab.XXXXXX")"
+# Real path (macOS: /var -> /private/var): the daemon keys the map by the realpath'd repo root, so the pre-build
+# below must use the same string or turn 1 starts on a map of its own.
+tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/nakhoda-map-ab.XXXXXX")" && pwd -P)"
 sock="nakhoda-mapab-$$"
 export NAKHODA_TMUX_SOCKET="$sock"
 export NAKHODA_DATA="${tmp}/data"

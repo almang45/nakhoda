@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { serveStdio, ensureFresh, findSymbol, openMap, dbPath, outline, repoRoot, runtimeError, stats, tree, updateMap, whoUses } from "@nakhoda/map";
 
@@ -32,6 +33,14 @@ function positional(argv: string[]): string[] {
   return out;
 }
 
+function realRoot(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch (err) {
+    throw new Error(`--root ${dir}: ${(err as NodeJS.ErrnoException).code === "ENOENT" ? "no such folder" : (err as Error).message}`, { cause: err });
+  }
+}
+
 /**
  * `nakhoda map ...`: reads and writes the per-repo index directly (no daemon). Returns false when `argv` is not a
  * map command so the caller can carry on dispatching.
@@ -43,7 +52,9 @@ export async function runMapCommand(argv: string[], io: MapIo, cwd: string, data
   const args = positional(rest);
   if (!sub || !["build", "stats", "find", "outline", "uses", "tree"].includes(sub)) throw new Error(USAGE);
   const rootFlag = flag(rest, "--root");
-  const root = rootFlag ? path.resolve(cwd, rootFlag) : await repoRoot(cwd);
+  // Real path, as the daemon's repoRoot gives: the map file is keyed by the root string, so a symlinked --root
+  // (macOS /var -> /private/var) would otherwise build a map the daemon never reads.
+  const root = rootFlag ? realRoot(path.resolve(cwd, rootFlag)) : await repoRoot(cwd);
   if (!root) throw new Error("No project here (the home folder and / are too broad): run inside a repository or pass --root DIR.");
   const json = rest.includes("--json");
 
