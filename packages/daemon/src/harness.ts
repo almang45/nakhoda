@@ -1119,13 +1119,13 @@ export class NakhodaHarness {
         ? `${contextChangedPointer(changedFile)}\n\n${formatted}`
         : formatted;
 
-    const claudeMcpConfigPath = this.mapMcpConfigPath();
-    // What this turn really has, not what the settings say now: a frozen chat keeps the system prompt it started with.
-    const mapFlags = { mapTools: claudeMcpConfigPath !== null, mapBrief: /^<project-brief>\n/m.test(systemPrompt) };
     // Set after everything above that can throw, so a refused send leaves the chat's known context alone.
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
     if (frozen) frozen.pending = changed ? context : undefined;
     if (frozen && changed) frozen.brief = brief;
+    const claudeMcpConfigPath = this.mapMcpConfigPath();
+    // What this turn really has, not what the settings say now: a frozen chat keeps the system prompt it started with.
+    const mapFlags = { mapTools: claudeMcpConfigPath !== null, mapBrief: /^<project-brief>\n/m.test(systemPrompt) };
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
