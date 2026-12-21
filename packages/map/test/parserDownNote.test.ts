@@ -27,6 +27,11 @@ describe("queries while tree-sitter.wasm cannot load", () => {
     expect(r.content[0].text).toMatch(/^note: the parser could not load \(.*\); this map may be out of date\.\n/);
     expect(r.content[0].text).toContain("b.ts:1");
 
+    // a.ts changed while no parser loads: its last good symbols stay, with the note, instead of no symbol at all.
+    const edited = await callTool(dataDir, root, "find_symbol", { query: "alpha" });
+    expect(edited.content[0].text).toMatch(/^note: the parser could not load/);
+    expect(edited.content[0].text).toContain("a.ts:1");
+
     const empty = await callTool(tmp("data"), root, "find_symbol", { query: "beta" });
     expect(empty).toMatchObject({ isError: true });
     expect(empty.content[0].text).toMatch(/^map unavailable: the parser could not load/);
