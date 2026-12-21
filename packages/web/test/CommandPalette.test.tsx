@@ -70,7 +70,7 @@ describe("CommandPalette", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledOnce();
-    fireEvent.mouseDown(screen.getByRole("dialog").parentElement as HTMLElement);
+    expect(fireEvent.mouseDown(screen.getByRole("dialog").parentElement as HTMLElement)).toBe(false);
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 });

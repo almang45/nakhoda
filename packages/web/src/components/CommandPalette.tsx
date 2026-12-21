@@ -57,7 +57,11 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[12vh]" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[12vh]" onMouseDown={(e) => {
+        // The backdrop takes no focus: without this the click blurs the element onClose just focused.
+        e.preventDefault();
+        onClose();
+      }}>
       <div
         role="dialog"
         aria-modal="true"
