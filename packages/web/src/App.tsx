@@ -75,7 +75,10 @@ import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
 import { isMacPlatform } from "./terminalSearch";
-import { UI_ACTIONS, type ActionContext, type NavTarget } from "./keymap/actions";
+import { BINDING_KEYS, UI_ACTIONS, bindingTitle, splitBindingKey, type ActionContext, type NavTarget, type PaletteMode } from "./keymap/actions";
+import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
+import { statusDotClass } from "./components/WorkspaceList";
+import { workspaceLabel } from "./workspaceTree";
 import { MAC_MENU_CHORDS, defaultKeymap } from "./keymap/defaults";
 import { chordHint, resolveKeymap } from "./keymap/resolve";
 import { useKeymap } from "./keymap/useKeymap";
@@ -576,6 +579,17 @@ export function App() {
   };
   const toggleSplit = () => setSplitMode((v) => !v);
   const navigate = (target: NavTarget) => setNav(target);
+  // Actions are listed as enabled when the palette opens; that state lives in the ref, read here outside render.
+  const [palette, setPalette] = useState<{ mode: PaletteMode; actions: PaletteItem[] } | null>(null);
+  const openPalette = (mode: PaletteMode) => {
+    const ctx = actionCtx.current;
+    const actions = BINDING_KEYS.filter((key) => {
+      const { action, arg } = splitBindingKey(key);
+      const def = UI_ACTIONS[action];
+      return action !== "app.palette" && ctx !== null && (!def.enabled || def.enabled(ctx, arg));
+    }).map((key) => ({ id: key, label: bindingTitle(key), detail: key, hint: chordHint(keymap, key, IS_MAC) }));
+    setPalette({ mode, actions: mode === "actions" ? actions : [] });
+  };
   useEffect(() => {
     actionCtx.current = {
       moveWorkspace,
@@ -592,9 +606,27 @@ export function App() {
       interruptTarget: () => (nav === "workspace" ? focusTargetId : null),
       interrupt,
       navigate,
+      openPalette,
     };
   });
   useKeymap(keymap, actionCtx);
+
+  /** Closes the palette and gives the keyboard back to the terminal last typed in, before the picked item runs. */
+  const closePalette = () => {
+    setPalette(null);
+    const last = lastTerminalInput.current;
+    if (last?.isConnected) last.focus();
+  };
+  const runPaletteItem = (item: PaletteItem) => {
+    const mode = palette?.mode;
+    closePalette();
+    if (mode === "workspaces") {
+      openWorkspace(item.id);
+      return;
+    }
+    const { action, arg } = splitBindingKey(item.id);
+    if (actionCtx.current) UI_ACTIONS[action].run(actionCtx.current, arg);
+  };
 
   const reviewCount = jobs.filter((j) => j.status === "review").length;
 
@@ -1048,6 +1080,27 @@ export function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {palette && (
+        <CommandPalette
+          // A new mode starts with an empty filter.
+          key={palette.mode}
+          title={palette.mode === "workspaces" ? "Go to workspace" : "Command palette"}
+          placeholder={palette.mode === "workspaces" ? "Workspace name or space…" : "Type a command…"}
+          items={
+            palette.mode === "workspaces"
+              ? workspaces.map((w) => ({
+                  id: w.id,
+                  label: workspaceLabel(w),
+                  detail: spaces.find((s) => s.id === w.spaceId)?.name,
+                  dot: statusDotClass(w),
+                }))
+              : palette.actions
+          }
+          onRun={runPaletteItem}
+          onClose={closePalette}
+        />
       )}
 
       {/* Update card and toasts share one stack so neither covers the other */}

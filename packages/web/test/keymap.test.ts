@@ -26,6 +26,7 @@ function context(over: Partial<ActionContext> = {}): ActionContext {
     interruptTarget: vi.fn(() => "ws-1"),
     interrupt: vi.fn(),
     navigate: vi.fn(),
+    openPalette: vi.fn(),
     ...over,
   };
 }
@@ -96,6 +97,8 @@ describe("defaultKeymap", () => {
       expect(browser["alt-shift-t"]).toBe("workspace.new");
       expect(browser["ctrl-shift-w"] ?? browser["cmd-w"]).toBeUndefined();
     }
+    expect(defaultKeymap(true, true)).toMatchObject({ "cmd-p": "workspace.pick", "cmd-shift-p": "app.palette" });
+    expect(linux).toMatchObject({ "ctrl-shift-o": "workspace.pick", "ctrl-shift-p": "app.palette" });
   });
 });
 
@@ -206,6 +209,7 @@ describe("UI_ACTIONS", () => {
     expect(ctx.openFind).toHaveBeenCalledWith("ws-1");
     expect(ctx.interrupt).toHaveBeenCalledWith("ws-1");
     expect(vi.mocked(ctx.navigate).mock.calls.map((c) => c[0])).toEqual(["workspace", "crew", "schedules", "memory", "usage", "settings"]);
+    expect(vi.mocked(ctx.openPalette).mock.calls.map((c) => c[0])).toEqual(["workspaces", "actions"]);
   });
 
   it("do nothing without a terminal to act on", () => {

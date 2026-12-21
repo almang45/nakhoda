@@ -207,3 +207,62 @@ describe("App keymap (Linux defaults)", () => {
     expect(screen.getByText("Crew board")).toBeTruthy();
   });
 });
+
+describe("App command palette (Linux defaults)", () => {
+  const palette = () => press(window, { ctrlKey: true, shiftKey: true, key: "P", code: "KeyP" });
+
+  it("lists enabled actions with their chords, runs one and gives focus back to the terminal", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], [work]));
+    const input = screen.getByLabelText("a input");
+    input.focus();
+    palette();
+    const box = screen.getByRole("combobox", { name: "Command palette" });
+    expect(document.activeElement).toBe(box);
+    const labels = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(labels).toContain("Next workspaceworkspace.nextCtrl+Shift+]");
+    expect(labels).toContain("Show space 1space.select:1Ctrl+1");
+    // Not offered: no second space, no second pane, the palette itself.
+    expect(labels.some((l) => l?.startsWith("Show space 2"))).toBe(false);
+    expect(labels.some((l) => l?.startsWith("Focus the other pane"))).toBe(false);
+    expect(labels.some((l) => l?.startsWith("Command palette"))).toBe(false);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(input);
+
+    palette();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "next works" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(shown()).toEqual(["b"]);
+  });
+
+  it("runs a find from the palette in the terminal that had focus", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    screen.getByLabelText("a input").focus();
+    palette();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "find" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(screen.getByText("finding in a")).toBeTruthy();
+  });
+
+  it("picks a workspace in another space by name or space name, switching the filter", () => {
+    window.localStorage.setItem("nakhoda.spaceFilter", "sp-1");
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("api", { spaceId: "sp-1", status: "blocked" }), ws("loose")], [work]));
+    expect(shown()).toEqual(["api"]);
+    palette();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "go to workspace…" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    const box = screen.getByRole("combobox", { name: "Go to workspace" });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["apiWork", "loose"]);
+    fireEvent.change(box, { target: { value: "work" } });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["apiWork"]);
+    fireEvent.change(box, { target: { value: "loose" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(shown()).toEqual(["loose"]);
+    expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("false");
+  });
+});

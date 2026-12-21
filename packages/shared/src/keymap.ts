@@ -8,6 +8,7 @@ export const ACTION_IDS = [
   "workspace.urgent",
   "workspace.new",
   "workspace.close",
+  "workspace.pick",
   "space.select",
   "view.split.toggle",
   "view.focusOther",
@@ -19,6 +20,7 @@ export const ACTION_IDS = [
   "nav.memory",
   "nav.usage",
   "nav.settings",
+  "app.palette",
   // reserved for #65: "pane.split" (right|down), "pane.close", "pane.zoom", "pane.focus" (dir), "pane.swap" (dir)
 ] as const;
 export type UiActionId = (typeof ACTION_IDS)[number];

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ACTION_ARGS, ACTION_IDS, parseChord, type KeymapFile, type KeymapIssue, type KeymapState } from "@nakhoda/shared";
+import { parseChord, type KeymapFile, type KeymapIssue, type KeymapState } from "@nakhoda/shared";
 import { FolderOpen, RefreshCw, RotateCcw, X } from "lucide-react";
 import { api } from "../api";
-import { bindingTitle } from "../keymap/actions";
+import { BINDING_KEYS, bindingTitle } from "../keymap/actions";
 import { chordOf, formatChord } from "../keymap/chord";
 import { isOverridden, resetBinding, setOverride } from "../keymap/edit";
 import { bindingKey, type ResolvedKeymap } from "../keymap/resolve";
@@ -21,9 +21,6 @@ export interface KeyboardProps {
   /** The daemon's answer to a save or reload, applied at once instead of waiting for keymap_updated. */
   onLoaded: (state: KeymapState) => void;
 }
-
-/** One row per binding key; space.select gets one per digit. */
-const BINDING_KEYS = ACTION_IDS.flatMap((id) => ACTION_ARGS[id]?.map((arg) => `${id}:${arg}`) ?? [id]);
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 

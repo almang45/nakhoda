@@ -1,0 +1,108 @@
+import { useId, useState, type KeyboardEvent } from "react";
+import { useEscape } from "../escape";
+
+export interface PaletteItem {
+  id: string;
+  label: string;
+  /** Matched too, shown dimmed (action id, space name). */
+  detail?: string;
+  /** Chord label shown on the right. */
+  hint?: string | null;
+  /** Tailwind class of a status dot (workspace picker). */
+  dot?: string;
+}
+
+interface Props {
+  title: string;
+  placeholder: string;
+  items: PaletteItem[];
+  onRun: (item: PaletteItem) => void;
+  onClose: () => void;
+}
+
+/** Case-insensitive subsequence match: "nws" matches "Next workspace". */
+export function matches(query: string, text: string): boolean {
+  const q = query.toLowerCase().replaceAll(/\s+/g, "");
+  const t = text.toLowerCase();
+  let at = 0;
+  for (const ch of q) {
+    at = t.indexOf(ch, at);
+    if (at === -1) return false;
+    at++;
+  }
+  return true;
+}
+
+/** Modal list with a filter field: the command palette and the workspace picker. */
+export function CommandPalette({ title, placeholder, items, onRun, onClose }: Readonly<Props>) {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const listId = useId();
+  useEscape(true, onClose);
+  const shown = items.filter((item) => matches(query, `${item.label} ${item.detail ?? ""}`));
+  const current = Math.min(active, shown.length - 1);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (shown.length === 0) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      setActive((current + delta + shown.length) % shown.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      onRun(shown[current]);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 pt-[12vh]" onMouseDown={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="w-full max-w-lg overflow-hidden rounded-xl border border-slate-700 bg-[#0e121a] shadow-2xl"
+      >
+        <input
+          autoFocus
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={shown.length > 0 ? `${listId}-${current}` : undefined}
+          aria-label={title}
+          value={query}
+          placeholder={placeholder}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={onKeyDown}
+          className="w-full border-b border-slate-800 bg-transparent px-4 py-3 text-sm text-slate-100 outline-none placeholder:text-slate-500"
+        />
+        <ul id={listId} role="listbox" aria-label={title} className="max-h-[50vh] overflow-y-auto py-1">
+          {shown.length === 0 && <li className="px-4 py-2 text-xs text-slate-500">No match.</li>}
+          {shown.map((item, i) => (
+            <li
+              key={item.id}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={i === current}
+              onMouseMove={() => setActive(i)}
+              onClick={() => onRun(item)}
+              className={`flex cursor-pointer items-center gap-2 px-4 py-1.5 text-xs ${
+                i === current ? "bg-indigo-600/25 text-slate-50" : "text-slate-300"
+              }`}
+            >
+              {item.dot && <span className={`h-2 w-2 shrink-0 rounded-full ${item.dot}`} />}
+              <span className="min-w-0 flex-1 truncate">
+                {item.label}
+                {item.detail && <span className="ml-2 text-[11px] text-slate-500">{item.detail}</span>}
+              </span>
+              {item.hint && <kbd className="shrink-0 font-mono text-[11px] text-slate-400">{item.hint}</kbd>}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
