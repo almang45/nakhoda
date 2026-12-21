@@ -41,6 +41,7 @@ test("summarizeRun refuses a run with fewer turns than prompts, and leaves the c
   const run = loadRun(dir("A-1"));
   assert.throws(() => summarizeRun({ ...run, meta: { ...run.meta, prompts: 4 } }), /3 turns for 4 prompts/);
   assert.throws(() => summarizeRun({ ...run, turns: [] }), /no turn lines/);
+  assert.throws(() => summarizeRun({ ...run, meta: { ...run.meta, account: undefined } }), /no account label/);
   const noPrice = run.turns.map((t, i) => (i === 1 ? { ...t, costUsd: undefined } : t));
   assert.equal(summarizeRun({ ...run, turns: noPrice }).costUsd, null);
 });
@@ -48,6 +49,7 @@ test("summarizeRun refuses a run with fewer turns than prompts, and leaves the c
 test("checkComparable refuses runs on another model or with flags that do not match the arm", () => {
   checkComparable([runA(), runB()]);
   assert.throws(() => checkComparable([runA(), { ...runB(), models: ["other"] }]), /differ in repo commit, model or account/);
+  assert.throws(() => checkComparable([runA(), { ...runB(), account: "acct-b" }]), /differ in repo commit, model or account/);
   assert.throws(() => checkComparable([{ ...runA(), mapBrief: [true] }]), /A-1: recorded mapTools true \/ mapBrief true do not match the arm/);
   assert.throws(() => checkComparable([{ ...runB(), arm: "C" }]), /C-1: .* do not match the arm/);
 });
@@ -62,7 +64,7 @@ test("acceptance passes when B is lower and apart, and says so when it is not", 
 
 test("formatReport prints one row per arm and the per-run detail", () => {
   const report = formatReport([runB(), runA()]);
-  assert.match(report, /^Repo commit 29ccc7665f3bc5d84155a3092ab2209a053324e6; model claude-opus-5-5; account default; turns per run 3\./);
+  assert.match(report, /^Repo commit 29ccc7665f3bc5d84155a3092ab2209a053324e6; model claude-opus-5-5; account acct-a; turns per run 3\./);
   assert.match(report, /\| A brief off \| 1 \| 2,710 \(2,710–2,710\) \| 1,510 \(1,510–1,510\) \|.*\| 1\.20 \(1\.20–1\.20\) \| 1\.0 \(1\.0–1\.0\) \|/);
   assert.ok(report.indexOf("| A brief off") < report.indexOf("| B brief on"));
   assert.match(report, /- B-1: 3 turns, .* map calls: find_symbol 2, outline 1; context per turn: 1,500 1,200 1,300/);

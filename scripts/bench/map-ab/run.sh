@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One run of the project map token A/B (#118) against an isolated Nakhoda daemon.
 #
-#   run.sh <arm A|B|C> <rep> [--prompts N] [--prompts-file F] [--out DIR] [--port PORT] [--turn-timeout S] [--keep]
+#   run.sh <arm A|B|C> <rep> --account LABEL [--prompts N] [--prompts-file F] [--out DIR] [--port PORT] [--turn-timeout S] [--keep]
 #
 # Arms: A = map tools, no brief; B = map tools + brief; C = neither. Each run clones the pinned public repo fresh,
 # starts its own daemon (own data dir, port, tmux socket, HOME), sets the arm's settings before the chat exists,
@@ -11,6 +11,7 @@
 # throwaway CLAUDE_CONFIG_DIR and HOME, so no live account dir, settings, hooks, plugins or MCP servers are used.
 # Its permissions come from lists written into the clone: Read, Grep, Glob and the nakhoda-map tools allowed, Bash,
 # edits, web and subagents denied, so turns run unattended and both arms get the same tool set.
+# --account names the token's account (a short label, never an email): summarize.mjs refuses to mix labels.
 # Output: OUT/<arm>-<rep>/{usage.jsonl,messages.json,meta.json,daemon.log}. A failed or timed-out turn, a missing
 # usage line or an incomplete map build fails the whole run (exit 1, no usage.jsonl), as the plan requires.
 set -euo pipefail
@@ -21,12 +22,13 @@ repo_url="https://github.com/apache/commons-lang.git"
 repo_tag="rel/commons-lang-3.17.0"
 repo_sha="29ccc7665f3bc5d84155a3092ab2209a053324e6"
 
-usage() { sed -n '2,15p' "$0"; }
+usage() { sed -n '2,16p' "$0"; }
 [ $# -ge 2 ] || { usage >&2; exit 2; }
 arm="$1"
 rep="$2"
 shift 2
 prompts_max=0
+account=""
 prompts_file="${here}/prompts.txt"
 out="${TMPDIR:-/tmp}/nakhoda-map-ab-results"
 port=3310
@@ -34,6 +36,7 @@ turn_timeout=900
 keep=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --account) account="$2"; shift 2 ;;
     --prompts) prompts_max="$2"; shift 2 ;;
     --prompts-file) prompts_file="$2"; shift 2 ;;
     --out) out="$2"; shift 2 ;;
@@ -56,6 +59,9 @@ for n in "$rep" "$prompts_max" "$port" "$turn_timeout"; do
     ''|*[!0-9]*) echo "run.sh: <rep> and numeric options take whole numbers, got '${n}'" >&2; exit 2 ;;
   esac
 done
+case "$account" in
+  ''|*[!A-Za-z0-9_.-]*) echo "run.sh: --account takes a label of letters, digits, '.', '_' or '-' (the token's account)" >&2; exit 2 ;;
+esac
 port=$(( 10#$port ))
 if [ "$port" -eq 3210 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
   echo "run.sh: refusing port ${port} (3210 is the live daemon's; valid range 1-65535)" >&2
@@ -232,8 +238,8 @@ grep -v 'NAKHODA_LOGIN_URL\|token=' "${tmp}/daemon.log" > "${run_dir}/daemon.log
 jq -n --arg arm "$arm" --argjson rep "$rep" --arg repo "$repo_url" --arg tag "$repo_tag" --arg sha "$sha" \
   --arg nakhoda "$(git -C "$root" rev-parse HEAD)" --arg claude "$("$claude_bin" --version)" \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson prompts "${#prompts[@]}" --argjson settings "$settings" \
-  --arg promptsFile "$(basename "$prompts_file")" \
-  '{arm: $arm, rep: $rep, repo: $repo, tag: $tag, sha: $sha, nakhoda: $nakhoda, claude: $claude, date: $date, prompts: $prompts, promptsFile: $promptsFile, settings: $settings}' \
+  --arg promptsFile "$(basename "$prompts_file")" --arg account "$account" \
+  '{arm: $arm, rep: $rep, repo: $repo, tag: $tag, sha: $sha, nakhoda: $nakhoda, claude: $claude, date: $date, prompts: $prompts, promptsFile: $promptsFile, account: $account, settings: $settings}' \
   > "${run_dir}/meta.json"
 # Last: a run dir with usage.jsonl is a finished run.
 cat "${tmp}"/data/usage/*.jsonl | jq -c 'select(.kind == "turn")' > "${run_dir}/usage.jsonl"

@@ -52,7 +52,9 @@ Claude authenticates with `CLAUDE_CODE_OAUTH_TOKEN`, a long-lived token for a su
 create it once by hand with `claude setup-token` (interactive, opens a browser) and export it in the shell that runs
 the driver; never write it into a file under the repo. The driver refuses to start without it. `claude auth status`
 only shows that a token is set, not that it is valid: a bad token shows up as a failed turn 1. Run every arm on the
-same account and model: `summarize.mjs` refuses to mix them.
+same account and model: pass the same `--account` label (a short name such as `acct-a`, never an email; it goes into
+`meta.json`) to every run, and `summarize.mjs` refuses runs whose labels or models differ. The usage lines cannot
+tell accounts apart here (they all record `default`), so the label is what is compared.
 
 Chat turns are unattended and a permission request with no Web UI connected is denied at once, so the clone gets a
 `.claude/settings.local.json` with:
@@ -79,12 +81,12 @@ before the first call. That is how real sessions get them too, so the A/B measur
 pnpm build
 export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token` for the account to spend on; keep it out of files
 # Dry run: 3 prompts on one arm, then check usage.jsonl and the tool calls in messages.json.
-scripts/bench/map-ab/run.sh A 1 --prompts 3 --out "$TMPDIR/map-ab-dry"
+scripts/bench/map-ab/run.sh A 1 --account acct-a --prompts 3 --out "$TMPDIR/map-ab-dry"
 # Check that map tool calls run unattended: one prompt that names the tools.
 echo 'Use the nakhoda-map find_symbol tool to find where StringUtils.isBlank is defined.' > "$TMPDIR/tool-check.txt"
-scripts/bench/map-ab/run.sh B 9 --prompts-file "$TMPDIR/tool-check.txt" --out "$TMPDIR/map-ab-dry"
+scripts/bench/map-ab/run.sh B 9 --account acct-a --prompts-file "$TMPDIR/tool-check.txt" --out "$TMPDIR/map-ab-dry"
 # Full run: 3 per arm, interleaved, same account and model, same day.
-for rep in 1 2 3; do for arm in A B; do scripts/bench/map-ab/run.sh "$arm" "$rep" --out docs/bench/map-ab/raw; done; done
+for rep in 1 2 3; do for arm in A B; do scripts/bench/map-ab/run.sh "$arm" "$rep" --account acct-a --out docs/bench/map-ab/raw; done; done
 node scripts/bench/map-ab/summarize.mjs docs/bench/map-ab/raw/*-*/
 ```
 

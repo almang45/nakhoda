@@ -11,5 +11,7 @@
   "settings": {
     "projectMap": true,
     "projectBrief": true
-  }
+  },
+  "promptsFile": "prompts.txt",
+  "account": "acct-a"
 }

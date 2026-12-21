@@ -43,6 +43,7 @@ export function mapToolCalls(messages) {
 
 /** One run: turn 1 (cold) apart from turns 2..n (warm), means per turn, sums for cost. */
 export function summarizeRun({ meta, turns, messages }) {
+  if (!meta.account) throw new Error(`${meta.arm}-${meta.rep}: meta.json has no account label (an older run.sh); rerun it`);
   if (turns.length === 0) throw new Error(`${meta.arm}-${meta.rep}: no turn lines`);
   if (turns.length !== meta.prompts) throw new Error(`${meta.arm}-${meta.rep}: ${turns.length} turns for ${meta.prompts} prompts; discard the run`);
   const warm = turns.slice(1);
@@ -54,7 +55,8 @@ export function summarizeRun({ meta, turns, messages }) {
     rep: meta.rep,
     sha: meta.sha,
     models: [...new Set(turns.map((t) => t.model ?? "unknown"))],
-    accounts: [...new Set(turns.map((t) => t.account ?? "default"))],
+    // The usage lines all say "default" (the daemon's HOME has no ~/.claude-*): the run's --account label decides.
+    account: meta.account,
     turns: turns.length,
     mapTools: [...new Set(turns.map((t) => t.mapTools))],
     mapBrief: [...new Set(turns.map((t) => t.mapBrief))],
@@ -73,7 +75,7 @@ export function summarizeRun({ meta, turns, messages }) {
 
 /** Runs on more than one account or model, or another repo commit, cannot be compared: refuse instead of mixing. */
 export function checkComparable(runs) {
-  const key = (r) => JSON.stringify([r.sha, r.models, r.accounts]);
+  const key = (r) => JSON.stringify([r.sha, r.models, r.account]);
   const seen = new Set(runs.map(key));
   if (seen.size > 1) throw new Error(`runs differ in repo commit, model or account: ${[...seen].join(" vs ")}`);
   for (const r of runs) {
@@ -130,7 +132,7 @@ export function formatReport(runs) {
   checkComparable(runs);
   const arms = summarizeArms(runs);
   const lines = [
-    `Repo commit ${runs[0].sha}; model ${runs[0].models.join(", ")}; account ${runs[0].accounts.join(", ")}; turns per run ${[...new Set(runs.map((r) => r.turns))].join(", ")}.`,
+    `Repo commit ${runs[0].sha}; model ${runs[0].models.join(", ")}; account ${runs[0].account}; turns per run ${[...new Set(runs.map((r) => r.turns))].join(", ")}.`,
     "Per turn: turns 2..n (warm), mean over runs and (min–max of the run means). Cold = turn 1.",
     "",
     "| Arm | Runs | Prompt tokens / turn | Prompt tokens turn 1 | Cache read / turn | Cache write / turn | Output / turn | Cost / run (USD) | Tool calls to `nakhoda-map` / run |",
