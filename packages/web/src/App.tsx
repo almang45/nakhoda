@@ -608,6 +608,7 @@ export function App() {
       interrupt,
       navigate,
       openPalette,
+      paletteOpen: () => palette !== null,
     };
   });
   useKeymap(keymap, actionCtx);

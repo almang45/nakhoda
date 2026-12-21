@@ -27,6 +27,7 @@ function context(over: Partial<ActionContext> = {}): ActionContext {
     interrupt: vi.fn(),
     navigate: vi.fn(),
     openPalette: vi.fn(),
+    paletteOpen: () => false,
     ...over,
   };
 }
@@ -183,6 +184,15 @@ describe("dispatchKey", () => {
     expect(ctx.newWorkspace).not.toHaveBeenCalled();
     dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown", repeat: true }), keymap, ctx);
     expect(ctx.moveWorkspace).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("leaves every chord but the palette ones and close to an open palette", () => {
+    const ctx = context({ paletteOpen: () => true });
+    expect(dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), keymap, ctx)).toBe(false);
+    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" }), keymap, ctx)).toBe(true);
+    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "W", code: "KeyW" }), keymap, ctx)).toBe(true);
+    expect(ctx.moveWorkspace).not.toHaveBeenCalled();
+    expect(ctx.openPalette).toHaveBeenCalledWith("workspaces");
   });
 
   it("passes the argument to the action", () => {

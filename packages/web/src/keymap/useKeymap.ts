@@ -4,6 +4,7 @@ import { UI_ACTIONS, type ActionContext } from "./actions";
 import type { ResolvedKeymap } from "./resolve";
 
 const REPEATABLE: ReadonlySet<string> = new Set(["workspace.next", "workspace.prev"]);
+const OVER_PALETTE: ReadonlySet<string> = new Set(["app.palette", "workspace.pick", "workspace.close"]);
 
 function isEditable(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
@@ -15,7 +16,7 @@ export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: Actio
   if (e.key === "Dead" && isEditable(e.target)) return false;
   const chord = chordOf(e);
   const binding = chord === null ? undefined : keymap.byChord.get(chord);
-  if (binding === undefined) return false;
+  if (binding === undefined || (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action))) return false;
   const action = UI_ACTIONS[binding.action];
   if (action.enabled && !action.enabled(ctx, binding.arg)) return false;
   // Stopped in the capture phase, so the terminal never sees a bound chord.

@@ -20,6 +20,8 @@ export interface ActionContext {
   interrupt(workspaceId: string): void;
   navigate(target: NavTarget): void;
   openPalette(mode: PaletteMode): void;
+  /** While it is open only the palette chords and close act; the rest stay with its filter field. */
+  paletteOpen(): boolean;
 }
 
 export type PaletteMode = "actions" | "workspaces";
