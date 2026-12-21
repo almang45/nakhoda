@@ -38,8 +38,8 @@ vi.mock("../src/keymap/defaults", async (importActual) => {
   const actual = await importActual<typeof import("../src/keymap/defaults")>();
   return {
     ...actual,
-    defaultKeymap: (mac: boolean) => ({
-      ...actual.defaultKeymap(mac),
+    defaultKeymap: (mac: boolean, desktop: boolean) => ({
+      ...actual.defaultKeymap(mac, desktop),
       "ctrl-shift-o": "view.focusOther",
       "ctrl-shift-c": "terminal.interrupt",
       "ctrl-shift-k": "nav.crew",
@@ -166,11 +166,11 @@ describe("App keymap (Linux defaults)", () => {
   it("opens the launch form and arms close with the bound chord in the hint", async () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a")], []));
-    press(window, { ctrlKey: true, shiftKey: true, key: "W", code: "KeyW" });
-    expect(screen.getByText("Press Ctrl+Shift+W again to close a")).toBeTruthy();
-    press(window, { ctrlKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    expect(screen.getByText("Press Alt+Shift+W again to close a")).toBeTruthy();
+    press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
     await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalledWith("a"));
-    press(window, { ctrlKey: true, shiftKey: true, key: "T", code: "KeyT" });
+    press(window, { altKey: true, shiftKey: true, key: "T", code: "KeyT" });
     expect(screen.getByText("Launch Agent / Terminal")).toBeTruthy();
   });
 });

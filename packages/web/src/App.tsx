@@ -84,7 +84,7 @@ type NavMode = NavTarget;
 
 const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent);
 // shortcut: defaults only until keymap.json overrides arrive from the daemon.
-const KEYMAP = resolveKeymap(defaultKeymap(IS_MAC), {}, isDesktop() && IS_MAC ? MAC_MENU_CHORDS : new Set());
+const KEYMAP = resolveKeymap(defaultKeymap(IS_MAC, isDesktop()), {}, isDesktop() && IS_MAC ? MAC_MENU_CHORDS : new Set());
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
 

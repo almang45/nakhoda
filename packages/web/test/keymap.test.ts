@@ -78,17 +78,24 @@ describe("formatChord", () => {
 
 describe("defaultKeymap", () => {
   it("is valid on both platforms and keeps the original Alt chords", () => {
-    for (const mac of [true, false]) {
-      for (const [chord, value] of Object.entries(defaultKeymap(mac))) {
+    for (const [mac, desktop] of [[true, true], [true, false], [false, true], [false, false]]) {
+      for (const [chord, value] of Object.entries(defaultKeymap(mac, desktop))) {
         expect(parseChord(chord)).toEqual({ ok: true, chord });
         expect(parseBinding(value as string).ok).toBe(true);
       }
     }
-    const linux = defaultKeymap(false);
+    const linux = defaultKeymap(false, true);
+    expect(linux["ctrl-shift-w"]).toBe("workspace.close");
     expect(linux["ctrl-shift-]"]).toBe("workspace.next");
     expect(linux["alt-u"]).toBe("workspace.urgent");
     expect(linux["alt-0"]).toBe("space.select:0");
-    expect(defaultKeymap(true)["cmd-f"]).toBe("terminal.find");
+    expect(defaultKeymap(true, true)["cmd-f"]).toBe("terminal.find");
+    // Browsers keep these for their tabs and windows.
+    for (const browser of [defaultKeymap(false, false), defaultKeymap(true, false)]) {
+      expect(browser["alt-shift-w"]).toBe("workspace.close");
+      expect(browser["alt-shift-t"]).toBe("workspace.new");
+      expect(browser["ctrl-shift-w"] ?? browser["cmd-w"]).toBeUndefined();
+    }
   });
 });
 
@@ -122,7 +129,7 @@ describe("resolveKeymap", () => {
 });
 
 describe("dispatchKey", () => {
-  const keymap = resolveKeymap(defaultKeymap(false), {}, new Set());
+  const keymap = resolveKeymap(defaultKeymap(false, true), {}, new Set());
   const press = (init: KeyboardEventInit) => new KeyboardEvent("keydown", { cancelable: true, bubbles: true, ...init });
 
   it("runs a bound chord once and stops it", () => {
