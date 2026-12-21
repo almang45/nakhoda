@@ -1,0 +1,43 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { updateMap } from "../src/indexer.js";
+import { gitRepo, tmp } from "./fixtures.js";
+
+/** A repository whose own .git/config defines clean and process filters for *.ts that leave a marker when run. */
+function hostileRepo(filterName: string): { root: string; marks: string } {
+  const marks = tmp("marks");
+  const script = path.join(tmp("filter"), "filter.sh");
+  fs.writeFileSync(script, `#!/bin/sh\ntouch "${marks}/ran-$$"\ncat\n`, { mode: 0o755 });
+  const root = gitRepo({ ".gitattributes": `*.ts filter=${filterName}\n`, "a.ts": "export function alpha() {}\n" });
+  fs.appendFileSync(path.join(root, ".git", "config"), `[filter "${filterName}"]\n\tclean = "${script}"\n\tprocess = "${script}"\n`);
+  fs.writeFileSync(path.join(root, "a.ts"), "export function alpha2(){}\n"); // same size: status has to hash it, which runs the filter
+  return { root, marks };
+}
+
+describe("repository-defined git filters", () => {
+  it("run on a plain git status (the fixture is live)", () => {
+    const { root, marks } = hostileRepo("evil");
+    try {
+      execFileSync("git", ["-C", root, "status", "--porcelain"], { stdio: "ignore" });
+    } catch {
+      // the process filter does not speak the protocol: git may fail after running it
+    }
+    expect(fs.readdirSync(marks)).not.toEqual([]);
+  });
+
+  it("never run during a map update, which still sees the modified file", async () => {
+    const { root, marks } = hostileRepo("evil");
+    const dataDir = tmp("data");
+    expect(await updateMap({ dataDir, root })).toMatchObject({ parseErrors: 0, symbols: 1 });
+    expect(await updateMap({ dataDir, root })).toMatchObject({ symbols: 1 });
+    expect(fs.readdirSync(marks)).toEqual([]);
+  });
+
+  it("map the folder without git when a filter name cannot be passed safely", async () => {
+    const { root, marks } = hostileRepo("a=b");
+    expect(await updateMap({ dataDir: tmp("data"), root })).toMatchObject({ full: true, symbols: 1 });
+    expect(fs.readdirSync(marks)).toEqual([]);
+  });
+});

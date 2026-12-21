@@ -60,11 +60,41 @@ interface GitState {
   dirty: string[] | null;
 }
 
+const FILTER_NAME = /^[A-Za-z0-9_.-]+$/;
+const filterArgs = new Map<string, { at: number; args: string[] | null }>();
+
+/**
+ * `-c` arguments switching off every clean/process filter defined in a config git reads for `root`: `git status`
+ * runs them on modified files, and a repository's own .git/config can name any program. An empty command is "no
+ * filter" to git (convert.c), `required=false` keeps that from failing the command. Reading config runs nothing.
+ * Null when a filter name cannot be passed as one `-c` argument (a `=` would split it). Cached for FRESH_WINDOW_MS.
+ */
+async function filterOverrides(root: string): Promise<string[] | null> {
+  const hit = filterArgs.get(root);
+  if (hit && Date.now() - hit.at < FRESH_WINDOW_MS) return hit.args;
+  // Exit 1 (no filter defined) comes back as null: nothing to switch off.
+  const out = (await git(root, ["config", "--null", "--get-regexp", "^filter\\..*\\.(clean|process|smudge)$"])) ?? "";
+  const names = new Set(out.split("\0").filter(Boolean).map((e) => e.split("\n")[0].replace(/^filter\./, "").replace(/\.[^.]*$/, "")));
+  let args: string[] | null = [];
+  for (const name of names) {
+    if (!FILTER_NAME.test(name)) {
+      args = null;
+      break;
+    }
+    args.push("-c", `filter.${name}.clean=`, "-c", `filter.${name}.process=`, "-c", `filter.${name}.required=false`);
+  }
+  filterArgs.set(root, { at: Date.now(), args });
+  return args;
+}
+
 async function gitState(root: string): Promise<GitState> {
   const head = (await git(root, ["rev-parse", "HEAD"]))?.trim() || undefined;
+  const filters = await filterOverrides(root);
+  // A filter that cannot be switched off: map the folder as plain files, without git status.
+  if (filters === null) return { head: undefined, inGit: false, dirty: null };
   const inGit = !!head || (await git(root, ["rev-parse", "--git-dir"])) !== null;
   if (!head) return { head, inGit, dirty: null };
-  const status = await git(root, ["status", "--porcelain", "-z", "-uall", "--no-renames"]);
+  const status = await git(root, [...filters, "status", "--porcelain", "-z", "-uall", "--no-renames"]);
   if (status === null) return { head, inGit, dirty: null };
   // status paths are relative to the git top level, ls-files/diff --relative to `root`.
   const prefix = ((await git(root, ["rev-parse", "--show-prefix"])) ?? "").trim();
