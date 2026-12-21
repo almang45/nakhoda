@@ -5,22 +5,23 @@ import path from "node:path";
 
 const MISSING_GIT_RETRY_MS = 60_000;
 let gitBin: string | undefined;
-let missingSince = 0;
+let missingSince: number | null = null;
 
 /**
  * Absolute path of git, resolved once (as the daemon's resolveGitBin does): a PATH entry added later cannot swap it.
- * A failed lookup is retried after a minute, so git installed after start is picked up without a restart.
+ * A failed lookup is retried after a minute, so git installed after start is picked up without a restart; a resolved
+ * git that disappears (uninstalled, moved) counts as a failed lookup.
  */
 function resolveGitBin(): string | null {
   if (gitBin) return gitBin;
-  if (missingSince && Date.now() - missingSince < MISSING_GIT_RETRY_MS) return null;
+  if (missingSince !== null && Date.now() - missingSince < MISSING_GIT_RETRY_MS) return null;
   for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
     if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, "git");
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
       if (fs.statSync(candidate).isFile()) {
-        missingSince = 0;
+        missingSince = null;
         return (gitBin = candidate);
       }
     } catch {
@@ -30,6 +31,9 @@ function resolveGitBin(): string | null {
   missingSince = Date.now();
   return null;
 }
+
+/** True while git could not be found (the map then has no ignore rules and no incremental updates). */
+export const gitMissing = (): boolean => missingSince !== null;
 
 /**
  * Runs git without its optional locks (`git status` would otherwise refresh the user's index); null on failure.
@@ -43,7 +47,13 @@ export function git(cwd: string, args: string[], input?: string): Promise<string
       bin,
       ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args],
       { maxBuffer: 256 * 1024 * 1024 },
-      (err, stdout) => resolve(err ? null : stdout)
+      (err, stdout) => {
+        if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+          gitBin = undefined;
+          missingSince = Date.now();
+        }
+        resolve(err ? null : stdout);
+      }
     );
     child.stdin?.end(input);
   });

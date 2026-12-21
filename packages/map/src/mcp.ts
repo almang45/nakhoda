@@ -1,4 +1,5 @@
 import readline from "node:readline";
+import type { DatabaseSync } from "node:sqlite";
 import type { Readable, Writable } from "node:stream";
 import { dbPath, openMap } from "./db.js";
 import { ensureFresh } from "./indexer.js";
@@ -41,6 +42,17 @@ interface Rpc {
   params?: Record<string, unknown>;
 }
 
+/**
+ * "" while the parser loads. With tree-sitter down, the line to put above answers from a map that already holds
+ * parsed files (it cannot update, but is mostly right), or null when there is nothing parsed to answer from.
+ */
+export function parserDownNote(db: DatabaseSync): string | null {
+  const down = runtimeError();
+  if (!down) return "";
+  if (!db.prepare("SELECT 1 FROM files WHERE mtime <> -1 LIMIT 1").get()) return null;
+  return `note: the parser could not load (${down}); this map may be out of date.\n`;
+}
+
 const arg = (a: Record<string, unknown> | undefined, k: string): string => (typeof a?.[k] === "string" ? (a[k]) : "");
 
 /** Answers one tool call from the map of `root`; never throws (a failure is an `isError` answer, the turn goes on). */
@@ -55,19 +67,19 @@ export async function callTool(dataDir: string, root: string, name: string, args
       new Promise<symbol>((r) => (timer = setTimeout(() => r(timedOut), BUILD_TIMEOUT_MS))),
     ]).finally(() => clearTimeout(timer));
     if (fresh === timedOut) return text("map unavailable: the index is still building, try again in a moment.", true);
-    const down = runtimeError();
-    if (down) return text(`map unavailable: the parser could not load (${down})`, true);
     const db = openMap(dbPath(dataDir, root));
     try {
+      const note = parserDownNote(db);
+      if (note === null) return text(`map unavailable: the parser could not load (${runtimeError()})`, true);
       switch (name) {
         case "find_symbol":
-          return text(findSymbol(db, arg(args, "query"), { kind: arg(args, "kind") || undefined }));
+          return text(note + findSymbol(db, arg(args, "query"), { kind: arg(args, "kind") || undefined }));
         case "outline":
-          return text(outline(db, arg(args, "path")));
+          return text(note + outline(db, arg(args, "path")));
         case "who_uses":
-          return text(whoUses(db, arg(args, "name"), { path: arg(args, "path") || undefined }));
+          return text(note + whoUses(db, arg(args, "name"), { path: arg(args, "path") || undefined }));
         default:
-          return text(await projectMap(db, root, arg(args, "path")));
+          return text(note + (await projectMap(db, root, arg(args, "path"))));
       }
     } finally {
       db.close();
@@ -112,8 +124,16 @@ const rpcError = (id: Rpc["id"], code: number, message: string): object => ({ js
 export async function serveStdio(dataDir: string, root: string, input: Readable, output: Writable, handle: Handler = handleMessage): Promise<void> {
   const rl = readline.createInterface({ input });
   const inflight = new Set<Promise<void>>();
+  // Ids still being handled, and those of them the client cancelled: the spec says a cancelled request gets no reply.
+  // The handler itself runs on: an index build is shared and bounded, and its result serves the next call.
+  const pending = new Set<Rpc["id"]>();
+  const cancelled = new Set<Rpc["id"]>();
   const send = (reply: object | null): void => {
     if (reply) output.write(`${JSON.stringify(reply)}\n`);
+  };
+  const reply = (id: Rpc["id"], r: object | null): void => {
+    pending.delete(id);
+    if (!cancelled.delete(id)) send(r);
   };
   for await (const line of rl) {
     if (!line.trim()) continue;
@@ -129,8 +149,20 @@ export async function serveStdio(dataDir: string, root: string, input: Readable,
       continue;
     }
     const req = msg as Rpc;
+    if (req.method === "notifications/cancelled") {
+      const id = req.params?.requestId as Rpc["id"];
+      if (pending.has(id)) cancelled.add(id);
+      continue;
+    }
+    const isRequest = req.id !== undefined && req.id !== null;
+    if (isRequest) pending.add(req.id);
     const job: Promise<void> = handle(dataDir, root, req)
-      .then(send, (err: unknown) => send(req.id === undefined || req.id === null ? null : rpcError(req.id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`)))
+      .then(
+        (r) => (isRequest ? reply(req.id, r) : send(r)),
+        (err: unknown) => {
+          if (isRequest) reply(req.id, rpcError(req.id, -32603, `Internal error: ${err instanceof Error ? err.message : String(err)}`));
+        }
+      )
       .finally(() => inflight.delete(job));
     inflight.add(job);
   }

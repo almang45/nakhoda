@@ -12,13 +12,17 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+vi.mock("@nakhoda/map", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@nakhoda/map")>()),
+  gitMissing: vi.fn(() => false),
+}));
 vi.mock("../src/ops/index.js", async () => ({
   OpsManager: (await import("./runtimeMocks.js")).MockOpsManager,
 }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { assembleAgentContext } = await import("../src/agentContext.js");
-const { updateMap } = await import("@nakhoda/map");
+const { gitMissing, updateMap } = await import("@nakhoda/map");
 const { claudeChatArgs } = await import("../src/runtime/chatRunner.js");
 
 describe("project brief in the agent context", () => {
@@ -110,6 +114,15 @@ describe("project brief in the agent context", () => {
     expect(await turn("six")).toBe("six");
     const warns = vi.mocked(process.stderr.write).mock.calls.filter(([line]) => String(line).includes("map_build_incomplete"));
     expect(warns).toHaveLength(1);
+  });
+
+  it("warns once that git is missing", async () => {
+    vi.mocked(gitMissing).mockReturnValue(true);
+    await build();
+    await build();
+    const warns = vi.mocked(process.stderr.write).mock.calls.filter(([line]) => String(line).includes("git_missing"));
+    expect(warns).toHaveLength(1);
+    expect(String(warns[0][0])).toContain("no ignore rules");
   });
 
   it("logs an incomplete build again after a build of that repo has finished", async () => {

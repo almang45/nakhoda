@@ -140,31 +140,47 @@ export function wasmDir(): string {
 
 let init: Promise<void> | null = null;
 const parsers = new Map<string, Parser>();
+/** A remembered load failure stops being an answer after this long, so a grammar fixed in place is picked up. */
+export const FAILURE_TTL_MS = 60_000;
+interface Failure {
+  error: string;
+  at: number;
+}
 /**
- * Load failures and the grammar folder they happened in: retrying every file is pointless until that folder changes.
- * `runtime` is tree-sitter.wasm itself (no language can load), `byLang` a single grammar.
+ * Load failures and the grammar folder they happened in: retrying every file is pointless until that folder changes
+ * or FAILURE_TTL_MS has passed. `runtime` is tree-sitter.wasm itself (no language can load), `byLang` a single grammar.
  */
-let failures: { dir: string; runtime: string | null; byLang: Map<LangId, string> } = { dir: "", runtime: null, byLang: new Map() };
+let failures: { dir: string; runtime: Failure | null; byLang: Map<LangId, Failure> } = { dir: "", runtime: null, byLang: new Map() };
 
+const failure = (err: unknown): Failure => ({ error: err instanceof Error ? err.message : String(err), at: Date.now() });
+const live = (f: Failure | null | undefined): string | null => (f && Date.now() - f.at < FAILURE_TTL_MS ? f.error : null);
+
+// Keyed on the env value: tests (and a pinned folder) change it, the package lookup behind it is a file system walk.
+let dirMemo: { pinned: string | undefined; dir: string } | null = null;
 const currentDir = (): string => {
+  const pinned = process.env.NAKHODA_MAP_WASM_DIR;
+  if (dirMemo && dirMemo.pinned === pinned) return dirMemo.dir;
+  let dir = "";
   try {
-    return wasmDir();
+    dir = wasmDir();
   } catch {
-    return "";
+    // no grammar folder anywhere: "" never matches a real one
   }
+  dirMemo = { pinned, dir };
+  return dir;
 };
 
 const known = (): typeof failures | null => (failures.dir === currentDir() ? failures : null);
 
-/** Why `id` cannot be parsed with the current grammar folder, when a load already failed there; null otherwise. */
+/** Why `id` cannot be parsed with the current grammar folder, when a load failed there recently; null otherwise. */
 export function grammarError(id: LangId): string | null {
   const f = known();
-  return f ? (f.runtime ?? f.byLang.get(id) ?? null) : null;
+  return f ? (live(f.runtime) ?? live(f.byLang.get(id))) : null;
 }
 
-/** Why no language can be parsed with the current grammar folder (tree-sitter.wasm did not load); null otherwise. */
+/** Why no language can be parsed with the current grammar folder (tree-sitter.wasm did not load recently); null otherwise. */
 export function runtimeError(): string | null {
-  return known()?.runtime ?? null;
+  return live(known()?.runtime);
 }
 
 /** tree-sitter.wasm: the copy inside web-tree-sitter, unless a pinned folder carries its own. */
@@ -189,17 +205,16 @@ function wasmBytes(file: string): Uint8Array {
   return bytes;
 }
 
-async function loadParser(id: LangId): Promise<Parser> {
-  const dir = wasmDir();
+async function loadParser(id: LangId, dir: string): Promise<Parser> {
   if (!init) {
     try {
       init = Parser.init({ wasmBinary: wasmBytes(runtimeWasm(dir)) });
     } catch (err) {
-      failures.runtime = err instanceof Error ? err.message : String(err);
+      failures.runtime = failure(err);
       throw err;
     }
     init = init.catch((err: unknown) => {
-      failures.runtime = err instanceof Error ? err.message : String(err);
+      failures.runtime = failure(err);
       init = null; // a later grammar folder may work
       throw err;
     });
@@ -222,9 +237,9 @@ async function parserFor(id: LangId): Promise<Parser> {
   const memo = grammarError(id);
   if (memo) throw new Error(memo);
   try {
-    return await loadParser(id);
+    return await loadParser(id, dir || wasmDir()); // "" = no folder found: wasmDir() throws the reason
   } catch (err) {
-    failures.byLang.set(id, err instanceof Error ? err.message : String(err));
+    failures.byLang.set(id, failure(err));
     throw err;
   }
 }

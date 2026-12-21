@@ -31,6 +31,27 @@ describe("nakhoda map without tree-sitter.wasm", () => {
     await expect(runMapCommand(["map", "find", "greet"], io, root, dataDir)).rejects.toThrow(/^map unavailable/);
   });
 
+  it("answers queries from a map built before the parser broke, with a note line first", async () => {
+    const root = repo();
+    fs.writeFileSync(path.join(root, "b.ts"), "export function beta() {}\n");
+    const dataDir = tmp("data");
+    const lines: string[] = [];
+    const io = { log: (l: string) => lines.push(l) };
+    await runMapCommand(["map", "build"], io, root, dataDir);
+    // A fresh copy of the library has not loaded tree-sitter yet, so the broken folder now fails it.
+    vi.resetModules();
+    vi.stubEnv("NAKHODA_MAP_WASM_DIR", tmp("empty-grammars"));
+    const fresh = await import("../src/mapCommands.js");
+    fs.writeFileSync(path.join(root, "a.ts"), "export function greet2() {}\n");
+    lines.length = 0;
+    await fresh.runMapCommand(["map", "find", "beta"], io, root, dataDir);
+    expect(lines[0]).toMatch(/^note: the parser could not load \(.*\); this map may be out of date\.$/);
+    expect(lines.join("\n")).toContain("b.ts:1");
+    lines.length = 0;
+    await fresh.runMapCommand(["map", "stats", "--json"], io, root, dataDir);
+    expect(JSON.parse(lines.join("\n"))).toMatchObject({ files: 2, stale: expect.stringMatching(/tree-sitter\.wasm/) as unknown });
+  });
+
   it("exits 1 with the message through the entry point", async () => {
     vi.stubEnv("NAKHODA_MAP_WASM_DIR", tmp("empty-grammars"));
     vi.stubEnv("NAKHODA_DATA", tmp("data"));

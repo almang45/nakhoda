@@ -1,8 +1,9 @@
 import path from "node:path";
-import { serveStdio, ensureFresh, findSymbol, openMap, dbPath, outline, repoRoot, runtimeError, stats, tree, updateMap, whoUses } from "@nakhoda/map";
+import { serveStdio, ensureFresh, findSymbol, openMap, dbPath, outline, parserDownNote, repoRoot, runtimeError, stats, tree, updateMap, whoUses } from "@nakhoda/map";
 
 const USAGE = `Usage: nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
-       options: --root DIR (default: the git root of the current folder), --json (build, stats)`;
+       options: --root DIR (default: the git root of the current folder), --json (build, stats; stats adds "stale"
+       with the reason when the parser could not load and the counts may be out of date)`;
 
 export interface MapIo {
   log(line: string): void;
@@ -56,12 +57,16 @@ export async function runMapCommand(argv: string[], io: MapIo, cwd: string, data
   }
 
   await ensureFresh({ dataDir, root });
-  failIfParserDown();
   const db = openMap(dbPath(dataDir, root));
   try {
+    // A stored map still answers while the parser is down, flagged as possibly stale; an empty one cannot.
+    const note = parserDownNote(db);
+    if (note === null) failIfParserDown();
+    else if (note && !json) io.log(note.trimEnd());
     if (sub === "stats") {
       const s = stats(db, dataDir, root);
-      io.log(json ? JSON.stringify(s) : `${s.root}\n${s.files} files, ${s.symbols} symbols, ${s.refs} refs (${(s.bytes / 1024).toFixed(0)} KiB)\n${s.languages.map((l) => `${l.lang}: ${l.files}`).join(", ")}\ndb: ${s.db}`);
+      // JSON carries the note as `stale` (the parser's load error), so a script can tell the counts may be old.
+      io.log(json ? JSON.stringify(note ? { ...s, stale: runtimeError() } : s) : `${s.root}\n${s.files} files, ${s.symbols} symbols, ${s.refs} refs (${(s.bytes / 1024).toFixed(0)} KiB)\n${s.languages.map((l) => `${l.lang}: ${l.files}`).join(", ")}\ndb: ${s.db}`);
     } else if (sub === "find") {
       if (!args[0]) throw new Error(USAGE);
       io.log(findSymbol(db, args[0], { kind: flag(rest, "--kind") }).trimEnd());
