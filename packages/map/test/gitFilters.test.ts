@@ -52,9 +52,19 @@ describe("repository-defined git filters", () => {
     expect(fs.readdirSync(marks)).toEqual([]);
   });
 
-  it("map the folder without git when a filter name cannot be passed safely", async () => {
+  it("switch off a filter whose name has characters other than letters and digits", async () => {
+    const { root, marks } = hostileRepo("x@y.z");
+    expect(await updateMap({ dataDir: tmp("data"), root })).toMatchObject({ symbols: 1 });
+    expect(fs.readdirSync(marks)).toEqual([]);
+  });
+
+  it("skip only git status when a filter name cannot be passed safely, keeping the ignore rules", async () => {
     const { root, marks } = hostileRepo("a=b");
-    expect(await updateMap({ dataDir: tmp("data"), root })).toMatchObject({ full: true, symbols: 1 });
+    fs.writeFileSync(path.join(root, ".gitignore"), "secret.ts\n");
+    fs.writeFileSync(path.join(root, "secret.ts"), "export function hidden() {}\n");
+    const dataDir = tmp("data");
+    expect(await updateMap({ dataDir, root })).toMatchObject({ files: 1, symbols: 1 });
+    expect(await updateMap({ dataDir, root })).toMatchObject({ files: 1, symbols: 1 });
     expect(fs.readdirSync(marks)).toEqual([]);
   });
 

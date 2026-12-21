@@ -60,8 +60,6 @@ interface GitState {
   dirty: string[] | null;
 }
 
-const FILTER_NAME = /^[A-Za-z0-9_.-]+$/;
-
 /**
  * `-c` arguments switching off every clean/process filter defined in a config git reads for `root`: `git status`
  * runs them on modified files, and a repository's own .git/config can name any program. An empty command is "no
@@ -78,7 +76,8 @@ async function filterOverrides(root: string): Promise<string[] | null> {
   const names = new Set(out.split("\0").filter(Boolean).map((e) => e.split("\n")[0].replace(/^filter\./, "").replace(/\.[^.]*$/, "")));
   const args: string[] = [];
   for (const name of names) {
-    if (!FILTER_NAME.test(name)) return null;
+    // git splits `-c` at the first `=`; any other character (space, `@`, dots) stays inside the name.
+    if (name.includes("=")) return null;
     args.push("-c", `filter.${name}.clean=`, "-c", `filter.${name}.process=`, "-c", `filter.${name}.required=false`);
   }
   return args;
@@ -86,11 +85,11 @@ async function filterOverrides(root: string): Promise<string[] | null> {
 
 async function gitState(root: string): Promise<GitState> {
   const head = (await git(root, ["rev-parse", "HEAD"]))?.trim() || undefined;
-  const filters = await filterOverrides(root);
-  // A filter that cannot be switched off: map the folder as plain files, without git status.
-  if (filters === null) return { head: undefined, inGit: false, dirty: null };
   const inGit = !!head || (await git(root, ["rev-parse", "--git-dir"])) !== null;
   if (!head) return { head, inGit, dirty: null };
+  // Filters that cannot be switched off: no git status (dirty unknown), the rest of git (ignore rules, HEAD) still holds.
+  const filters = await filterOverrides(root);
+  if (filters === null) return { head, inGit, dirty: null };
   const status = await git(root, [...filters, "status", "--porcelain", "-z", "-uall", "--no-renames"]);
   if (status === null) return { head, inGit, dirty: null };
   // status paths are relative to the git top level, ls-files/diff --relative to `root`.
