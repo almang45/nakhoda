@@ -6,7 +6,7 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
-    unicode = { activeVersion: "6" };
+    unicode = { activeVersion: "6", register: vi.fn() };
     loadAddon = vi.fn();
     attachCustomKeyEventHandler = vi.fn();
     open = vi.fn();
@@ -21,7 +21,7 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = vi.fn(); } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
+vi.mock("../src/terminalWidths", () => ({ EMOJI_WIDTHS_VERSION: "11-vs16", emojiWidths: () => ({}) }));
 vi.mock("../src/api", () => ({ api: {}, getWsBase: () => "ws://localhost" }));
 vi.mock("../src/auth", () => ({ wsProtocols: () => [] }));
 vi.mock("../src/components/ChangesPanel", () => ({ ChangesPanel: () => null }));
