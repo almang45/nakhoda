@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ACTION_ARGS, ACTION_IDS, parseChord, type KeymapFile, type KeymapIssue } from "@nakhoda/shared";
+import { ACTION_ARGS, ACTION_IDS, parseChord, type KeymapFile, type KeymapIssue, type KeymapState } from "@nakhoda/shared";
 import { FolderOpen, RefreshCw, RotateCcw, X } from "lucide-react";
 import { api } from "../api";
 import { bindingTitle } from "../keymap/actions";
@@ -18,6 +18,8 @@ export interface KeyboardProps {
   mac: boolean;
   /** keymap.json itself has problems: a save would drop what the daemon could not read. */
   locked: boolean;
+  /** The daemon's answer to a save or reload, applied at once instead of waiting for keymap_updated. */
+  onLoaded: (state: KeymapState) => void;
 }
 
 /** One row per binding key; space.select gets one per digit. */
@@ -29,7 +31,7 @@ const buttonClass =
   "flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:border-indigo-500 disabled:opacity-40";
 
 /** Settings → Keyboard: rebinds UI actions; saved to keymap.json, which the daemon broadcasts back. */
-export function KeyboardSection({ overrides, defaults, resolved, issues, menuChords, mac, locked }: Readonly<KeyboardProps>) {
+export function KeyboardSection({ overrides, defaults, resolved, issues, menuChords, mac, locked, onLoaded }: Readonly<KeyboardProps>) {
   const [recording, setRecording] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ chord: string; key: string; other: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +42,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
     setBusy(true);
     setError(null);
     try {
-      await api.saveKeymap(next);
+      onLoaded(await api.saveKeymap(next));
     } catch (err) {
       setError(`Could not save keymap.json: ${errorText(err)}`);
     } finally {
@@ -94,7 +96,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
 
   const reload = () => {
     setError(null);
-    api.getKeymap(true).catch((err: unknown) => setError(`Could not reload keymap.json: ${errorText(err)}`));
+    api.getKeymap(true).then(onLoaded).catch((err: unknown) => setError(`Could not reload keymap.json: ${errorText(err)}`));
   };
   const reveal = () => {
     setError(null);

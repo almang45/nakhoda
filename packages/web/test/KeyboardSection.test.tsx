@@ -17,10 +17,12 @@ const { isOverridden, resetBinding, setOverride } = await import("../src/keymap/
 
 const defaults: KeymapFile = { "ctrl-shift-f": "terminal.find", "alt-down": "workspace.next", "cmd-t": "workspace.new" };
 
+const onLoaded = vi.fn();
+
 function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set(), locked = false) {
   const resolved = resolveKeymap(defaults, overrides, menuChords);
   return render(
-    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={false} locked={locked} />
+    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={false} locked={locked} onLoaded={onLoaded} />
   );
 }
 
@@ -78,6 +80,8 @@ describe("KeyboardSection", () => {
     window.dispatchEvent(e);
     expect(e.defaultPrevented).toBe(true);
     await waitFor(() => expect(api.saveKeymap).toHaveBeenCalledWith({ "ctrl-shift-j": "nav.crew" }));
+    // Applied from the PUT answer, so the next edit builds on it even if the websocket lags.
+    await waitFor(() => expect(onLoaded).toHaveBeenCalledWith({ bindings: { "ctrl-shift-j": "nav.crew" }, issues: [] }));
   });
 
   it("cancels recording with Escape and refuses chords that need a modifier", () => {
@@ -135,6 +139,7 @@ describe("KeyboardSection", () => {
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
     expect(api.getKeymap).toHaveBeenCalledWith(true);
+    await waitFor(() => expect(onLoaded).toHaveBeenCalledWith({ bindings: {}, issues: [] }));
     vi.mocked(api.revealKeymap).mockRejectedValueOnce(new Error("Opening files is only allowed from this machine"));
     fireEvent.click(screen.getByRole("button", { name: "Reveal keymap.json" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
