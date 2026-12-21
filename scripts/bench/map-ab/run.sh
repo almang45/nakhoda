@@ -99,7 +99,17 @@ for v in $(compgen -e | grep -E '^(NAKHODA|JIDOKA)_' || true); do unset "$v"; do
 
 # Real path (macOS: /var -> /private/var): the daemon keys the map by the realpath'd repo root, so the pre-build
 # below must use the same string or turn 1 starts on a map of its own.
-tmp="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/nakhoda-map-ab.XXXXXX")" && pwd -P)"
+# Checked before the cleanup trap exists: a failed mktemp gave "", `cd ""` kept the start dir and cleanup removed it.
+tmp_root="${TMPDIR:-/tmp}"
+tmp_root="${tmp_root%/}"
+tmp="$(mktemp -d "${tmp_root}/nakhoda-map-ab.XXXXXX")" \
+  || { echo "run.sh: cannot create a temp dir under ${tmp_root}" >&2; exit 1; }
+case "$tmp" in
+  "${tmp_root}"/nakhoda-map-ab.?*) [ -d "$tmp" ] || { echo "run.sh: mktemp gave no directory: ${tmp}" >&2; exit 1; } ;;
+  *) echo "run.sh: mktemp gave a path outside ${tmp_root}: ${tmp}" >&2; exit 1 ;;
+esac
+tmp_parent="$(cd "$tmp_root" && pwd -P)"
+tmp="$(cd "$tmp" && pwd -P)"
 sock="nakhoda-mapab-$$"
 export NAKHODA_TMUX_SOCKET="$sock"
 export NAKHODA_DATA="${tmp}/data"
@@ -130,7 +140,11 @@ cleanup() {
   case "$sock" in
     nakhoda-mapab-*) tmux -L "$sock" kill-server 2>/dev/null || true ;;
   esac
-  rm -rf "$tmp"
+  # Never anything but this run's own temp dir, whatever an edit above does to $tmp.
+  case "$tmp" in
+    "${tmp_parent}"/nakhoda-map-ab.?*) rm -rf "$tmp" ;;
+    *) echo "run.sh: not removing '${tmp}': not this run's temp dir" >&2 ;;
+  esac
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
