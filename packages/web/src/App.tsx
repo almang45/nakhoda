@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type {
   CrewJob,
   CrewMember,
@@ -613,7 +614,8 @@ export function App() {
 
   /** Closes the palette and gives the keyboard back to the terminal last typed in, before the picked item runs. */
   const closePalette = () => {
-    setPalette(null);
+    // Unmounted now, so its Escape entry is gone before the item runs: ⌘W would otherwise just close the palette again.
+    flushSync(() => setPalette(null));
     const last = lastTerminalInput.current;
     if (last?.isConnected) last.focus();
   };

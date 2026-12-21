@@ -220,8 +220,8 @@ describe("App command palette (Linux defaults)", () => {
     const box = screen.getByRole("combobox", { name: "Command palette" });
     expect(document.activeElement).toBe(box);
     const labels = screen.getAllByRole("option").map((o) => o.textContent);
-    expect(labels).toContain("Next workspaceworkspace.nextCtrl+Shift+]");
-    expect(labels).toContain("Show space 1space.select:1Ctrl+1");
+    expect(labels).toContain("Next workspaceworkspace.nextAlt+↓");
+    expect(labels).toContain("Show space 1space.select:1Alt+1");
     // Not offered: no second space, no second pane, the palette itself.
     expect(labels.some((l) => l?.startsWith("Show space 2"))).toBe(false);
     expect(labels.some((l) => l?.startsWith("Focus the other pane"))).toBe(false);
@@ -236,6 +236,17 @@ describe("App command palette (Linux defaults)", () => {
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(shown()).toEqual(["b"]);
+  });
+
+  it("closes the workspace from the palette like the chord does", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    screen.getByLabelText("a input").focus();
+    palette();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "close workspace" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Press Alt+Shift+W again to close a")).toBeTruthy();
   });
 
   it("runs a find from the palette in the terminal that had focus", () => {
