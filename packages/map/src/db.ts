@@ -79,6 +79,8 @@ export function openMap(file: string, busyMs = 10_000): DatabaseSync {
     db = undefined;
   }
   db?.close();
+  // shortcut: two openers of an older schema can race here (one deletes what the other just rebuilt); harmless
+  // while SCHEMA is 1. With the first bump, reset older schemas in place inside BEGIN IMMEDIATE (drop tables, DDL).
   removeDb(file);
   return openRaw(file, busyMs);
 }
