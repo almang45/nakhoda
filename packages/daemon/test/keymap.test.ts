@@ -23,7 +23,7 @@ vi.mock("../src/openPath.js", async (importOriginal) => ({
   openPath: vi.fn(async (candidates: string[]) => ({ target: candidates[0], revealed: true })),
 }));
 
-const { KEYMAP_DEBOUNCE_MS, KeymapInvalidError, KeymapStore, MAX_KEYMAP_BYTES } = await import("../src/keymap.js");
+const { KEYMAP_DEBOUNCE_MS, KeymapFileProblemsError, KeymapInvalidError, KeymapStore, MAX_KEYMAP_BYTES } = await import("../src/keymap.js");
 const { startServer } = await import("../src/server.js");
 const { openPath } = await import("../src/openPath.js");
 
@@ -112,6 +112,25 @@ describe("KeymapStore.save", () => {
     expect((err as Error).message).toBe("keymap has 1 invalid entry");
     expect(new KeymapInvalidError([]).message).toBe("keymap has 0 invalid entries");
     expect(await fs.readFile(file(), "utf8")).toBe('{"ctrl-j":"workspace.next"}');
+  });
+});
+
+describe("KeymapStore.save over a file with problems", () => {
+  it("refuses, keeps every hand-written entry and reports the problems", async () => {
+    const broken = '{ "ctrl-j": "workspace.next", "ctrl-k": "workspace.prev", }';
+    await fs.writeFile(file(), broken);
+    const onChange = vi.fn();
+    const store = new KeymapStore(dir, onChange);
+    const err = await store.save({ "ctrl-l": "nav.crew" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeymapFileProblemsError);
+    expect((err as InstanceType<typeof KeymapFileProblemsError>).status).toBe(409);
+    expect(await fs.readFile(file(), "utf8")).toBe(broken);
+    // The client learns why, even if it had loaded the file before the bad edit.
+    expect(onChange.mock.calls[0][0].issues[0].error).toMatch(/not valid JSON/);
+
+    await fs.writeFile(file(), '{"ctrl-j":"workspace.next","ctrl-k":"pane.zoom"}');
+    await expect(store.save({ "ctrl-j": "workspace.next" })).rejects.toBeInstanceOf(KeymapFileProblemsError);
+    expect(await fs.readFile(file(), "utf8")).toContain("pane.zoom");
   });
 });
 
@@ -207,6 +226,13 @@ describe("keymap routes and events", () => {
     });
     expect(await fs.readFile(file(), "utf8")).toBe('{"ctrl-j":"workspace.next","ctrl-k":"nope"}');
 
+    // The file on disk still has the "nope" entry: saving now would drop it.
+    const refused = await api("/api/keymap", { method: "PUT", body: JSON.stringify({ "ctrl-l": "nav.crew" }) });
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as KeymapState).issues).toHaveLength(1);
+    expect(await fs.readFile(file(), "utf8")).toBe('{"ctrl-j":"workspace.next","ctrl-k":"nope"}');
+
+    await fs.writeFile(file(), '{"ctrl-j":"workspace.next"}');
     const ok = await api("/api/keymap", { method: "PUT", body: JSON.stringify({ "ctrl-l": "nav.crew" }) });
     expect(ok.status).toBe(200);
     expect(events).toContainEqual({ type: "keymap_updated", bindings: { "ctrl-l": "nav.crew" }, issues: [] });

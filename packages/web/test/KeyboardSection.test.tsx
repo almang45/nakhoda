@@ -17,10 +17,10 @@ const { isOverridden, resetBinding, setOverride } = await import("../src/keymap/
 
 const defaults: KeymapFile = { "ctrl-shift-f": "terminal.find", "alt-down": "workspace.next", "cmd-t": "workspace.new" };
 
-function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set()) {
+function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set(), locked = false) {
   const resolved = resolveKeymap(defaults, overrides, menuChords);
   return render(
-    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={false} />
+    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={false} locked={locked} />
   );
 }
 
@@ -46,6 +46,15 @@ describe("keymap edits", () => {
 });
 
 describe("KeyboardSection", () => {
+  it("does not edit while keymap.json has problems, so a save cannot drop the entries it could not read", () => {
+    renderSection({ "ctrl-j": "workspace.next" }, [{ chord: "", value: null, error: "keymap.json is not valid JSON: x" }], new Set(), true);
+    expect(screen.getByText(/Editing here is off until keymap.json is fixed/)).toBeTruthy();
+    for (const name of ["Record a chord for Next workspace", "Unbind Ctrl+J from Next workspace", "Reset Next workspace"]) {
+      expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+    }
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: /Reload/ }).disabled).toBe(false);
+  });
+
   it("lists every action with its chords and the file's problems", () => {
     renderSection({}, [
       { chord: "", value: null, error: "keymap.json is not valid JSON: x" },

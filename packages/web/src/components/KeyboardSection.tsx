@@ -16,6 +16,8 @@ export interface KeyboardProps {
   issues: KeymapIssue[];
   menuChords: ReadonlySet<string>;
   mac: boolean;
+  /** keymap.json itself has problems: a save would drop what the daemon could not read. */
+  locked: boolean;
 }
 
 /** One row per binding key; space.select gets one per digit. */
@@ -27,7 +29,7 @@ const buttonClass =
   "flex items-center gap-1 rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:border-indigo-500 disabled:opacity-40";
 
 /** Settings → Keyboard: rebinds UI actions; saved to keymap.json, which the daemon broadcasts back. */
-export function KeyboardSection({ overrides, defaults, resolved, issues, menuChords, mac }: Readonly<KeyboardProps>) {
+export function KeyboardSection({ overrides, defaults, resolved, issues, menuChords, mac, locked }: Readonly<KeyboardProps>) {
   const [recording, setRecording] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ chord: string; key: string; other: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -127,6 +129,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
               {issue.chord ? <span className="font-mono">{issue.chord}</span> : "keymap.json"}: {issue.error}
             </li>
           ))}
+          {locked && <li>Editing here is off until keymap.json is fixed by hand (then Reload): saving now would drop these entries.</li>}
         </ul>
       )}
       {error && (
@@ -176,7 +179,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
                           <button
                             type="button"
                             aria-label={`Unbind ${label(chord)} from ${title}`}
-                            disabled={busy}
+                            disabled={busy || locked}
                             onClick={() => void save(setOverride(overrides, defaults, chord, null))}
                             className="text-slate-400 hover:text-rose-300"
                           >
@@ -193,7 +196,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
                       type="button"
                       aria-label={`Record a chord for ${title}`}
                       aria-pressed={recording === key}
-                      disabled={busy}
+                      disabled={busy || locked}
                       onClick={() => {
                         setError(null);
                         setConflict(null);
@@ -207,7 +210,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
                       <button
                         type="button"
                         aria-label={`Reset ${title}`}
-                        disabled={busy}
+                        disabled={busy || locked}
                         onClick={() => void save(resetBinding(overrides, defaults, key))}
                         className={buttonClass}
                       >

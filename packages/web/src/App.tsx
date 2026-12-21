@@ -841,6 +841,7 @@ export function App() {
                   issues: [...keymapFile.issues, ...keymap.issues],
                   menuChords: MENU_CHORDS,
                   mac: IS_MAC,
+                  locked: keymapFile.issues.length > 0,
                 }}
               />
             ) : nav === "memory" ? (

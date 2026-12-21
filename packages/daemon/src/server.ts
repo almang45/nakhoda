@@ -847,7 +847,7 @@ export async function startServer(options: {
         return;
       }
       if (err instanceof KeymapInvalidError) {
-        sendJson(res, 400, { error: err.message, issues: err.issues });
+        sendJson(res, err.status, { error: err.message, issues: err.issues });
         return;
       }
       if (err instanceof HttpError || err instanceof ValidationError) {

@@ -11,8 +11,18 @@ export const KEYMAP_DEBOUNCE_MS = 200;
 
 /** A PUT whose keymap has issues: nothing was written. */
 export class KeymapInvalidError extends Error {
+  readonly status: number = 400;
   constructor(readonly issues: KeymapIssue[]) {
     super(`keymap has ${issues.length} invalid ${issues.length === 1 ? "entry" : "entries"}`);
+  }
+}
+
+/** keymap.json on disk has problems: a save would drop what the daemon could not read, so nothing was written. */
+export class KeymapFileProblemsError extends KeymapInvalidError {
+  override readonly status = 409;
+  constructor(issues: KeymapIssue[]) {
+    super(issues);
+    this.message = "keymap.json has problems; fix it by hand, then save again";
   }
 }
 
@@ -45,10 +55,14 @@ export class KeymapStore {
     for (const issue of next.issues) {
       logEvent("warn", "keymap", "invalid_binding", { chord: issue.chord, error: issue.error });
     }
+    this.adopt(next);
+    return next;
+  }
+
+  private adopt(next: KeymapState): void {
     const changed = !sameState(this.state, next);
     this.state = next;
     if (changed) this.onChange(next);
-    return next;
   }
 
   private async read(): Promise<KeymapState> {
@@ -72,15 +86,21 @@ export class KeymapStore {
     return validateKeymap(raw);
   }
 
-  /** Replaces the whole file; any issue rejects the save and leaves the file as it was. */
+  /**
+   * Replaces the whole file; any issue rejects the save and leaves the file as it was. So does a file on disk
+   * with problems: the overrides a client sends hold only the entries the daemon could read.
+   */
   async save(raw: unknown): Promise<KeymapState> {
     const next = validateKeymap(raw);
     if (next.issues.length > 0) throw new KeymapInvalidError(next.issues);
+    const onDisk = await this.read();
+    if (onDisk.issues.length > 0) {
+      this.adopt(onDisk);
+      throw new KeymapFileProblemsError(onDisk.issues);
+    }
     await writeFileAtomic(this.file, `${JSON.stringify(next.bindings, null, 2)}\n`, { mode: 0o600 });
     logEvent("info", "keymap", "saved", { bindings: Object.keys(next.bindings).length });
-    const changed = !sameState(this.state, next);
-    this.state = next;
-    if (changed) this.onChange(next);
+    this.adopt(next);
     return next;
   }
 
