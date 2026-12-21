@@ -1622,8 +1622,8 @@ export class NakhodaHarness {
   /**
    * The repo brief for a chat turn. A build that did not finish leaves the chat's known brief in place, so a repo
    * whose index never completes holds back only the brief, and role or memory changes are still pointed to.
-   * A frozen chat with no known brief takes a partial one as known, but not the "" of a read that threw; a first
-   * snapshot is marked `read.degraded`.
+   * A frozen chat with no known brief takes a partial one as known, but not the "" of a read that threw or of an index
+   * without a full build; a first snapshot is marked `read.degraded`.
    */
   private async turnBrief(ws: Workspace, frozen: { brief?: string } | undefined, read: { degraded: boolean }): Promise<string> {
     const built = { degraded: false };
@@ -1635,7 +1635,8 @@ export class NakhodaHarness {
       return "";
     });
     if (!built.degraded) return brief;
-    if (frozen && (frozen.brief !== undefined || !threw)) return frozen.brief ?? brief;
+    // The "" of a read that threw or of a map without a full build is no brief at all, so it is not taken as known.
+    if (frozen && (frozen.brief !== undefined || (!threw && brief !== ""))) return frozen.brief ?? brief;
     read.degraded = true;
     return brief;
   }

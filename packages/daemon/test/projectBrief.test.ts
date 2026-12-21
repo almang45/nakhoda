@@ -122,6 +122,26 @@ describe("project brief in the agent context", () => {
     expect(await turn("four")).toBe("four");
   });
 
+  it("points a frozen chat to the brief exactly once when the first full build lands after its start", async () => {
+    const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
+    const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    const turn = async (text: string): Promise<string> => {
+      await harness.sendMessage(chatWs.id, text);
+      const t = chat.turns.at(-1)!;
+      t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      t.cb.onComplete("ok");
+      return t.prompt;
+    };
+    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    await turn("one");
+    // Still no full build: the gated "" is not a brief the chat now knows, so nothing to point to.
+    expect(await turn("two")).toBe("two");
+    refresh.mockResolvedValue(true);
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    expect(await turn("three")).toMatch(/changed since this chat started.*\n\nthree$/s);
+    expect(await turn("four")).toBe("four");
+  });
+
   it("forgets logged incomplete repos past MAX_INCOMPLETE_MAPS instead of growing", async () => {
     vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
     const seen = (harness as unknown as { incompleteMaps: Set<string> }).incompleteMaps;
