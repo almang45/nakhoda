@@ -6,9 +6,10 @@ import type { Workspace } from "@nakhoda/shared";
 const term = vi.hoisted(() => ({
   line: "",
   provider: null as ILinkProvider | null,
-  unicode: null as { activeVersion: string; register: unknown } | null,
+  unicode: null as { activeVersion: string; versions: string[]; register: unknown } | null,
   loadAddon: null as ReturnType<typeof vi.fn> | null,
   widths: null as object | null,
+  versions: ["6", "11"],
 }));
 
 vi.mock("@xterm/xterm", () => ({
@@ -17,7 +18,7 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     buffer = { active: { getLine: () => ({ translateToString: () => term.line }) } };
     loadAddon = vi.fn();
-    unicode = { activeVersion: "6", register: vi.fn() };
+    unicode = { activeVersion: "6", versions: term.versions, register: vi.fn() };
     constructor() {
       term.unicode = this.unicode;
       term.loadAddon = this.loadAddon;
@@ -106,6 +107,17 @@ describe("TerminalPane widths", () => {
     expect(term.unicode?.register).not.toHaveBeenCalled();
     expect(term.loadAddon).toHaveBeenCalledWith(expect.any(Unicode11Addon));
     expect(term.unicode?.activeVersion).toBe("11");
+  });
+
+  it("stays on Unicode 6 when the fallback addon registers no Unicode 11 either", () => {
+    term.widths = null;
+    const warn = vi.spyOn(console, "warn").mockReturnValue(undefined);
+    term.versions = ["6"];
+    render(<TerminalPane workspace={workspace} />);
+    expect(term.unicode?.activeVersion).toBe("6");
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+    term.versions = ["6", "11"];
   });
 });
 

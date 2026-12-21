@@ -145,7 +145,10 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     const widths = emojiWidths();
     if (widths) term.unicode.register(widths);
     else term.loadAddon(new Unicode11Addon());
-    term.unicode.activeVersion = widths ? EMOJI_WIDTHS_VERSION : "11";
+    if (widths) term.unicode.activeVersion = EMOJI_WIDTHS_VERSION;
+    // xterm's setter throws on an unregistered version, which would stop the pane mounting.
+    else if (term.unicode.versions.includes("11")) term.unicode.activeVersion = "11";
+    else console.warn("Unicode11Addon registered no Unicode 11 widths; keeping xterm's default Unicode 6");
     termRef.current = term;
     searchRef.current = search;
     const unregister = registerTerminal(workspace.id, term);

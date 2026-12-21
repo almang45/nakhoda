@@ -22,7 +22,13 @@ function unicode11(): IUnicodeVersionProvider | undefined {
  * Null when the addon no longer hands out its provider; callers then load the addon as is.
  */
 export function emojiWidths(): IUnicodeVersionProvider | null {
-  const base = unicode11();
+  let base: IUnicodeVersionProvider | undefined;
+  try {
+    base = unicode11();
+  } catch (err) {
+    console.warn("Unicode11Addon failed to activate; using plain Unicode 11 widths", err);
+    return null;
+  }
   if (!base) {
     console.warn("Unicode11Addon registered no provider; using plain Unicode 11 widths");
     return null;

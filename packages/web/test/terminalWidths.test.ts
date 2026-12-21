@@ -60,4 +60,19 @@ describe("emojiWidths fallback", () => {
     expect(fresh()).toBeNull();
     expect(warn).toHaveBeenCalledOnce();
   });
+
+  it("warns and returns null when the addon's activate throws", async () => {
+    vi.resetModules();
+    vi.doMock("@xterm/addon-unicode11", () => ({
+      Unicode11Addon: class {
+        activate() {
+          throw new Error("boom");
+        }
+      },
+    }));
+    const warn = vi.spyOn(console, "warn").mockReturnValue(undefined);
+    const { emojiWidths: fresh } = await import("../src/terminalWidths");
+    expect(fresh()).toBeNull();
+    expect(warn).toHaveBeenCalledOnce();
+  });
 });

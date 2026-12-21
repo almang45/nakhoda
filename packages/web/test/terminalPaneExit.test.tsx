@@ -6,7 +6,7 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
-    unicode = { activeVersion: "6", register: vi.fn() };
+    unicode = { activeVersion: "6", versions: ["6", "11"], register: vi.fn() };
     loadAddon = vi.fn();
     attachCustomKeyEventHandler = vi.fn();
     open = vi.fn();
