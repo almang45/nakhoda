@@ -65,6 +65,11 @@ in auto mode) lets the agent search with `grep`/`find` through the shell, a tool
 same way. The repo stays identical for
 every run because nothing can write.
 
+No other MCP server reaches the agent: the throwaway config dir has none, `ENABLE_CLAUDEAI_MCP_SERVERS=false`
+keeps the token's claude.ai connectors out, and the run fails (no `messages.json`, no `usage.jsonl`) when Claude's
+session files or the chat show any `mcp__` tool other than `mcp__nakhoda-map__*`. The chat runner has no way to
+pass `--strict-mcp-config`, so this is checked after the fact rather than enforced by the CLI.
+
 The map tools are offered as deferred tools: the agent sees their names and has to load them with `ToolSearch`
 before the first call. That is how real sessions get them too, so the A/B measures it as is.
 
@@ -81,6 +86,14 @@ scripts/bench/map-ab/run.sh B 9 --prompts-file "$TMPDIR/tool-check.txt" --out "$
 # Full run: 3 per arm, interleaved, same account and model, same day.
 for rep in 1 2 3; do for arm in A B; do scripts/bench/map-ab/run.sh "$arm" "$rep" --out docs/bench/map-ab/raw; done; done
 node scripts/bench/map-ab/summarize.mjs docs/bench/map-ab/raw/*-*/
+```
+
+Before committing anything under `raw/`, check that no other MCP tool ran and no local path or secret is left
+(both must print nothing):
+
+```bash
+grep -ho '"toolName": *"mcp__[^"]*"' docs/bench/map-ab/raw/*/messages.json | grep -v '"mcp__nakhoda-map__'
+grep -rlE '/Users/|/home/|/var/folders/|/private/var/|token=|sk-ant-' docs/bench/map-ab/raw/
 ```
 
 `summarize.mjs` prints the results table (warm turns 2–20 as mean over runs with the min–max of the run means,

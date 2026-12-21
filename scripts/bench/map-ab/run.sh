@@ -102,6 +102,8 @@ export NAKHODA_SOCKET="${tmp}/data/nakhoda.sock"
 export CLAUDE_CONFIG_DIR="${tmp}/claude"
 export HOME="${tmp}/home"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# The token's claude.ai connectors (Slack, Drive, ...) would be offered next to the map; the config dir has no others.
+export ENABLE_CLAUDEAI_MCP_SERVERS=false
 daemon_pid=""
 node_bin="$(node -p process.execPath)"
 
@@ -216,6 +218,15 @@ fi
 # Stopping flushes state.json, which holds the chat's messages (tool calls included).
 stop_daemon
 jq --arg name "$name" '[.workspaces[] | select(.name == $name) | .messages[]]' "${tmp}/data/state.json" > "${run_dir}/messages.json"
+# Backstop for the two switches above: any MCP tool but the map's, offered (session files) or called, voids the run.
+other_mcp="$( { jq -r '.[] | select(.role == "tool") | .toolName // empty' "${run_dir}/messages.json"
+  grep -rhoE 'mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+' "${tmp}/claude/projects" 2>/dev/null || true
+} | grep '^mcp__' | grep -v '^mcp__nakhoda-map__' | sort -u || true)"
+if [ -n "$other_mcp" ]; then
+  echo "run.sh: MCP tools other than nakhoda-map were offered or called; discard the run: ${other_mcp//$'\n'/ }" >&2
+  rm -f "${run_dir}/messages.json"
+  exit 1
+fi
 # The login URL line carries the API token.
 grep -v 'NAKHODA_LOGIN_URL\|token=' "${tmp}/daemon.log" > "${run_dir}/daemon.log" || true
 jq -n --arg arm "$arm" --argjson rep "$rep" --arg repo "$repo_url" --arg tag "$repo_tag" --arg sha "$sha" \
