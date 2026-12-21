@@ -1,0 +1,4 @@
+{"kind": "turn", "ts": 1002, "workspaceId": "ws-1", "model": "claude-opus-5-5", "account": "default", "inputTokens": 10, "cacheReadTokens": 3000, "cacheWriteTokens": 100, "outputTokens": 100, "costUsd": 0.3, "contextTokens": 3100, "mapTools": true, "mapBrief": false, "mapEnabled": false}
+{"kind": "turn", "ts": 1000, "workspaceId": "ws-1", "model": "claude-opus-5-5", "account": "default", "inputTokens": 10, "cacheReadTokens": 1000, "cacheWriteTokens": 500, "outputTokens": 100, "costUsd": 0.5, "contextTokens": 1500, "mapTools": true, "mapBrief": false, "mapEnabled": false}
+{"kind": "turn", "ts": 1001, "workspaceId": "ws-1", "model": "claude-opus-5-5", "account": "default", "inputTokens": 10, "cacheReadTokens": 2000, "cacheWriteTokens": 300, "outputTokens": 100, "costUsd": 0.4, "contextTokens": 2300, "mapTools": true, "mapBrief": false, "mapEnabled": false}
+{"kind": "watch", "ts": 999, "inputTokens": 0, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 0}

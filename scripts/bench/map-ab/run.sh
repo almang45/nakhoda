@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# One run of the project map token A/B (#118) against an isolated Nakhoda daemon.
+#
+#   run.sh <arm A|B|C> <rep> [--prompts N] [--prompts-file F] [--out DIR] [--port PORT] [--turn-timeout S] [--keep]
+#
+# Arms: A = map tools, no brief; B = map tools + brief; C = neither. Each run clones the pinned public repo fresh,
+# starts its own daemon (own data dir, port, tmux socket, HOME), sets the arm's settings before the chat exists,
+# builds the map, then sends prompts.txt (the first N lines with --prompts) one by one to a new Claude chat.
+# --prompts-file replaces prompts.txt, for dry runs only (e.g. one prompt that names a map tool).
+# Claude runs on CLAUDE_CONFIG_DIR's account; its permissions come from lists written into the clone: Read, Grep,
+# Glob and the nakhoda-map tools allowed, Bash, edits, web and subagents denied (a deny beats the account's own
+# allow rules and auto mode), so turns run unattended and both arms get the same tool set.
+# Output: OUT/<arm>-<rep>/{usage.jsonl,messages.json,meta.json,daemon.log}. A failed or timed-out turn, a missing
+# usage line or an incomplete map build fails the whole run (exit 1, no usage.jsonl), as the plan requires.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+here="${root}/scripts/bench/map-ab"
+repo_url="https://github.com/apache/commons-lang.git"
+repo_tag="rel/commons-lang-3.17.0"
+repo_sha="29ccc7665f3bc5d84155a3092ab2209a053324e6"
+
+usage() { sed -n '2,14p' "$0"; }
+[ $# -ge 2 ] || { usage >&2; exit 2; }
+arm="$1"
+rep="$2"
+shift 2
+prompts_max=0
+prompts_file="${here}/prompts.txt"
+out="${TMPDIR:-/tmp}/nakhoda-map-ab-results"
+port=3310
+turn_timeout=900
+keep=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prompts) prompts_max="$2"; shift 2 ;;
+    --prompts-file) prompts_file="$2"; shift 2 ;;
+    --out) out="$2"; shift 2 ;;
+    --port) port="$2"; shift 2 ;;
+    --turn-timeout) turn_timeout="$2"; shift 2 ;;
+    --keep) keep=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "run.sh: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$arm" in
+  A) settings='{"projectMap":true,"projectBrief":false}' ;;
+  B) settings='{"projectMap":true,"projectBrief":true}' ;;
+  C) settings='{"projectMap":false,"projectBrief":false}' ;;
+  *) echo "run.sh: arm must be A, B or C, got '${arm}'" >&2; exit 2 ;;
+esac
+for n in "$rep" "$prompts_max" "$port" "$turn_timeout"; do
+  case "$n" in
+    ''|*[!0-9]*) echo "run.sh: <rep> and numeric options take whole numbers, got '${n}'" >&2; exit 2 ;;
+  esac
+done
+port=$(( 10#$port ))
+if [ "$port" -eq 3210 ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+  echo "run.sh: refusing port ${port} (3210 is the live daemon's; valid range 1-65535)" >&2
+  exit 2
+fi
+run_dir="${out}/${arm}-${rep}"
+[ ! -e "${run_dir}/usage.jsonl" ] || { echo "run.sh: ${run_dir} already holds a finished run" >&2; exit 2; }
+
+daemon_js="${root}/packages/daemon/dist/index.js"
+cli_js="${root}/packages/cli/dist/index.js"
+for f in "$daemon_js" "$cli_js"; do
+  [ -f "$f" ] || { echo "run.sh: $f missing, run pnpm build" >&2; exit 1; }
+done
+if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
+  echo "run.sh: something already answers on port ${port}; stop it or pick --port" >&2
+  exit 1
+fi
+[ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -d "${CLAUDE_CONFIG_DIR}" ] \
+  || { echo "run.sh: set CLAUDE_CONFIG_DIR to the Claude account to run on" >&2; exit 2; }
+claude_bin="$(command -v claude || true)"
+[ -n "$claude_bin" ] || { echo "run.sh: claude not on PATH" >&2; exit 1; }
+real_home="$HOME"
+for p in "$claude_bin" "$real_home"; do
+  case "$p" in *"'"*) echo "run.sh: paths with a single quote are not supported: $p" >&2; exit 2 ;; esac
+done
+# Checked here (no tokens spent) because a logged-out account would only show as failed turns.
+grep -q '"loggedIn": true' <<< "$("$claude_bin" auth status 2>/dev/null || true)" \
+  || { echo "run.sh: claude is not logged in for CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR}" >&2; exit 1; }
+
+prompts=()
+while IFS= read -r line || [ -n "$line" ]; do
+  [ -n "$line" ] && prompts+=("$line")
+done < "$prompts_file"
+[ "${#prompts[@]}" -gt 0 ] || { echo "run.sh: no prompts in ${prompts_file}" >&2; exit 2; }
+if [ "$prompts_max" -gt 0 ] && [ "$prompts_max" -lt "${#prompts[@]}" ]; then
+  prompts=("${prompts[@]:0:${prompts_max}}")
+fi
+
+# An agent's environment points the CLI at the live daemon (NAKHODA_SOCKET) and parents new workspaces to it.
+for v in $(compgen -e | grep -E '^(NAKHODA|JIDOKA)_' || true); do unset "$v"; done
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/nakhoda-map-ab.XXXXXX")"
+sock="nakhoda-mapab-$$"
+export NAKHODA_TMUX_SOCKET="$sock"
+export NAKHODA_DATA="${tmp}/data"
+export NAKHODA_SOCKET="${tmp}/data/nakhoda.sock"
+daemon_pid=""
+node_bin="$(node -p process.execPath)"
+
+stop_daemon() {
+  if [ -n "$daemon_pid" ] && kill -0 "$daemon_pid" 2>/dev/null; then
+    kill -TERM "$daemon_pid" 2>/dev/null || true
+    wait "$daemon_pid" 2>/dev/null || true
+  fi
+  daemon_pid=""
+}
+cleanup() {
+  if [ "$keep" -eq 1 ]; then
+    echo "kept: daemon pid ${daemon_pid:-none}, tmux -L ${sock}, data ${tmp}" >&2
+    return
+  fi
+  stop_daemon
+  # Only ever this run's private socket; the name is checked so a bad edit cannot reach the live server.
+  case "$sock" in
+    nakhoda-mapab-*) tmux -L "$sock" kill-server 2>/dev/null || true ;;
+  esac
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+mkdir -p "${tmp}/data" "${tmp}/home/.local/bin" "${tmp}/work" "$run_dir"
+clone="${tmp}/work/commons-lang"
+git -c advice.detachedHead=false clone -q --depth 1 --branch "$repo_tag" "$repo_url" "$clone"
+sha="$(git -C "$clone" rev-parse HEAD)"
+[ "$sha" = "$repo_sha" ] || { echo "run.sh: ${repo_tag} is ${sha}, expected ${repo_sha}" >&2; exit 1; }
+# Project-local Claude settings in the throwaway clone: read-only tools and the map, nothing that edits or runs.
+# Without the deny list an account that allows Bash lets the agent grep through the shell instead of the map.
+mkdir -p "${clone}/.claude"
+cat > "${clone}/.claude/settings.local.json" <<'JSON'
+{
+  "permissions": {
+    "allow": ["Read", "Grep", "Glob", "mcp__nakhoda-map"],
+    "deny": ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent"]
+  }
+}
+JSON
+
+# The daemon runs with its own HOME (it mirrors and prunes ~/.cache/claude-andon/sessions, docs/bench N1), but
+# Claude needs the real one for its keychain login: this shim, first on the agents' PATH, gives it back.
+printf "#!/bin/sh\nHOME='%s' exec '%s' \"\$@\"\n" "$real_home" "$claude_bin" > "${tmp}/home/.local/bin/claude"
+chmod +x "${tmp}/home/.local/bin/claude"
+
+HOME="${tmp}/home" "$node_bin" "$daemon_js" --port "$port" --data "${tmp}/data" > "${tmp}/daemon.log" 2>&1 &
+daemon_pid=$!
+for _ in $(seq 1 40); do
+  curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:${port}/api/health" 2>/dev/null && break
+  kill -0 "$daemon_pid" 2>/dev/null || { echo "run.sh: daemon exited, log:" >&2; cat "${tmp}/daemon.log" >&2; exit 1; }
+  sleep 0.5
+done
+curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:${port}/api/health" \
+  || { echo "run.sh: daemon not healthy after 20 s" >&2; cat "${tmp}/daemon.log" >&2; exit 1; }
+
+api() {
+  local method="$1" path="$2"
+  shift 2
+  curl -fsS --max-time 10 -X "$method" -H "Authorization: Bearer $(cat "${tmp}/data/token")" \
+    -H "Origin: http://127.0.0.1:${port}" "$@" "http://127.0.0.1:${port}${path}"
+}
+api PATCH /api/settings -H 'Content-Type: application/json' --data "$settings" > /dev/null
+nk() { "$node_bin" "$cli_js" "$@"; }
+
+if [ "$arm" != C ]; then
+  # Built here so turn 1 never starts on a partial index.
+  report="$(nk map build --root "$clone" --json)" || { echo "run.sh: map build failed" >&2; exit 1; }
+  echo "$report" | jq -e '.symbols > 0 and .parseErrors == 0 and .truncated == false' > /dev/null \
+    || { echo "run.sh: map build incomplete: ${report}" >&2; exit 1; }
+fi
+
+name="map-ab-${arm}-${rep}"
+nk new --no-parent --no-notify --engine claude --backend chat --cwd "$clone" --name "$name" > /dev/null
+turns() { cat "${tmp}"/data/usage/*.jsonl 2>/dev/null | jq -c 'select(.kind == "turn")' | wc -l | tr -d ' '; }
+
+i=0
+for prompt in "${prompts[@]}"; do
+  i=$(( i + 1 ))
+  echo "turn ${i}/${#prompts[@]} (${arm}-${rep})" >&2
+  nk send "$name" --wait "$prompt" > "${tmp}/reply-${i}.txt" 2>&1 &
+  send_pid=$!
+  waited=0
+  while kill -0 "$send_pid" 2>/dev/null; do
+    if [ "$waited" -ge "$turn_timeout" ]; then
+      kill -TERM "$send_pid" 2>/dev/null || true
+      echo "run.sh: turn ${i} timed out after ${turn_timeout} s; discard the run" >&2
+      exit 1
+    fi
+    sleep 1
+    waited=$(( waited + 1 ))
+  done
+  wait "$send_pid" || { echo "run.sh: turn ${i} failed: $(cat "${tmp}/reply-${i}.txt")" >&2; exit 1; }
+  # A failed or interrupted chat turn still answers --wait, with these markers (harness.ts sendMessage).
+  reply="$(cat "${tmp}/reply-${i}.txt")"
+  if [ "${reply#Error: }" != "$reply" ] || [ "${reply##*$'\n'}" = "[interrupted]" ]; then
+    echo "run.sh: turn ${i} did not complete: ${reply:0:500}; discard the run" >&2
+    exit 1
+  fi
+  # The usage line is appended just after the turn ends; without it the run cannot be read.
+  for _ in $(seq 1 20); do
+    [ "$(turns)" -ge "$i" ] && break
+    sleep 0.5
+  done
+  [ "$(turns)" -ge "$i" ] || { echo "run.sh: turn ${i} recorded no usage line; discard the run" >&2; exit 1; }
+done
+
+if grep -q '"map_build_incomplete"' "${tmp}/daemon.log"; then
+  echo "run.sh: the daemon logged map_build_incomplete; discard the run" >&2
+  exit 1
+fi
+# Stopping flushes state.json, which holds the chat's messages (tool calls included).
+stop_daemon
+jq --arg name "$name" '[.workspaces[] | select(.name == $name) | .messages[]]' "${tmp}/data/state.json" > "${run_dir}/messages.json"
+# The login URL line carries the API token.
+grep -v 'NAKHODA_LOGIN_URL\|token=' "${tmp}/daemon.log" > "${run_dir}/daemon.log" || true
+jq -n --arg arm "$arm" --argjson rep "$rep" --arg repo "$repo_url" --arg tag "$repo_tag" --arg sha "$sha" \
+  --arg nakhoda "$(git -C "$root" rev-parse HEAD)" --arg claude "$("$claude_bin" --version)" \
+  --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson prompts "${#prompts[@]}" --argjson settings "$settings" \
+  --arg promptsFile "$(basename "$prompts_file")" \
+  '{arm: $arm, rep: $rep, repo: $repo, tag: $tag, sha: $sha, nakhoda: $nakhoda, claude: $claude, date: $date, prompts: $prompts, promptsFile: $promptsFile, settings: $settings}' \
+  > "${run_dir}/meta.json"
+# Last: a run dir with usage.jsonl is a finished run.
+cat "${tmp}"/data/usage/*.jsonl | jq -c 'select(.kind == "turn")' > "${run_dir}/usage.jsonl"
+echo "done: ${run_dir}" >&2

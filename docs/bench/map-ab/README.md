@@ -1,0 +1,100 @@
+# Project map token A/B (#118)
+
+Does the project brief (`<project-brief>`, #5) lower the prompt tokens a Claude chat spends per turn? The plan and
+the acceptance rule are on #118; this page says how to run it and what the driver controls.
+
+| Arm | `projectMap` | `projectBrief` | The chat gets |
+|---|---|---|---|
+| A | on | off | the `nakhoda-map` MCP tools, no brief |
+| B | on | on | the tools and the brief |
+| C | off | off | neither (optional: "is the whole feature worth it") |
+
+Every usage line records what the turn really had (`mapTools`, `mapBrief`, #132), and `summarize.mjs` refuses runs
+whose flags do not match their arm.
+
+## What a run does
+
+`scripts/bench/map-ab/run.sh <arm> <rep>`:
+
+1. clones `apache/commons-lang` at `rel/commons-lang-3.17.0` (`29ccc76…`, checked) into a temp dir;
+2. starts a throwaway daemon and PATCHes the arm's settings before any chat exists;
+3. builds the map with `nakhoda map build` and refuses a build with parse errors or a cut-off index (not for C);
+4. creates one Claude chat (`--backend chat`; tmux workspaces record no usage) and sends the 20 lines of
+   `prompts.txt` one by one with `send --wait`, no pause (turns 2–20 stay inside the 5-minute cache TTL);
+5. stops the daemon and writes `OUT/<arm>-<rep>/`: `usage.jsonl` (the run's `kind: "turn"` lines), `messages.json`
+   (the chat, tool calls included), `meta.json` (repo, SHA, Nakhoda commit, Claude Code version, date, settings)
+   and `daemon.log` (the login URL line, which holds the token, removed).
+
+A failed, interrupted or timed-out turn (`--turn-timeout`, default 900 s), a turn without a usage line, or a
+`map_build_incomplete` log line fails the run: exit 1 and no `usage.jsonl`, so a partial run cannot be summarized.
+
+### Isolation
+
+The same rules as the renderer bench ([../README.md](../README.md#isolation)):
+
+- own data dir (`mktemp -d`, `--data`), own port (default 3310, 3210 refused, a busy port refused), own tmux socket
+  (`NAKHODA_TMUX_SOCKET=nakhoda-mapab-<pid>`); every CLI call runs with `NAKHODA_DATA`/`NAKHODA_SOCKET` of that dir;
+- every inherited `NAKHODA_*`/`JIDOKA_*` variable is dropped first, the chat is created with `--no-parent`;
+- the daemon runs with `HOME=<tmp>/home`, so it never mirrors into or prunes the live
+  `~/.cache/claude-andon/sessions/`. Claude reads its login from the macOS keychain through the real HOME, so
+  `<tmp>/home/.local/bin/claude` (first on the agents' PATH) is a shim that runs the real `claude` with the real HOME;
+- on exit it stops only its daemon, kills only its `nakhoda-mapab-*` tmux server and deletes the temp dir
+  (`--keep` leaves them for inspection).
+
+### Account and permissions
+
+Claude runs on the account `CLAUDE_CONFIG_DIR` points at (checked with `claude auth status` before anything
+starts). Its user settings, plugins, hooks and global `CLAUDE.md` apply to both arms alike; they are part of the
+fixed prompt prefix, not of the difference. Run every arm on the same account and model: `summarize.mjs` refuses
+to mix them.
+
+Chat turns are unattended and a permission request with no Web UI connected is denied at once, so the clone gets a
+`.claude/settings.local.json` with:
+
+- allow: `Read`, `Grep`, `Glob`, `mcp__nakhoda-map` (all four map tools);
+- deny: `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `Agent`.
+
+The deny list matters: an account that allows Bash (or runs in auto mode) otherwise lets the agent search with
+`grep`/`find` through the shell, a tool set the other arm may not get the same way. The repo stays identical for
+every run because nothing can write.
+
+The map tools are offered as deferred tools: the agent sees their names and has to load them with `ToolSearch`
+before the first call. That is how real sessions get them too, so the A/B measures it as is.
+
+## How to run
+
+```bash
+pnpm build
+export CLAUDE_CONFIG_DIR=~/.claude-example      # the account to spend on
+# Dry run: 3 prompts on one arm, then check usage.jsonl and the tool calls in messages.json.
+scripts/bench/map-ab/run.sh A 1 --prompts 3 --out "$TMPDIR/map-ab-dry"
+# Check that map tool calls run unattended: one prompt that names the tools.
+echo 'Use the nakhoda-map find_symbol tool to find where StringUtils.isBlank is defined.' > "$TMPDIR/tool-check.txt"
+scripts/bench/map-ab/run.sh B 9 --prompts-file "$TMPDIR/tool-check.txt" --out "$TMPDIR/map-ab-dry"
+# Full run: 3 per arm, interleaved, same account and model, same day.
+for rep in 1 2 3; do for arm in A B; do scripts/bench/map-ab/run.sh "$arm" "$rep" --out docs/bench/map-ab/raw; done; done
+node scripts/bench/map-ab/summarize.mjs docs/bench/map-ab/raw/*-*/
+```
+
+`summarize.mjs` prints the results table (warm turns 2–20 as mean over runs with the min–max of the run means,
+turn 1 apart), the acceptance line and one detail line per run (map tool calls by tool, `contextTokens` per turn).
+Prompt tokens per turn are `inputTokens + cacheReadTokens + cacheWriteTokens`; cache write is also shown on its
+own, since a brief that breaks the cache shows up there. Copy the output into a new file under `results/`
+(start from [results/TEMPLATE.md](results/TEMPLATE.md)) and post it on #118.
+
+## Cost
+
+Each turn is a real Claude turn on the chosen account. On the dry run (Opus, 3 turns per arm) a turn cost
+$0.20–0.39 and grew with the context; a full 20-turn run is about $8–15, so A/B × 3 (120 turns) is about
+$50–90 and adding C × 3 (180 turns) about $75–135. On a subscription account `costUsd` is the CLI's list price
+and the run spends plan quota instead. Start the full run only when that budget is agreed.
+
+## Failure modes
+
+| Symptom | Cause | What to do |
+|---|---|---|
+| `claude is not logged in` | wrong `CLAUDE_CONFIG_DIR`, or the keychain is locked | log in with that config dir first |
+| `something already answers on port 3310` | a previous run with `--keep`, or another bench | stop it, or pass `--port` |
+| `map build incomplete` | a grammar failed to load, or the index hit its cap | fix the map; never run an arm on a partial index |
+| `turn N did not complete` / `timed out` | the turn errored, or a tool waited for a permission | read `daemon.log` with `--keep`; discard the run |
+| `do not match the arm` in `summarize.mjs` | settings changed during a run, or a pre-#132 daemon | rerun with a current build |
