@@ -1,0 +1,180 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, useRef, useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ServerEvent, Space, Workspace } from "@nakhoda/shared";
+
+vi.mock("../src/api", () => ({
+  getWsBase: () => "ws://test",
+  api: {
+    checkAuth: vi.fn(async () => undefined),
+    markRead: vi.fn(async () => ({ ok: true })),
+    listTemplates: vi.fn(async () => []),
+    getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
+    interruptWorkspace: vi.fn(async () => ({ ok: true })),
+    deleteWorkspace: vi.fn(async () => ({ ok: true })),
+  },
+}));
+vi.mock("../src/auth", () => ({
+  UnauthorizedError: class extends Error {},
+  getToken: () => "t",
+  markUnauthorized: vi.fn(),
+  useAuthState: () => "ok",
+  wsProtocols: () => [],
+}));
+vi.mock("../src/osNotify", () => ({
+  maybeOsNotify: vi.fn(),
+  requestOsNotifyPermissionOnFirstGesture: () => () => undefined,
+}));
+vi.mock("../src/components/TopOpsBar", () => ({ TopOpsBar: () => null, workspaceAccount: () => null }));
+vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
+vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => <h2>Crew board</h2> }));
+vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
+vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
+vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
+vi.mock("../src/components/ChatPane", () => ({ ChatPane: () => null }));
+vi.mock("../src/components/WelcomeScreen", () => ({ WelcomeScreen: () => null }));
+// Bind the actions that have no default chord, so the App side of each is reachable from the keyboard.
+vi.mock("../src/keymap/defaults", async (importActual) => {
+  const actual = await importActual<typeof import("../src/keymap/defaults")>();
+  return {
+    ...actual,
+    defaultKeymap: (mac: boolean, desktop: boolean) => ({
+      ...actual.defaultKeymap(mac, desktop),
+      "ctrl-shift-o": "view.focusOther",
+      "ctrl-shift-c": "terminal.interrupt",
+      "ctrl-shift-k": "nav.crew",
+    }),
+  };
+});
+vi.mock("../src/components/TerminalPane", async () => {
+  const { registerPane } = await import("../src/keymap/paneRegistry");
+  return {
+    TerminalPane: ({ workspace, focusRequest, findHint }: { workspace: Workspace; focusRequest?: number | null; findHint?: string | null }) => {
+      const root = useRef<HTMLDivElement | null>(null);
+      const [finding, setFinding] = useState(false);
+      useEffect(() => (root.current ? registerPane(workspace.id, { root: root.current, openFind: () => setFinding(true) }) : undefined), [workspace.id]);
+      return (
+        <div ref={root} data-testid="pane" data-focus={String(focusRequest)} title={findHint ?? ""}>
+          {workspace.name}
+          {finding && <span>finding in {workspace.name}</span>}
+          <textarea aria-label={`${workspace.name} input`} className="xterm-helper-textarea" />
+        </div>
+      );
+    },
+  };
+});
+
+const { api } = await import("../src/api");
+const { App } = await import("../src/App");
+
+class FakeSocket {
+  static last: FakeSocket | null = null;
+  onmessage: ((evt: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    FakeSocket.last = this;
+  }
+  close() {
+    this.onclose = null;
+  }
+  emit(event: ServerEvent) {
+    act(() => this.onmessage?.({ data: JSON.stringify(event) }));
+  }
+}
+
+const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 };
+const ws = (id: string, over: Partial<Workspace> = {}): Workspace =>
+  ({ id, name: id, cwd: "/repo", status: "idle", activity: "Ready", backend: "tmux", needsAttention: false, unread: 0, parentId: null, spaceId: null, ...over }) as Workspace;
+const snapshot = (workspaces: Workspace[], spaces: Space[]): ServerEvent =>
+  ({ type: "snapshot", workspaces, spaces, crew: [], jobs: [], schedules: [], ops: null as never });
+const shown = () => screen.getAllByTestId("pane").map((p) => p.firstChild?.textContent);
+const press = (target: Element | Window, init: KeyboardEventInit) => fireEvent.keyDown(target, init);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+  vi.stubGlobal("WebSocket", FakeSocket);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("App keymap (Linux defaults)", () => {
+  it("steps through workspaces with Ctrl+Shift+] / [ and stops the chord before the terminal", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    const input = screen.getByLabelText("a input");
+    const seen = vi.fn();
+    input.addEventListener("keydown", seen);
+    expect(press(input, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" })).toBe(false);
+    expect(seen).not.toHaveBeenCalled();
+    expect(shown()).toEqual(["b"]);
+    press(window, { ctrlKey: true, shiftKey: true, key: "{", code: "BracketLeft" });
+    expect(shown()).toEqual(["a"]);
+    // Unbound keys reach the terminal untouched.
+    expect(press(screen.getByLabelText("a input"), { ctrlKey: true, key: "p", code: "KeyP" })).toBe(true);
+  });
+
+  it("selects a space with Ctrl+digit and leaves a digit with no space alone", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b")], [work]));
+    press(window, { ctrlKey: true, key: "1", code: "Digit1" });
+    expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true");
+    expect(press(window, { ctrlKey: true, key: "5", code: "Digit5" })).toBe(true);
+  });
+
+  it("toggles split, moves focus to the other pane and opens find in the focused one", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    // Nothing to focus besides a single pane.
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" })).toBe(true);
+    press(window, { ctrlKey: true, shiftKey: true, key: "D", code: "KeyD" });
+    expect(shown()).toEqual(["a", "b"]);
+    press(window, { ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" });
+    expect(screen.getAllByTestId("pane").map((p) => p.dataset.focus)).toEqual(["null", "1"]);
+    press(window, { ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" });
+    expect(screen.getAllByTestId("pane").map((p) => p.dataset.focus)).toEqual(["2", "null"]);
+
+    // Outside a terminal the browser keeps its own find.
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" })).toBe(true);
+    expect(screen.queryByText(/finding in/)).toBeNull();
+    screen.getByLabelText("b input").focus();
+    press(window, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" });
+    expect(screen.getByText("finding in b")).toBeTruthy();
+    expect(screen.getAllByTestId("pane")[0].title).toBe("Ctrl+Shift+F");
+  });
+
+  it("sends Ctrl+C to the focused workspace, and reports a failure", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    vi.mocked(api.interruptWorkspace).mockRejectedValueOnce(new Error("gone"));
+    press(window, { ctrlKey: true, shiftKey: true, key: "C", code: "KeyC" });
+    expect(api.interruptWorkspace).toHaveBeenCalledWith("a");
+    expect(await screen.findByText("Could not send Ctrl+C")).toBeTruthy();
+  });
+
+  it("navigates, and leaves terminal keys alone off the workspace view", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
+    expect(screen.getByText("Crew board")).toBeTruthy();
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" })).toBe(true);
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "C", code: "KeyC" })).toBe(true);
+    press(window, { ctrlKey: true, key: ",", code: "Comma" });
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("opens the launch form and arms close with the bound chord in the hint", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    expect(screen.getByText("Press Alt+Shift+W again to close a")).toBeTruthy();
+    press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalledWith("a"));
+    press(window, { altKey: true, shiftKey: true, key: "T", code: "KeyT" });
+    expect(screen.getByText("Launch Agent / Terminal")).toBeTruthy();
+  });
+});

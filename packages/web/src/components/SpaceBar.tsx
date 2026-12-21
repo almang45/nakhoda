@@ -9,6 +9,8 @@ interface Props {
   onFilter: (filter: SpaceFilter) => void;
   /** Opens the space dialog: a space to edit, or null for a new one. */
   onEdit: (space: Space | null) => void;
+  /** Chord label for space.select:<digit> (0 = All), or null when unbound. */
+  shortcut: (digit: number) => string | null;
 }
 
 interface ChipProps {
@@ -45,21 +47,21 @@ function Chip({ label, color, active, total, attention, shortcut, onClick }: Rea
 }
 
 /** Space chips above the workspace list: All, each space, No space (when used), and + to add one. */
-export function SpaceBar({ spaces, workspaces, filter, onFilter, onEdit }: Readonly<Props>) {
+export function SpaceBar({ spaces, workspaces, filter, onFilter, onEdit, shortcut }: Readonly<Props>) {
   const all = countBySpace(workspaces, "all", spaces);
   const none = countBySpace(workspaces, "none", spaces);
   const activeSpace = spaces.find((s) => s.id === filter) ?? null;
 
   return (
     <div className="flex flex-wrap items-center gap-1 px-1 pb-1" aria-label="Spaces">
-      <Chip label="All" active={filter === "all"} shortcut="Alt+0" {...all} onClick={() => onFilter("all")} />
+      <Chip label="All" active={filter === "all"} shortcut={shortcut(0) ?? undefined} {...all} onClick={() => onFilter("all")} />
       {spaces.map((s, i) => (
         <Chip
           key={s.id}
           label={s.name}
           color={s.color}
           active={filter === s.id}
-          shortcut={i < 9 ? `Alt+${i + 1}` : undefined}
+          shortcut={(i < 9 && shortcut(i + 1)) || undefined}
           {...countBySpace(workspaces, s.id as SpaceFilter, spaces)}
           onClick={() => onFilter(s.id as SpaceFilter)}
         />

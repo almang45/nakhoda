@@ -1,0 +1,39 @@
+import { useEffect, type RefObject } from "react";
+import { chordOf } from "./chord";
+import { UI_ACTIONS, type ActionContext } from "./actions";
+import type { ResolvedKeymap } from "./resolve";
+
+const REPEATABLE: ReadonlySet<string> = new Set(["workspace.next", "workspace.prev"]);
+
+function isEditable(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
+/** Runs the action bound to this keydown; an unbound or disabled chord leaves the event untouched. */
+export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: ActionContext): boolean {
+  // A dead key starts a character there (Option+U then u types ü, also in xterm's textarea).
+  if (e.key === "Dead" && isEditable(e.target)) return false;
+  const chord = chordOf(e);
+  const binding = chord === null ? undefined : keymap.byChord.get(chord);
+  if (binding === undefined) return false;
+  const action = UI_ACTIONS[binding.action];
+  if (action.enabled && !action.enabled(ctx, binding.arg)) return false;
+  // Stopped in the capture phase, so the terminal never sees a bound chord.
+  e.preventDefault();
+  e.stopPropagation();
+  // Holding a chord repeats only stepping; a repeated close would confirm its own "press again".
+  if (e.repeat && !REPEATABLE.has(binding.action)) return true;
+  action.run(ctx, binding.arg);
+  return true;
+}
+
+/** The single keyboard dispatcher: one capture-phase listener on window, reading the latest context from `ctx`. */
+export function useKeymap(keymap: ResolvedKeymap, ctx: RefObject<ActionContext | null>): void {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (ctx.current) dispatchKey(e, keymap, ctx.current);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [keymap, ctx]);
+}

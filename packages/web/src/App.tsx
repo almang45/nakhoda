@@ -9,6 +9,7 @@ import type {
   ScheduledPrompt,
   ServerEvent,
   Space,
+  UiActionId,
   Workspace,
 } from "@nakhoda/shared";
 import {
@@ -72,8 +73,18 @@ import {
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
+import { isMacPlatform } from "./terminalSearch";
+import { UI_ACTIONS, type ActionContext, type NavTarget } from "./keymap/actions";
+import { MAC_MENU_CHORDS, defaultKeymap } from "./keymap/defaults";
+import { chordHint, resolveKeymap } from "./keymap/resolve";
+import { useKeymap } from "./keymap/useKeymap";
+import { getPane, paneContaining } from "./keymap/paneRegistry";
 
-type NavMode = "workspace" | "crew" | "schedules" | "memory" | "usage" | "settings";
+type NavMode = NavTarget;
+
+const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent);
+// shortcut: defaults only until keymap.json overrides arrive from the daemon.
+const KEYMAP = resolveKeymap(defaultKeymap(IS_MAC, isDesktop()), {}, isDesktop() && IS_MAC ? MAC_MENU_CHORDS : new Set());
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
 
@@ -243,8 +254,8 @@ export function App() {
     };
   }, []);
 
-  // File menu ⌘T / ⌘W; the ref keeps the once-registered listeners on this render's state.
-  const menuActions = useRef({ newWorkspace: () => {}, closeActive: () => {} });
+  // Keys, the File menu (⌘T / ⌘W) and the palette run the same actions; the ref keeps once-registered listeners on this render's state.
+  const actionCtx = useRef<ActionContext | null>(null);
   useEffect(() => {
     if (!isDesktop()) return;
     const stops: Array<() => void> = [];
@@ -254,8 +265,11 @@ export function App() {
         (stop) => (cancelled ? stop() : stops.push(stop)),
         (err: unknown) => console.warn(JSON.stringify({ component: "menu", event: "listen_failed", menuEvent: event, error: String(err) }))
       );
-    void subscribe(NEW_WORKSPACE_EVENT, () => menuActions.current.newWorkspace());
-    void subscribe(CLOSE_WORKSPACE_EVENT, () => menuActions.current.closeActive());
+    const run = (id: UiActionId) => () => {
+      if (actionCtx.current) UI_ACTIONS[id].run(actionCtx.current);
+    };
+    void subscribe(NEW_WORKSPACE_EVENT, run("workspace.new"));
+    void subscribe(CLOSE_WORKSPACE_EVENT, run("workspace.close"));
     return () => {
       cancelled = true;
       stops.forEach((stop) => stop());
@@ -373,54 +387,45 @@ export function App() {
     [pickFocus]
   );
 
-  // Keyboard shortcuts (cmux / awak style)
+  // Tab is not a binding: it depends on where focus is, so it stays outside the keymap.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Tab" && !e.shiftKey && isInSidebar(e.target)) {
-        // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
-        const last = lastTerminalInput.current;
-        const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
-        if (input) {
-          e.preventDefault();
-          input.focus();
-        }
-      } else if (e.altKey && e.key.toLowerCase() === "u") {
+      if (e.key !== "Tab" || e.shiftKey || !isInSidebar(e.target)) return;
+      // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
+      const last = lastTerminalInput.current;
+      const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
+      if (input) {
         e.preventDefault();
-        // Urgent work in another space is still urgent: jump there, switching the filter if needed.
-        const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
-        if (urgent) {
-          if (!visibleWorkspaces.includes(urgent)) setSpaceFilter(filterFor(urgent, spaces));
-          reveal(urgent);
-          showWorkspace(urgent.id);
-          setNav("workspace");
-          api.markRead(urgent.id);
-        }
-      } else if (e.altKey && /^Digit\d$/.test(e.code)) {
-        // e.code, not e.key: on macOS Option+digit types a symbol (Option+1 is "¡").
-        const next = filterForDigit(Number(e.code.slice(5)), spaces);
-        if (next) {
-          e.preventDefault();
-          setSpaceFilter(next);
-          setNav("workspace");
-        }
-      } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-        e.preventDefault();
-        if (treeRows.length === 0) return;
-        const idx = treeRows.findIndex((r) => r.workspace.id === activeId);
-        const delta = e.key === "ArrowUp" ? -1 : 1;
-        // Active row folded away or hidden: Down starts at the top, Up at the bottom.
-        let from = idx;
-        if (idx === -1) from = delta === 1 ? -1 : treeRows.length;
-        const next = treeRows[(from + delta + treeRows.length) % treeRows.length]?.workspace;
-        if (next) {
-          showWorkspace(next.id);
-          setNav("workspace");
-        }
+        input.focus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [workspaces, visibleWorkspaces, spaces, treeRows, activeId, showWorkspace, reveal]);
+  }, []);
+
+  const jumpToUrgent = () => {
+    // Urgent work in another space is still urgent: jump there, switching the filter if needed.
+    const urgent = visibleWorkspaces.find(needsYou) ?? workspaces.find(needsYou);
+    if (!urgent) return;
+    if (!visibleWorkspaces.includes(urgent)) setSpaceFilter(filterFor(urgent, spaces));
+    reveal(urgent);
+    showWorkspace(urgent.id);
+    setNav("workspace");
+    api.markRead(urgent.id).catch((err: unknown) => console.warn("[nakhoda] could not mark workspace read", err));
+  };
+
+  const moveWorkspace = (delta: 1 | -1) => {
+    if (treeRows.length === 0) return;
+    const idx = treeRows.findIndex((r) => r.workspace.id === activeId);
+    // Active row folded away or hidden: Down starts at the top, Up at the bottom.
+    let from = idx;
+    if (idx === -1) from = delta === 1 ? -1 : treeRows.length;
+    const next = treeRows[(from + delta + treeRows.length) % treeRows.length]?.workspace;
+    if (next) {
+      showWorkspace(next.id);
+      setNav("workspace");
+    }
+  };
 
   /** Shows a workspace, switching the space filter when it lives in another space. */
   const openWorkspace = (target: Workspace | string) => {
@@ -522,14 +527,66 @@ export function App() {
     closeArmed.current = { id: activeWs.id, at: Date.now() };
     pushToast({
       id: `close-armed-${activeWs.id}-${Date.now()}`,
-      title: `Press ⌘W again to close ${activeWs.title ?? activeWs.name}`,
+      title: `Press ${chordHint(KEYMAP, "workspace.close", IS_MAC) ?? "Close workspace"} again to close ${activeWs.title ?? activeWs.name}`,
       body: "Closing a workspace stops its agent.",
       level: "warning",
     }, 3000);
   };
+  const otherPaneId = () => {
+    if (nav !== "workspace" || !splitMode || !activeWs || !secondaryWs) return null;
+    return focusTargetId === activeWs.id ? secondaryWs.id : activeWs.id;
+  };
+  const hint = (key: string) => chordHint(KEYMAP, key, IS_MAC);
+  const [urgentHint, prevHint, nextHint, spaceHint] = ["workspace.urgent", "workspace.prev", "workspace.next", "space.select:1"].map(hint);
+  const footerHint = [
+    urgentHint && `${urgentHint} urgent`,
+    prevHint && nextHint && `${prevHint}/${nextHint} nav`,
+    spaces.length > 0 && spaceHint && `${spaceHint}… space`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const terminalTarget = () => {
+    if (nav !== "workspace") return null;
+    // Only from a terminal: elsewhere the key stays the page's own find.
+    const id = paneContaining(document.activeElement);
+    return id !== null && getPane(id) ? id : null;
+  };
+  const selectSpace = (digit: number) => {
+    const next = filterForDigit(digit, spaces);
+    if (next === null) return;
+    setSpaceFilter(next);
+    setNav("workspace");
+  };
+  const focusOther = () => {
+    const id = otherPaneId();
+    if (id !== null) pickFocus(id);
+  };
+  const interrupt = (id: string) => {
+    api.interruptWorkspace(id).catch((err: unknown) =>
+      pushToast({ id: `interrupt-${id}-${Date.now()}`, title: "Could not send Ctrl+C", body: err instanceof Error ? err.message : String(err), level: "error" })
+    );
+  };
+  const toggleSplit = () => setSplitMode((v) => !v);
+  const navigate = (target: NavTarget) => setNav(target);
   useEffect(() => {
-    menuActions.current = { newWorkspace: openNewWorkspace, closeActive };
+    actionCtx.current = {
+      moveWorkspace,
+      jumpToUrgent,
+      newWorkspace: openNewWorkspace,
+      closeWorkspace: closeActive,
+      canSelectSpace: (digit) => filterForDigit(digit, spaces) !== null,
+      selectSpace,
+      toggleSplit,
+      canFocusOther: () => otherPaneId() !== null,
+      focusOther,
+      terminalTarget,
+      openFind: (id) => getPane(id)?.openFind(),
+      interruptTarget: () => (nav === "workspace" ? focusTargetId : null),
+      interrupt,
+      navigate,
+    };
   });
+  useKeymap(KEYMAP, actionCtx);
 
   const reviewCount = jobs.filter((j) => j.status === "review").length;
 
@@ -554,7 +611,13 @@ export function App() {
     return ws.backend === "chat" ? (
       <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
     ) : (
-      <TerminalPane key={ws.id} workspace={ws} onDelete={onDelete} focusRequest={ws.id === focusTargetId ? focusPick.n : null} />
+      <TerminalPane
+        key={ws.id}
+        workspace={ws}
+        onDelete={onDelete}
+        focusRequest={ws.id === focusTargetId ? focusPick.n : null}
+        findHint={chordHint(KEYMAP, "terminal.find", IS_MAC)}
+      />
     );
   };
 
@@ -643,6 +706,7 @@ export function App() {
               setNav("workspace");
             }}
             onEdit={setEditingSpace}
+            shortcut={(digit) => chordHint(KEYMAP, `space.select:${digit}`, IS_MAC)}
           />
           {visibleWorkspaces.length === 0 ? (
             <div className="px-2 py-4 text-center text-[11px] text-slate-500">
@@ -724,7 +788,7 @@ export function App() {
 
         {/* Footer Hints */}
         <div className="border-t border-slate-800/90 px-3 py-2 text-[10px] text-slate-500 font-mono flex items-center justify-between">
-          <span>Alt+U urgent · Alt+↑↓ nav{spaces.length > 0 ? " · Alt+0-9 space" : ""}</span>
+          <span>{footerHint}</span>
           {splitMode && <span className="text-cyan-400">Shift+click = R</span>}
         </div>
       </aside>

@@ -745,6 +745,7 @@ export interface PullRequestDiff {
 }
 
 export * from "./pricing.js";
+export * from "./keymap.js";
 
 /**
  * One line of `<data dir>/usage/<yyyy-mm>.jsonl`. A "turn" is a finished Claude chat turn with the cost Claude
