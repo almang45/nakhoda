@@ -629,6 +629,8 @@ export function App() {
     closePalette();
     if (mode === "workspaces") {
       openWorkspace(item.id);
+      const w = workspaces.find((x) => x.id === item.id);
+      if (w && (w.unread > 0 || w.needsAttention)) api.markRead(w.id).catch(console.warn);
       return;
     }
     const { action, arg } = splitBindingKey(item.id);

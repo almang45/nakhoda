@@ -273,7 +273,7 @@ describe("App command palette (Linux defaults)", () => {
   it("picks a workspace in another space by name or space name, switching the filter", () => {
     window.localStorage.setItem("nakhoda.spaceFilter", "sp-1");
     render(<App />);
-    FakeSocket.last?.emit(snapshot([ws("api", { spaceId: "sp-1", status: "blocked" }), ws("loose")], [work]));
+    FakeSocket.last?.emit(snapshot([ws("api", { spaceId: "sp-1", status: "blocked" }), ws("loose", { unread: 2 })], [work]));
     expect(shown()).toEqual(["api"]);
     palette();
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "go to workspace…" } });
@@ -285,6 +285,7 @@ describe("App command palette (Linux defaults)", () => {
     fireEvent.change(box, { target: { value: "loose" } });
     fireEvent.keyDown(box, { key: "Enter" });
     expect(shown()).toEqual(["loose"]);
+    expect(api.markRead).toHaveBeenCalledWith("loose");
     expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("false");
   });
 });
