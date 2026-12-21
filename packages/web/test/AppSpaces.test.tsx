@@ -314,6 +314,30 @@ describe("App spaces", () => {
     await waitFor(() => expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true"));
   });
 
+  it("sends one launch per pending form, shows it, and keeps the form usable after a failure", async () => {
+    let reject: (err: Error) => void = () => undefined;
+    vi.mocked(api.createWorkspace).mockImplementationOnce(
+      () => new Promise((_resolve, rej) => (reject = rej))
+    );
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([], [work]));
+    fireEvent.click(screen.getByTitle("New Agent or Terminal"));
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Launch" });
+    // Five clicks in one tick: the state has not re-rendered yet, so only the ref guard stops them.
+    act(() => {
+      for (let i = 0; i < 5; i++) button.click();
+    });
+    expect(api.createWorkspace).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toContain("Launching…");
+    await act(async () => reject(new Error("tmux missing")));
+    expect(await screen.findByText("tmux missing")).toBeTruthy();
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(api.createWorkspace).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("Launch Agent / Terminal")).toBeNull());
+  });
+
   it("opens the Settings page from the sidebar", async () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([], [work]));

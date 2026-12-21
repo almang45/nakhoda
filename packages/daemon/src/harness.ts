@@ -143,6 +143,11 @@ const DEFAULT_BG_ACCOUNT = "default";
 const backgroundEngine = (account: string): AgentEngine =>
   account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
 
+/** Runs one createWorkspace await and records its duration under `phase`. */
+type Timed = <T>(phase: string, work: () => Promise<T>) => Promise<T>;
+/** What a launch got as far as resolving, for its timing event. */
+type LaunchInfo = { workspaceId?: string; engine?: AgentEngine; backend?: RuntimeBackend };
+
 interface TerminalSession {
   sessionName: string;
   created: boolean;
@@ -903,18 +908,48 @@ export class NakhodaHarness {
     /** Workspace that asked for this one (socket caller); its crew launch settings carry over like a parent's. */
     creator?: string;
   }): Promise<Workspace> {
-    const template = opts.templateSlug ? await this.templates.require(opts.templateSlug) : null;
+    // Per-await durations, logged once per launch, failed ones too: a slow Launch must be attributable (#134).
+    const started = Date.now();
+    const phaseMs: Record<string, number> = {};
+    const launch: LaunchInfo = {};
+    const timed: Timed = async (phase, work) => {
+      const t = Date.now();
+      try {
+        return await work();
+      } finally {
+        phaseMs[phase] = Date.now() - t;
+      }
+    };
+    let ok = false;
+    try {
+      const ws = await this.launchWorkspace(opts, timed, launch);
+      ok = true;
+      return ws;
+    } finally {
+      logEvent("debug", "harness", "workspace_create_timing", { ...launch, ok, totalMs: Date.now() - started, phaseMs });
+    }
+  }
+
+  private async launchWorkspace(
+    opts: Parameters<NakhodaHarness["createWorkspace"]>[0],
+    timed: Timed,
+    launch: LaunchInfo
+  ): Promise<Workspace> {
+    const templateSlug = opts.templateSlug;
+    const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
     const space = this.workspaceSpace(parent, opts.space);
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
-    if (crewMember) opts = { ...opts, engine: await this.pickEngineFor(crewMember, space) };
+    if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space)) };
     // An attach must keep the config dir that holds the session, so the default-account pin is skipped.
     const engine =
       opts.claudeBg && opts.engine
         ? opts.engine
-        : await resolveDefaultEngine(
-            opts.engine ?? template?.engine ?? "claude",
-            settingsForSpace(this.store.getState().settings, space)
+        : await timed("resolveEngine", () =>
+            resolveDefaultEngine(
+              opts.engine ?? template?.engine ?? "claude",
+              settingsForSpace(this.store.getState().settings, space)
+            )
           );
     const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
     // A crew agent's sub-agents keep its env and tool rules, even with --no-parent or after the parent is gone.
@@ -925,11 +960,14 @@ export class NakhodaHarness {
       opts.backend || (engine === "shell" ? "tmux" : "chat");
     const name =
       opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
+    Object.assign(launch, { workspaceId: id, engine, backend });
 
     let worktree: WorkspaceWorktree | undefined;
     let worktreeCreated = false;
     if (opts.worktree) {
-      const prepared = await prepareWorktree({ cwd, name, fallbackSlug: id, previous: opts.reuseWorktree });
+      const prepared = await timed("worktree", () =>
+        prepareWorktree({ cwd, name, fallbackSlug: id, previous: opts.reuseWorktree })
+      );
       worktree = prepared.worktree;
       worktreeCreated = prepared.created;
       cwd = prepared.agentCwd;
@@ -978,15 +1016,14 @@ export class NakhodaHarness {
     let preamble: string | undefined;
     if (backend === "tmux" && agentEnv) {
       const sessionName = tmuxSessionNameFor(id);
-      const contextFile = await this.contextFiles.write(id, await this.buildAgentContext(ws));
+      const context = await timed("agentContext", () => this.buildAgentContext(ws));
+      const contextFile = await timed("contextFile", () => this.contextFiles.write(id, context));
       try {
         await this.paneMarkers.reset(id);
-        await this.tmux.createSession({
-          sessionName,
-          cwd,
-          command: await this.sessionCommand(ws, contextFile),
-          sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
-        });
+        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile));
+        await timed("tmuxSession", () =>
+          this.tmux.createSession({ sessionName, cwd, command, sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env) })
+        );
       } catch (err) {
         // Roll back the fresh (still clean) worktree so a failed launch leaves nothing behind.
         if (worktree && worktreeCreated) await this.discardWorktree(worktree);
@@ -1016,10 +1053,11 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
     if (worktree) this.refreshWorktreeBoard();
-    if (opts.checkpointLabel) await this.startCheckpoint(ws, opts.checkpointLabel);
+    const { checkpointLabel, prompt } = opts;
+    if (checkpointLabel) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
 
-    if (opts.prompt) {
-      await this.sendMessage(ws.id, opts.prompt, { preamble });
+    if (prompt) {
+      await timed("prompt", () => this.sendMessage(ws.id, prompt, { preamble }));
     }
 
     return ws;

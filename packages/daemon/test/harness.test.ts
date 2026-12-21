@@ -406,6 +406,23 @@ describe("NakhodaHarness", () => {
       expect(harness.store.getState().workspaces).toEqual([]);
     });
 
+    it("times every launch, the failed ones too", async () => {
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      const timing = () =>
+        stderr.mock.calls
+          .map(([line]) => String(line))
+          .filter((line) => line.includes('"workspace_create_timing"'))
+          .map((line) => JSON.parse(line) as { ok: boolean; workspaceId?: string; backend?: string; phaseMs: Record<string, number> });
+      const ws = await harness.createWorkspace({ engine: "shell" });
+      vi.mocked(harness.tmux.createSession).mockRejectedValueOnce(new Error("no tmux"));
+      await expect(harness.createWorkspace({ engine: "shell" })).rejects.toThrow("no tmux");
+      const [okRun, failedRun] = timing();
+      expect(okRun).toMatchObject({ ok: true, workspaceId: ws.id, backend: "tmux" });
+      expect(failedRun).toMatchObject({ ok: false, backend: "tmux" });
+      expect(failedRun.workspaceId).toMatch(/^ws-/);
+      expect(failedRun.phaseMs).toHaveProperty("tmuxSession");
+    });
+
     it("sends an initial prompt when given", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", prompt: "hi" });
       expect(lastTurn().prompt).toBe("hi");

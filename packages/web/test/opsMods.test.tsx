@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BuiltinModId, OpsSnapshot } from "@nakhoda/shared";
 
@@ -6,6 +7,11 @@ vi.mock("../src/api", () => ({ api: { refreshOps: vi.fn(), updateSettings: vi.fn
 
 const { TopOpsBar } = await import("../src/components/TopOpsBar");
 const { OpsDrawer } = await import("../src/components/OpsDrawer");
+const { useInFlight } = await import("../src/inFlight");
+
+function Drawer(props: Omit<ComponentProps<typeof OpsDrawer>, "inFlight">) {
+  return <OpsDrawer {...props} inFlight={useInFlight()} />;
+}
 
 afterEach(cleanup);
 
@@ -41,13 +47,13 @@ describe("mods switched off", () => {
   });
 
   it("drawer shows only the tabs still on, and says so when none are", () => {
-    render(<OpsDrawer ops={snapshot(["worktrees"])} onClose={vi.fn()} onRefresh={vi.fn()} onSpawnWorkspace={vi.fn()} />);
+    render(<Drawer ops={snapshot(["worktrees"])} onClose={vi.fn()} onRefresh={vi.fn()} onSpawnWorkspace={vi.fn()} />);
     expect(screen.queryByRole("button", { name: /Worktrees/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Bg Jobs/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Bots/ })).toBeTruthy();
     cleanup();
     render(
-      <OpsDrawer ops={snapshot(["worktrees", "bgJobs", "bots", "andon"])} onClose={vi.fn()} onRefresh={vi.fn()} onSpawnWorkspace={vi.fn()} />
+      <Drawer ops={snapshot(["worktrees", "bgJobs", "bots", "andon"])} onClose={vi.fn()} onRefresh={vi.fn()} onSpawnWorkspace={vi.fn()} />
     );
     expect(screen.getByText(/Every Ops mod is off/)).toBeTruthy();
     expect(screen.getByText("Andon bridge off")).toBeTruthy();
