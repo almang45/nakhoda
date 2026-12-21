@@ -601,6 +601,11 @@ describe("NakhodaHarness", () => {
         await harness.sendMessage(ws.id, "two");
         expect(lastTurn().opts.systemPrompt).toContain("fresh fact");
         expect(lastTurn().prompt).toBe("two");
+        // No snapshot is kept, so an own append has nothing to mark and builds no context.
+        expect((harness as unknown as { chatContexts: Map<string, unknown> }).chatContexts.size).toBe(0);
+        const build = vi.spyOn(harness, "buildAgentContext");
+        await harness.appendOwnMemory("MEMORY", "own fact", ws.id);
+        expect(build).not.toHaveBeenCalled();
       } finally {
         vi.unstubAllEnvs();
       }

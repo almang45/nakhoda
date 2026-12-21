@@ -6,3 +6,4 @@ export { BRIEF_FRAMING, BRIEF_INSTRUCTION, safeCiCommand, BRIEF_MAX, buildBrief,
 export { callTool, handleMessage, serveStdio } from "./mcp.js";
 export { hotSpots, projectMap } from "./projectMap.js";
 export { runtimeError } from "./lang.js";
+export { hasFullBuild } from "./indexer.js";

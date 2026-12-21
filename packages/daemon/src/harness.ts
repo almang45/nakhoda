@@ -1,8 +1,12 @@
 import type * as MapNs from "@nakhoda/map";
 import { buildMapInChild, prepareMapMcp, type MapMcp } from "./mapMcp.js";
 
-/** An index build slower than this is left to finish in the background; that session starts without a brief. */
+/** A session start waits this long for the index build; the build itself runs on in the background. */
 const BRIEF_TIMEOUT_MS = 5_000;
+/** The background build is killed after this: a bound on one stuck child, not on a big repository (batches persist). */
+const MAP_BUILD_CAP_MS = 60_000;
+/** Repositories remembered as having logged map_build_incomplete; past this the set restarts (a repeated warn at worst). */
+const MAX_INCOMPLETE_MAPS = 200;
 
 type MapLib = typeof MapNs;
 import crypto from "node:crypto";
@@ -1055,11 +1059,8 @@ export class NakhodaHarness {
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
     if (this.stopped) throw new Error("Nakhoda is shutting down");
-    // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
-    if (frozen) frozen.pending = changed ? context : undefined;
-    if (frozen && changed) frozen.brief = brief;
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
-    if (!frozen && claudeChat) {
+    if (!frozen && claudeChat && contextSnapshotEnabled()) {
       this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief });
     }
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
@@ -1121,6 +1122,10 @@ export class NakhodaHarness {
     const claudeMcpConfigPath = this.mapMcpConfigPath();
     // What this turn really has, not what the settings say now: a frozen chat keeps the system prompt it started with.
     const mapFlags = { mapTools: claudeMcpConfigPath !== null, mapBrief: /^<project-brief>\n/m.test(systemPrompt) };
+    // Set after everything above that can throw, so a refused send leaves the chat's known context alone.
+    // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
+    if (frozen) frozen.pending = changed ? context : undefined;
+    if (frozen && changed) frozen.brief = brief;
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -1614,17 +1619,20 @@ export class NakhodaHarness {
   /**
    * The repo brief for a chat turn. A build that did not finish leaves the chat's known brief in place, so a repo
    * whose index never completes holds back only the brief, and role or memory changes are still pointed to.
-   * A frozen chat with no known brief takes the partial one as known; a first snapshot is marked `read.degraded`.
+   * A frozen chat with no known brief takes a partial one as known, but not the "" of a read that threw; a first
+   * snapshot is marked `read.degraded`.
    */
   private async turnBrief(ws: Workspace, frozen: { brief?: string } | undefined, read: { degraded: boolean }): Promise<string> {
     const built = { degraded: false };
+    let threw = false;
     const brief = await this.projectBrief(ws, built).catch((err: unknown) => {
       logEvent("warn", "harness", "context_part_unavailable", { workspaceId: ws.id, part: "project brief", error: errorMessage(err) });
       built.degraded = true;
+      threw = true;
       return "";
     });
     if (!built.degraded) return brief;
-    if (frozen) return frozen.brief ?? brief;
+    if (frozen && (frozen.brief !== undefined || !threw)) return frozen.brief ?? brief;
     read.degraded = true;
     return brief;
   }
@@ -1682,8 +1690,9 @@ export class NakhodaHarness {
 
   /**
    * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
-   * event loop) with a BRIEF_TIMEOUT_MS budget; when it is cut off the brief comes from what is already indexed and
-   * `report.degraded` is set, so a frozen chat does not count the partial brief as the context it knows.
+   * event loop) with a BRIEF_TIMEOUT_MS wait; when it is cut off the brief comes from what is already indexed and
+   * `report.degraded` is set, so a frozen chat does not count the partial brief as the context it knows. No brief
+   * ("", degraded) until the index has had one full build.
    * `build: false` reads the current index only.
    */
   private async projectBrief(ws: Pick<Workspace, "id" | "engine" | "cwd">, report?: { degraded: boolean }, build = true): Promise<string> {
@@ -1698,22 +1707,33 @@ export class NakhodaHarness {
         this.incompleteMaps.delete(root);
       } else {
         if (!this.incompleteMaps.has(root)) logEvent("warn", "map", "map_build_incomplete", { workspaceId: ws.id, root });
+        if (this.incompleteMaps.size >= MAX_INCOMPLETE_MAPS) this.incompleteMaps.clear();
         this.incompleteMaps.add(root);
         if (report) report.degraded = true;
       }
     }
+    // Until one build has seen every file, no brief: it then appears once, complete, instead of partial then different.
+    if (!lib.hasFullBuild(this.store.dataDir, root)) {
+      if (report) report.degraded = true;
+      return "";
+    }
     return lib.readBrief({ dataDir: this.store.dataDir, root });
   }
 
-  /** Builds of one repository are shared, so concurrent session starts do not each spawn an indexer. */
+  /**
+   * Builds of one repository are shared until the child exits, so concurrent session starts do not each spawn an
+   * indexer. A caller waits BRIEF_TIMEOUT_MS at most (false: not finished); the child runs on to MAP_BUILD_CAP_MS.
+   */
   private readonly mapBuilds = new Map<string, Promise<boolean>>();
   protected refreshMap(prefix: string, root: string): Promise<boolean> {
     let build = this.mapBuilds.get(root);
     if (!build) {
-      build = buildMapInChild(prefix, this.store.dataDir, root, BRIEF_TIMEOUT_MS).finally(() => this.mapBuilds.delete(root));
+      build = buildMapInChild(prefix, this.store.dataDir, root, MAP_BUILD_CAP_MS).finally(() => this.mapBuilds.delete(root));
       this.mapBuilds.set(root, build);
     }
-    return build;
+    let timer: NodeJS.Timeout | undefined;
+    const cut = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), BRIEF_TIMEOUT_MS)));
+    return Promise.race([build, cut]).finally(() => clearTimeout(timer));
   }
 
   private async saveTranscript(ws: Workspace): Promise<void> {

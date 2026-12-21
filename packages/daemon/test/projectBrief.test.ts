@@ -15,8 +15,13 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({
   OpsManager: (await import("./runtimeMocks.js")).MockOpsManager,
 }));
+vi.mock("../src/mapMcp.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/mapMcp.js")>();
+  return { ...real, buildMapInChild: vi.fn(real.buildMapInChild) };
+});
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { buildMapInChild } = await import("../src/mapMcp.js");
 const { assembleAgentContext } = await import("../src/agentContext.js");
 const { updateMap } = await import("@nakhoda/map");
 const { claudeChatArgs } = await import("../src/runtime/chatRunner.js");
@@ -77,6 +82,75 @@ describe("project brief in the agent context", () => {
     expect(await build()).toContain("<project-brief>");
     await fs.rm(path.join(dir, "data", "maps"), { recursive: true });
     expect(await build()).not.toContain("<project-brief>");
+  });
+
+  it("gives no brief, degraded, until the index has had one full build", async () => {
+    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    // A cut-off first build: rows are written, the end-of-build marker is not.
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    const { dbPath, openMap } = await import("@nakhoda/map");
+    const db = openMap(dbPath(path.join(dir, "data"), repo));
+    db.prepare("DELETE FROM meta WHERE key = 'full_day'").run();
+    db.close();
+    const read = { degraded: false };
+    expect(await harness.buildAgentContext(ws("claude", repo), read)).not.toContain("<project-brief>");
+    expect(read.degraded).toBe(true);
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    expect(await build()).toContain("<project-brief>");
+  });
+
+  it("does not take the empty brief of a read that threw as known by a frozen chat without one", async () => {
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
+    const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    const turn = async (text: string): Promise<string> => {
+      await harness.sendMessage(chatWs.id, text);
+      const t = chat.turns.at(-1)!;
+      t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      t.cb.onComplete("ok");
+      return t.prompt;
+    };
+    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    // First snapshot degraded (cut-off build): the chat knows no brief yet.
+    await fs.rm(path.join(dir, "data", "maps"), { recursive: true });
+    await turn("one");
+    refresh.mockRejectedValue(new Error("index exploded"));
+    expect(await turn("two")).toBe("two");
+    refresh.mockResolvedValue(true);
+    await updateMap({ dataDir: path.join(dir, "data"), root: repo });
+    expect(await turn("three")).toMatch(/changed since this chat started.*\n\nthree$/s);
+    expect(await turn("four")).toBe("four");
+  });
+
+  it("forgets logged incomplete repos past MAX_INCOMPLETE_MAPS instead of growing", async () => {
+    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const seen = (harness as unknown as { incompleteMaps: Set<string> }).incompleteMaps;
+    for (let i = 0; i < 200; i++) seen.add(`/r${i}`);
+    await build();
+    expect([...seen]).toEqual([repo]);
+  });
+
+  it("shares one child build per repo until it exits, while each caller waits 5 s at most", async () => {
+    vi.mocked((harness as unknown as { refreshMap: () => Promise<boolean> }).refreshMap).mockRestore();
+    let finish!: (ok: boolean) => void;
+    vi.mocked(buildMapInChild).mockImplementation(() => new Promise<boolean>((r) => (finish = r)));
+    vi.useFakeTimers();
+    try {
+      const refresh = (harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }).refreshMap.bind(harness);
+      const first = refresh("p", "/repo");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(first).resolves.toBe(false);
+      const second = refresh("p", "/repo");
+      expect(buildMapInChild).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(buildMapInChild).mock.calls[0][3]).toBe(60_000);
+      finish(true);
+      await expect(second).resolves.toBe(true);
+      void refresh("p", "/repo");
+      expect(buildMapInChild).toHaveBeenCalledTimes(2);
+      finish(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("flags a cut-off build as degraded, so a frozen chat does not take the partial brief as known", async () => {

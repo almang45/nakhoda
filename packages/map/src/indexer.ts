@@ -149,6 +149,18 @@ async function check(opts: UpdateOptions): Promise<UpdateReport | null> {
   return updateMap(opts);
 }
 
+/** Whether a build of `root` has ever seen every file: a first build cut off part-way has not. */
+export function hasFullBuild(dataDir: string, root: string): boolean {
+  const file = dbPath(dataDir, root);
+  if (!fs.existsSync(file)) return false;
+  const db = openMap(file);
+  try {
+    return getMeta(db, "full_day") !== undefined;
+  } finally {
+    db.close();
+  }
+}
+
 interface Stored {
   hash: string;
   size: number;

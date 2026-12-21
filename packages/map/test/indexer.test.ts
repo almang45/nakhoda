@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { dbPath, openMap } from "../src/db.js";
-import { ensureFresh, updateMap } from "../src/indexer.js";
+import { ensureFresh, hasFullBuild, updateMap } from "../src/indexer.js";
 import { findSymbol, outline, stats, tree, whoUses } from "../src/query.js";
 import { FILES, gitRepo, sh, tmp, write } from "./fixtures.js";
 
@@ -200,5 +200,15 @@ describe("hardening", () => {
     const out = withDb(dataDir, root, (db) => findSymbol(db, "a") + outline(db, "a.ts"));
     expect(out.includes("\u001b")).toBe(false);
     expect(out).toContain("red");
+  });
+});
+
+describe("hasFullBuild", () => {
+  it("is false without a map and true once a build has seen every file", async () => {
+    const root = gitRepo({ "a.ts": "export function a() {}\n" });
+    const dataDir = tmp("data");
+    expect(hasFullBuild(dataDir, root)).toBe(false);
+    await updateMap({ dataDir, root });
+    expect(hasFullBuild(dataDir, root)).toBe(true);
   });
 });
