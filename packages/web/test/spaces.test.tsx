@@ -43,12 +43,14 @@ describe("SpaceBar", () => {
   it("shows All, each space with counts, No space when used, and filters on click", () => {
     const onFilter = vi.fn();
     const onEdit = vi.fn();
-    render(<SpaceBar spaces={[work, pro]} workspaces={list} filter="all" onFilter={onFilter} onEdit={onEdit} />);
+    render(<SpaceBar spaces={[work, pro]} workspaces={list} filter="all" onFilter={onFilter} onEdit={onEdit} shortcut={(d) => (d === 2 ? null : `Alt+${d}`)} />);
     const bar = screen.getByLabelText("Spaces");
     expect(within(bar).getAllByRole("button", { pressed: true })).toHaveLength(1);
     expect(screen.getByTitle("Work (Alt+1)").textContent).toContain("1");
+    // An unbound space chord leaves the title bare.
+    expect(screen.getByTitle("Pro")).toBeTruthy();
     expect(screen.getAllByLabelText("1 need you")).toHaveLength(2);
-    fireEvent.click(screen.getByTitle("Pro (Alt+2)"));
+    fireEvent.click(screen.getByTitle("Pro"));
     expect(onFilter).toHaveBeenCalledWith("sp-2");
     fireEvent.click(screen.getByTitle("No space"));
     expect(onFilter).toHaveBeenCalledWith("none");
@@ -59,7 +61,7 @@ describe("SpaceBar", () => {
 
   it("offers editing the active space and hides No space when nothing is unassigned", () => {
     const onEdit = vi.fn();
-    render(<SpaceBar spaces={[work]} workspaces={[list[0]]} filter="sp-1" onFilter={vi.fn()} onEdit={onEdit} />);
+    render(<SpaceBar spaces={[work]} workspaces={[list[0]]} filter="sp-1" onFilter={vi.fn()} onEdit={onEdit} shortcut={() => null} />);
     expect(screen.queryByTitle("No space")).toBeNull();
     fireEvent.click(screen.getByLabelText("Edit space Work"));
     expect(onEdit).toHaveBeenCalledWith(work);

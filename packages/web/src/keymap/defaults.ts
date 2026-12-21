@@ -8,11 +8,12 @@ import type { KeymapFile } from "@nakhoda/shared";
 export function defaultKeymap(mac: boolean, desktop: boolean): KeymapFile {
   const primary = mac ? "cmd-" : "ctrl-shift-";
   const tabs = desktop ? primary : "alt-shift-";
+  // Alt chords first: the sidebar hints show an action's first chord.
   const keymap: KeymapFile = {
-    [`${primary}]`]: "workspace.next",
-    [`${primary}[`]: "workspace.prev",
     "alt-down": "workspace.next",
     "alt-up": "workspace.prev",
+    [`${primary}]`]: "workspace.next",
+    [`${primary}[`]: "workspace.prev",
     "alt-u": "workspace.urgent",
     [`${primary}d`]: "view.split.toggle",
     [`${primary}f`]: "terminal.find",
@@ -21,8 +22,8 @@ export function defaultKeymap(mac: boolean, desktop: boolean): KeymapFile {
     [mac ? "cmd-," : "ctrl-,"]: "nav.settings",
   };
   for (let digit = 0; digit <= 9; digit++) {
-    keymap[`ctrl-${digit}`] = `space.select:${digit}`;
     keymap[`alt-${digit}`] = `space.select:${digit}`;
+    keymap[`ctrl-${digit}`] = `space.select:${digit}`;
   }
   return keymap;
 }

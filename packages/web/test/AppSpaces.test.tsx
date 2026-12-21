@@ -111,7 +111,7 @@ describe("App spaces", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
     expect(screen.getByRole("region", { name: "Work" })).toBeTruthy();
-    expect(screen.getByText("Alt+U urgent · Alt+↑↓ nav · Alt+0-9 space")).toBeTruthy();
+    expect(screen.getByText("Alt+U urgent · Alt+↑/Alt+↓ nav · Alt+1… space")).toBeTruthy();
 
     fireEvent.click(screen.getByTitle("Pro (Alt+2)"));
     expect(screen.queryByRole("region")).toBeNull();

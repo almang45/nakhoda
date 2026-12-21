@@ -536,6 +536,15 @@ export function App() {
     if (nav !== "workspace" || !splitMode || !activeWs || !secondaryWs) return null;
     return focusTargetId === activeWs.id ? secondaryWs.id : activeWs.id;
   };
+  const hint = (key: string) => chordHint(KEYMAP, key, IS_MAC);
+  const [urgentHint, prevHint, nextHint, spaceHint] = ["workspace.urgent", "workspace.prev", "workspace.next", "space.select:1"].map(hint);
+  const footerHint = [
+    urgentHint && `${urgentHint} urgent`,
+    prevHint && nextHint && `${prevHint}/${nextHint} nav`,
+    spaces.length > 0 && spaceHint && `${spaceHint}… space`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const terminalTarget = () => {
     if (nav !== "workspace") return null;
     // Only from a terminal: elsewhere the key stays the page's own find.
@@ -697,6 +706,7 @@ export function App() {
               setNav("workspace");
             }}
             onEdit={setEditingSpace}
+            shortcut={(digit) => chordHint(KEYMAP, `space.select:${digit}`, IS_MAC)}
           />
           {visibleWorkspaces.length === 0 ? (
             <div className="px-2 py-4 text-center text-[11px] text-slate-500">
@@ -778,7 +788,7 @@ export function App() {
 
         {/* Footer Hints */}
         <div className="border-t border-slate-800/90 px-3 py-2 text-[10px] text-slate-500 font-mono flex items-center justify-between">
-          <span>Alt+U urgent · Alt+↑↓ nav{spaces.length > 0 ? " · Alt+0-9 space" : ""}</span>
+          <span>{footerHint}</span>
           {splitMode && <span className="text-cyan-400">Shift+click = R</span>}
         </div>
       </aside>
