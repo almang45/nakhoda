@@ -96,6 +96,8 @@ fi
 
 # An agent's environment points the CLI at the live daemon (NAKHODA_SOCKET) and parents new workspaces to it.
 for v in $(compgen -e | grep -E '^(NAKHODA|JIDOKA)_' || true); do unset "$v"; done
+# The daemon keeps 500 messages per workspace by default; arm C can pass that, and messages.json would lose early turns.
+export NAKHODA_MAX_MESSAGES=100000
 
 # Real path (macOS: /var -> /private/var): the daemon keys the map by the realpath'd repo root, so the pre-build
 # below must use the same string or turn 1 starts on a map of its own.
