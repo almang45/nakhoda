@@ -10,6 +10,8 @@ import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/path
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
+import { runWatch } from "./watchCommands.js";
+import { runUsage } from "./usageCommands.js";
 import { GIT_COMMANDS, reportRemoval, reportWorktree, runGitCommand } from "./gitCommands.js";
 
 // Same resolver as the daemon's DataStore, so both agree on NAKHODA_DATA and the XDG rules.
@@ -33,6 +35,14 @@ Usage:
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout)
+  nakhoda watch (--cmd "<command>" | --pr <url>) [--until <text>] [--every 5m] [--target WS]
+                            the daemon runs the check (no shell) and wakes this chat only on a change or when the
+                            output contains the --until text; no-change checks cost no tokens. Only read-only gh
+                            (pr view/checks/list/status/diff, run view/list, issue view/list, api GET), each with
+                            a fixed set of flags (no clusters; values as -L 5 or --limit=5); no git, use e.g.
+                            \`gh api repos/<owner>/<repo>/commits/<ref>\`; chat workspaces only. \`watch list\`, \`watch stop <id>\`
+  nakhoda usage [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--json]
+                            tokens and cost per engine, account, crew and job; avoided turns and map A/B (estimates)
   nakhoda send <target> [--wait] <message>
   nakhoda read <target> [--screen] [-n N]
   nakhoda explain <target>   why a workspace has its status (hook event or screen rule, and when)
@@ -250,6 +260,16 @@ async function main(): Promise<void> {
       process.exitCode = code;
     },
   };
+
+  if (cmd === "usage") {
+    await runUsage(argv.slice(1), callSocket, consoleIo);
+    return;
+  }
+
+  if (cmd === "watch") {
+    await runWatch(argv.slice(1), fromWorkspace, callSocket, consoleIo);
+    return;
+  }
 
   if (cmd === "report") {
     await runReport(argv.slice(1), fromWorkspace, callSocket, consoleIo);

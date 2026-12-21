@@ -16,6 +16,7 @@ import { CheckpointsButton } from "./CheckpointsButton";
 import { TerminalSearchBar } from "./TerminalSearchBar";
 import { workspaceLabel } from "../workspaceTree";
 import { NO_RELAUNCH, launchFor, nextRelaunch, terminalQuery } from "../terminalRelaunch";
+import { registerTerminal } from "../terminalRegistry";
 
 const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent);
 // Matches kept highlighted; past it the count reads "N+".
@@ -144,6 +145,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     term.unicode.activeVersion = "11";
     termRef.current = term;
     searchRef.current = search;
+    const unregister = registerTerminal(workspace.id, term);
     term.attachCustomKeyEventHandler(findKeyHandler(IS_MAC, () => setSearchOpen(true)));
     const pointAt = (e: MouseEvent) => {
       const box = el.getBoundingClientRect();
@@ -243,6 +245,7 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
       ws.close();
       termRef.current = null;
       searchRef.current = null;
+      unregister();
       term.dispose();
     };
   }, [workspace.id, launch, relaunchReq.n, attachKey, openLink, cancelHide, scheduleHide]);

@@ -84,6 +84,8 @@ export interface Workspace {
   statusSource?: StatusSource;
   /** Tool permission requests waiting on a decision from the web UI; never persisted across restarts. */
   pendingApprovals?: PendingApproval[];
+  /** Chat backend, Claude engines: the permission mode each turn starts in (absent = "default"). */
+  permissionMode?: ChatPermissionMode;
 }
 
 /** A named group of workspaces (e.g. work vs personal), optionally pinning plain `claude` to an account. */
@@ -460,18 +462,50 @@ export type StatusSource =
   | { kind: "screen"; rule: string; detail?: string; at: number }
   | { kind: "runtime"; detail: string; at: number };
 
-/** A tool permission request held by a Claude PermissionRequest hook until the user decides or it times out. */
+/** One AskUserQuestion question; every string comes from the agent, so render it as text only. */
+export interface ApprovalQuestion {
+  question: string;
+  header: string;
+  options: Array<{ label: string; description: string }>;
+  multiSelect: boolean;
+}
+
+/**
+ * Something Claude waits on the user for: a tool permission (tmux: held by the PermissionRequest hook;
+ * chat: by the stdio permission prompt), an AskUserQuestion (`question`) or an ExitPlanMode plan (`plan`).
+ */
 export interface PendingApproval {
   id: string;
+  /** Absent on approvals from older daemons: treat as "permission". */
+  kind?: "permission" | "question" | "plan";
   toolName: string;
   /** Plain-text, control-character-free summary of the tool input; render as text, never as HTML. */
   inputSummary: string;
+  /** kind "question": the questions to answer. */
+  questions?: ApprovalQuestion[];
+  /** kind "plan": the proposed plan (agent markdown; sanitize before rendering). */
+  plan?: string;
   createdAt: number;
   expiresAt: number;
 }
 
 /** "always" allows the same tool (Bash: the same command) for the rest of the Claude session. */
 export type ApprovalDecision = "allow" | "always" | "deny";
+
+/**
+ * Body of POST /api/workspaces/:id/approvals/:approvalId. A question is answered with `allow` plus
+ * `answers` (question text -> chosen label(s), comma-joined for multi-select, or free text); a plan is
+ * approved with `allow` or sent back with `deny` plus `message`.
+ */
+export interface ApprovalDecisionBody {
+  decision: ApprovalDecision;
+  answers?: Record<string, string>;
+  message?: string;
+}
+
+/** Claude Code permission modes a chat workspace can run in. */
+export type ChatPermissionMode = "default" | "acceptEdits" | "plan";
+export const CHAT_PERMISSION_MODES: readonly ChatPermissionMode[] = ["default", "acceptEdits", "plan"];
 
 export interface StatusExplanation {
   workspaceId: string;
@@ -708,4 +742,95 @@ export interface PullRequestDiff {
   /** Unified diff of the PR as GitHub serves it, cut at a file boundary when too large to render. */
   diff: string;
   truncated: boolean;
+}
+
+export * from "./pricing.js";
+
+/**
+ * One line of `<data dir>/usage/<yyyy-mm>.jsonl`. A "turn" is a finished Claude chat turn with the cost Claude
+ * reported; "avoided" is a watch check that found nothing new, priced as the turn it replaced (an estimate).
+ */
+export interface UsageRecord {
+  ts: number;
+  kind: "turn" | "avoided";
+  workspaceId: string;
+  engine: AgentEngine;
+  account?: string;
+  crewId?: string;
+  jobId?: string;
+  /** Git top level of the workspace's cwd; null outside a repo. */
+  repo?: string | null;
+  /** Same as `mapBrief` (lines written before it existed meant "MCP config passed and the brief setting on"). */
+  mapEnabled?: boolean;
+  /** The map's MCP tools were offered to this turn. */
+  mapTools?: boolean;
+  /** This chat session's system prompt holds a non-empty project brief (fixed for the session, whatever the settings say later). */
+  mapBrief?: boolean;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Prompt size (input + cache read + cache write) of the turn's last API call; the token fields sum every call. */
+  contextTokens?: number;
+  /** null: no price for the model ("unknown"); tokens still count. */
+  costUsd: number | null;
+  watchId?: string;
+  intervalSec?: number;
+}
+
+/** A zero-token watch (`nakhoda watch`): the daemon runs a read-only command and wakes the chat only on news. */
+export interface WatchInfo {
+  id: string;
+  workspaceId: string;
+  /** argv run without a shell. */
+  command: string[];
+  /** Regex source; a match wakes the chat and ends the watch. */
+  until?: string;
+  everySec: number;
+  createdAt: number;
+  checks: number;
+  /** No-change checks, each one AI turn not taken. */
+  avoided: number;
+  consecutiveErrors: number;
+  lastCheckAt?: number;
+  /** sha256 of the last output the chat knows; persisted instead of the output itself. */
+  baseline?: string;
+  /** The watch has stopped; this notice still has to reach the chat (it was busy). */
+  pendingNotice?: string;
+}
+
+export interface UsageTotals {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Sum of the priced turns; see unpricedTurns for the ones whose cost is unknown. */
+  costUsd: number;
+  unpricedTurns: number;
+}
+
+/** One arm of the per-repo map A/B: prompt tokens (input + cache read + cache write) per turn. */
+export interface UsageMapArm {
+  turns: number;
+  promptTokensPerTurn: number;
+}
+
+/** GET /api/usage: Claude chat turns in [from, to), and the turns watches avoided (estimates). */
+export interface UsageReport {
+  from: number;
+  to: number;
+  used: UsageTotals;
+  byEngine: Record<string, UsageTotals>;
+  byAccount: Record<string, UsageTotals>;
+  byCrew: Record<string, UsageTotals>;
+  byJob: Record<string, UsageTotals>;
+  /** Estimated: what the no-change watch checks would have cost as chat turns. */
+  avoided: UsageTotals;
+  /** Estimated cost of the same work driven by a bare CLI: used + avoided. */
+  bareCliUsd: number;
+  mapAb: Array<{ repo: string; on: UsageMapArm; off: UsageMapArm }>;
+  /** Says the map comparison is not a controlled experiment; shown wherever mapAb is. */
+  mapAbNote: string;
 }

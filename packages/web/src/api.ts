@@ -1,6 +1,8 @@
 import type {
   AgentEngine,
   ApprovalDecision,
+  ApprovalDecisionBody,
+  ChatPermissionMode,
   Checkpoint,
   FileDiff,
   PullRequestDiff,
@@ -26,6 +28,7 @@ import type {
   Space,
   StatusExplanation,
   TranscriptSearchHit,
+  UsageReport,
   Workspace,
   WorkspaceRemovalResult,
 } from "@nakhoda/shared";
@@ -103,6 +106,14 @@ export const api = {
   checkAuth: async () => {
     await req<{ ok: boolean }>("/api/auth/check");
     markAuthorized();
+  },
+
+  getUsage: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    const qs = q.toString();
+    return req<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
   },
 
   listHerdrTerminals: () => req<HerdrTerminalList>("/api/herdr/terminals"),
@@ -183,11 +194,22 @@ export const api = {
   explainWorkspace: (id: string) =>
     req<StatusExplanation>(`/api/workspaces/${encodeURIComponent(id)}/explain`),
 
-  decideApproval: (workspaceId: string, approvalId: string, decision: ApprovalDecision) =>
+  decideApproval: (
+    workspaceId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    extras: Omit<ApprovalDecisionBody, "decision"> = {}
+  ) =>
     req<{ ok: boolean }>(
       `/api/workspaces/${encodeURIComponent(workspaceId)}/approvals/${encodeURIComponent(approvalId)}`,
-      { method: "POST", body: JSON.stringify({ decision }) }
+      { method: "POST", body: JSON.stringify({ decision, ...extras }) }
     ),
+
+  setPermissionMode: (workspaceId: string, mode: ChatPermissionMode) =>
+    req<Workspace>(`/api/workspaces/${encodeURIComponent(workspaceId)}/permission-mode`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
 
   splitTmux: (id: string, direction: "h" | "v") =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/split`, {

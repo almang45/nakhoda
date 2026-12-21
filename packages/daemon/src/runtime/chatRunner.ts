@@ -1,8 +1,32 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import type { ChatMessage, Workspace } from "@nakhoda/shared";
+import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
+
+/**
+ * Claude chat turns answer permission prompts over stdin/stdout (`--permission-prompt-tool stdio`, the
+ * stream-json control protocol). NAKHODA_CHAT_RUNTIME=legacy goes back to `claude -p <prompt>`, where
+ * tools that need a permission are refused.
+ */
+export function chatPromptsViaStdio(): boolean {
+  return process.env.NAKHODA_CHAT_RUNTIME !== "legacy";
+}
+
+/** Abort reason when Claude itself withdraws a prompt (control_cancel_request) while the turn goes on. */
+export const PROMPT_WITHDRAWN = "withdrawn";
+
+/** The `response` of a control_response answering a can_use_tool request. */
+export type PermissionReply =
+  | { behavior: "allow"; updatedInput: Record<string, unknown> }
+  | { behavior: "deny"; message: string };
+
+/** Asks the user about one tool call; resolves with Claude's answer. `signal` aborts when the turn ends. */
+export type PermissionRequestHandler = (
+  toolName: string,
+  input: Record<string, unknown>,
+  signal: AbortSignal
+) => Promise<PermissionReply>;
 
 export interface ChatTurnCallbacks {
   onMessage: (msg: ChatMessage) => void;
@@ -11,6 +35,27 @@ export interface ChatTurnCallbacks {
   /** The turn was stopped by a signal (user interrupt, shutdown); partialText may be empty. */
   onInterrupted: (partialText: string) => void;
   onError: (err: string) => void;
+  /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
+  onUsage?: (usage: TurnUsage) => void;
+}
+
+export interface TurnUsage extends TokenCounts {
+  model?: string;
+  costUsd: number;
+  /** Prompt size of the turn's last main-chain API call; absent when no assistant event carried usage. */
+  contextTokens?: number;
+}
+
+/** The model that cost the most in a turn's `modelUsage` (subagents may run on a cheaper one). */
+export function primaryModel(modelUsage: unknown): string | undefined {
+  if (!modelUsage || typeof modelUsage !== "object") return undefined;
+  let best: string | undefined;
+  let bestCost = -1;
+  for (const [model, u] of Object.entries(modelUsage as Record<string, { costUSD?: unknown }>)) {
+    const cost = Number(u?.costUSD ?? 0) || 0;
+    if (cost > bestCost) [best, bestCost] = [model, cost];
+  }
+  return best;
 }
 
 /** A second turn on a workspace would race the first for sessionId, messages and status. */
@@ -54,9 +99,16 @@ export function claudeChatArgs(
     claudeSettingsPath?: string | null;
     claudeMcpConfigPath?: string | null;
     crew?: CrewLaunch;
+    permissionMode?: ChatPermissionMode;
+    /** Prompts answered over stdin/stdout; the prompt itself is then written to stdin. */
+    stdio?: boolean;
   }
 ): string[] {
-  const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+  const args = opts.stdio
+    ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"]
+    : ["-p", prompt, "--output-format", "stream-json", "--verbose"];
+  // Only a mode picked in Nakhoda; otherwise the user's own Claude settings (defaultMode) apply.
+  if (opts.stdio && opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
   if (sessionId) args.push("--resume", sessionId);
   if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
   if (opts.readGrant) args.push(opts.readGrant);
@@ -104,6 +156,10 @@ export class ChatRunner {
       cliBinDir?: string;
       /** Launch settings of the crew member this workspace runs for. */
       crew?: CrewLaunch;
+      /** Claude engines: the mode the turn starts in. */
+      permissionMode?: ChatPermissionMode;
+      /** Claude engines: answers permission prompts; without it (or in legacy mode) they are refused. */
+      onPermissionRequest?: PermissionRequestHandler;
     },
     cb: ChatTurnCallbacks
   ): void {
@@ -119,12 +175,13 @@ export class ChatRunner {
       crewEnv: opts.crew?.env,
     });
 
-    let bin = "claude";
-    let args: string[] = [];
+    let bin: string;
+    let args: string[];
+    const permissionHandler = isClaudeEngine(workspace.engine) && chatPromptsViaStdio() ? opts.onPermissionRequest : undefined;
 
     if (isClaudeEngine(workspace.engine)) {
       bin = "claude";
-      args = claudeChatArgs(prompt, workspace.sessionId, opts);
+      args = claudeChatArgs(prompt, workspace.sessionId, { ...opts, stdio: Boolean(permissionHandler) });
     } else if (workspace.engine === "agy") {
       bin = "agy";
       args = ["-p", prompt];
@@ -143,12 +200,43 @@ export class ChatRunner {
     const child = spawn(bin, args, {
       cwd: workspace.cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [permissionHandler ? "pipe" : "ignore", "pipe", "pipe"],
       // Own process group, so signalTurn reaches the whole tree.
       detached: true,
     });
     const turn: ActiveTurn = { child, interrupted: false };
     this.active.set(workspace.id, turn);
+    // Open permission prompts by request id; all are aborted once the process is gone.
+    const prompts = new Map<string, AbortController>();
+    const writeLine = (msg: unknown): void => {
+      if (child.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(`${JSON.stringify(msg)}\n`);
+    };
+    // stdin errors (EPIPE once the process died) surface through "close"; unhandled they would crash the daemon.
+    child.stdin?.on("error", () => undefined);
+    if (permissionHandler) {
+      writeLine({ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null });
+    }
+    const answerPrompt = (requestId: string, request: Record<string, unknown>): void => {
+      if (!permissionHandler) return;
+      if (request.subtype !== "can_use_tool" || typeof request.tool_name !== "string") {
+        writeLine({ type: "control_response", response: { subtype: "error", request_id: requestId, error: `unsupported control request: ${String(request.subtype)}` } });
+        return;
+      }
+      const input = request.input && typeof request.input === "object" ? (request.input as Record<string, unknown>) : {};
+      const controller = new AbortController();
+      prompts.set(requestId, controller);
+      void permissionHandler(request.tool_name, input, controller.signal)
+        .catch((err: unknown): PermissionReply => ({
+          behavior: "deny",
+          message: `Nakhoda could not ask the user: ${err instanceof Error ? err.message : String(err)}`,
+        }))
+        .then((reply) => {
+          // A cancelled prompt (turn over, or Claude withdrew it) must not be answered.
+          if (prompts.delete(requestId) && !controller.signal.aborted) {
+            writeLine({ type: "control_response", response: { subtype: "success", request_id: requestId, response: reply } });
+          }
+        });
+    };
     // Only clear our own entry: a late event must never evict a newer turn.
     const release = (): void => {
       if (this.active.get(workspace.id) === turn) this.active.delete(workspace.id);
@@ -162,6 +250,7 @@ export class ChatRunner {
 
     const assistantMsgId = crypto.randomUUID();
     let emittedAssistant = false;
+    let contextTokens: number | undefined;
 
     const appendPlainLine = (line: string): void => {
       fullReply += (fullReply ? "\n" : "") + line;
@@ -187,12 +276,27 @@ export class ChatRunner {
         appendPlainLine(line);
         return;
       }
+      if (evt.type === "control_request" && typeof evt.request_id === "string" && evt.request && typeof evt.request === "object") {
+        answerPrompt(evt.request_id, evt.request as Record<string, unknown>);
+        return;
+      }
+      if (evt.type === "control_cancel_request" && typeof evt.request_id === "string") {
+        prompts.get(evt.request_id)?.abort(PROMPT_WITHDRAWN);
+        prompts.delete(evt.request_id);
+        return;
+      }
+      if (evt.type === "control_response") return;
       if (evt.session_id && typeof evt.session_id === "string") {
         cb.onUpdateWorkspace({ sessionId: evt.session_id });
       }
 
       if (evt.type === "assistant" && evt.message && typeof evt.message === "object") {
-        const message = evt.message as { content?: Array<Record<string, unknown>> };
+        const message = evt.message as { content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
+        // The result event sums every call; one call's prompt is the context a next turn would re-read. Subagent calls carry parent_tool_use_id.
+        if (message.usage && !evt.parent_tool_use_id) {
+          const u = message.usage;
+          contextTokens = Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0);
+        }
         for (const block of message.content ?? []) {
           if (block.type === "text" && typeof block.text === "string") {
             fullReply = block.text;
@@ -217,6 +321,8 @@ export class ChatRunner {
           }
         }
       } else if (evt.type === "result") {
+        // One prompt per process: closing stdin lets Claude exit once the turn is over.
+        if (permissionHandler) child.stdin?.end();
         const cost = Number(evt.total_cost_usd ?? 0);
         const usage = (evt.usage ?? {}) as Record<string, number>;
         if (typeof evt.result === "string" && evt.result && !emittedAssistant) {
@@ -236,6 +342,15 @@ export class ChatRunner {
             },
           });
         }
+        cb.onUsage?.({
+          model: primaryModel(evt.modelUsage),
+          inputTokens: Number(usage.input_tokens ?? 0),
+          outputTokens: Number(usage.output_tokens ?? 0),
+          cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+          cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
+          costUsd: cost,
+          ...(contextTokens === undefined ? {} : { contextTokens }),
+        });
         cb.onUpdateWorkspace({
           usage: {
             inputTokens: workspace.usage.inputTokens + Number(usage.input_tokens ?? 0),
@@ -267,7 +382,13 @@ export class ChatRunner {
       stderrText = (stderrText + chunk.toString("utf8")).slice(-MAX_STDERR_CHARS);
     });
 
+    const abortPrompts = (): void => {
+      for (const controller of prompts.values()) controller.abort();
+      prompts.clear();
+    };
+
     child.on("error", (err) => {
+      abortPrompts();
       release();
       if (settled) return;
       settled = true;
@@ -281,6 +402,7 @@ export class ChatRunner {
     });
 
     child.on("close", (code, signal) => {
+      abortPrompts();
       release();
       if (settled) return;
       settled = true;

@@ -21,6 +21,7 @@ import {
   type CrewJob,
   type CrewMember,
   type AgentPersonality,
+  type ChatPermissionMode,
   type NotificationToast,
   type OpsSnapshot,
   type RuntimeBackend,
@@ -30,6 +31,8 @@ import {
   type ServerEvent,
   type Space,
   type TerminalLaunch,
+  type UsageReport,
+  type WatchInfo,
   type TranscriptSearchHit,
   type HerdrLink,
   type HerdrTerminalList,
@@ -38,12 +41,14 @@ import {
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
   workspaceLabel,
+  CHAT_PERMISSION_MODES,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram } from "./runtime/paneTitle.js";
+import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
   buildAgentEnv,
   type CrewLaunch,
@@ -69,6 +74,8 @@ import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from ".
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
+import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
+import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
@@ -191,6 +198,8 @@ export class NakhodaHarness {
   readonly templates: TemplateStore;
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
+  readonly usage: UsageLog;
+  readonly watches: WatchService;
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
@@ -206,7 +215,8 @@ export class NakhodaHarness {
   /** Repos whose last map build did not finish: the warning is logged once per run of failures, not every turn. */
   private readonly incompleteMaps = new Set<string>();
 
-  constructor(options: { dataDir?: string; serverUrl: string }) {
+  /** watchRun replaces the watch command runner (tests). */
+  constructor(options: { dataDir?: string; serverUrl: string; watchRun?: RunCheck }) {
     this.store = new DataStore(options.dataDir);
     this.serverUrl = options.serverUrl;
     this.agentStatus = new AgentStatusService({
@@ -221,6 +231,32 @@ export class NakhodaHarness {
     this.templates = new TemplateStore(path.join(this.store.dataDir, "templates"));
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
+    this.usage = new UsageLog(path.join(this.store.dataDir, "usage"));
+    this.watches = new WatchService({
+      wake: async (id, text) => {
+        await this.sendMessage(id, text);
+      },
+      avoided: (watch) => void this.recordAvoided(watch),
+      context: (id) => {
+        const ws = this.store.getState().workspaces.find((w) => w.id === id);
+        if (!ws) return null;
+        const env = buildAgentEnv({
+          engine: ws.engine,
+          workspaceId: ws.id,
+          parentId: ws.parentId,
+          socketPath: this.store.socketPath,
+          serverUrl: this.serverUrl,
+          cliBinDir: this.cliBinDir,
+        });
+        return { cwd: ws.cwd, env, backend: ws.backend };
+      },
+      watches: () => this.store.getState().watches,
+      save: () => this.store.scheduleSave(),
+      run: options.watchRun,
+    });
+    this.subscribe((event) => {
+      if (event.type === "workspace_removed") this.watches.stopWorkspace(event.id);
+    });
     this.contextFiles = new ContextFiles(path.join(this.store.dataDir, "context"));
     // Workspace ids are rule-safe, so the data dir alone decides; chats then get no context-change pointers.
     if (!contextReadGrant(this.contextFiles.pathFor("probe"))) {
@@ -286,6 +322,7 @@ export class NakhodaHarness {
     this.hierarchy.baseline();
     await this.syncExternalTerminals();
     this.opsCache = await this.opsSnapshot();
+    this.watches.resume();
     this.scheduler.start();
     this.scheduleOpsPoll();
     this.scheduleStatusPoll();
@@ -435,7 +472,8 @@ export class NakhodaHarness {
         delete ws.pendingApprovals;
         changed = true;
       }
-      if (ws.backend === "chat" && ws.status === "working") {
+      // A chat blocked on a prompt lost that prompt with the old daemon, so it is idle too.
+      if (ws.backend === "chat" && (ws.status === "working" || ws.status === "blocked")) {
         ws.status = "idle";
         ws.activity = "Interrupted (daemon restarted)";
         changed = true;
@@ -464,7 +502,29 @@ export class NakhodaHarness {
     if (this.statusTimer) clearTimeout(this.statusTimer);
     if (this.andonTimer) clearTimeout(this.andonTimer);
     this.agentStatus.stop();
+    this.watches.dispose();
     this.chat.killAll();
+  }
+
+  /** After stop(): waits for watch checks still running, then writes the state for the last time. */
+  async flushAfterStop(): Promise<void> {
+    try {
+      await this.watches.drain();
+    } finally {
+      await this.store.flush();
+    }
+  }
+
+  async usageReport(range: { from: number; to: number }): Promise<UsageReport> {
+    return summarizeUsage(await this.usage.read(range.from, range.to), range.from, range.to);
+  }
+
+  /** fromWorkspace is the caller's own workspace; an agent may only watch for itself. */
+  addWatch(idOrName: string, req: WatchRequest, fromWorkspace?: string): WatchInfo {
+    const ws = this.findWorkspace(idOrName);
+    if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    if (fromWorkspace && ws.id !== fromWorkspace) throw new ValidationError("a workspace can only add watches for itself");
+    return this.watches.add(ws.id, req);
   }
 
   subscribe(fn: EventListener): () => void {
@@ -993,6 +1053,8 @@ export class NakhodaHarness {
     const systemPrompt = frozen?.prompt ?? context;
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
+    // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
+    if (this.stopped) throw new Error("Nakhoda is shutting down");
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
     if (frozen) frozen.pending = changed ? context : undefined;
     if (frozen && changed) frozen.brief = brief;
@@ -1056,6 +1118,9 @@ export class NakhodaHarness {
         ? `${contextChangedPointer(changedFile)}\n\n${formatted}`
         : formatted;
 
+    const claudeMcpConfigPath = this.mapMcpConfigPath();
+    // What this turn really has, not what the settings say now: a frozen chat keeps the system prompt it started with.
+    const mapFlags = { mapTools: claudeMcpConfigPath !== null, mapBrief: /^<project-brief>\n/m.test(systemPrompt) };
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -1066,11 +1131,14 @@ export class NakhodaHarness {
           systemPrompt,
           readGrant,
           claudeSettingsPath: this.agentStatus.claudeSettingsPath,
-          claudeMcpConfigPath: this.mapMcpConfigPath(),
+          claudeMcpConfigPath,
           cliBinDir: this.cliBinDir,
           crew,
+          permissionMode: ws.permissionMode,
+          onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
+          onUsage: (u) => void this.recordTurnUsage(ws, u, mapFlags),
           onMessage: (msg) => {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
@@ -1140,6 +1208,35 @@ export class NakhodaHarness {
     return { workspace: ws };
   }
 
+  private async recordAvoided(watch: WatchInfo): Promise<void> {
+    const ws = this.store.getState().workspaces.find((w) => w.id === watch.workspaceId);
+    const last = await this.usage.lastTurn(watch.workspaceId).catch((err: unknown) => {
+      logEvent("warn", "usage", "usage_read_failed", { workspaceId: watch.workspaceId, error: errorMessage(err) });
+      return undefined;
+    });
+    const rec = avoidedTurn(watch, last);
+    if (ws) Object.assign(rec, { engine: ws.engine, account: ws.account, crewId: ws.crewId, jobId: ws.jobId });
+    await this.usage.append(rec);
+  }
+
+  private async recordTurnUsage(ws: Workspace, u: TurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
+    const repo = await gitTopLevel(ws.cwd).catch(() => null);
+    await this.usage.append({
+      ts: Date.now(),
+      kind: "turn",
+      workspaceId: ws.id,
+      engine: ws.engine,
+      account: ws.account,
+      crewId: ws.crewId,
+      jobId: ws.jobId,
+      repo,
+      ...map,
+      // Older readers (summarizeUsage's mapAb) know only this one.
+      mapEnabled: map.mapBrief,
+      ...u,
+    });
+  }
+
   private checkJobCompletion(ws: Workspace, summary: string): void {
     if (!ws.jobId) return;
     const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
@@ -1197,6 +1294,40 @@ export class NakhodaHarness {
     }
     const n = opts?.lastN ?? 10;
     return { messages: ws.messages.slice(-n) };
+  }
+
+  /** One chat permission prompt: asks in the web UI, then maps the answer to Claude's control response. */
+  private async answerChatPrompt(
+    ws: Workspace,
+    toolName: string,
+    input: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<PermissionReply> {
+    const outcome = await this.agentStatus.requestChatDecision(ws, toolName, input, signal);
+    // An approved plan leaves plan mode for the rest of the session; later turns must not start in it again.
+    if (toolName === "ExitPlanMode" && outcome.kind === "decided" && outcome.decision !== "deny" && ws.permissionMode === "plan") {
+      ws.permissionMode = undefined;
+      this.emit({ type: "workspace_updated", workspace: ws });
+      this.store.scheduleSave();
+    }
+    return permissionReply(toolName, input, outcome);
+  }
+
+  /** Chat workspaces on a Claude engine: the permission mode later turns start in. */
+  setPermissionMode(idOrName: string, mode: unknown): Workspace {
+    const ws = this.findWorkspace(idOrName);
+    if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    if (ws.backend !== "chat" || !isClaudeEngine(ws.engine)) {
+      throw new ValidationError("permission modes apply to Claude chat workspaces only");
+    }
+    if (typeof mode !== "string" || !(CHAT_PERMISSION_MODES as readonly string[]).includes(mode)) {
+      throw new ValidationError(`mode must be one of ${CHAT_PERMISSION_MODES.join(", ")}`);
+    }
+    ws.permissionMode = mode === "default" ? undefined : (mode as ChatPermissionMode);
+    ws.updatedAt = Date.now();
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.store.scheduleSave();
+    return ws;
   }
 
   async interruptWorkspace(idOrName: string): Promise<void> {

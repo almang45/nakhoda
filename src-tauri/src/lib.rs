@@ -186,7 +186,8 @@ fn hand_token_to_webview(app: &AppHandle, login_url: &str) {
     }
 }
 
-// Must match wasmDir() in packages/map/src/lang.ts.
+// Must match wasmDir() in packages/map/src/lang.ts. Without it bundledWasmDir() there finds the same folder from the
+// CLI's own path (../Resources/map-wasm on macOS, ../lib/Nakhoda/map-wasm in a deb or AppImage): keep both in step.
 const MAP_WASM_ENV: &str = "NAKHODA_MAP_WASM_DIR";
 
 // Must match CLI_PATH_ENV in packages/daemon/src/cliBin.ts.

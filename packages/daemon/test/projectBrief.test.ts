@@ -137,6 +137,34 @@ describe("project brief in the agent context", () => {
     expect(contexts.get(chatWs.id)?.latest).toContain("<project-brief>");
   });
 
+  it("records per turn what the session really had: MCP tools, and the brief it was started with", async () => {
+    const chat = harness.chat as unknown as { turns: { cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void; onUsage?: (u: object) => void } }[] };
+    const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const turn = async (id: string, text: string) => {
+      await harness.sendMessage(id, text);
+      const t = chat.turns.at(-1)!;
+      t.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+      t.cb.onUsage?.(usage);
+      t.cb.onComplete("ok");
+    };
+    const flags = async (n: number) => {
+      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(n));
+      return (await harness.usage.read(0, Date.now() + 1)).map((r) => ({ mapTools: r.mapTools, mapBrief: r.mapBrief, mapEnabled: r.mapEnabled }));
+    };
+    const on = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    await turn(on.id, "one");
+    // The setting flips mid-session: the frozen chat still has the brief it started with.
+    harness.store.getState().settings.projectBrief = false;
+    await turn(on.id, "two");
+    const off = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    await turn(off.id, "three");
+    expect(await flags(3)).toEqual([
+      { mapTools: true, mapBrief: true, mapEnabled: true },
+      { mapTools: true, mapBrief: true, mapEnabled: true },
+      { mapTools: true, mapBrief: false, mapEnabled: false },
+    ]);
+  });
+
   it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {
     Object.assign((harness as unknown as { agentStatus: object }).agentStatus, { settingsPath: "/data/hooks/claude-settings.json" });
     const agentCommand = (harness as unknown as { agentCommand: (w: object, c: string, e?: string[]) => string[] }).agentCommand.bind(harness);
