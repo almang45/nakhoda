@@ -46,6 +46,8 @@ export function summarizeRun({ meta, turns, messages }) {
   if (!meta.account) throw new Error(`${meta.arm}-${meta.rep}: meta.json has no account label (an older run.sh); rerun it`);
   if (turns.length === 0) throw new Error(`${meta.arm}-${meta.rep}: no turn lines`);
   if (turns.length !== meta.prompts) throw new Error(`${meta.arm}-${meta.rep}: ${turns.length} turns for ${meta.prompts} prompts; discard the run`);
+  // Warm turns are the metric; a 1-prompt run (a tool check) has none, and its turn 1 must not count as one.
+  if (turns.length < 2) throw new Error(`${meta.arm}-${meta.rep}: only ${turns.length} turn, no warm turn to compare; leave it out`);
   const warm = turns.slice(1);
   const per = (f) => ({ cold: f(turns[0]), warm: mean(warm.map(f)) });
   const costs = turns.map((t) => t.costUsd);
@@ -54,6 +56,10 @@ export function summarizeRun({ meta, turns, messages }) {
     arm: meta.arm,
     rep: meta.rep,
     sha: meta.sha,
+    prompts: meta.prompts,
+    promptsFile: meta.promptsFile,
+    nakhoda: meta.nakhoda,
+    claude: meta.claude,
     models: [...new Set(turns.map((t) => t.model ?? "unknown"))],
     // The usage lines all say "default" (the daemon's HOME has no ~/.claude-*): the run's --account label decides.
     account: meta.account,
@@ -73,11 +79,14 @@ export function summarizeRun({ meta, turns, messages }) {
   };
 }
 
-/** Runs on more than one account or model, or another repo commit, cannot be compared: refuse instead of mixing. */
+/**
+ * Runs that differ in repo commit, prompt set, Nakhoda commit, Claude Code version, model or account cannot be
+ * compared: refuse instead of mixing.
+ */
 export function checkComparable(runs) {
-  const key = (r) => JSON.stringify([r.sha, r.models, r.account]);
+  const key = (r) => JSON.stringify([r.sha, r.prompts, r.promptsFile, r.nakhoda, r.claude, r.models, r.account]);
   const seen = new Set(runs.map(key));
-  if (seen.size > 1) throw new Error(`runs differ in repo commit, model or account: ${[...seen].join(" vs ")}`);
+  if (seen.size > 1) throw new Error(`runs differ in repo commit, prompts, Nakhoda commit, Claude Code version, model or account: ${[...seen].join(" vs ")}`);
   for (const r of runs) {
     const expectTools = r.arm !== "C";
     const expectBrief = r.arm === "B";
@@ -104,11 +113,11 @@ export function summarizeArms(runs) {
           arm,
           {
             runs: rs.length,
-            promptWarm: range(rs.map((r) => r.prompt.warm ?? r.prompt.cold)),
+            promptWarm: range(rs.map((r) => r.prompt.warm)),
             promptCold: range(rs.map((r) => r.prompt.cold)),
-            cacheReadWarm: range(rs.map((r) => r.cacheRead.warm ?? r.cacheRead.cold)),
-            cacheWriteWarm: range(rs.map((r) => r.cacheWrite.warm ?? r.cacheWrite.cold)),
-            outputWarm: range(rs.map((r) => r.output.warm ?? r.output.cold)),
+            cacheReadWarm: range(rs.map((r) => r.cacheRead.warm)),
+            cacheWriteWarm: range(rs.map((r) => r.cacheWrite.warm)),
+            outputWarm: range(rs.map((r) => r.output.warm)),
             costPerRun: costs.every((c) => c !== null) ? range(costs) : null,
             mapCalls: range(rs.map((r) => r.mapCalls)),
           },
@@ -132,7 +141,7 @@ export function formatReport(runs) {
   checkComparable(runs);
   const arms = summarizeArms(runs);
   const lines = [
-    `Repo commit ${runs[0].sha}; model ${runs[0].models.join(", ")}; account ${runs[0].account}; turns per run ${[...new Set(runs.map((r) => r.turns))].join(", ")}.`,
+    `Repo commit ${runs[0].sha}; model ${runs[0].models.join(", ")}; account ${runs[0].account}; turns per run ${runs[0].turns}; Nakhoda ${runs[0].nakhoda}; ${runs[0].claude}.`,
     "Per turn: turns 2..n (warm), mean over runs and (min–max of the run means). Cold = turn 1.",
     "",
     "| Arm | Runs | Prompt tokens / turn | Prompt tokens turn 1 | Cache read / turn | Cache write / turn | Output / turn | Cost / run (USD) | Tool calls to `nakhoda-map` / run |",
