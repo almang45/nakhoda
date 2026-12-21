@@ -223,7 +223,10 @@ if grep -q '"map_build_incomplete"' "${tmp}/daemon.log"; then
 fi
 # Stopping flushes state.json, which holds the chat's messages (tool calls included).
 stop_daemon
-jq --arg name "$name" '[.workspaces[] | select(.name == $name) | .messages[]]' "${tmp}/data/state.json" > "${run_dir}/messages.json"
+# The artefacts are meant for commit: the machine's temp path (it holds the clone, data dir and HOME) becomes <tmp>.
+tmp_re="$(printf '%s' "$tmp" | sed 's/[][\\.*^$#]/\\&/g')"
+scrub() { sed "s#${tmp_re}#<tmp>#g"; }
+jq --arg name "$name" '[.workspaces[] | select(.name == $name) | .messages[]]' "${tmp}/data/state.json" | scrub > "${run_dir}/messages.json"
 # Backstop for the two switches above: any MCP tool but the map's, offered (session files) or called, voids the run.
 other_mcp="$( { jq -r '.[] | select(.role == "tool") | .toolName // empty' "${run_dir}/messages.json"
   grep -rhoE 'mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+' "${tmp}/claude/projects" 2>/dev/null || true
@@ -234,7 +237,7 @@ if [ -n "$other_mcp" ]; then
   exit 1
 fi
 # The login URL line carries the API token.
-grep -v 'NAKHODA_LOGIN_URL\|token=' "${tmp}/daemon.log" > "${run_dir}/daemon.log" || true
+{ grep -v 'NAKHODA_LOGIN_URL\|token=' "${tmp}/daemon.log" || true; } | scrub > "${run_dir}/daemon.log"
 jq -n --arg arm "$arm" --argjson rep "$rep" --arg repo "$repo_url" --arg tag "$repo_tag" --arg sha "$sha" \
   --arg nakhoda "$(git -C "$root" rev-parse HEAD)" --arg claude "$("$claude_bin" --version)" \
   --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson prompts "${#prompts[@]}" --argjson settings "$settings" \
@@ -242,5 +245,6 @@ jq -n --arg arm "$arm" --argjson rep "$rep" --arg repo "$repo_url" --arg tag "$r
   '{arm: $arm, rep: $rep, repo: $repo, tag: $tag, sha: $sha, nakhoda: $nakhoda, claude: $claude, date: $date, prompts: $prompts, promptsFile: $promptsFile, account: $account, settings: $settings}' \
   > "${run_dir}/meta.json"
 # Last: a run dir with usage.jsonl is a finished run.
-cat "${tmp}"/data/usage/*.jsonl | jq -c 'select(.kind == "turn")' > "${run_dir}/usage.jsonl"
+cat "${tmp}"/data/usage/*.jsonl | jq -c 'select(.kind == "turn")' | scrub > "${run_dir}/usage.jsonl.part"
+mv "${run_dir}/usage.jsonl.part" "${run_dir}/usage.jsonl"
 echo "done: ${run_dir}" >&2

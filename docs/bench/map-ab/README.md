@@ -23,7 +23,8 @@ whose flags do not match their arm.
    `prompts.txt` one by one with `send --wait`, no pause (turns 2–20 stay inside the 5-minute cache TTL);
 5. stops the daemon and writes `OUT/<arm>-<rep>/`: `usage.jsonl` (the run's `kind: "turn"` lines), `messages.json`
    (the chat, tool calls included), `meta.json` (repo, SHA, Nakhoda commit, Claude Code version, date, settings)
-   and `daemon.log` (the login URL line, which holds the token, removed).
+   and `daemon.log` (the login URL line, which holds the token, removed). The temp path in all of them is replaced
+   by `<tmp>`.
 
 A failed, interrupted or timed-out turn (`--turn-timeout`, default 900 s), a turn without a usage line, or a
 `map_build_incomplete` log line fails the run: exit 1 and no `usage.jsonl`, so a partial run cannot be summarized.
