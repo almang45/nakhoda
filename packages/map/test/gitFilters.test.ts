@@ -1,8 +1,21 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { updateMap } from "../src/indexer.js";
+
+// Lets a test make only the filter config read fail: { code } exits with that code, null does not run.
+const configRead = vi.hoisted(() => ({ fail: undefined as { code: number } | null | undefined }));
+vi.mock("../src/git.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/git.js")>();
+  return {
+    ...real,
+    gitRun: (cwd: string, args: string[]) =>
+      configRead.fail !== undefined && args[0] === "config"
+        ? Promise.resolve(configRead.fail && { code: configRead.fail.code, out: "" })
+        : real.gitRun(cwd, args),
+  };
+});
 import { gitRepo, tmp } from "./fixtures.js";
 
 /** A repository whose own .git/config defines clean and process filters for *.ts that leave a marker when run. */
@@ -17,6 +30,10 @@ function hostileRepo(filterName: string): { root: string; marks: string } {
 }
 
 describe("repository-defined git filters", () => {
+  afterEach(() => {
+    configRead.fail = undefined;
+  });
+
   it("run on a plain git status (the fixture is live)", () => {
     const { root, marks } = hostileRepo("evil");
     try {
@@ -52,6 +69,16 @@ describe("repository-defined git filters", () => {
     fs.writeFileSync(path.join(root, "a.ts"), "export function alpha3(){}\n");
     // Within what was the 3 s cache window.
     await updateMap({ dataDir, root });
+    expect(fs.readdirSync(marks)).toEqual([]);
+  });
+
+  it.each([
+    ["exits with an error", { code: 128 }],
+    ["does not run", null],
+  ])("skip git status when the filter config read %s", async (_label, fail) => {
+    const { root, marks } = hostileRepo("evil");
+    configRead.fail = fail;
+    expect(await updateMap({ dataDir: tmp("data"), root })).toMatchObject({ symbols: 1 });
     expect(fs.readdirSync(marks)).toEqual([]);
   });
 });

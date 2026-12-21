@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { dbPath, getMeta, openMap, SCHEMA, setMeta } from "./db.js";
-import { git, ignoredByGit } from "./git.js";
+import { git, gitRun, ignoredByGit } from "./git.js";
 import { grammarError, langName, langOf, parseSource, type Parsed } from "./lang.js";
 import { resolveImports } from "./resolve.js";
 
@@ -66,12 +66,15 @@ const FILTER_NAME = /^[A-Za-z0-9_.-]+$/;
  * `-c` arguments switching off every clean/process filter defined in a config git reads for `root`: `git status`
  * runs them on modified files, and a repository's own .git/config can name any program. An empty command is "no
  * filter" to git (convert.c), `required=false` keeps that from failing the command. Reading config runs nothing.
- * Null when a filter name cannot be passed as one `-c` argument (a `=` would split it). Read on every check: a
- * filter added a second ago must not run, and one `git config` costs far less than the `git status` it guards.
+ * Null when the config could not be read or a filter name cannot be passed as one `-c` argument (a `=` would split
+ * it). Read on every check: a filter added a second ago must not run, and one `git config` costs far less than the
+ * `git status` it guards.
  */
 async function filterOverrides(root: string): Promise<string[] | null> {
-  // Exit 1 (no filter defined) comes back as null: nothing to switch off.
-  const out = (await git(root, ["config", "--null", "--get-regexp", "^filter\\..*\\.(clean|process|smudge)$"])) ?? "";
+  const res = await gitRun(root, ["config", "--null", "--get-regexp", "^filter\\..*\\.(clean|process|smudge)$"]);
+  // Exit 1 is "no filter defined"; any other failure leaves the filters unknown, so status must not run.
+  if (res === null || (res.code !== 0 && res.code !== 1)) return null;
+  const out = res.code === 0 ? res.out : "";
   const names = new Set(out.split("\0").filter(Boolean).map((e) => e.split("\n")[0].replace(/^filter\./, "").replace(/\.[^.]*$/, "")));
   const args: string[] = [];
   for (const name of names) {
