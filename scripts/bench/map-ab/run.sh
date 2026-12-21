@@ -7,9 +7,10 @@
 # starts its own daemon (own data dir, port, tmux socket, HOME), sets the arm's settings before the chat exists,
 # builds the map, then sends prompts.txt (the first N lines with --prompts) one by one to a new Claude chat.
 # --prompts-file replaces prompts.txt, for dry runs only (e.g. one prompt that names a map tool).
-# Claude runs on CLAUDE_CONFIG_DIR's account; its permissions come from lists written into the clone: Read, Grep,
-# Glob and the nakhoda-map tools allowed, Bash, edits, web and subagents denied (a deny beats the account's own
-# allow rules and auto mode), so turns run unattended and both arms get the same tool set.
+# Claude runs on the account of CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`, run by hand beforehand) with a
+# throwaway CLAUDE_CONFIG_DIR and HOME, so no live account dir, settings, hooks, plugins or MCP servers are used.
+# Its permissions come from lists written into the clone: Read, Grep, Glob and the nakhoda-map tools allowed, Bash,
+# edits, web and subagents denied, so turns run unattended and both arms get the same tool set.
 # Output: OUT/<arm>-<rep>/{usage.jsonl,messages.json,meta.json,daemon.log}. A failed or timed-out turn, a missing
 # usage line or an incomplete map build fails the whole run (exit 1, no usage.jsonl), as the plan requires.
 set -euo pipefail
@@ -20,7 +21,7 @@ repo_url="https://github.com/apache/commons-lang.git"
 repo_tag="rel/commons-lang-3.17.0"
 repo_sha="29ccc7665f3bc5d84155a3092ab2209a053324e6"
 
-usage() { sed -n '2,14p' "$0"; }
+usage() { sed -n '2,15p' "$0"; }
 [ $# -ge 2 ] || { usage >&2; exit 2; }
 arm="$1"
 rep="$2"
@@ -72,17 +73,11 @@ if curl -fsS -o /dev/null --max-time 2 "http://127.0.0.1:${port}/api/health" 2>/
   echo "run.sh: something already answers on port ${port}; stop it or pick --port" >&2
   exit 1
 fi
-[ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -d "${CLAUDE_CONFIG_DIR}" ] \
-  || { echo "run.sh: set CLAUDE_CONFIG_DIR to the Claude account to run on" >&2; exit 2; }
+# A token, not a config dir: the live account dir would bring its hooks, plugins, MCP servers and projects/ writes.
+[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] \
+  || { echo "run.sh: set CLAUDE_CODE_OAUTH_TOKEN (create one with \`claude setup-token\`, see the README)" >&2; exit 2; }
 claude_bin="$(command -v claude || true)"
 [ -n "$claude_bin" ] || { echo "run.sh: claude not on PATH" >&2; exit 1; }
-real_home="$HOME"
-for p in "$claude_bin" "$real_home"; do
-  case "$p" in *"'"*) echo "run.sh: paths with a single quote are not supported: $p" >&2; exit 2 ;; esac
-done
-# Checked here (no tokens spent) because a logged-out account would only show as failed turns.
-grep -q '"loggedIn": true' <<< "$("$claude_bin" auth status 2>/dev/null || true)" \
-  || { echo "run.sh: claude is not logged in for CLAUDE_CONFIG_DIR=${CLAUDE_CONFIG_DIR}" >&2; exit 1; }
 
 prompts=()
 while IFS= read -r line || [ -n "$line" ]; do
@@ -103,6 +98,10 @@ sock="nakhoda-mapab-$$"
 export NAKHODA_TMUX_SOCKET="$sock"
 export NAKHODA_DATA="${tmp}/data"
 export NAKHODA_SOCKET="${tmp}/data/nakhoda.sock"
+# Claude's whole state (projects/, .claude.json, caches) stays in the temp dir; no telemetry or self-update.
+export CLAUDE_CONFIG_DIR="${tmp}/claude"
+export HOME="${tmp}/home"
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 daemon_pid=""
 node_bin="$(node -p process.execPath)"
 
@@ -128,7 +127,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-mkdir -p "${tmp}/data" "${tmp}/home/.local/bin" "${tmp}/work" "$run_dir"
+mkdir -p "${tmp}/data" "${tmp}/home" "${tmp}/claude" "${tmp}/work" "$run_dir"
+# No tokens spent: it only checks that the token is set for this config dir, not that it is valid.
+grep -q '"loggedIn": true' <<< "$("$claude_bin" auth status 2>/dev/null || true)" \
+  || { echo "run.sh: claude does not see CLAUDE_CODE_OAUTH_TOKEN" >&2; exit 1; }
 clone="${tmp}/work/commons-lang"
 git -c advice.detachedHead=false clone -q --depth 1 --branch "$repo_tag" "$repo_url" "$clone"
 sha="$(git -C "$clone" rev-parse HEAD)"
@@ -145,12 +147,8 @@ cat > "${clone}/.claude/settings.local.json" <<'JSON'
 }
 JSON
 
-# The daemon runs with its own HOME (it mirrors and prunes ~/.cache/claude-andon/sessions, docs/bench N1), but
-# Claude needs the real one for its keychain login: this shim, first on the agents' PATH, gives it back.
-printf "#!/bin/sh\nHOME='%s' exec '%s' \"\$@\"\n" "$real_home" "$claude_bin" > "${tmp}/home/.local/bin/claude"
-chmod +x "${tmp}/home/.local/bin/claude"
-
-HOME="${tmp}/home" "$node_bin" "$daemon_js" --port "$port" --data "${tmp}/data" > "${tmp}/daemon.log" 2>&1 &
+# The daemon's HOME is the temp one too: it mirrors and prunes ~/.cache/claude-andon/sessions (docs/bench N1).
+"$node_bin" "$daemon_js" --port "$port" --data "${tmp}/data" > "${tmp}/daemon.log" 2>&1 &
 daemon_pid=$!
 for _ in $(seq 1 40); do
   curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:${port}/api/health" 2>/dev/null && break

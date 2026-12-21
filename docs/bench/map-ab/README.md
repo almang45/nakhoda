@@ -35,18 +35,24 @@ The same rules as the renderer bench ([../README.md](../README.md#isolation)):
 - own data dir (`mktemp -d`, `--data`), own port (default 3310, 3210 refused, a busy port refused), own tmux socket
   (`NAKHODA_TMUX_SOCKET=nakhoda-mapab-<pid>`); every CLI call runs with `NAKHODA_DATA`/`NAKHODA_SOCKET` of that dir;
 - every inherited `NAKHODA_*`/`JIDOKA_*` variable is dropped first, the chat is created with `--no-parent`;
-- the daemon runs with `HOME=<tmp>/home`, so it never mirrors into or prunes the live
-  `~/.cache/claude-andon/sessions/`. Claude reads its login from the macOS keychain through the real HOME, so
-  `<tmp>/home/.local/bin/claude` (first on the agents' PATH) is a shim that runs the real `claude` with the real HOME;
+- the daemon and Claude run with `HOME=<tmp>/home`, so the daemon never mirrors into or prunes the live
+  `~/.cache/claude-andon/sessions/`, and with `CLAUDE_CONFIG_DIR=<tmp>/claude`, so Claude reads no live settings,
+  hooks, plugins, MCP servers or `CLAUDE.md` and writes its session files (`projects/`, `.claude.json`) there;
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns off telemetry and self-update;
 - on exit it stops only its daemon, kills only its `nakhoda-mapab-*` tmux server and deletes the temp dir
   (`--keep` leaves them for inspection).
 
+What a run still writes or reaches outside the temp dir: `--out`, the tmux socket file under `$TMUX_TMPDIR` (or
+`/tmp/tmux-<uid>/`), the clone fetch from GitHub, and the Claude API on the token's account (its usage counts
+against that account's plan or limits).
+
 ### Account and permissions
 
-Claude runs on the account `CLAUDE_CONFIG_DIR` points at (checked with `claude auth status` before anything
-starts). Its user settings, plugins, hooks and global `CLAUDE.md` apply to both arms alike; they are part of the
-fixed prompt prefix, not of the difference. Run every arm on the same account and model: `summarize.mjs` refuses
-to mix them.
+Claude authenticates with `CLAUDE_CODE_OAUTH_TOKEN`, a long-lived token for a subscription account. **Prerequisite:**
+create it once by hand with `claude setup-token` (interactive, opens a browser) and export it in the shell that runs
+the driver; never write it into a file under the repo. The driver refuses to start without it. `claude auth status`
+only shows that a token is set, not that it is valid: a bad token shows up as a failed turn 1. Run every arm on the
+same account and model: `summarize.mjs` refuses to mix them.
 
 Chat turns are unattended and a permission request with no Web UI connected is denied at once, so the clone gets a
 `.claude/settings.local.json` with:
@@ -54,8 +60,9 @@ Chat turns are unattended and a permission request with no Web UI connected is d
 - allow: `Read`, `Grep`, `Glob`, `mcp__nakhoda-map` (all four map tools);
 - deny: `Bash`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `Agent`.
 
-The deny list matters: an account that allows Bash (or runs in auto mode) otherwise lets the agent search with
-`grep`/`find` through the shell, a tool set the other arm may not get the same way. The repo stays identical for
+The deny list matters: a default mode or allow rule that lets Bash through (the first dry run, on a live account
+in auto mode) lets the agent search with `grep`/`find` through the shell, a tool set the other arm may not get the
+same way. The repo stays identical for
 every run because nothing can write.
 
 The map tools are offered as deferred tools: the agent sees their names and has to load them with `ToolSearch`
@@ -65,7 +72,7 @@ before the first call. That is how real sessions get them too, so the A/B measur
 
 ```bash
 pnpm build
-export CLAUDE_CONFIG_DIR=~/.claude-example      # the account to spend on
+export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token` for the account to spend on; keep it out of files
 # Dry run: 3 prompts on one arm, then check usage.jsonl and the tool calls in messages.json.
 scripts/bench/map-ab/run.sh A 1 --prompts 3 --out "$TMPDIR/map-ab-dry"
 # Check that map tool calls run unattended: one prompt that names the tools.
