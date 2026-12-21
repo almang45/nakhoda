@@ -285,7 +285,8 @@ jobs:
             report="$(NAKHODA_DATA="${RUNNER_TEMP}/map-probe-${label}" NAKHODA_MAP_WASM_DIR="${PWD}/src-tauri/map-wasm" "$@" map build --json)" \
               || { echo "::error::map probe (${label}): the compiled CLI could not build the project map"; exit 1; }
             echo "${report}"
-            echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0'
+            echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0' > /dev/null \
+              || { echo "::error::map probe (${label}): no symbols or parse errors in the build report"; exit 1; }
           }
           bin="src-tauri/binaries/nakhoda-cli-${triple}"
           [ -x "${bin}" ] || { echo "no ${triple} binary to probe"; exit 0; }
@@ -365,7 +366,8 @@ jobs:
           report="$(env -u NAKHODA_MAP_WASM_DIR NAKHODA_DATA="${RUNNER_TEMP}/map-probe-bundle" "${RUNNER_TEMP}/nakhoda" map build --json)" \
             || { echo "::error::map probe (bundle): the bundled CLI could not build the project map"; exit 1; }
           echo "${report}"
-          echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0'
+          echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0' > /dev/null \
+            || { echo "::error::map probe (bundle): no symbols or parse errors in the build report"; exit 1; }
 
   # Built in one place from the uploaded .sig assets so concurrent build jobs cannot clobber each
   # other's platforms (tauri-action's own latest.json merge is read-modify-write).
