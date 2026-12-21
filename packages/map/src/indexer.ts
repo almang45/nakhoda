@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { dbPath, getMeta, openMap, SCHEMA, setMeta } from "./db.js";
+import { dbPath, getMeta, isBusy, openMap, SCHEMA, setMeta } from "./db.js";
 import { git, gitRun, ignoredByGit } from "./git.js";
 import { grammarError, langName, langOf, parseSource, type Parsed } from "./lang.js";
 import { resolveImports } from "./resolve.js";
@@ -149,15 +149,22 @@ async function check(opts: UpdateOptions): Promise<UpdateReport | null> {
   return updateMap(opts);
 }
 
-/** Whether a build of `root` has ever seen every file: a first build cut off part-way has not. */
+/**
+ * Whether a build of `root` has ever seen every file: a first build cut off part-way has not. Runs on the daemon's
+ * event loop, so it never waits for a lock: a map still locked by its build child counts as not built yet.
+ */
 export function hasFullBuild(dataDir: string, root: string): boolean {
   const file = dbPath(dataDir, root);
   if (!fs.existsSync(file)) return false;
-  const db = openMap(file);
+  let db: DatabaseSync | undefined;
   try {
+    db = openMap(file, 0);
     return getMeta(db, "full_day") !== undefined;
+  } catch (err) {
+    if (isBusy(err)) return false;
+    throw err;
   } finally {
-    db.close();
+    db?.close();
   }
 }
 

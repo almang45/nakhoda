@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { dbPath, openMap } from "../src/db.js";
 import { ensureFresh, hasFullBuild, updateMap } from "../src/indexer.js";
@@ -210,5 +211,23 @@ describe("hasFullBuild", () => {
     expect(hasFullBuild(dataDir, root)).toBe(false);
     await updateMap({ dataDir, root });
     expect(hasFullBuild(dataDir, root)).toBe(true);
+  });
+
+  it("answers false at once while another connection holds the map's lock", () => {
+    const root = gitRepo({ "a.ts": "export function a() {}\n" });
+    const dataDir = tmp("data");
+    const file = dbPath(dataDir, root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    // A build child's first open: the rollback-journal lock it holds before its WAL setup blocks every reader.
+    const holder = new DatabaseSync(file);
+    try {
+      holder.exec("BEGIN EXCLUSIVE; CREATE TABLE held (a INTEGER);");
+      const started = Date.now();
+      expect(hasFullBuild(dataDir, root)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(1000);
+    } finally {
+      holder.exec("ROLLBACK");
+      holder.close();
+    }
   });
 });
