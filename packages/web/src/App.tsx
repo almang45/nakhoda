@@ -16,6 +16,7 @@ import {
   Bell,
   Brain,
   Clock,
+  LoaderCircle,
   Plus,
   Settings,
   Terminal,
@@ -70,6 +71,7 @@ import {
 } from "./updater";
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
+import { useInFlight } from "./inFlight";
 
 type NavMode = "workspace" | "crew" | "schedules" | "memory" | "usage" | "settings";
 
@@ -209,6 +211,7 @@ export function App() {
   const [newPrompt, setNewPrompt] = useState("");
   const [newWorktree, setNewWorktree] = useState(false);
   const [newError, setNewError] = useState<string | null>(null);
+  const launchForm = useInFlight();
   const [newTemplate, setNewTemplate] = useState("");
   const [newSpace, setNewSpace] = useState("");
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
@@ -443,31 +446,32 @@ export function App() {
     }
   };
 
-  const handleCreateWorkspace = async () => {
-    setNewError(null);
-    let ws: Workspace;
-    try {
-      ws = await api.createWorkspace({
-        name: newName.trim() || undefined,
-        engine: newEngine,
-        backend: newBackend,
-        cwd: newCwd.trim() || undefined,
-        prompt: newPrompt.trim() || undefined,
-        worktree: newWorktree || undefined,
-        templateSlug: newTemplate || undefined,
-        space: newSpace || undefined,
-      });
-    } catch (err) {
-      // e.g. "Not inside a git repository" for a worktree launch: keep the form open with the reason.
-      setNewError(err instanceof Error ? err.message : String(err));
-      return;
-    }
-    openWorkspace(ws);
-    setShowNew(false);
-    setNewName("");
-    setNewPrompt("");
-    setNewWorktree(false);
-  };
+  const handleCreateWorkspace = () =>
+    launchForm.run("form", async () => {
+      setNewError(null);
+      let ws: Workspace;
+      try {
+        ws = await api.createWorkspace({
+          name: newName.trim() || undefined,
+          engine: newEngine,
+          backend: newBackend,
+          cwd: newCwd.trim() || undefined,
+          prompt: newPrompt.trim() || undefined,
+          worktree: newWorktree || undefined,
+          templateSlug: newTemplate || undefined,
+          space: newSpace || undefined,
+        });
+      } catch (err) {
+        // e.g. "Not inside a git repository" for a worktree launch: keep the form open with the reason.
+        setNewError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      openWorkspace(ws);
+      setShowNew(false);
+      setNewName("");
+      setNewPrompt("");
+      setNewWorktree(false);
+    });
 
   // Focus follows the picked pane while it is on screen, else the primary pane actually shown.
   const focusTargetId =
@@ -943,10 +947,17 @@ export function App() {
               <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-300">{newError}</div>
             )}
             <button
-              onClick={handleCreateWorkspace}
-              className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500"
+              onClick={() => void handleCreateWorkspace()}
+              disabled={launchForm.pending !== null}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-70"
             >
-              Launch
+              {launchForm.pending ? (
+                <>
+                  <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden /> Launching…
+                </>
+              ) : (
+                "Launch"
+              )}
             </button>
           </div>
         </div>

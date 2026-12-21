@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WelcomeScreen, welcomeLaunchers } from "../src/components/WelcomeScreen";
 
@@ -69,9 +69,27 @@ describe("WelcomeScreen", () => {
     expect(screen.getByRole<HTMLSelectElement>("combobox").value).toBe("work");
   });
 
+  it("launches once while pending and disables every launcher until it settles", async () => {
+    let resolve: () => void = () => undefined;
+    const onCreate = vi.fn(() => new Promise<void>((res) => (resolve = res)));
+    render(<WelcomeScreen accounts={[]} onCreate={onCreate} />);
+    const tmux = screen.getByRole<HTMLButtonElement>("button", { name: "+ Claude Tmux" });
+    act(() => {
+      tmux.click();
+      tmux.click();
+      screen.getByRole<HTMLButtonElement>("button", { name: "+ Tmux Shell" }).click();
+    });
+    expect(onCreate).toHaveBeenCalledOnce();
+    expect(tmux.textContent).toContain("Launching…");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "+ Tmux Shell" }).disabled).toBe(true);
+    await act(async () => resolve());
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "+ Claude Tmux" }).disabled).toBe(false);
+  });
+
   it("shows a failed launch instead of dropping it", async () => {
     render(<WelcomeScreen accounts={[]} onCreate={vi.fn(async () => Promise.reject(new Error("tmux missing")))} />);
     fireEvent.click(screen.getByRole("button", { name: "+ Claude Tmux" }));
     expect(await screen.findByText("tmux missing")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "+ Claude Tmux" }).disabled).toBe(false);
   });
 });
