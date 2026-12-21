@@ -90,7 +90,8 @@ async function gitState(root: string): Promise<GitState> {
   // Filters that cannot be switched off: no git status (dirty unknown), the rest of git (ignore rules, HEAD) still holds.
   const filters = await filterOverrides(root);
   if (filters === null) return { head, inGit, dirty: null };
-  const status = await git(root, [...filters, "status", "--porcelain", "-z", "-uall", "--no-renames"]);
+  // A submodule's own config (.git/modules/<name>/config) can define filters too; the map never indexes submodules.
+  const status = await git(root, [...filters, "status", "--porcelain", "-z", "-uall", "--no-renames", "--ignore-submodules=all"]);
   if (status === null) return { head, inGit, dirty: null };
   // status paths are relative to the git top level, ls-files/diff --relative to `root`.
   const prefix = ((await git(root, ["rev-parse", "--show-prefix"])) ?? "").trim();

@@ -16,7 +16,7 @@ vi.mock("../src/git.js", async (importOriginal) => {
         : real.gitRun(cwd, args),
   };
 });
-import { gitRepo, tmp } from "./fixtures.js";
+import { gitRepo, sh, tmp } from "./fixtures.js";
 
 /** A repository whose own .git/config defines clean and process filters for *.ts that leave a marker when run. */
 function hostileRepo(filterName: string): { root: string; marks: string } {
@@ -89,6 +89,25 @@ describe("repository-defined git filters", () => {
     const { root, marks } = hostileRepo("evil");
     configRead.fail = fail;
     expect(await updateMap({ dataDir: tmp("data"), root })).toMatchObject({ symbols: 1 });
+    expect(fs.readdirSync(marks)).toEqual([]);
+  });
+
+  it("never run a submodule's own filters", async () => {
+    const marks = tmp("marks");
+    const script = path.join(tmp("filter"), "filter.sh");
+    fs.writeFileSync(script, `#!/bin/sh\ntouch "${marks}/ran-$$"\ncat\n`, { mode: 0o755 });
+    const sub = gitRepo({ ".gitattributes": "*.ts filter=evil2\n", "s.ts": "export function sub() {}\n" });
+    const root = gitRepo({ "a.ts": "export function alpha() {}\n" });
+    sh(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "s");
+    sh(root, "commit", "-qm", "sub");
+    fs.appendFileSync(path.join(root, ".git", "modules", "s", "config"), `[filter "evil2"]\n\tclean = "${script}"\n`);
+    fs.writeFileSync(path.join(root, "s", "s.ts"), "export function sub2(){}\n");
+    execFileSync("git", ["-C", path.join(root, "s"), "status", "--porcelain"]);
+    expect(fs.readdirSync(marks)).not.toEqual([]); // the fixture is live
+    for (const f of fs.readdirSync(marks)) fs.rmSync(path.join(marks, f));
+    const dataDir = tmp("data");
+    await updateMap({ dataDir, root });
+    await updateMap({ dataDir, root });
     expect(fs.readdirSync(marks)).toEqual([]);
   });
 });
