@@ -46,13 +46,21 @@ function physicalKey(code: string): string | undefined {
 /** The keymap chord a keydown stands for ("cmd-shift-p"), or null for a modifier alone or IME composition. */
 export function chordOf(e: ChordEvent): string | null {
   if (e.isComposing || e.key === "Process" || MODIFIER_KEYS.has(e.key)) return null;
-  // Option (macOS) and Shift change the character, not the key: Option+1 types "¡", Shift+] types "}".
-  const physical = e.altKey || e.shiftKey ? physicalKey(e.code) : undefined;
-  if (physical === undefined && NO_CHARACTER.has(e.key)) return null;
-  const key = physical ?? KEY_NAMES[e.key] ?? e.key.toLowerCase();
-  if (key === "") return null;
+  const key = KEY_NAMES[e.key] ?? keyName(e);
+  if (key === undefined || key === "") return null;
   const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.metaKey && "cmd", e.shiftKey && "shift"].filter(Boolean);
   return [...mods, key].join("-");
+}
+
+/**
+ * The layout's key where it still names one (Dvorak Alt+U stays alt-u), else the physical key: Option on macOS
+ * types another character (Option+1 is "¡", Option+U a dead key) and Shift turns "]" into "}".
+ */
+function keyName(e: ChordEvent): string | undefined {
+  const shiftedSymbol = e.shiftKey && e.key.length === 1 && !/[a-z]/i.test(e.key);
+  // eslint-disable-next-line no-control-regex
+  if (!NO_CHARACTER.has(e.key) && !/[^\x00-\x7f]/.test(e.key) && !shiftedSymbol) return e.key.toLowerCase();
+  return physicalKey(e.code) ?? (NO_CHARACTER.has(e.key) ? undefined : e.key.toLowerCase());
 }
 
 const MAC_MODS: Record<string, string> = { ctrl: "⌃", alt: "⌥", shift: "⇧", cmd: "⌘" };

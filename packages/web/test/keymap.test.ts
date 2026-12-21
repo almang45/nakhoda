@@ -49,6 +49,9 @@ describe("chordOf", () => {
     expect(chordOf(key({ key: "F5", code: "F5" }))).toBe("f5");
     // Without a code (synthetic events) the key is used.
     expect(chordOf(key({ altKey: true, key: "u" }))).toBe("alt-u");
+    // Dvorak on Linux: the U key sits where QWERTY has F.
+    expect(chordOf(key({ altKey: true, key: "u", code: "KeyF" }))).toBe("alt-u");
+    expect(chordOf(key({ ctrlKey: true, shiftKey: true, key: "W", code: "Comma" }))).toBe("ctrl-shift-w");
   });
 
   it("ignores modifier presses, dead keys and IME composition", () => {
