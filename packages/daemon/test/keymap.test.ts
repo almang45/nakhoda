@@ -247,6 +247,7 @@ describe("keymap routes and events", () => {
   it("PUT saves and broadcasts; an invalid PUT answers 400 with the issues and writes nothing", async () => {
     const events: ServerEvent[] = [];
     server.harness.subscribe((e) => events.push(e));
+    expect((await api("/api/keymap", { method: "PUT" })).status).toBe(400);
     const bad = await api("/api/keymap", { method: "PUT", body: JSON.stringify({ "ctrl-j": "nope" }) });
     expect(bad.status).toBe(400);
     expect(await bad.json()).toEqual({

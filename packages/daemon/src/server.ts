@@ -83,7 +83,7 @@ class HttpError extends Error {
   }
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(req: http.IncomingMessage, required = false): Promise<Record<string, unknown>> {
   const declared = Number(req.headers["content-length"] ?? 0);
   if (declared > MAX_BODY_BYTES) throw new HttpError(413, "Request body too large");
 
@@ -99,7 +99,10 @@ async function readBody(req: http.IncomingMessage): Promise<Record<string, unkno
     chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
-  if (!raw) return {};
+  if (!raw) {
+    if (required) throw new HttpError(400, "Request body is required");
+    return {};
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -672,7 +675,8 @@ export async function startServer(options: {
       }
 
       if (pathname === "/api/keymap" && req.method === "PUT") {
-        sendJson(res, 200, await harness.keymap.save(await readBody(req)));
+        // Required: an empty body would read as {} and drop every override.
+        sendJson(res, 200, await harness.keymap.save(await readBody(req, true)));
         return;
       }
 
