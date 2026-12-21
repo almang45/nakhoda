@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
-import { buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, isClaudeEngine } from "./engines.js";
+import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
  * Claude chat turns answer permission prompts over stdin/stdout (`--permission-prompt-tool stdio`, the
@@ -98,6 +98,7 @@ export function claudeChatArgs(
     readGrant?: string;
     claudeSettingsPath?: string | null;
     claudeMcpConfigPath?: string | null;
+    crew?: CrewLaunch;
     permissionMode?: ChatPermissionMode;
     /** Prompts answered over stdin/stdout; the prompt itself is then written to stdin. */
     stdio?: boolean;
@@ -111,7 +112,7 @@ export function claudeChatArgs(
   if (sessionId) args.push("--resume", sessionId);
   if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
   if (opts.readGrant) args.push(opts.readGrant);
-  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath));
+  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath), ...claudeToolArgs(opts.crew));
   return args;
 }
 
@@ -153,6 +154,8 @@ export class ChatRunner {
       claudeMcpConfigPath?: string | null;
       /** Directory with the bundled `nakhoda` CLI, put first on the agent's PATH. */
       cliBinDir?: string;
+      /** Launch settings of the crew member this workspace runs for. */
+      crew?: CrewLaunch;
       /** Claude engines: the mode the turn starts in. */
       permissionMode?: ChatPermissionMode;
       /** Claude engines: answers permission prompts; without it (or in legacy mode) they are refused. */
@@ -169,6 +172,7 @@ export class ChatRunner {
       socketPath: opts.socketPath,
       serverUrl: opts.serverUrl,
       cliBinDir: opts.cliBinDir,
+      crewEnv: opts.crew?.env,
     });
 
     let bin: string;

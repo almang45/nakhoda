@@ -64,3 +64,16 @@ export async function repoRoot(dir: string): Promise<string | null> {
   const home = fs.realpathSync(os.homedir());
   return root === path.parse(root).root || root === home ? null : root;
 }
+
+/** Like git() for one call whose exit code matters: `{ code, out }` when git ran and exited, null when it did not. */
+export function gitRun(cwd: string, args: string[]): Promise<{ code: number; out: string } | null> {
+  const bin = resolveGitBin();
+  if (!bin) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(bin, ["--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, ...args], { maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+      if (!err) resolve({ code: 0, out: stdout });
+      // A numeric code is git's exit status; anything else (spawn error, signal, buffer cap) means it did not finish.
+      else resolve(typeof err.code === "number" ? { code: err.code, out: stdout } : null);
+    });
+  });
+}

@@ -38,7 +38,7 @@ import { parseWatchRequest } from "./watch.js";
 import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { isPathString } from "./safeFs.js";
-import { parseCrewEngines, parseCrewPatch } from "./crewEdit.js";
+import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
@@ -494,6 +494,9 @@ export async function startServer(options: {
           defaultCwd: typeof body.defaultCwd === "string" ? body.defaultCwd : undefined,
           avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
           personality: (body.personality as Record<string, number>) || undefined,
+          env: body.env !== undefined ? parseCrewEnv(body.env) : undefined,
+          allowedTools: body.allowedTools !== undefined ? parseCrewTools(body.allowedTools, "allowedTools") : undefined,
+          disallowedTools: body.disallowedTools !== undefined ? parseCrewTools(body.disallowedTools, "disallowedTools") : undefined,
         });
         sendJson(res, 201, member);
         return;
@@ -1143,6 +1146,7 @@ async function handleSocketCommand(
         worktree: parseOptionalBool(args.worktree, "worktree"),
         templateSlug: optionalTemplateSlug(args.templateSlug),
         space: optionalSpaceRef(args.space),
+        creator: optionalString(args.fromWorkspace),
       });
     case "report": {
       const from = optionalString(args.fromWorkspace);
@@ -1195,7 +1199,7 @@ async function handleSocketCommand(
       return { ok: true };
     case "crew":
       return {
-        crew: harness.store.getState().crew,
+        crew: crewForSocket(harness.store.getState().crew),
         jobs: harness.store.getState().jobs,
       };
     case "job.add":

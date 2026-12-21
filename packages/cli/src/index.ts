@@ -163,6 +163,7 @@ async function main(): Promise<void> {
 
     const prompt = rest.join(" ").trim() || undefined;
     const ws = (await callSocket("new", {
+      fromWorkspace,
       name,
       engine,
       backend,
