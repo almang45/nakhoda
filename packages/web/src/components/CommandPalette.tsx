@@ -50,7 +50,8 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // The filter is the dialog's only tab stop; Tab must not walk out of it while the dialog stays open.
     if (e.key === "Tab") e.preventDefault();
-    if (shown.length === 0) return;
+    // Enter that ends an IME composition commits the text; it must not run the highlighted item.
+    if (shown.length === 0 || e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const delta = e.key === "ArrowDown" ? 1 : -1;
