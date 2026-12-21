@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import type { TerminalLaunch, Workspace } from "@nakhoda/shared";
 import { Columns2, ExternalLink, FolderOpen, History, Play, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { api, getWsBase } from "../api";
@@ -141,8 +142,10 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null }: Props
     term.loadAddon(search);
     term.loadAddon(new WebLinksAddon(activateLink));
     // tmux and Claude Code count emoji such as ✅ and ⚠️ as two cells; xterm's default Unicode 6 table counts one, so painted rows clip them and shift.
-    term.unicode.register(emojiWidths());
-    term.unicode.activeVersion = EMOJI_WIDTHS_VERSION;
+    const widths = emojiWidths();
+    if (widths) term.unicode.register(widths);
+    else term.loadAddon(new Unicode11Addon());
+    term.unicode.activeVersion = widths ? EMOJI_WIDTHS_VERSION : "11";
     termRef.current = term;
     searchRef.current = search;
     const unregister = registerTerminal(workspace.id, term);

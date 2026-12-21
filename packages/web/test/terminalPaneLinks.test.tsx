@@ -7,6 +7,8 @@ const term = vi.hoisted(() => ({
   line: "",
   provider: null as ILinkProvider | null,
   unicode: null as { activeVersion: string; register: unknown } | null,
+  loadAddon: null as ReturnType<typeof vi.fn> | null,
+  widths: null as object | null,
 }));
 
 vi.mock("@xterm/xterm", () => ({
@@ -18,6 +20,7 @@ vi.mock("@xterm/xterm", () => ({
     unicode = { activeVersion: "6", register: vi.fn() };
     constructor() {
       term.unicode = this.unicode;
+      term.loadAddon = this.loadAddon;
     }
     attachCustomKeyEventHandler = vi.fn();
     open = vi.fn();
@@ -37,7 +40,8 @@ vi.mock("@xterm/xterm", () => ({
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = vi.fn(); } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("../src/terminalWidths", () => ({ EMOJI_WIDTHS_VERSION: "11-vs16", emojiWidths: () => ({}) }));
+vi.mock("../src/terminalWidths", () => ({ EMOJI_WIDTHS_VERSION: "11-vs16", emojiWidths: () => term.widths }));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class Unicode11Addon {} }));
 vi.mock("../src/api", () => ({
   api: { openPath: vi.fn(), splitTmux: vi.fn(), interruptWorkspace: vi.fn() },
   getWsBase: () => "ws://localhost",
@@ -47,6 +51,7 @@ vi.mock("../src/components/ChangesPanel", () => ({ ChangesPanel: () => null }));
 vi.mock("../src/components/CheckpointsButton", () => ({ CheckpointsButton: () => null }));
 
 const { api } = await import("../src/api");
+const { Unicode11Addon } = await import("@xterm/addon-unicode11");
 const { TerminalPane } = await import("../src/components/TerminalPane");
 
 const workspace = { id: "ws-1", name: "w", cwd: "/w", backend: "tmux" } as Workspace;
@@ -89,9 +94,18 @@ afterEach(() => {
 
 describe("TerminalPane widths", () => {
   it("counts emoji as two cells, like tmux and Claude Code", () => {
+    term.widths = { version: "11-vs16" };
     render(<TerminalPane workspace={workspace} />);
-    expect(term.unicode?.register).toHaveBeenCalledOnce();
+    expect(term.unicode?.register).toHaveBeenCalledExactlyOnceWith(term.widths);
     expect(term.unicode?.activeVersion).toBe("11-vs16");
+  });
+
+  it("falls back to the plain Unicode 11 addon when emojiWidths has no provider", () => {
+    term.widths = null;
+    render(<TerminalPane workspace={workspace} />);
+    expect(term.unicode?.register).not.toHaveBeenCalled();
+    expect(term.loadAddon).toHaveBeenCalledWith(expect.any(Unicode11Addon));
+    expect(term.unicode?.activeVersion).toBe("11");
   });
 });
 
