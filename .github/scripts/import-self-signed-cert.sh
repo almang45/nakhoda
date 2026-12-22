@@ -46,6 +46,6 @@ if [ "${NAKHODA_SIGNING_LOCAL_TEST:-}" != 1 ]; then
   existing=()
   while IFS= read -r line; do existing+=("$(sed -e 's/^ *"//' -e 's/"$//' <<< "${line}")"); done \
     < <(security list-keychains -d user)
-  security list-keychains -d user -s "${keychain}" "${existing[@]}"
+  security list-keychains -d user -s "${keychain}" ${existing[@]+"${existing[@]}"}
 fi
 echo self-signed
