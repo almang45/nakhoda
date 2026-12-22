@@ -49,5 +49,8 @@ jobs:
           hdiutil create -quiet -srcfolder "${RUNNER_TEMP}/s" "${RUNNER_TEMP}/probe.dmg"
           codesign --force -s "${APPLE_SIGNING_IDENTITY}" "${RUNNER_TEMP}/probe.dmg"
           codesign --verify -v "${RUNNER_TEMP}/s/probe" "${RUNNER_TEMP}/probe.dmg"
-          codesign -d -r- "${RUNNER_TEMP}/s/probe" 2>&1 | grep -q 'certificate leaf' \
+          # Captured first: grep -q closing the pipe early would fail codesign under pipefail.
+          requirement="$(codesign -d -r- "${RUNNER_TEMP}/s/probe" 2>&1)"
+          echo "${requirement}"
+          grep -Eq 'certificate (leaf|root) = H"' <<< "${requirement}" \
             || { echo "::error::the designated requirement does not pin the certificate"; exit 1; }
