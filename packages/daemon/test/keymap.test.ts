@@ -23,7 +23,7 @@ vi.mock("../src/openPath.js", async (importOriginal) => ({
   openPath: vi.fn(async (candidates: string[]) => ({ target: candidates[0], revealed: true })),
 }));
 
-const { KEYMAP_DEBOUNCE_MS, KeymapFileProblemsError, KeymapInvalidError, KeymapStore, MAX_KEYMAP_BYTES } = await import("../src/keymap.js");
+const { KEYMAP_DEBOUNCE_MS, KeymapChangedError, KeymapFileProblemsError, KeymapInvalidError, KeymapStore, MAX_KEYMAP_BYTES } = await import("../src/keymap.js");
 const { startServer } = await import("../src/server.js");
 const { openPath } = await import("../src/openPath.js");
 
@@ -136,6 +136,25 @@ describe("KeymapStore.save over a file with problems", () => {
     await fs.writeFile(file(), '{"ctrl-j":"workspace.next","ctrl-k":"pane.zoom"}');
     await expect(store.save({ "ctrl-j": "workspace.next" })).rejects.toBeInstanceOf(KeymapFileProblemsError);
     expect(await fs.readFile(file(), "utf8")).toContain("pane.zoom");
+  });
+});
+
+describe("KeymapStore.save over an edit not loaded yet", () => {
+  it("refuses once, keeps the hand-written entries and broadcasts them", async () => {
+    await fs.writeFile(file(), '{"ctrl-j":"workspace.next"}');
+    const onChange = vi.fn();
+    const store = new KeymapStore(dir, onChange);
+    await store.load();
+    const edited = { "ctrl-j": "workspace.next", "ctrl-k": "workspace.prev", "ctrl-l": "nav.crew" };
+    await fs.writeFile(file(), JSON.stringify(edited));
+    const err = await store.save({ "ctrl-j": "workspace.prev" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(KeymapChangedError);
+    expect(err).toMatchObject({ status: 409, message: "keymap.json changed on disk; try again" });
+    expect(JSON.parse(await fs.readFile(file(), "utf8"))).toEqual(edited);
+    expect(onChange).toHaveBeenLastCalledWith({ bindings: edited, issues: [] });
+    // The retry builds on the adopted entries.
+    await store.save({ ...edited, "ctrl-j": "workspace.prev" });
+    expect(JSON.parse(await fs.readFile(file(), "utf8"))).toEqual({ ...edited, "ctrl-j": "workspace.prev" });
   });
 });
 
@@ -263,6 +282,7 @@ describe("keymap routes and events", () => {
     expect(await fs.readFile(file(), "utf8")).toBe('{"ctrl-j":"workspace.next","ctrl-k":"nope"}');
 
     await fs.writeFile(file(), '{"ctrl-j":"workspace.next"}');
+    await api("/api/keymap?reload=1");
     const ok = await api("/api/keymap", { method: "PUT", body: JSON.stringify({ "ctrl-l": "nav.crew" }) });
     expect(ok.status).toBe(200);
     expect(events).toContainEqual({ type: "keymap_updated", bindings: { "ctrl-l": "nav.crew" }, issues: [] });

@@ -254,7 +254,8 @@ filesystems where the file watch does not fire) and applies without a restart:
 Chords are `ctrl`, `alt`, `cmd`, `shift` plus a key, joined by `-`; `null` unbinds a default. Invalid entries are listed
 in Settings and logged (`invalid_binding`), the rest still apply, and the file is never rewritten by a failed load.
 While the file has problems, Settings does not edit it and `PUT` answers 409: a save would drop the entries the
-daemon could not read.
+daemon could not read. A `PUT` over a hand edit the daemon had not loaded yet also answers 409, once: the edit is
+loaded and the save can be repeated.
 In the macOS app, chords of the app menu (`⌘T`, `⌘W`, `⌘,`, edit and window items) stay with the menu. REST:
 `GET /api/keymap[?reload=1]`, `PUT /api/keymap` (the whole file; any invalid entry answers 400 with `issues` and
 writes nothing); changes are pushed as `keymap_updated` events.
