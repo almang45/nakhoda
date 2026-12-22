@@ -53,6 +53,9 @@ vi.mock("../src/components/TerminalPane", async () => {
     TerminalPane: ({ workspace, focusRequest, findHint }: { workspace: Workspace; focusRequest?: number | null; findHint?: string | null }) => {
       const root = useRef<HTMLDivElement | null>(null);
       const [finding, setFinding] = useState(false);
+      useEffect(() => {
+        if (focusRequest != null) root.current?.querySelector("textarea")?.focus();
+      }, [focusRequest]);
       useEffect(() => (root.current ? registerPane(workspace.id, { root: root.current, openFind: () => setFinding(true) }) : undefined), [workspace.id]);
       return (
         <div ref={root} data-testid="pane" data-focus={String(focusRequest)} title={findHint ?? ""}>
@@ -247,6 +250,15 @@ describe("App command palette (Linux defaults)", () => {
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(shown()).toEqual(["b"]);
+  });
+
+  it("keeps the keyboard when a new terminal mounts under it", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([], []));
+    palette();
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    expect(shown()).toEqual(["a"]);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Command palette" }));
   });
 
   it("closes the workspace from the palette like the chord does", () => {

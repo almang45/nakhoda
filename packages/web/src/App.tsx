@@ -664,7 +664,8 @@ export function App() {
         key={ws.id}
         workspace={ws}
         onDelete={onDelete}
-        focusRequest={ws.id === focusTargetId ? focusPick.n : null}
+        // A pane that mounts under the open palette must not take the keyboard from it.
+        focusRequest={palette === null && ws.id === focusTargetId ? focusPick.n : null}
         findHint={chordHint(keymap, "terminal.find", IS_MAC)}
       />
     );
