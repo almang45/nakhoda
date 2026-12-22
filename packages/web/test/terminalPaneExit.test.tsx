@@ -61,6 +61,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("TerminalPane connection", () => {
+  it("keeps a workspace id from changing the socket path", () => {
+    render(<TerminalPane workspace={{ ...base, id: "../events?x=1#" }} />);
+    expect(sockets[0].url).toBe("ws://localhost/ws/terminal/eventsx1");
+    cleanup();
+    render(<TerminalPane workspace={{ ...base, id: ".." }} />);
+    expect(sockets[1].url).toBe("ws://localhost/ws/terminal/");
+  });
+});
+
 describe("TerminalPane after an exit", () => {
   it("offers Resume while the exited agent's shell is open", () => {
     const { rerender } = render(<TerminalPane workspace={base} />);
