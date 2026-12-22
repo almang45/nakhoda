@@ -8,6 +8,7 @@ import type {
   RuntimeBackend,
   ScheduledPrompt,
   ServerEvent,
+  KeymapState,
   Space,
   UiActionId,
   Workspace,
@@ -83,8 +84,9 @@ import { getPane, paneContaining } from "./keymap/paneRegistry";
 type NavMode = NavTarget;
 
 const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userAgent);
-// shortcut: defaults only until keymap.json overrides arrive from the daemon.
-const KEYMAP = resolveKeymap(defaultKeymap(IS_MAC, isDesktop()), {}, isDesktop() && IS_MAC ? MAC_MENU_CHORDS : new Set());
+const DEFAULT_KEYMAP = defaultKeymap(IS_MAC, isDesktop());
+const MENU_CHORDS: ReadonlySet<string> = isDesktop() && IS_MAC ? MAC_MENU_CHORDS : new Set();
+const NO_OVERRIDES: KeymapState = { bindings: {}, issues: [] };
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
 
@@ -139,6 +141,9 @@ export function App() {
   const accounts = useMemo(() => ops?.accountGuard.availableAccounts ?? [], [ops]);
   const defaultAccount = ops?.accountGuard.defaultAccount ?? null;
   const [toasts, setToasts] = useState<NotificationToast[]>([]);
+  // keymap.json as the daemon read it; an older daemon sends none, so the defaults apply.
+  const [keymapFile, setKeymapFile] = useState<KeymapState>(NO_OVERRIDES);
+  const keymap = useMemo(() => resolveKeymap(DEFAULT_KEYMAP, keymapFile.bindings, MENU_CHORDS), [keymapFile]);
 
   const [nav, setNav] = useState<NavMode>("workspace");
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -325,6 +330,7 @@ export function App() {
           setJobs(msg.jobs);
           setSchedules(msg.schedules);
           setOps(msg.ops);
+          setKeymapFile(msg.keymap ?? NO_OVERRIDES);
           setActiveId((prev) => prev || msg.workspaces[0]?.id || null);
         } else if (msg.type === "workspace_updated") {
           setWorkspaces((prev) => {
@@ -337,6 +343,8 @@ export function App() {
           setWorkspaces((prev) => prev.filter((w) => w.id !== msg.id));
           setActiveId((prev) => (prev === msg.id ? null : prev));
           setSecondaryId((prev) => (prev === msg.id ? null : prev));
+        } else if (msg.type === "keymap_updated") {
+          setKeymapFile({ bindings: msg.bindings, issues: msg.issues });
         } else if (msg.type === "spaces_updated") {
           setSpaces(msg.spaces);
         } else if (msg.type === "crew_updated") {
@@ -527,7 +535,7 @@ export function App() {
     closeArmed.current = { id: activeWs.id, at: Date.now() };
     pushToast({
       id: `close-armed-${activeWs.id}-${Date.now()}`,
-      title: `Press ${chordHint(KEYMAP, "workspace.close", IS_MAC) ?? "Close workspace"} again to close ${activeWs.title ?? activeWs.name}`,
+      title: `Press ${chordHint(keymap, "workspace.close", IS_MAC) ?? "Close workspace"} again to close ${activeWs.title ?? activeWs.name}`,
       body: "Closing a workspace stops its agent.",
       level: "warning",
     }, 3000);
@@ -536,7 +544,7 @@ export function App() {
     if (nav !== "workspace" || !splitMode || !activeWs || !secondaryWs) return null;
     return focusTargetId === activeWs.id ? secondaryWs.id : activeWs.id;
   };
-  const hint = (key: string) => chordHint(KEYMAP, key, IS_MAC);
+  const hint = (key: string) => chordHint(keymap, key, IS_MAC);
   const [urgentHint, prevHint, nextHint, spaceHint] = ["workspace.urgent", "workspace.prev", "workspace.next", "space.select:1"].map(hint);
   const footerHint = [
     urgentHint && `${urgentHint} urgent`,
@@ -586,7 +594,7 @@ export function App() {
       navigate,
     };
   });
-  useKeymap(KEYMAP, actionCtx);
+  useKeymap(keymap, actionCtx);
 
   const reviewCount = jobs.filter((j) => j.status === "review").length;
 
@@ -616,7 +624,7 @@ export function App() {
         workspace={ws}
         onDelete={onDelete}
         focusRequest={ws.id === focusTargetId ? focusPick.n : null}
-        findHint={chordHint(KEYMAP, "terminal.find", IS_MAC)}
+        findHint={chordHint(keymap, "terminal.find", IS_MAC)}
       />
     );
   };
@@ -706,7 +714,7 @@ export function App() {
               setNav("workspace");
             }}
             onEdit={setEditingSpace}
-            shortcut={(digit) => chordHint(KEYMAP, `space.select:${digit}`, IS_MAC)}
+            shortcut={(digit) => chordHint(keymap, `space.select:${digit}`, IS_MAC)}
           />
           {visibleWorkspaces.length === 0 ? (
             <div className="px-2 py-4 text-center text-[11px] text-slate-500">
@@ -824,7 +832,19 @@ export function App() {
             ) : nav === "usage" ? (
               <UsageView />
             ) : nav === "settings" ? (
-              <SettingsView ops={ops} />
+              <SettingsView
+                ops={ops}
+                keyboard={{
+                  overrides: keymapFile.bindings,
+                  defaults: DEFAULT_KEYMAP,
+                  resolved: keymap,
+                  issues: [...keymapFile.issues, ...keymap.issues],
+                  menuChords: MENU_CHORDS,
+                  mac: IS_MAC,
+                  locked: keymapFile.issues.length > 0,
+                  onLoaded: setKeymapFile,
+                }}
+              />
             ) : nav === "memory" ? (
               <MemoryView
                 accounts={accounts}

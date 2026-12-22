@@ -3,9 +3,11 @@ import { BUILTIN_MODS, type BuiltinModId, type NakhodaSettings, type OpsSnapshot
 import { ArrowDown, ArrowUp, Download, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { desktopVersion, isDesktop, requestUpdateCheck } from "../updater";
+import { KeyboardSection, type KeyboardProps } from "./KeyboardSection";
 
 interface Props {
   ops: OpsSnapshot | null;
+  keyboard?: KeyboardProps;
 }
 
 export const MOD_INFO: Record<BuiltinModId, { name: string; description: string }> = {
@@ -239,8 +241,8 @@ function ModsSection({ disabled, busy, save }: Readonly<{ disabled: BuiltinModId
   );
 }
 
-/** Settings page: app updates, default Claude account, registered working directories and mods. */
-export function SettingsView({ ops }: Readonly<Props>) {
+/** Settings page: app updates, default Claude account, registered working directories, mods and the keymap. */
+export function SettingsView({ ops, keyboard }: Readonly<Props>) {
   const [settings, setSettings] = useState<NakhodaSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Every change sends a whole list built from what is shown, so a second one must wait for the first.
@@ -287,6 +289,7 @@ export function SettingsView({ ops }: Readonly<Props>) {
             <ModsSection disabled={settings.disabledMods} busy={busy} save={save} />
           </>
         )}
+        {keyboard && <KeyboardSection {...keyboard} />}
       </div>
     </div>
   );

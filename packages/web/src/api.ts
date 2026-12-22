@@ -11,6 +11,8 @@ import type {
   CrewMember,
   DeliveryChannelsState,
   HerdrTerminalList,
+  KeymapFile,
+  KeymapState,
   BackgroundAgentList,
   NakhodaSettings,
   MemoryFile,
@@ -376,6 +378,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ space: spaceId }),
     }),
+
+  /** reload re-reads keymap.json, for filesystems where the daemon's file watch does not fire. */
+  getKeymap: (reload = false) => req<KeymapState>(`/api/keymap${reload ? "?reload=1" : ""}`),
+  saveKeymap: (bindings: KeymapFile) => req<KeymapState>("/api/keymap", { method: "PUT", body: JSON.stringify(bindings) }),
+  revealKeymap: () => req<{ target: string; revealed: boolean }>("/api/keymap/reveal", { method: "POST" }),
 
   getSettings: () => req<NakhodaSettings>("/api/settings"),
 

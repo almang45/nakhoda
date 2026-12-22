@@ -15,3 +15,18 @@ describe("background session API", () => {
     expect(calls[1][1]).toMatchObject({ method: "POST", body: JSON.stringify({ account: "gdn", id: "ef9e1f4f" }) });
   });
 });
+
+describe("keymap API", () => {
+  it("reads, reloads, saves and reveals keymap.json through the daemon routes", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ bindings: {}, issues: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.getKeymap();
+    await api.getKeymap(true);
+    await api.saveKeymap({ "ctrl-j": "workspace.next" });
+    await api.revealKeymap();
+    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
+    expect(calls.map((c) => c[0].replace(/^.*\/api/, "/api"))).toEqual(["/api/keymap", "/api/keymap?reload=1", "/api/keymap", "/api/keymap/reveal"]);
+    expect(calls[2][1]).toMatchObject({ method: "PUT", body: JSON.stringify({ "ctrl-j": "workspace.next" }) });
+    expect(calls[3][1]).toMatchObject({ method: "POST" });
+  });
+});
