@@ -36,6 +36,11 @@ describe("project brief in the agent context", () => {
   let harness: InstanceType<typeof NakhodaHarness>;
   /** Settles with the usage records under way: under load a git lookup can outlast any polling limit. */
   const recorded = () => Promise.all((harness as unknown as { usageWrites: Set<Promise<void>> }).usageWrites);
+  let inProcess: Promise<boolean>[] = [];
+  const index = () => updateMap({ dataDir: path.join(dir, "data"), root: repo });
+  /** The brief as a later chat turn reads it: after waiting for the build. */
+  const waitedBrief = () =>
+    (harness as unknown as { projectBrief: (w: object, r: undefined, refresh: "wait") => Promise<string> }).projectBrief(ws("claude", repo), undefined, "wait");
   const ws = (engine: "claude" | "agy", cwd: string) => ({ id: "ws-1", name: "alpha", engine, cwd, crewId: undefined, templateSlug: undefined, parentId: null });
   const build = (engine: "claude" | "agy" = "claude", cwd = repo) => harness.buildAgentContext(ws(engine, cwd));
 
@@ -52,19 +57,24 @@ describe("project brief in the agent context", () => {
     // init() would resolve the real CLI; the brief only needs to know the MCP server is wired. The child process that
     // builds the map is replaced by an in-process build of the same code.
     (harness as unknown as { mapMcp: object }).mapMcp = { file: "/data/hooks/claude-mcp.json", prefix: "'nakhoda'" };
-    vi.spyOn(harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }, "refreshMap").mockImplementation(async (_prefix, root) => {
-      await updateMap({ dataDir: path.join(dir, "data"), root });
-      return true;
+    inProcess = [];
+    vi.mocked(buildMapInChild).mockReset().mockImplementation((_prefix, dataDir, root) => {
+      const done = updateMap({ dataDir, root }).then(() => true);
+      inProcess.push(done);
+      return done;
     });
   });
   afterEach(async () => {
     harness.stop();
+    // Launches do not wait for their build; settle it so it cannot write into the folder being removed.
+    await Promise.allSettled(inProcess);
     // Chat turns schedule a debounced state save; settle it so it cannot write into the folder being removed.
     await harness.store.flush();
     await fs.rm(dir, { recursive: true, force: true });
   });
 
   it("adds the brief for Claude agents, byte-identical on every call", async () => {
+    await index();
     const first = await build();
     expect(first).toContain("<project-brief>");
     expect(first).toContain("A tiny repository used for brief tests.");
@@ -73,6 +83,7 @@ describe("project brief in the agent context", () => {
   });
 
   it("leaves it out for agy, outside a repository, and when the settings turn it off", async () => {
+    await index();
     expect(await build("agy")).not.toContain("<project-brief>");
     expect(await build("claude", os.homedir())).not.toContain("<project-brief>");
     harness.store.getState().settings.projectBrief = false;
@@ -84,14 +95,14 @@ describe("project brief in the agent context", () => {
 
   it("falls back to what is already indexed when the build fails or is cut off", async () => {
     await updateMap({ dataDir: path.join(dir, "data"), root: repo });
-    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    vi.mocked(buildMapInChild).mockResolvedValue(false);
     expect(await build()).toContain("<project-brief>");
     await fs.rm(path.join(dir, "data", "maps"), { recursive: true });
     expect(await build()).not.toContain("<project-brief>");
   });
 
   it("gives no brief, degraded, until the index has had one full build", async () => {
-    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    vi.mocked(buildMapInChild).mockResolvedValue(false);
     // A cut-off first build: rows are written, the end-of-build marker is not.
     await updateMap({ dataDir: path.join(dir, "data"), root: repo });
     const { dbPath, openMap } = await import("@nakhoda/map");
@@ -116,7 +127,7 @@ describe("project brief in the agent context", () => {
       t.cb.onComplete("ok");
       return t.prompt;
     };
-    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const refresh = vi.mocked(buildMapInChild).mockResolvedValue(false);
     // First snapshot degraded (cut-off build): the chat knows no brief yet.
     await fs.rm(path.join(dir, "data", "maps"), { recursive: true });
     await turn("one");
@@ -138,7 +149,7 @@ describe("project brief in the agent context", () => {
       t.cb.onComplete("ok");
       return t.prompt;
     };
-    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const refresh = vi.mocked(buildMapInChild).mockResolvedValue(false);
     await turn("one");
     // Still no full build: the gated "" is not a brief the chat now knows, so nothing to point to.
     expect(await turn("two")).toBe("two");
@@ -149,7 +160,7 @@ describe("project brief in the agent context", () => {
   });
 
   it("points a frozen chat to memory changes while its repo never gets a full build, then to the first one once", async () => {
-    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    const refresh = vi.mocked(buildMapInChild).mockResolvedValue(false);
     const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
     const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
     const turn = async (text: string): Promise<string> => {
@@ -173,16 +184,219 @@ describe("project brief in the agent context", () => {
     expect(await turn("seven")).toBe("seven");
   });
 
+  describe("on the launch path", () => {
+    const pointer = /^\[nakhoda\] Your context .* changed since this chat started: read the current version from \S+\.md\. /;
+    const contextFile = (id: string) => path.join(dir, "data", "context", `${id}.md`);
+    const launch = () => harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: repo });
+    const sent = () => vi.mocked(harness.tmux.sendText).mock.calls.map(([, text]) => text);
+    const describeRepo = (description: string) => fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ name: "r", description }));
+    /** A build that runs until the test ends it. */
+    const heldBuild = () => {
+      let end!: () => void;
+      const held = new Promise<void>((r) => (end = r));
+      vi.mocked(buildMapInChild).mockImplementation(async () => {
+        await held;
+        await index();
+        return true;
+      });
+      return end;
+    };
+    const builds = () => [...(harness as unknown as { mapBuilds: Map<string, { done: Promise<boolean> }> }).mapBuilds.values()].map((b) => b.done);
+
+    it("starts a tmux session with the brief of the last build while the refresh still runs, and points to a real change once", async () => {
+      await index();
+      const end = heldBuild();
+      const tmuxWs = await launch();
+      expect(buildMapInChild).toHaveBeenCalledTimes(1);
+      expect(builds()).toHaveLength(1);
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("A tiny repository used for brief tests.");
+      const running = builds();
+      end();
+      await Promise.all(running);
+      await harness.sendMessage(tmuxWs.id, "same brief");
+      await describeRepo("A new purpose.");
+      await harness.sendMessage(tmuxWs.id, "changed");
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("A new purpose.");
+      await harness.sendMessage(tmuxWs.id, "told");
+      expect(sent()).toEqual(["same brief", expect.stringMatching(pointer), "told"]);
+      expect(sent()[1]).toMatch(/ changed$/);
+    });
+
+    it("starts the first session of a repo without a brief, then points to it once the build is ready", async () => {
+      const end = heldBuild();
+      const tmuxWs = await launch();
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).not.toContain("<project-brief>");
+      await harness.sendMessage(tmuxWs.id, "one");
+      const running = builds();
+      end();
+      await Promise.all(running);
+      // A send that fails did not tell the agent anything.
+      vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("tmux gone"));
+      await expect(harness.sendMessage(tmuxWs.id, "two")).rejects.toThrow("tmux gone");
+      // Two at once: one pointer, on the first.
+      await Promise.all([harness.sendMessage(tmuxWs.id, "three"), harness.sendMessage(tmuxWs.id, "four")]);
+      await harness.sendMessage(tmuxWs.id, "five");
+      expect(sent().map((t) => pointer.test(t))).toEqual([false, true, true, false, false]);
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("<project-brief>");
+    });
+
+    it.each(["tmux", "chat"] as const)("starts a %s agent in a new worktree with the main checkout's index, without waiting", async (backend) => {
+      execFileSync("git", ["-C", repo, "add", "-A"]);
+      execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]);
+      await index();
+      let end!: () => void;
+      const held = new Promise<void>((r) => (end = r));
+      vi.mocked(buildMapInChild).mockImplementation(async (_prefix, dataDir, root) => {
+        await held;
+        await updateMap({ dataDir, root });
+        return true;
+      });
+      const wtWs = await harness.createWorkspace({ engine: "claude", backend, cwd: repo, worktree: true, name: "job", prompt: "go" });
+      const running = builds();
+      expect(running).toHaveLength(1);
+      expect(vi.mocked(buildMapInChild).mock.calls[0][2]).toBe(wtWs.cwd);
+      const chat = harness.chat as unknown as { turns: { prompt: string; opts: { systemPrompt: string } }[] };
+      const context = backend === "tmux" ? await fs.readFile(contextFile(wtWs.id), "utf8") : chat.turns[0].opts.systemPrompt;
+      expect(context).toContain("A tiny repository used for brief tests.");
+      end();
+      await Promise.all(running);
+      // The worktree's own index says the same, so there is nothing to point to.
+      if (backend === "tmux") {
+        await harness.sendMessage(wtWs.id, "next");
+        expect(sent()).toEqual(["go", "next"]);
+      }
+    });
+
+    it("runs a chat's first turn without waiting for the build, and points to the brief in a later one", async () => {
+      const end = heldBuild();
+      const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
+      const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo, prompt: "one" });
+      expect(builds()).toHaveLength(1);
+      const finish = () => {
+        chat.turns.at(-1)!.cb.onUpdateWorkspace({ sessionId: "11111111-1111-4111-8111-111111111111" });
+        chat.turns.at(-1)!.cb.onComplete("ok");
+      };
+      finish();
+      end();
+      for (const text of ["two", "three"]) {
+        await harness.sendMessage(chatWs.id, text);
+        finish();
+      }
+      expect(chat.turns.map((t) => t.prompt)).toEqual(["one", expect.stringMatching(/changed since this chat started.*\n\ntwo$/s), "three"]);
+    });
+
+    it("gives a relaunched session the current brief, with nothing left to point to", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      await harness.ensureTerminalSession(tmuxWs);
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("<project-brief>");
+      await harness.sendMessage(tmuxWs.id, "hello");
+      expect(sent()).toEqual(["hello"]);
+    });
+
+    it("sends the message without a pointer when the context file cannot be written", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      const files = (harness as unknown as { contextFiles: { write: () => Promise<string> } }).contextFiles;
+      vi.spyOn(files, "write").mockRejectedValueOnce(new Error("disk full"));
+      await harness.sendMessage(tmuxWs.id, "one");
+      await harness.sendMessage(tmuxWs.id, "two");
+      expect(sent()).toEqual(["one", expect.stringMatching(pointer)]);
+    });
+
+    it("forgets a workspace deleted while its refresh runs", async () => {
+      const end = heldBuild();
+      const tmuxWs = await launch();
+      const running = builds();
+      await harness.removeWorkspace(tmuxWs.id);
+      end();
+      await Promise.all(running);
+      expect((harness as unknown as { sessionBriefs: Map<string, string> }).sessionBriefs.size).toBe(0);
+      await expect(fs.access(contextFile(tmuxWs.id))).rejects.toThrow("ENOENT");
+      expect(sent()).toEqual([]);
+    });
+
+    it("sends /, ! and # input unchanged, and the pointer with the next plain message", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      for (const text of ["/compact", "!ls", "# note", "plain", "more"]) await harness.sendMessage(tmuxWs.id, text);
+      expect(sent()).toEqual(["/compact", "!ls", "# note", expect.stringMatching(pointer), "more"]);
+      expect(sent()[3]).toMatch(/ plain$/);
+    });
+
+    it.each([{ status: "blocked" }, { needsAttention: true }] as const)("answers a dialog without the pointer (%o), and sends it with the next message", async (waiting) => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      Object.assign(harness.findWorkspace(tmuxWs.id)!, waiting);
+      await harness.sendMessage(tmuxWs.id, "3");
+      Object.assign(harness.findWorkspace(tmuxWs.id)!, { status: "working", needsAttention: false });
+      await harness.sendMessage(tmuxWs.id, "next");
+      expect(sent()).toEqual(["3", expect.stringMatching(pointer)]);
+    });
+
+    it("sends no pointer into a dialog that opened while the brief was read", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      const files = (harness as unknown as { contextFiles: { write: (id: string, context: string) => Promise<string> } }).contextFiles;
+      const write = files.write.bind(files);
+      vi.spyOn(files, "write").mockImplementationOnce(async (id, context) => {
+        harness.findWorkspace(id)!.status = "blocked";
+        return write(id, context);
+      });
+      await harness.sendMessage(tmuxWs.id, "one");
+      harness.findWorkspace(tmuxWs.id)!.status = "working";
+      await harness.sendMessage(tmuxWs.id, "two");
+      expect(sent()).toEqual(["one", expect.stringMatching(pointer)]);
+    });
+
+    it("points to no context file with a part missing, and does so once it can be read", async () => {
+      await harness.memory.append("MEMORY", "a shared fact", "test");
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      vi.spyOn(harness.memory, "readForInjection").mockRejectedValueOnce(new Error("EIO"));
+      await harness.sendMessage(tmuxWs.id, "one");
+      await harness.sendMessage(tmuxWs.id, "two");
+      expect(sent()).toEqual(["one", expect.stringMatching(pointer)]);
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("a shared fact");
+    });
+
+    it("leaves no context file behind when the workspace is deleted during a send", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      const files = (harness as unknown as { contextFiles: { write: (id: string, context: string) => Promise<string> } }).contextFiles;
+      const write = files.write.bind(files);
+      vi.spyOn(files, "write").mockImplementationOnce(async (id, context) => {
+        await harness.removeWorkspace(id);
+        return write(id, context);
+      });
+      await harness.sendMessage(tmuxWs.id, "bye");
+      await expect(fs.access(contextFile(tmuxWs.id))).rejects.toThrow("ENOENT");
+      expect(sent()).toEqual(["bye"]);
+    });
+
+    it("aborts the refresh of a launch when the daemon stops, and survives one that throws", async () => {
+      vi.mocked(buildMapInChild).mockImplementation((_p, _d, _r, _t, signal) => new Promise<boolean>((r) => signal?.addEventListener("abort", () => r(false))));
+      await launch();
+      const running = builds();
+      harness.stop();
+      await expect(Promise.all(running)).resolves.toEqual([false]);
+      (harness as unknown as { stopped: boolean }).stopped = false;
+      vi.mocked(buildMapInChild).mockRejectedValue(new Error("spawn failed"));
+      await launch();
+      await vi.waitFor(() => expect(vi.mocked(process.stderr.write).mock.calls.some(([line]) => String(line).includes("spawn failed"))).toBe(true));
+    });
+  });
+
   it("forgets logged incomplete repos past MAX_INCOMPLETE_MAPS instead of growing", async () => {
-    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    vi.mocked(buildMapInChild).mockResolvedValue(false);
     const seen = (harness as unknown as { incompleteMaps: Set<string> }).incompleteMaps;
     for (let i = 0; i < 200; i++) seen.add(`/r${i}`);
-    await build();
+    await waitedBrief();
     expect([...seen]).toEqual([repo]);
   });
 
   it("shares one child build per repo until it exits, while each caller waits 5 s at most", async () => {
-    vi.mocked((harness as unknown as { refreshMap: () => Promise<boolean> }).refreshMap).mockRestore();
     let finish!: (ok: boolean) => void;
     vi.mocked(buildMapInChild).mockImplementation(() => new Promise<boolean>((r) => (finish = r)));
     vi.useFakeTimers();
@@ -205,7 +419,6 @@ describe("project brief in the agent context", () => {
   });
 
   it("kills the build children still running when the daemon stops", async () => {
-    vi.mocked((harness as unknown as { refreshMap: () => Promise<boolean> }).refreshMap).mockRestore();
     vi.mocked(buildMapInChild).mockImplementation((_p, _d, _r, _t, signal) => new Promise<boolean>((r) => signal?.addEventListener("abort", () => r(false))));
     const refresh = (harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }).refreshMap.bind(harness);
     const pending = refresh("p", "/repo");
@@ -218,7 +431,6 @@ describe("project brief in the agent context", () => {
   });
 
   it("spawns no build child once the daemon has stopped", async () => {
-    vi.mocked((harness as unknown as { refreshMap: () => Promise<boolean> }).refreshMap).mockRestore();
     vi.mocked(buildMapInChild).mockClear();
     harness.stop();
     const refresh = (harness as unknown as { refreshMap: (p: string, r: string) => Promise<boolean> }).refreshMap.bind(harness);
@@ -227,7 +439,7 @@ describe("project brief in the agent context", () => {
   });
 
   it("flags a cut-off build as degraded, so a frozen chat does not take the partial brief as known", async () => {
-    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    vi.mocked(buildMapInChild).mockResolvedValue(false);
     const read = { degraded: false };
     await harness.buildAgentContext(ws("claude", repo), read);
     expect(read.degraded).toBe(true);
@@ -235,7 +447,7 @@ describe("project brief in the agent context", () => {
 
   it("still points a frozen chat to role or memory changes when its repo's index never finishes building", async () => {
     await updateMap({ dataDir: path.join(dir, "data"), root: repo });
-    vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
+    vi.mocked(buildMapInChild).mockResolvedValue(false);
     const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };
     const chatWs = await harness.createWorkspace({ engine: "claude", cwd: repo });
     const turn = async (text: string): Promise<string> => {
@@ -246,8 +458,8 @@ describe("project brief in the agent context", () => {
       return t.prompt;
     };
     await turn("one");
-    // The first snapshot held a partial brief, so the first full turn points to the context once.
-    expect(await turn("two")).toMatch(/changed since this chat started/);
+    // The first snapshot held the brief of the last full build: nothing new to point to.
+    expect(await turn("two")).toBe("two");
     expect(await turn("three")).toBe("three");
     await harness.memory.append("MEMORY", "fact from elsewhere", "test");
     expect(await turn("four")).toMatch(/changed since this chat started.*\n\nfour$/s);
@@ -269,12 +481,12 @@ describe("project brief in the agent context", () => {
   });
 
   it("logs an incomplete build again after a build of that repo has finished", async () => {
-    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap").mockResolvedValue(false);
-    await build();
-    await build();
+    const refresh = vi.mocked(buildMapInChild).mockResolvedValue(false);
+    await waitedBrief();
+    await waitedBrief();
     refresh.mockResolvedValueOnce(true);
-    await build();
-    await build();
+    await waitedBrief();
+    await waitedBrief();
     const warns = vi.mocked(process.stderr.write).mock.calls.filter(([line]) => String(line).includes("map_build_incomplete"));
     expect(warns).toHaveLength(2);
   });
@@ -285,8 +497,7 @@ describe("project brief in the agent context", () => {
     const ctx = await harness.buildAgentContext(chatWs);
     const contexts = (harness as unknown as { chatContexts: Map<string, { prompt: string; latest: string }> }).chatContexts;
     contexts.set(chatWs.id, { prompt: ctx, latest: ctx });
-    const refresh = vi.spyOn(harness as unknown as { refreshMap: () => Promise<boolean> }, "refreshMap");
-    refresh.mockClear();
+    const refresh = vi.mocked(buildMapInChild).mockClear();
     await harness.appendOwnMemory("MEMORY", "own fact", chatWs.id);
     expect(refresh).not.toHaveBeenCalled();
     expect(contexts.get(chatWs.id)?.latest).toContain("own fact");
@@ -308,6 +519,7 @@ describe("project brief in the agent context", () => {
       expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(n);
       return (await harness.usage.read(0, Date.now() + 1)).map((r) => ({ mapTools: r.mapTools, mapBrief: r.mapBrief, mapEnabled: r.mapEnabled }));
     };
+    await index();
     const on = await harness.createWorkspace({ engine: "claude", cwd: repo });
     await turn(on.id, "one");
     // The setting flips mid-session: the frozen chat still has the brief it started with.
@@ -408,7 +620,8 @@ describe("project brief in the agent context", () => {
     const agentCommand = (harness as unknown as { agentCommand: (w: object, c: string, e?: string[]) => string[] }).agentCommand.bind(harness);
     const tmux = agentCommand({ engine: "claude" }, "/ctx.md", ["--resume=abc"]);
     expect(tmux.slice(3)).toEqual([
-      "nakhoda-context", "/ctx.md", "claude", "--mcp-config=/data/hooks/claude-mcp.json", "--settings", "/data/hooks/claude-settings.json", "--resume=abc",
+      "nakhoda-context", "/ctx.md", "claude", "--mcp-config=/data/hooks/claude-mcp.json", "--settings", "/data/hooks/claude-settings.json",
+      "--allowedTools=Read(//ctx.md)", "--resume=abc",
     ]);
     // the wrapper appends its own flag last, so nothing after the config can be taken for another config
     expect(tmux[2]).toContain('--append-system-prompt');

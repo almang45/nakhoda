@@ -252,10 +252,14 @@ export async function buildBrief(db: DatabaseSync, root: string): Promise<string
   return `# Project brief: ${oneLine(name)}\n${BRIEF_FRAMING}\n\n${BRIEF_INSTRUCTION}\n`;
 }
 
-/** The brief from the map already on disk (no indexing), for callers that build the map elsewhere. "" when there is none. */
-export async function readBrief(opts: { dataDir: string; root: string }): Promise<string> {
-  if (!fs.existsSync(dbPath(opts.dataDir, opts.root))) return "";
-  const db = openMap(dbPath(opts.dataDir, opts.root));
+/**
+ * The brief from the map already on disk (no indexing), for callers that build the map elsewhere. "" when there is none.
+ * `mapOf`: read another checkout's map of the same repository; manifests and docs still come from `root`.
+ */
+export async function readBrief(opts: { dataDir: string; root: string; mapOf?: string }): Promise<string> {
+  const file = dbPath(opts.dataDir, opts.mapOf ?? opts.root);
+  if (!fs.existsSync(file)) return "";
+  const db = openMap(file);
   try {
     return await buildBrief(db, opts.root);
   } finally {
