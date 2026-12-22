@@ -209,7 +209,7 @@ describe("App keymap (Linux defaults)", () => {
 });
 
 describe("App command palette (Linux defaults)", () => {
-  const palette = () => press(window, { ctrlKey: true, shiftKey: true, key: "P", code: "KeyP" });
+  const palette = () => press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
 
   it("lists enabled actions with their chords, runs one and gives focus back to the terminal", () => {
     render(<App />);

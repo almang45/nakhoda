@@ -3,8 +3,8 @@ import type { KeymapFile } from "@nakhoda/shared";
 /**
  * Close to Herdr's keys.json. Linux uses Ctrl+Shift where macOS uses Cmd: bare Ctrl+P/D/T/W are shell keys
  * (history, EOF, transpose, delete word). The Alt chords are the original shortcuts, kept as second bindings.
- * In a browser, new and close use Alt+Shift (Ctrl+Shift on macOS, where Option types a character): Chrome keeps
- * ⌘T/⌘W and Ctrl+Shift+T/W for its own tabs and windows.
+ * In a browser, new, close and the palette use Alt+Shift (Ctrl+Shift on macOS, where Option types a character):
+ * Chrome keeps ⌘T/⌘W and Ctrl+Shift+T/W for its tabs and windows, Firefox ⌘⇧P and Ctrl+Shift+P for a private one.
  */
 export function defaultKeymap(mac: boolean, desktop: boolean): KeymapFile {
   const primary = mac ? "cmd-" : "ctrl-shift-";
@@ -23,7 +23,7 @@ export function defaultKeymap(mac: boolean, desktop: boolean): KeymapFile {
     [`${tabs}w`]: "workspace.close",
     [mac ? "cmd-," : "ctrl-,"]: "nav.settings",
     [mac ? "cmd-p" : "ctrl-shift-o"]: "workspace.pick",
-    [mac ? "cmd-shift-p" : "ctrl-shift-p"]: "app.palette",
+    [mac && desktop ? "cmd-shift-p" : `${tabs}p`]: "app.palette",
   };
   for (let digit = 0; digit <= 9; digit++) {
     keymap[`alt-${digit}`] = `space.select:${digit}`;

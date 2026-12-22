@@ -102,12 +102,12 @@ describe("defaultKeymap", () => {
     expect(defaultKeymap(true, true)["cmd-f"]).toBe("terminal.find");
     // Browsers keep these for their tabs and windows.
     const linuxBrowser = defaultKeymap(false, false);
-    expect(linuxBrowser).toMatchObject({ "alt-shift-w": "workspace.close", "alt-shift-t": "workspace.new" });
-    for (const chord of ["ctrl-shift-w", "ctrl-shift-t"]) expect(linuxBrowser).not.toHaveProperty(chord);
+    expect(linuxBrowser).toMatchObject({ "alt-shift-w": "workspace.close", "alt-shift-t": "workspace.new", "alt-shift-p": "app.palette" });
+    for (const chord of ["ctrl-shift-w", "ctrl-shift-t", "ctrl-shift-p"]) expect(linuxBrowser).not.toHaveProperty(chord);
     // Option+Shift types a character on macOS.
     const macBrowser = defaultKeymap(true, false);
-    expect(macBrowser).toMatchObject({ "ctrl-shift-w": "workspace.close", "ctrl-shift-t": "workspace.new" });
-    for (const chord of ["cmd-w", "cmd-t", "alt-shift-w", "alt-shift-t"]) expect(macBrowser).not.toHaveProperty(chord);
+    expect(macBrowser).toMatchObject({ "ctrl-shift-w": "workspace.close", "ctrl-shift-t": "workspace.new", "ctrl-shift-p": "app.palette" });
+    for (const chord of ["cmd-w", "cmd-t", "cmd-shift-p", "alt-shift-w", "alt-shift-t"]) expect(macBrowser).not.toHaveProperty(chord);
     expect(defaultKeymap(true, true)).toMatchObject({ "cmd-p": "workspace.pick", "cmd-shift-p": "app.palette" });
     expect(linux).toMatchObject({ "ctrl-shift-o": "workspace.pick", "ctrl-shift-p": "app.palette" });
   });
