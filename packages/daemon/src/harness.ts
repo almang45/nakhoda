@@ -166,6 +166,13 @@ type Timed = <T>(phase: string, work: () => Promise<T>) => Promise<T>;
 /** What a launch got as far as resolving, for its timing event. */
 type LaunchInfo = { workspaceId?: string; engine?: AgentEngine; backend?: RuntimeBackend };
 
+/** What a context read met: a part that failed, a map without a full build yet, and the repo brief ("" for none; unset where there can be none). */
+interface ContextRead {
+  degraded: boolean;
+  noFullBuild?: boolean;
+  brief?: string;
+}
+
 interface TerminalSession {
   sessionName: string;
   created: boolean;
@@ -256,6 +263,11 @@ export class NakhodaHarness {
    */
   // `brief` is the repo brief in the newest context the chat knows or is being told; it stands in for a cut-off build.
   private readonly chatContexts = new Map<string, { prompt: string; latest: string; pending?: string; brief?: string }>();
+  /**
+   * Per Claude tmux session in a repo: the brief it started with or was last pointed to ("" for none).
+   * shortcut: in memory only, so a daemon restart ends the pointers for sessions already running; persist it if that matters.
+   */
+  private readonly sessionBriefs = new Map<string, string>();
   /** Repos whose last map build did not finish: the warning is logged once per run of failures, not every turn. */
   private readonly incompleteMaps = new Set<string>();
   private gitMissingLogged = false;
@@ -895,7 +907,9 @@ export class NakhodaHarness {
       crew: this.crewLaunchFor(ws),
     });
     // The context wrapper appends its flag after these, so extra args reach the agent intact.
-    return withContextFile(ws.engine, [...command, ...extraArgs], contextFile);
+    // A changed brief is pointed to in this file, which lies outside the cwd.
+    const readGrant = isClaudeEngine(ws.engine) ? contextReadGrant(contextFile) : undefined;
+    return withContextFile(ws.engine, [...command, ...(readGrant ? [readGrant] : []), ...extraArgs], contextFile);
   }
 
   /** The crew member's env and tool rules, re-validated: persisted state may predate (or bypass) the API checks. */
@@ -1073,9 +1087,10 @@ export class NakhodaHarness {
           });
 
     let preamble: string | undefined;
+    const read: ContextRead = { degraded: false };
     if (backend === "tmux" && agentEnv) {
       const sessionName = tmuxSessionNameFor(id);
-      const context = await timed("agentContext", () => this.buildAgentContext(ws));
+      const context = await timed("agentContext", () => this.buildAgentContext(ws, read));
       const contextFile = await timed("contextFile", () => this.contextFiles.write(id, context));
       try {
         await this.paneMarkers.reset(id);
@@ -1108,7 +1123,10 @@ export class NakhodaHarness {
     if (parent) ws.spaceId = parent.spaceId ?? null;
     else if (ws.spaceId && this.spaces.find(ws.spaceId)?.id !== ws.spaceId) ws.spaceId = null;
     this.store.getState().workspaces.unshift(ws);
-    if (ws.externalRef) this.hierarchy.markSessionStarted(ws.id);
+    if (ws.externalRef) {
+      this.hierarchy.markSessionStarted(ws.id);
+      this.rememberSessionBrief(ws, read.brief);
+    }
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
     if (worktree) this.refreshWorktreeBoard();
@@ -1136,7 +1154,7 @@ export class NakhodaHarness {
     const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
     const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
     // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
-    const read: { degraded: boolean; noFullBuild?: boolean } = { degraded: false };
+    const read: ContextRead = { degraded: false };
     const brief = ws.backend === "chat" ? await this.turnBrief(ws, frozen, read) : undefined;
     const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read, brief) : "";
     const readGrant = claudeChat ? contextReadGrant(this.contextFiles.pathFor(ws.id)) : undefined;
@@ -1192,7 +1210,7 @@ export class NakhodaHarness {
       };
       let sent: boolean;
       try {
-        sent = await this.tmux.sendText(ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, true);
+        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted);
       } catch (err) {
         restore();
         throw err;
@@ -1501,7 +1519,8 @@ export class NakhodaHarness {
       if (launch === "auto" && !ws.herdr && isClaudeEngine(ws.engine) && isResumableSessionId(ws.sessionId)) {
         return { sessionName, created: false, ended: true };
       }
-      const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(ws));
+      const read: ContextRead = { degraded: false };
+      const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(ws, read));
       const command = await this.relaunchCommand(ws, contextFile, launch);
       const asShell = launch === "shell" && ws.engine !== "shell";
       await this.paneMarkers.reset(ws.id, asShell ? "shell" : null);
@@ -1513,6 +1532,7 @@ export class NakhodaHarness {
         command,
         sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
       });
+      if (created) this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
     }
     if (created || ws.externalRef !== sessionName) {
       logEvent("info", "harness", "terminal_session_created", { workspaceId: ws.id, session: sessionName });
@@ -1550,6 +1570,7 @@ export class NakhodaHarness {
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
     this.chatContexts.delete(ws.id);
+    this.sessionBriefs.delete(ws.id);
     await this.contextFiles.remove(ws.id).catch((err: unknown) => {
       logEvent("warn", "harness", "context_file_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
     });
@@ -1708,10 +1729,48 @@ export class NakhodaHarness {
 
   /** The repo brief from the current index without building it; undefined when it could not be read. */
   private async briefOnce(ws: Workspace): Promise<string | undefined> {
-    const read: { degraded: boolean; noFullBuild?: boolean } = { degraded: false };
-    const brief = await this.projectBrief(ws, read, false).catch((err: unknown) => this.ownContextFailed(ws, err));
+    const read: ContextRead = { degraded: false };
+    const brief = await this.projectBrief(ws, read, "none").catch((err: unknown) => this.ownContextFailed(ws, err));
     // No full build yet: "" is the brief a turn sees too.
     return read.degraded && !read.noFullBuild ? undefined : brief;
+  }
+
+  /** Records what a tmux session just started with; an attached terminal's agent never got Nakhoda's context. */
+  private rememberSessionBrief(ws: Workspace, brief: string | undefined): void {
+    if (brief === undefined || ws.herdr || ws.claudeBg) this.sessionBriefs.delete(ws.id);
+    else this.sessionBriefs.set(ws.id, brief);
+  }
+
+  /**
+   * Types a message into a tmux session, led by a pointer to the context file when the repo brief is no longer the one
+   * the session knows. One at a time, so messages keep their order and only one carries the pointer.
+   * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
+   */
+  private async sendToSession(id: string, sessionName: string, text: string): Promise<boolean> {
+    if (!this.sessionBriefs.has(id)) return this.tmux.sendText(sessionName, text, true);
+    return serialized(`send:${id}`, async () => {
+      const known = this.sessionBriefs.get(id);
+      const changed = await this.changedSessionBrief(id, known);
+      const sent = await this.tmux.sendText(sessionName, changed ? `${contextChangedPointer(changed.file)} ${text}` : text, true);
+      // Known only once sent, and not when the session was relaunched or removed meanwhile.
+      if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);
+      return sent;
+    });
+  }
+
+  /** The current repo brief if it differs from `known`, with the context file rewritten to hold it. */
+  private async changedSessionBrief(id: string, known: string | undefined): Promise<{ brief: string; file: string } | undefined> {
+    const ws = this.findWorkspace(id);
+    if (!ws || known === undefined || !contextReadGrant(this.contextFiles.pathFor(id))) return undefined;
+    const brief = await this.briefOnce(ws);
+    if (!brief || brief === known) return undefined;
+    try {
+      return { brief, file: await this.contextFiles.write(id, await this.buildAgentContext(ws, undefined, brief)) };
+    } catch (err) {
+      // The brief is an extra: the message must still be sent.
+      logEvent("warn", "harness", "context_file_write_failed", { workspaceId: id, error: errorMessage(err) });
+      return undefined;
+    }
   }
 
   /** The workspace's context with the given brief, or undefined when a part failed to read. */
@@ -1727,15 +1786,16 @@ export class NakhodaHarness {
    * A frozen chat with no known brief takes a partial one as known, but not the "" of a read that threw (a first
    * snapshot is marked `read.degraded`) or of an index without a full build (`read.noFullBuild`: no brief yet, so
    * other changes are still pointed to and the first full build is pointed to once).
+   * A first turn is a launch: it takes the index as it stands, and what the build changes is pointed to in a later turn.
    */
   private async turnBrief(
     ws: Workspace,
     frozen: { brief?: string } | undefined,
-    read: { degraded: boolean; noFullBuild?: boolean },
+    read: ContextRead,
   ): Promise<string> {
-    const built: { degraded: boolean; noFullBuild?: boolean } = { degraded: false };
+    const built: ContextRead = { degraded: false };
     let threw = false;
-    const brief = await this.projectBrief(ws, built).catch((err: unknown) => {
+    const brief = await this.projectBrief(ws, built, frozen ? "wait" : "background").catch((err: unknown) => {
       logEvent("warn", "harness", "context_part_unavailable", { workspaceId: ws.id, part: "project brief", error: errorMessage(err) });
       built.degraded = true;
       threw = true;
@@ -1752,10 +1812,13 @@ export class NakhodaHarness {
     return brief;
   }
 
-  /** The context injected into every agent turn/session; unreadable pieces are logged and left out (`report.degraded`). */
+  /**
+   * The context injected into every agent turn/session; unreadable pieces are logged and left out (`report.degraded`).
+   * Without `brief` it is a launch: the brief comes from the index as it stands.
+   */
   async buildAgentContext(
     ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">,
-    report?: { degraded: boolean },
+    report?: ContextRead,
     brief?: string
   ): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
@@ -1775,7 +1838,7 @@ export class NakhodaHarness {
       slug ? optional(`template:${slug}`, () => this.templates.get(slug), null) : Promise.resolve(null),
       member ? optional("crew memory", () => fs.readFile(member.memoryPath, "utf8"), "") : Promise.resolve(""),
     ]);
-    const projectBrief = brief ?? (await optional("project brief", () => this.projectBrief(ws, report), ""));
+    const projectBrief = brief ?? (await optional("project brief", () => this.projectBrief(ws, report, "background"), ""));
     return assembleAgentContext({
       workspace: { id: ws.id, name: ws.name },
       sharedMemory,
@@ -1805,15 +1868,15 @@ export class NakhodaHarness {
 
   /**
    * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
-   * event loop) with a BRIEF_TIMEOUT_MS wait; when it is cut off the brief comes from what is already indexed and
-   * `report.degraded` is set, so a frozen chat does not count the partial brief as the context it knows. No brief
-   * ("", degraded and `report.noFullBuild`) until the index has had one full build.
-   * `build: false` reads the current index only.
+   * event loop). `refresh`: "wait" gives the build BRIEF_TIMEOUT_MS; when it is cut off the brief comes from what is
+   * already indexed and `report.degraded` is set, so a frozen chat does not count it as the context it knows.
+   * "background" (launches: the check alone takes seconds in a large repo) reads the index first, then starts the build
+   * without waiting. "none" only reads. No brief ("", degraded and `report.noFullBuild`) until one full build.
    */
   private async projectBrief(
     ws: Pick<Workspace, "id" | "engine" | "cwd">,
-    report?: { degraded: boolean; noFullBuild?: boolean },
-    build = true,
+    report: ContextRead | undefined,
+    refresh: "wait" | "background" | "none",
   ): Promise<string> {
     const { projectMap, projectBrief } = this.store.getState().settings;
     if (!projectMap || !projectBrief || !this.mapMcp || !isClaudeEngine(ws.engine)) return "";
@@ -1825,7 +1888,7 @@ export class NakhodaHarness {
       logEvent("warn", "map", "git_missing", { hint: "the project map runs without git: no ignore rules, no incremental updates" });
     }
     if (!root) return "";
-    if (build) {
+    if (refresh === "wait") {
       if (await this.refreshMap(this.mapMcp.prefix, root)) {
         this.incompleteMaps.delete(root);
       } else {
@@ -1835,20 +1898,28 @@ export class NakhodaHarness {
         if (report) report.degraded = true;
       }
     }
-    // Until one build has seen every file, no brief: it then appears once, complete, instead of partial then different.
-    if (!lib.hasFullBuild(this.store.dataDir, root)) {
-      if (report) Object.assign(report, { degraded: true, noFullBuild: true });
-      return "";
+    if (report) report.brief = "";
+    try {
+      // Until one build has seen every file, no brief: it then appears once, complete, instead of partial then different.
+      if (!lib.hasFullBuild(this.store.dataDir, root)) {
+        if (report) Object.assign(report, { degraded: true, noFullBuild: true });
+        return "";
+      }
+      const brief = await lib.readBrief({ dataDir: this.store.dataDir, root });
+      if (report) report.brief = brief;
+      return brief;
+    } finally {
+      if (refresh === "background") {
+        this.mapBuild(this.mapMcp.prefix, root).catch((err: unknown) =>
+          logEvent("warn", "map", "map_build_failed", { workspaceId: ws.id, root, error: errorMessage(err) })
+        );
+      }
     }
-    return lib.readBrief({ dataDir: this.store.dataDir, root });
   }
 
-  /**
-   * Builds of one repository are shared until the child exits, so concurrent session starts do not each spawn an
-   * indexer. A caller waits BRIEF_TIMEOUT_MS at most (false: not finished); the child runs on to MAP_BUILD_CAP_MS.
-   */
+  /** Builds of one repository are shared until the child exits, so concurrent session starts do not each spawn an indexer. */
   private readonly mapBuilds = new Map<string, { done: Promise<boolean>; abort: AbortController }>();
-  protected refreshMap(prefix: string, root: string): Promise<boolean> {
+  private mapBuild(prefix: string, root: string): Promise<boolean> {
     // A send in flight across stop() gets here after mapBuilds was cleared: a child spawned now would never be aborted.
     if (this.stopped) return Promise.resolve(false);
     let build = this.mapBuilds.get(root)?.done;
@@ -1859,9 +1930,14 @@ export class NakhodaHarness {
       });
       this.mapBuilds.set(root, { done: build, abort });
     }
+    return build;
+  }
+
+  /** Waits BRIEF_TIMEOUT_MS at most for the build (false: not finished); the child runs on to MAP_BUILD_CAP_MS. */
+  protected refreshMap(prefix: string, root: string): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     const cut = new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), BRIEF_TIMEOUT_MS)));
-    return Promise.race([build, cut]).finally(() => clearTimeout(timer));
+    return Promise.race([this.mapBuild(prefix, root), cut]).finally(() => clearTimeout(timer));
   }
 
   private async saveTranscript(ws: Workspace): Promise<void> {
