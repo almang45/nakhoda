@@ -1274,20 +1274,24 @@ export class NakhodaHarness {
   }
 
   private async recordTurnUsage(ws: Workspace, u: TurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
-    const repo = await gitTopLevel(ws.cwd).catch(() => null);
-    await this.usage.append({
-      ts: Date.now(),
-      kind: "turn",
-      workspaceId: ws.id,
-      engine: ws.engine,
-      account: ws.account,
-      crewId: ws.crewId,
-      jobId: ws.jobId,
-      repo,
-      ...map,
-      // Older readers (summarizeUsage's mapAb) know only this one.
-      mapEnabled: map.mapBrief,
-      ...u,
+    // The turn's time and place in the log: git may answer a later turn first, so neither may depend on its await.
+    const ts = Date.now();
+    await serialized("turn-usage", async () => {
+      const repo = await gitTopLevel(ws.cwd).catch(() => null);
+      await this.usage.append({
+        ts,
+        kind: "turn",
+        workspaceId: ws.id,
+        engine: ws.engine,
+        account: ws.account,
+        crewId: ws.crewId,
+        jobId: ws.jobId,
+        repo,
+        ...map,
+        // Older readers (summarizeUsage's mapAb) know only this one.
+        mapEnabled: map.mapBrief,
+        ...u,
+      });
     });
   }
 

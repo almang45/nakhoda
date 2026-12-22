@@ -319,6 +319,21 @@ describe("project brief in the agent context", () => {
     ]);
   });
 
+  it("logs turns in the order they ended, at the time they ended, when git answers the later one first", async () => {
+    const chat = harness.chat as unknown as { turns: { cb: { onUsage: (u: object) => void } }[] };
+    const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const first = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    // No such folder: answered without running git, so ahead of the first turn's lookup.
+    const second = await harness.createWorkspace({ engine: "claude", cwd: path.join(dir, "gone") });
+    await harness.sendMessage(first.id, "one");
+    await harness.sendMessage(second.id, "two");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    for (const t of chat.turns) t.cb.onUsage(usage);
+    clock.mockReturnValue(2_000);
+    await vi.waitFor(async () => expect(await harness.usage.read(0, 3_000)).toHaveLength(2));
+    expect((await harness.usage.read(0, 3_000)).map((r) => [r.workspaceId, r.ts])).toEqual([[first.id, 1_000], [second.id, 1_000]]);
+  });
+
   it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {
     Object.assign((harness as unknown as { agentStatus: object }).agentStatus, { settingsPath: "/data/hooks/claude-settings.json" });
     const agentCommand = (harness as unknown as { agentCommand: (w: object, c: string, e?: string[]) => string[] }).agentCommand.bind(harness);
