@@ -1769,7 +1769,13 @@ export class NakhodaHarness {
       const context = await this.ownContext(ws, brief);
       // A part failed to read: the next message tries again rather than pointing to a file without it.
       if (context === undefined) return undefined;
-      return { brief, file: await this.contextFiles.write(id, context) };
+      const file = await this.contextFiles.write(id, context);
+      // Removal forgets the brief before it deletes the file, so a write that finished later is undone here.
+      if (!this.sessionBriefs.has(id)) {
+        await this.contextFiles.remove(id);
+        return undefined;
+      }
+      return { brief, file };
     } catch (err) {
       // The brief is an extra: the message must still be sent.
       logEvent("warn", "harness", "context_file_write_failed", { workspaceId: id, error: errorMessage(err) });

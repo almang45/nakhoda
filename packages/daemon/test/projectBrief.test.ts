@@ -336,6 +336,20 @@ describe("project brief in the agent context", () => {
       expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("a shared fact");
     });
 
+    it("leaves no context file behind when the workspace is deleted during a send", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      const files = (harness as unknown as { contextFiles: { write: (id: string, context: string) => Promise<string> } }).contextFiles;
+      const write = files.write.bind(files);
+      vi.spyOn(files, "write").mockImplementationOnce(async (id, context) => {
+        await harness.removeWorkspace(id);
+        return write(id, context);
+      });
+      await harness.sendMessage(tmuxWs.id, "bye");
+      await expect(fs.access(contextFile(tmuxWs.id))).rejects.toThrow("ENOENT");
+      expect(sent()).toEqual(["bye"]);
+    });
+
     it("aborts the refresh of a launch when the daemon stops, and survives one that throws", async () => {
       vi.mocked(buildMapInChild).mockImplementation((_p, _d, _r, _t, signal) => new Promise<boolean>((r) => signal?.addEventListener("abort", () => r(false))));
       await launch();
