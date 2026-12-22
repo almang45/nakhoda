@@ -277,6 +277,25 @@ describe("App command palette (Linux defaults)", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  it("gives the keyboard to the terminal that replaced the one it came from", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    screen.getByLabelText("a input").focus();
+    palette();
+    FakeSocket.last?.emit(snapshot([ws("b")], []));
+    expect(shown()).toEqual(["b"]);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Command palette" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByLabelText("b input"));
+
+    // Before the item runs: find needs a focused terminal.
+    palette();
+    FakeSocket.last?.emit(snapshot([ws("c")], []));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "find" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(screen.getByText("finding in c")).toBeTruthy();
+  });
+
   it("does not change which split pane Tab from the sidebar goes back to", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));

@@ -623,6 +623,8 @@ export function App() {
     flushSync(() => setPalette(null));
     const back = paletteReturn.current;
     if (back?.isConnected) back.focus();
+    // Its terminal was replaced meanwhile. Flushed, so focus lands before the item runs and may move it on.
+    else if (focusTargetId) flushSync(() => pickFocus(focusTargetId));
   };
   const runPaletteItem = (item: PaletteItem) => {
     const mode = palette?.mode;
