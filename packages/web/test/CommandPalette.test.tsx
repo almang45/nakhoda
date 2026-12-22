@@ -66,6 +66,7 @@ describe("CommandPalette", () => {
     expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
     expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(false);
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
     expect(onRun).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onRun).toHaveBeenCalledExactlyOnceWith(items[1]);

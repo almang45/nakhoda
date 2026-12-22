@@ -83,7 +83,8 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
     // The filter is the dialog's only tab stop; Tab must not walk out of it while the dialog stays open.
     if (e.key === "Tab") e.preventDefault();
     // Enter that ends an IME composition commits the text; it must not run the highlighted item.
-    if (shown.length === 0 || e.nativeEvent.isComposing) return;
+    // WebKit (Safari, the macOS app) sends that Enter after compositionend, marked only by keyCode 229.
+    if (shown.length === 0 || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const delta = e.key === "ArrowDown" ? 1 : -1;
