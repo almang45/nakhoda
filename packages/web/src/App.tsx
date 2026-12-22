@@ -615,7 +615,7 @@ export function App() {
       paletteOpen: () => palette !== null,
     };
   });
-  useKeymap(keymap, actionCtx);
+  useKeymap(keymap, actionCtx, IS_MAC);
 
   /** Closes the palette and gives the keyboard back to where it was, before the picked item runs. */
   const closePalette = () => {

@@ -44,9 +44,9 @@ function physicalKey(code: string): string | undefined {
 }
 
 /** The keymap chord a keydown stands for ("cmd-shift-p"), or null for a modifier alone or IME composition. */
-export function chordOf(e: ChordEvent): string | null {
+export function chordOf(e: ChordEvent, mac: boolean): string | null {
   if (e.isComposing || e.key === "Process" || MODIFIER_KEYS.has(e.key)) return null;
-  const key = KEY_NAMES[e.key] ?? keyName(e);
+  const key = KEY_NAMES[e.key] ?? keyName(e, mac);
   if (key === undefined || key === "") return null;
   const mods = [e.ctrlKey && "ctrl", e.altKey && "alt", e.metaKey && "cmd", e.shiftKey && "shift"].filter(Boolean);
   return [...mods, key].join("-");
@@ -56,9 +56,9 @@ export function chordOf(e: ChordEvent): string | null {
  * The layout's key where it still names one (Dvorak Alt+U stays alt-u), else the physical key: Option on macOS
  * types another character (Option+1 is "¡", Option+U a dead key) and Shift turns "]" into "}".
  */
-function keyName(e: ChordEvent): string | undefined {
-  // Alt+digit is the number row on every layout: AZERTY types "&" there, Option+5 on a German Mac "[".
-  if (e.altKey && /^Digit\d$/.test(e.code)) return physicalKey(e.code);
+function keyName(e: ChordEvent, mac: boolean): string | undefined {
+  // AZERTY reports Alt+1 as "&". Not on macOS: Option+digit types characters there ("[" on a German Mac, "#" on a UK one).
+  if (!mac && e.altKey && /^Digit\d$/.test(e.code)) return physicalKey(e.code);
   const shiftedSymbol = e.shiftKey && e.key.length === 1 && !/[a-z]/i.test(e.key);
   // eslint-disable-next-line no-control-regex
   if (!NO_CHARACTER.has(e.key) && !/[^\x00-\x7f]/.test(e.key) && !shiftedSymbol) return e.key.toLowerCase();

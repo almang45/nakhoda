@@ -36,41 +36,43 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("chordOf", () => {
   it("reads Option+digit and Option+letter by physical key on macOS", () => {
-    expect(chordOf(key({ altKey: true, key: "¡", code: "Digit1" }))).toBe("alt-1");
-    expect(chordOf(key({ altKey: true, key: "Dead", code: "KeyU" }))).toBe("alt-u");
-    expect(chordOf(key({ altKey: true, key: "∂", code: "KeyD" }))).toBe("alt-d");
+    expect(chordOf(key({ altKey: true, key: "¡", code: "Digit1" }), true)).toBe("alt-1");
+    expect(chordOf(key({ altKey: true, key: "Dead", code: "KeyU" }), true)).toBe("alt-u");
+    expect(chordOf(key({ altKey: true, key: "∂", code: "KeyD" }), true)).toBe("alt-d");
   });
 
-  it("reads Alt+digit from the number row on layouts that type ASCII symbols there", () => {
-    // French AZERTY on Linux, then a German Mac.
-    expect(chordOf(key({ altKey: true, key: "&", code: "Digit1" }))).toBe("alt-1");
-    expect(chordOf(key({ altKey: true, key: "(", code: "Digit5" }))).toBe("alt-5");
-    expect(chordOf(key({ altKey: true, key: "[", code: "Digit5" }))).toBe("alt-5");
-    expect(chordOf(key({ ctrlKey: true, key: "&", code: "Digit1" }))).toBe("ctrl-&");
+  it("reads Alt+digit from the number row on AZERTY, but leaves Option+digit characters to macOS", () => {
+    expect(chordOf(key({ altKey: true, key: "&", code: "Digit1" }), false)).toBe("alt-1");
+    expect(chordOf(key({ altKey: true, key: "(", code: "Digit5" }), false)).toBe("alt-5");
+    // German, UK and Spanish Macs.
+    expect(chordOf(key({ altKey: true, key: "[", code: "Digit5" }), true)).toBe("alt-[");
+    expect(chordOf(key({ altKey: true, key: "#", code: "Digit3" }), true)).toBe("alt-#");
+    expect(chordOf(key({ altKey: true, key: "@", code: "Digit2" }), true)).toBe("alt-@");
+    expect(chordOf(key({ ctrlKey: true, key: "&", code: "Digit1" }), false)).toBe("ctrl-&");
   });
 
   it("reads shifted punctuation by physical key and named keys by name", () => {
-    expect(chordOf(key({ ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" }))).toBe("ctrl-shift-]");
-    expect(chordOf(key({ metaKey: true, shiftKey: true, key: "P", code: "KeyP" }))).toBe("cmd-shift-p");
-    expect(chordOf(key({ metaKey: true, key: "[", code: "BracketLeft" }))).toBe("cmd-[");
-    expect(chordOf(key({ altKey: true, key: "ArrowDown", code: "ArrowDown" }))).toBe("alt-down");
-    expect(chordOf(key({ shiftKey: true, key: " ", code: "Space" }))).toBe("shift-space");
-    expect(chordOf(key({ ctrlKey: true, key: "1", code: "Digit1" }))).toBe("ctrl-1");
-    expect(chordOf(key({ key: "F5", code: "F5" }))).toBe("f5");
+    expect(chordOf(key({ ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" }), false)).toBe("ctrl-shift-]");
+    expect(chordOf(key({ metaKey: true, shiftKey: true, key: "P", code: "KeyP" }), false)).toBe("cmd-shift-p");
+    expect(chordOf(key({ metaKey: true, key: "[", code: "BracketLeft" }), false)).toBe("cmd-[");
+    expect(chordOf(key({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), false)).toBe("alt-down");
+    expect(chordOf(key({ shiftKey: true, key: " ", code: "Space" }), false)).toBe("shift-space");
+    expect(chordOf(key({ ctrlKey: true, key: "1", code: "Digit1" }), false)).toBe("ctrl-1");
+    expect(chordOf(key({ key: "F5", code: "F5" }), false)).toBe("f5");
     // Without a code (synthetic events) the key is used.
-    expect(chordOf(key({ altKey: true, key: "u" }))).toBe("alt-u");
+    expect(chordOf(key({ altKey: true, key: "u" }), false)).toBe("alt-u");
     // Dvorak on Linux: the U key sits where QWERTY has F.
-    expect(chordOf(key({ altKey: true, key: "u", code: "KeyF" }))).toBe("alt-u");
-    expect(chordOf(key({ ctrlKey: true, shiftKey: true, key: "W", code: "Comma" }))).toBe("ctrl-shift-w");
+    expect(chordOf(key({ altKey: true, key: "u", code: "KeyF" }), false)).toBe("alt-u");
+    expect(chordOf(key({ ctrlKey: true, shiftKey: true, key: "W", code: "Comma" }), false)).toBe("ctrl-shift-w");
   });
 
   it("ignores modifier presses, dead keys and IME composition", () => {
-    expect(chordOf(key({ metaKey: true, key: "Meta", code: "MetaLeft" }))).toBeNull();
-    expect(chordOf(key({ shiftKey: true, key: "Shift" }))).toBeNull();
-    expect(chordOf(key({ key: "Dead" }))).toBeNull();
-    expect(chordOf(key({ key: "Process", code: "KeyA", shiftKey: true }))).toBeNull();
-    expect(chordOf(key({ key: "k", isComposing: true }))).toBeNull();
-    expect(chordOf(key({ key: "" }))).toBeNull();
+    expect(chordOf(key({ metaKey: true, key: "Meta", code: "MetaLeft" }), false)).toBeNull();
+    expect(chordOf(key({ shiftKey: true, key: "Shift" }), false)).toBeNull();
+    expect(chordOf(key({ key: "Dead" }), false)).toBeNull();
+    expect(chordOf(key({ key: "Process", code: "KeyA", shiftKey: true }), false)).toBeNull();
+    expect(chordOf(key({ key: "k", isComposing: true }), false)).toBeNull();
+    expect(chordOf(key({ key: "" }), false)).toBeNull();
   });
 });
 
@@ -150,7 +152,7 @@ describe("dispatchKey", () => {
     const ctx = context();
     const e = press({ ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" });
     const stop = vi.spyOn(e, "stopPropagation");
-    expect(dispatchKey(e, keymap, ctx)).toBe(true);
+    expect(dispatchKey(e, keymap, ctx, false)).toBe(true);
     expect(e.defaultPrevented).toBe(true);
     expect(stop).toHaveBeenCalledOnce();
     expect(ctx.moveWorkspace).toHaveBeenCalledExactlyOnceWith(1);
@@ -160,7 +162,7 @@ describe("dispatchKey", () => {
     const ctx = context({ canSelectSpace: () => false, terminalTarget: () => null });
     for (const init of [{ key: "p", code: "KeyP" }, { ctrlKey: true, key: "5", code: "Digit5" }, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" }]) {
       const e = press(init);
-      expect(dispatchKey(e, keymap, ctx)).toBe(false);
+      expect(dispatchKey(e, keymap, ctx, false)).toBe(false);
       expect(e.defaultPrevented).toBe(false);
     }
     expect(ctx.selectSpace).not.toHaveBeenCalled();
@@ -172,14 +174,14 @@ describe("dispatchKey", () => {
       document.body.append(field);
       const e = press({ altKey: true, key: "Dead", code: "KeyU" });
       field.dispatchEvent(e);
-      expect(dispatchKey(e, keymap, ctx)).toBe(false);
+      expect(dispatchKey(e, keymap, ctx, false)).toBe(false);
       expect(e.defaultPrevented).toBe(false);
       field.remove();
     }
     expect(ctx.jumpToUrgent).not.toHaveBeenCalled();
     const e = press({ altKey: true, key: "Dead", code: "KeyU" });
     document.body.dispatchEvent(e);
-    expect(dispatchKey(e, keymap, ctx)).toBe(true);
+    expect(dispatchKey(e, keymap, ctx, false)).toBe(true);
     expect(ctx.jumpToUrgent).toHaveBeenCalledOnce();
   });
 
@@ -187,20 +189,20 @@ describe("dispatchKey", () => {
     const ctx = context();
     for (const key of ["W", "T"]) {
       const e = press({ ctrlKey: true, shiftKey: true, key, code: `Key${key}`, repeat: true });
-      expect(dispatchKey(e, keymap, ctx)).toBe(true);
+      expect(dispatchKey(e, keymap, ctx, false)).toBe(true);
       expect(e.defaultPrevented).toBe(true);
     }
     expect(ctx.closeWorkspace).not.toHaveBeenCalled();
     expect(ctx.newWorkspace).not.toHaveBeenCalled();
-    dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown", repeat: true }), keymap, ctx);
+    dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown", repeat: true }), keymap, ctx, false);
     expect(ctx.moveWorkspace).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it("leaves every chord but the palette ones and close to an open palette", () => {
     const ctx = context({ paletteOpen: () => true });
-    expect(dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), keymap, ctx)).toBe(false);
-    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" }), keymap, ctx)).toBe(true);
-    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "W", code: "KeyW" }), keymap, ctx)).toBe(true);
+    expect(dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), keymap, ctx, false)).toBe(false);
+    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" }), keymap, ctx, false)).toBe(true);
+    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "W", code: "KeyW" }), keymap, ctx, false)).toBe(true);
     expect(ctx.moveWorkspace).not.toHaveBeenCalled();
     expect(ctx.openPalette).toHaveBeenCalledWith("workspaces");
   });
@@ -209,23 +211,31 @@ describe("dispatchKey", () => {
     const ctx = context({ paletteOpen: () => true });
     const mac = resolveKeymap(defaultKeymap(true, false), {}, new Set());
     const back = press({ metaKey: true, key: "[", code: "BracketLeft" });
-    expect(dispatchKey(back, mac, ctx)).toBe(false);
+    expect(dispatchKey(back, mac, ctx, true)).toBe(false);
     expect(back.defaultPrevented).toBe(true);
     const next = press({ ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" });
-    expect(dispatchKey(next, keymap, ctx)).toBe(false);
+    expect(dispatchKey(next, keymap, ctx, false)).toBe(false);
     expect(next.defaultPrevented).toBe(true);
     // Alt chords and unbound keys (⌘A, ⌘V) stay with the filter field.
     for (const init of [{ altKey: true, key: "ArrowDown", code: "ArrowDown" }, { metaKey: true, key: "a", code: "KeyA" }]) {
       const e = press(init);
-      expect(dispatchKey(e, mac, ctx)).toBe(false);
+      expect(dispatchKey(e, mac, ctx, true)).toBe(false);
       expect(e.defaultPrevented).toBe(false);
     }
     expect(ctx.moveWorkspace).not.toHaveBeenCalled();
   });
 
+  it("lets Option+3 type # on a UK Mac even when space 3 exists", () => {
+    const ctx = context();
+    const e = press({ altKey: true, key: "#", code: "Digit3" });
+    expect(dispatchKey(e, resolveKeymap(defaultKeymap(true, true), {}, MAC_MENU_CHORDS), ctx, true)).toBe(false);
+    expect(e.defaultPrevented).toBe(false);
+    expect(ctx.selectSpace).not.toHaveBeenCalled();
+  });
+
   it("passes the argument to the action", () => {
     const ctx = context();
-    dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx);
+    dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx, false);
     expect(ctx.canSelectSpace).toHaveBeenCalledWith(1);
     expect(ctx.selectSpace).toHaveBeenCalledWith(1);
   });

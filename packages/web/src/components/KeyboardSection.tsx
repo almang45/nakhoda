@@ -76,7 +76,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
         setRecording(null);
         return;
       }
-      const raw = chordOf(e);
+      const raw = chordOf(e, mac);
       // A modifier on its own: keep waiting for the key.
       if (raw === null) return;
       setRecording(null);
@@ -89,7 +89,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
       suspendKeymap(false);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [recording]);
+  }, [recording, mac]);
 
   const reload = () => {
     setError(null);
