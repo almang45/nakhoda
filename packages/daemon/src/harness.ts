@@ -1200,6 +1200,7 @@ export class NakhodaHarness {
       // The preamble is delivered but not recorded, so the transcript shows what the user typed.
       // Marked working before the paste + settle await, so a second note in that window sees a busy parent.
       const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource, needsAttention: ws.needsAttention, updatedAt: ws.updatedAt };
+      const answersDialog = before.status === "blocked" || before.needsAttention;
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
       // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
@@ -1210,7 +1211,7 @@ export class NakhodaHarness {
       };
       let sent: boolean;
       try {
-        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted);
+        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
       } catch (err) {
         restore();
         throw err;
@@ -1746,12 +1747,16 @@ export class NakhodaHarness {
    * the session knows. One at a time, so messages keep their order and only one carries the pointer.
    * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
    */
-  private async sendToSession(id: string, sessionName: string, text: string): Promise<boolean> {
+  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
     if (!this.sessionBriefs.has(id)) return this.tmux.sendText(sessionName, text, true);
     return serialized(`send:${id}`, async () => {
       const known = this.sessionBriefs.get(id);
-      // Claude Code runs /, ! and # only at the start of a line: the pointer waits for the next plain message.
-      const changed = /^\s*[/!#]/.test(text) ? undefined : await this.changedSessionBrief(id, known);
+      // The pointer waits for the next plain message: Claude Code runs /, ! and # only at the start of a line, and in
+      // front of a dialog's answer it could make Enter confirm another option.
+      const plain = !answersDialog && !/^\s*[/!#]/.test(text);
+      let changed = plain ? await this.changedSessionBrief(id, known) : undefined;
+      // A dialog may have opened while the brief was read.
+      if (this.findWorkspace(id)?.status === "blocked") changed = undefined;
       const sent = await this.tmux.sendText(sessionName, changed ? `${contextChangedPointer(changed.file)} ${text}` : text, true);
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
       if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);

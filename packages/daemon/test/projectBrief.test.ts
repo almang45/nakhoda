@@ -325,6 +325,31 @@ describe("project brief in the agent context", () => {
       expect(sent()[3]).toMatch(/ plain$/);
     });
 
+    it.each([{ status: "blocked" }, { needsAttention: true }] as const)("answers a dialog without the pointer (%o), and sends it with the next message", async (waiting) => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      Object.assign(harness.findWorkspace(tmuxWs.id)!, waiting);
+      await harness.sendMessage(tmuxWs.id, "3");
+      Object.assign(harness.findWorkspace(tmuxWs.id)!, { status: "working", needsAttention: false });
+      await harness.sendMessage(tmuxWs.id, "next");
+      expect(sent()).toEqual(["3", expect.stringMatching(pointer)]);
+    });
+
+    it("sends no pointer into a dialog that opened while the brief was read", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      const files = (harness as unknown as { contextFiles: { write: (id: string, context: string) => Promise<string> } }).contextFiles;
+      const write = files.write.bind(files);
+      vi.spyOn(files, "write").mockImplementationOnce(async (id, context) => {
+        harness.findWorkspace(id)!.status = "blocked";
+        return write(id, context);
+      });
+      await harness.sendMessage(tmuxWs.id, "one");
+      harness.findWorkspace(tmuxWs.id)!.status = "working";
+      await harness.sendMessage(tmuxWs.id, "two");
+      expect(sent()).toEqual(["one", expect.stringMatching(pointer)]);
+    });
+
     it("points to no context file with a part missing, and does so once it can be read", async () => {
       await harness.memory.append("MEMORY", "a shared fact", "test");
       const tmuxWs = await launch();
