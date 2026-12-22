@@ -34,13 +34,18 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
   return rows;
 }
 
-/** Drops the subtrees under collapsed parents; pre-order means a subtree is the run of deeper rows after its root. */
-export function foldWorkspaceTree(rows: WorkspaceTreeRow[], collapsed: ReadonlySet<string>): WorkspaceTreeRow[] {
+/** The workspace to show when none was picked: child agents are hidden by default, so a root comes first. */
+export function firstRoot(list: Workspace[]): Workspace | undefined {
+  return list.find((w) => !w.parentId) ?? list[0];
+}
+
+/** Child agents are hidden unless their parent is expanded; pre-order means a subtree is the run of deeper rows after its root. */
+export function foldWorkspaceTree(rows: WorkspaceTreeRow[], expanded: ReadonlySet<string>): WorkspaceTreeRow[] {
   const out: WorkspaceTreeRow[] = [];
   let foldDepth = Infinity;
   for (const row of rows) {
     if (row.depth > foldDepth) continue;
-    foldDepth = collapsed.has(row.workspace.id) && row.children.length > 0 ? row.depth : Infinity;
+    foldDepth = expanded.has(row.workspace.id) ? Infinity : row.depth;
     out.push(row);
   }
   return out;

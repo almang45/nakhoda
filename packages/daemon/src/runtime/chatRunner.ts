@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
-import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
+import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
  * Claude chat turns answer permission prompts over stdin/stdout (`--permission-prompt-tool stdio`, the
@@ -99,6 +99,7 @@ export function claudeChatArgs(
     claudeSettingsPath?: string | null;
     claudeMcpConfigPath?: string | null;
     crew?: CrewLaunch;
+    sessionName?: string;
     permissionMode?: ChatPermissionMode;
     /** Prompts answered over stdin/stdout; the prompt itself is then written to stdin. */
     stdio?: boolean;
@@ -112,7 +113,7 @@ export function claudeChatArgs(
   if (sessionId) args.push("--resume", sessionId);
   if (opts.systemPrompt) args.push("--append-system-prompt", opts.systemPrompt);
   if (opts.readGrant) args.push(opts.readGrant);
-  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath), ...claudeToolArgs(opts.crew));
+  args.push(...claudeMcpArgs(opts.claudeMcpConfigPath), ...claudeSettingsArgs(opts.claudeSettingsPath), ...claudeToolArgs(opts.crew), ...claudeNameArgs(opts.sessionName));
   return args;
 }
 
@@ -156,6 +157,8 @@ export class ChatRunner {
       cliBinDir?: string;
       /** Launch settings of the crew member this workspace runs for. */
       crew?: CrewLaunch;
+      /** Claude engines: the session's name in `claude agents` and /resume. */
+      sessionName?: string;
       /** Claude engines: the mode the turn starts in. */
       permissionMode?: ChatPermissionMode;
       /** Claude engines: answers permission prompts; without it (or in legacy mode) they are refused. */

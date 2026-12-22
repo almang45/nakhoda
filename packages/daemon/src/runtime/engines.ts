@@ -208,6 +208,20 @@ export function claudeMcpArgs(configPath: string | null | undefined): string[] {
   return configPath ? [`--mcp-config=${configPath}`] : [];
 }
 
+const MAX_SESSION_LABEL_CHARS = 80;
+
+/** One printable line for `claude --name`: control and bidi characters out, capped on code points. */
+export function sessionLabel(name: string): string {
+  const chars = Array.from(name.replace(/\p{Bidi_Control}/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim());
+  return chars.length > MAX_SESSION_LABEL_CHARS ? `${chars.slice(0, MAX_SESSION_LABEL_CHARS - 1).join("").trimEnd()}…` : chars.join("");
+}
+
+/** The name `claude agents` and /resume show; the `=` form keeps a label starting with "-" from being read as a flag. */
+export function claudeNameArgs(name: string | undefined): string[] {
+  const label = sessionLabel(name ?? "");
+  return label ? [`--name=${label}`] : [];
+}
+
 /** A crew member's launch settings, already validated (crewEdit.ts parsers). */
 export interface CrewLaunch {
   env?: Record<string, string>;
@@ -225,7 +239,7 @@ export function claudeToolArgs(launch: CrewLaunch | undefined): string[] {
 
 export function engineCommand(
   engine: AgentEngine,
-  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; crew?: Pick<CrewLaunch, "allowedTools" | "disallowedTools"> } = {}
+  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; name?: string; crew?: Pick<CrewLaunch, "allowedTools" | "disallowedTools"> } = {}
 ): string[] {
   const home = os.homedir();
   const profile = claudeProfileFromEngine(engine);
@@ -233,6 +247,7 @@ export function engineCommand(
     ...claudeMcpArgs(opts.claudeMcpConfigPath),
     ...claudeSettingsArgs(opts.claudeSettingsPath),
     ...claudeToolArgs(opts.crew),
+    ...claudeNameArgs(opts.name),
   ];
   // Crew env never goes here: a command line shows in ps, pane_start_command and "Command failed" errors (tmux gets it via -e).
   if (profile) {

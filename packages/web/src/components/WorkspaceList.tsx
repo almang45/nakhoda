@@ -24,8 +24,8 @@ interface Props {
   /** Section keys folded in the grouped view. */
   collapsed: ReadonlySet<string>;
   onToggleSection: (key: string) => void;
-  /** Parent workspace ids whose children are folded. */
-  collapsedTrees: ReadonlySet<string>;
+  /** Parent workspace ids whose children are shown. */
+  expandedTrees: ReadonlySet<string>;
   onToggleTree: (id: string) => void;
   selectedId: string | null;
   secondaryId: string | null;
@@ -177,7 +177,7 @@ export function WorkspaceList({
   grouped,
   collapsed,
   onToggleSection,
-  collapsedTrees,
+  expandedTrees,
   onToggleTree,
   selectedId,
   secondaryId,
@@ -201,7 +201,7 @@ export function WorkspaceList({
       selected={selectedId === row.workspace.id}
       secondary={secondaryId === row.workspace.id}
       onSelect={onSelect}
-      folded={collapsedTrees.has(row.workspace.id)}
+      folded={!expandedTrees.has(row.workspace.id)}
       onToggleTree={onToggleTree}
       onContextMenu={
         spaces.length > 0

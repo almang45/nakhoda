@@ -832,6 +832,17 @@ describe("NakhodaHarness", () => {
       expect(command.at(-1)).toBe(`--resume=${ws.sessionId}`);
     });
 
+    it("names Claude's session after the workspace, on launch and on --resume", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "--resume me", cwd: dir });
+      expect(vi.mocked(harness.tmux.createSession).mock.calls[0][0].command).toContain("--name=--resume me");
+      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      await harness.ensureTerminalSession(ws, "resume");
+      const { command } = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0];
+      expect(command).toEqual(expect.arrayContaining(["--name=--resume me", `--resume=${ws.sessionId}`]));
+      await harness.createWorkspace({ engine: "agy", backend: "tmux", name: "other", cwd: dir });
+      expect(vi.mocked(harness.tmux.createSession).mock.calls[1][0].command.join(" ")).not.toContain("--name");
+    });
+
     it("refuses to resume with a session id that is not a UUID", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
       ws.sessionId = "--dangerously-skip-permissions";
@@ -1293,6 +1304,15 @@ describe("NakhodaHarness", () => {
       expect(harness.findWorkspace(job.workspaceId!)?.name).toMatch(/: fix: PR #97 follow-ups…$/);
       const short = await harness.addJob({ title: "Short one", instructions: "I", crewId: "crew-concierge" });
       expect(harness.findWorkspace(short.workspaceId!)?.name).toMatch(/: Short one$/);
+    });
+
+    it("names a job's session with the whole job title, on chat and on tmux", async () => {
+      const title = "fix: PR #97 follow-ups (schedule space)";
+      const member = await harness.hireCrew({ name: "Kart", engine: "claude" });
+      const job = await harness.addJob({ title, instructions: "I", crewId: member.id });
+      expect(chat().runTurn).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ sessionName: `Kart: ${title}` }), expect.anything());
+      await harness.createWorkspace({ engine: "claude", backend: "tmux", crewId: member.id, jobId: job.id, cwd: dir });
+      expect(vi.mocked(harness.tmux.createSession).mock.calls[0][0].command).toContain(`--name=Kart: ${title}`);
     });
 
     describe("job names and titles", () => {

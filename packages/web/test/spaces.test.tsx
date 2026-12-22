@@ -138,7 +138,7 @@ describe("WorkspaceList", () => {
         grouped
         collapsed={new Set()}
         onToggleSection={onToggleSection}
-        collapsedTrees={new Set()}
+        expandedTrees={new Set(["boss"])}
         onToggleTree={onToggleTree}
         selectedId="boss"
         secondaryId="loose"
@@ -151,7 +151,7 @@ describe("WorkspaceList", () => {
   };
 
   it("toggles a parent's children from its summary line", () => {
-    const { onToggleTree } = renderList({ collapsedTrees: new Set(["boss"]) });
+    const { onToggleTree } = renderList({ expandedTrees: new Set() });
     const toggle = screen.getByRole("button", { name: "Show children of boss" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(toggle).getByText("1 child · 1 working")).toBeTruthy();

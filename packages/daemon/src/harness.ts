@@ -746,7 +746,7 @@ export class NakhodaHarness {
 
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
   private async sessionCommand(
-    ws: Pick<Workspace, "id" | "engine" | "herdr" | "claudeBg" | "crewId">,
+    ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId">,
     contextFile: string
   ): Promise<string[]> {
     // Attached terminals keep running elsewhere: detaching ends the pane, so the user can reattach.
@@ -900,16 +900,25 @@ export class NakhodaHarness {
   }
 
   /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
-  private agentCommand(ws: Pick<Workspace, "engine" | "crewId">, contextFile: string, extraArgs: string[] = []): string[] {
+  private agentCommand(ws: Pick<Workspace, "name" | "engine" | "crewId" | "jobId">, contextFile: string, extraArgs: string[] = []): string[] {
     const command = engineCommand(ws.engine, {
       claudeSettingsPath: this.agentStatus.claudeSettingsPath,
       claudeMcpConfigPath: this.mapMcpConfigPath(),
       crew: this.crewLaunchFor(ws),
+      name: this.sessionNameFor(ws),
     });
     // The context wrapper appends its flag after these, so extra args reach the agent intact.
     // A changed brief is pointed to in this file, which lies outside the cwd.
     const readGrant = isClaudeEngine(ws.engine) ? contextReadGrant(contextFile) : undefined;
     return withContextFile(ws.engine, [...command, ...(readGrant ? [readGrant] : []), ...extraArgs], contextFile);
+  }
+
+  /** A job's session carries the whole job title; the workspace name shortens it for the sidebar. */
+  private sessionNameFor(ws: Pick<Workspace, "name" | "crewId" | "jobId">): string {
+    const { jobs, crew } = this.store.getState();
+    const title = ws.jobId ? jobs.find((j) => j.id === ws.jobId)?.title.trim() : undefined;
+    const member = crew.find((c) => c.id === ws.crewId);
+    return title && member ? `${member.name}: ${title}` : ws.name;
   }
 
   /** The crew member's env and tool rules, re-validated: persisted state may predate (or bypass) the API checks. */
@@ -1251,6 +1260,7 @@ export class NakhodaHarness {
           claudeMcpConfigPath,
           cliBinDir: this.cliBinDir,
           crew,
+          sessionName: this.sessionNameFor(ws),
           permissionMode: ws.permissionMode,
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },

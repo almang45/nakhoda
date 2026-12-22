@@ -41,7 +41,7 @@ import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
+import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { WorkspaceList } from "./components/WorkspaceList";
@@ -51,12 +51,12 @@ import {
   filterForDigit,
   isQuietCrewJob,
   loadCollapsedSpaces,
-  loadCollapsedTrees,
+  loadExpandedTrees,
   loadShowCrewJobs,
   loadSpaceFilter,
   needsYou,
   saveCollapsedSpaces,
-  saveCollapsedTrees,
+  saveExpandedTrees,
   saveShowCrewJobs,
   saveSpaceFilter,
   type SpaceFilter,
@@ -157,17 +157,17 @@ export function App() {
   const lastTerminalInput = useRef<HTMLElement | null>(null);
   const [showCrewJobs, setShowCrewJobs] = useState(loadShowCrewJobs);
   const [collapsedSpaces, setCollapsedSpaces] = useState(loadCollapsedSpaces);
-  const [collapsedTrees, setCollapsedTrees] = useState(loadCollapsedTrees);
+  const [expandedTrees, setExpandedTrees] = useState(loadExpandedTrees);
   useEffect(() => saveShowCrewJobs(showCrewJobs), [showCrewJobs]);
   useEffect(() => saveCollapsedSpaces(collapsedSpaces), [collapsedSpaces]);
-  // Stores only folds of live workspaces so the set does not grow forever; before the snapshot every id is kept.
+  // Stores only open parents that still exist so the set does not grow forever; before the snapshot every id is kept.
   useEffect(() => {
     const ids = new Set(workspaces.map((w) => w.id));
-    saveCollapsedTrees(snapshotLoaded ? new Set([...collapsedTrees].filter((id) => ids.has(id))) : collapsedTrees);
-  }, [collapsedTrees, workspaces, snapshotLoaded]);
+    saveExpandedTrees(snapshotLoaded ? new Set([...expandedTrees].filter((id) => ids.has(id))) : expandedTrees);
+  }, [expandedTrees, workspaces, snapshotLoaded]);
   const [splitMode, setSplitMode] = useState(false);
   // Switching space shows that space's workspaces; the selection elsewhere is kept for when you come back.
-  const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? visibleWorkspaces[0] ?? null;
+  const activeWs = visibleWorkspaces.find((w) => w.id === activeId) ?? firstRoot(visibleWorkspaces) ?? null;
   const secondaryWs =
     workspaces.find((w) => w.id === secondaryId) ??
     visibleWorkspaces.find((w) => w.id !== activeWs?.id) ??
@@ -177,7 +177,7 @@ export function App() {
   // Child jobs fold with their parent instead; a root crew job on screen (e.g. opened from the Crew board) stays listed.
   const allRows = useMemo(() => flattenWorkspaceTree(visibleWorkspaces), [visibleWorkspaces]);
   // Plain per-render filter over a few dozen rows; a useMemo here trips react-hooks/preserve-manual-memoization.
-  const sidebarRows = foldWorkspaceTree(allRows, collapsedTrees).filter(
+  const sidebarRows = foldWorkspaceTree(allRows, expandedTrees).filter(
     // A crew job with children stays as their parent row (foldable) rather than orphaning them.
     ({ workspace: w, depth, children }) =>
       showCrewJobs ||
@@ -199,7 +199,7 @@ export function App() {
     [sidebarRows, groupedBySpace, spaces, collapsedSpaces]
   );
   const toggleSpaceSection = (key: string) => setCollapsedSpaces((prev) => toggled(prev, key));
-  const toggleTree = (id: string) => setCollapsedTrees((prev) => toggled(prev, id));
+  const toggleTree = (id: string) => setExpandedTrees((prev) => toggled(prev, id));
   const toggleCrewJobs = () => setShowCrewJobs((prev) => !prev);
   /** Unfolds the space section and parent rows hiding `w`, so a jump to it lands on a visible row. */
   const reveal = useCallback(
@@ -212,9 +212,7 @@ export function App() {
       for (let p = byId.get(w.parentId ?? ""); p && !ancestors.has(p.id); p = byId.get(p.parentId ?? "")) {
         ancestors.add(p.id);
       }
-      setCollapsedTrees((prev) =>
-        [...ancestors].some((id) => prev.has(id)) ? new Set([...prev].filter((id) => !ancestors.has(id))) : prev
-      );
+      setExpandedTrees((prev) => ([...ancestors].every((id) => prev.has(id)) ? prev : new Set([...prev, ...ancestors])));
     },
     [workspaces, spaces]
   );
@@ -335,7 +333,7 @@ export function App() {
           setSchedules(msg.schedules);
           setOps(msg.ops);
           setKeymapFile(msg.keymap ?? NO_OVERRIDES);
-          setActiveId((prev) => prev || msg.workspaces[0]?.id || null);
+          setActiveId((prev) => prev || firstRoot(msg.workspaces)?.id || null);
         } else if (msg.type === "workspace_updated") {
           setWorkspaces((prev) => {
             const exists = prev.some((w) => w.id === msg.workspace.id);
@@ -772,7 +770,7 @@ export function App() {
               grouped={groupedBySpace}
               collapsed={collapsedSpaces}
               onToggleSection={toggleSpaceSection}
-              collapsedTrees={collapsedTrees}
+              expandedTrees={expandedTrees}
               onToggleTree={toggleTree}
               selectedId={nav === "workspace" ? (activeWs?.id ?? null) : null}
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CrewMember } from "@nakhoda/shared";
 import { applyCrewPatch, crewForSocket, parseCrewEnv, parseCrewPatch, parseCrewTools } from "../src/crewEdit.js";
 import { claudeChatArgs } from "../src/runtime/chatRunner.js";
-import { ValidationError, buildAgentEnv, claudeToolArgs, engineCommand, sessionEnv } from "../src/runtime/engines.js";
+import { ValidationError, buildAgentEnv, claudeNameArgs, claudeToolArgs, engineCommand, sessionEnv } from "../src/runtime/engines.js";
 import { redactEnvValues } from "../src/runtime/tmux.js";
 
 const ALLOWED = ["mcp__plugin_slack_slack__slack_read_*", "mcp__plugin_slack_slack__slack_send_message_draft"];
@@ -117,6 +117,16 @@ describe("crew launch args", () => {
     ]);
     expect(engineCommand("agy", { crew })).toEqual(["agy"]);
     expect(engineCommand("claude")).toEqual(["claude"]);
+  });
+
+  it("names the session with one clean, capped argument", () => {
+    expect(claudeNameArgs("Kart: a\u001b[31m\n\u202eb")).toEqual(["--name=Kart: a [31m b"]);
+    expect(claudeNameArgs("x".repeat(79) + "😀😀")).toEqual([`--name=${"x".repeat(79)}…`]);
+    expect(claudeNameArgs(`${"x".repeat(78)}😀yz`)).toEqual([`--name=${"x".repeat(78)}😀…`]);
+    expect(claudeNameArgs(" \n ")).toEqual([]);
+    expect(engineCommand("claude", { name: "-p; rm $HOME" })).toEqual(["claude", "--name=-p; rm $HOME"]);
+    expect(engineCommand("agy", { name: "n" })).toEqual(["agy"]);
+    expect(claudeChatArgs("hi", "sess-1", { sessionName: "boss" })).toEqual(expect.arrayContaining(["--resume", "--name=boss"]));
   });
 
   it("gives tmux the crew env as session env, with Nakhoda's keys winning", () => {

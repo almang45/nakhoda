@@ -85,7 +85,7 @@ export function saveSpaceFilter(filter: SpaceFilter): void {
 }
 
 const COLLAPSED_KEY = "nakhoda.collapsedSpaces";
-const COLLAPSED_TREES_KEY = "nakhoda.collapsedTrees";
+const EXPANDED_TREES_KEY = "nakhoda.expandedTrees";
 const SHOW_CREW_JOBS_KEY = "nakhoda.showCrewJobs";
 
 /** Crew job workspaces live on the Crew board; the sidebar keeps one only while it is unread or waits on a decision. */
@@ -114,9 +114,9 @@ function saveKeySet(storageKey: string, keys: ReadonlySet<string>): void {
 /** Section keys (space id or "none") folded in the grouped sidebar. */
 export const loadCollapsedSpaces = (): Set<string> => loadKeySet(COLLAPSED_KEY);
 export const saveCollapsedSpaces = (keys: ReadonlySet<string>): void => saveKeySet(COLLAPSED_KEY, keys);
-/** Parent workspace ids whose child agents are folded away in the sidebar. */
-export const loadCollapsedTrees = (): Set<string> => loadKeySet(COLLAPSED_TREES_KEY);
-export const saveCollapsedTrees = (ids: ReadonlySet<string>): void => saveKeySet(COLLAPSED_TREES_KEY, ids);
+/** Parent workspace ids whose child agents are shown in the sidebar; every other parent hides them. */
+export const loadExpandedTrees = (): Set<string> => loadKeySet(EXPANDED_TREES_KEY);
+export const saveExpandedTrees = (ids: ReadonlySet<string>): void => saveKeySet(EXPANDED_TREES_KEY, ids);
 
 export function loadShowCrewJobs(): boolean {
   try {

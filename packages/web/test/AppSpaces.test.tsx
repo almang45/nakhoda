@@ -141,20 +141,23 @@ describe("App spaces", () => {
     expect(within(sidebar()).queryByText("job-done")).toBeNull();
   });
 
-  it("folds a parent's child agents, keeps child jobs under it and skips them with Alt+Up/Down", () => {
+  it("hides a parent's child agents until asked, keeps child jobs under it and skips hidden ones with Alt+Up/Down", () => {
     render(<App />);
     FakeSocket.last?.emit(
-      snapshot([ws("boss"), ws("kid-job", { parentId: "boss", jobId: "job-1", status: "done" }), ws("next")], [])
+      snapshot([ws("kid-job", { parentId: "boss", jobId: "job-1", status: "done" }), ws("boss"), ws("next")], [])
     );
-    expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Crew jobs/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Hide children of boss" }));
+    // The newest workspace is a hidden child: the pane starts on its parent, whose row is listed.
+    expect(screen.getByTestId("pane").textContent).toBe("boss");
     expect(within(sidebar()).queryByText("kid-job")).toBeNull();
-    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["boss"]');
+    expect(within(sidebar()).getByText("1 child · 1 done")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Crew jobs/ })).toBeNull();
     fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
     expect(screen.getByTestId("pane").textContent).toBe("next");
     fireEvent.click(screen.getByRole("button", { name: "Show children of boss" }));
     expect(within(sidebar()).getByText("kid-job")).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.expandedTrees")).toBe('["boss"]');
+    fireEvent.click(screen.getByRole("button", { name: "Hide children of boss" }));
+    expect(within(sidebar()).queryByText("kid-job")).toBeNull();
   });
 
   it("lists a quiet crew job while it is the pane shown, and Alt+Up from a hidden row goes to the bottom", () => {
@@ -172,20 +175,19 @@ describe("App spaces", () => {
     expect(screen.getByTestId("pane").textContent).toBe("c");
   });
 
-  it("keeps a quiet crew job that has children as their parent row, and forgets folds of removed workspaces", () => {
-    window.localStorage.setItem("nakhoda.collapsedTrees", '["gone","job-lead"]');
+  it("keeps a quiet crew job that has children as their parent row, and forgets expanded parents that were removed", () => {
+    window.localStorage.setItem("nakhoda.expandedTrees", '["gone","job-lead"]');
     render(<App />);
     FakeSocket.last?.emit(
       snapshot([ws("lead"), ws("job-lead", { jobId: "job-1", status: "done" }), ws("kid", { parentId: "job-lead" })], [])
     );
     expect(within(sidebar()).getByText("job-lead")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Show children of job-lead" })).toBeTruthy();
-    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe('["job-lead"]');
+    expect(screen.getByRole("button", { name: "Hide children of job-lead" })).toBeTruthy();
+    expect(window.localStorage.getItem("nakhoda.expandedTrees")).toBe('["job-lead"]');
   });
 
   it("unfolds the space and parent hiding urgent work on Alt+U", () => {
     window.localStorage.setItem("nakhoda.collapsedSpaces", '["sp-1"]');
-    window.localStorage.setItem("nakhoda.collapsedTrees", '["boss"]');
     render(<App />);
     FakeSocket.last?.emit(
       snapshot([ws("other", { spaceId: "sp-2" }), ws("boss", { spaceId: "sp-1" }), ws("kid", { spaceId: "sp-1", parentId: "boss", status: "blocked" })], [work, pro])
@@ -193,7 +195,7 @@ describe("App spaces", () => {
     expect(within(sidebar()).queryByText("kid")).toBeNull();
     fireEvent.keyDown(window, { altKey: true, key: "u" });
     expect(within(screen.getByRole("region", { name: "Work" })).getByText("kid")).toBeTruthy();
-    expect(window.localStorage.getItem("nakhoda.collapsedTrees")).toBe("[]");
+    expect(window.localStorage.getItem("nakhoda.expandedTrees")).toBe('["boss"]');
   });
 
   it("collapses a space section, skips it with Alt+Up/Down and remembers it", () => {

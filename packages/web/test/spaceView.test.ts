@@ -9,11 +9,11 @@ import {
   isQuietCrewJob,
   isSpaceFilter,
   loadCollapsedSpaces,
-  loadCollapsedTrees,
+  loadExpandedTrees,
   loadShowCrewJobs,
   loadSpaceFilter,
   saveCollapsedSpaces,
-  saveCollapsedTrees,
+  saveExpandedTrees,
   saveShowCrewJobs,
   saveSpaceFilter,
 } from "../src/spaceView";
@@ -147,17 +147,17 @@ describe("folding child agents", () => {
     ws("kid2", { parentId: "root" }),
     ws("other"),
   ];
-  const ids = (collapsed: string[]) => foldWorkspaceTree(flattenWorkspaceTree(tree), new Set(collapsed)).map((r) => r.workspace.id);
+  const ids = (expanded: string[]) => foldWorkspaceTree(flattenWorkspaceTree(tree), new Set(expanded)).map((r) => r.workspace.id);
 
-  it("drops the whole subtree under a folded parent and nothing else", () => {
-    expect(ids([])).toEqual(["root", "kid", "grandkid", "kid2", "other"]);
-    expect(ids(["root"])).toEqual(["root", "other"]);
-    expect(ids(["kid"])).toEqual(["root", "kid", "kid2", "other"]);
-    expect(ids(["grandkid", "other"])).toEqual(["root", "kid", "grandkid", "kid2", "other"]);
+  it("hides every subtree by default and shows only the levels that are expanded", () => {
+    expect(ids([])).toEqual(["root", "other"]);
+    expect(ids(["root"])).toEqual(["root", "kid", "kid2", "other"]);
+    expect(ids(["root", "kid"])).toEqual(["root", "kid", "grandkid", "kid2", "other"]);
+    expect(ids(["kid"])).toEqual(["root", "other"]);
   });
 
-  it("persists folded parents", () => {
-    saveCollapsedTrees(new Set(["ws-1"]));
-    expect(loadCollapsedTrees()).toEqual(new Set(["ws-1"]));
+  it("persists expanded parents", () => {
+    saveExpandedTrees(new Set(["ws-1"]));
+    expect(loadExpandedTrees()).toEqual(new Set(["ws-1"]));
   });
 });
