@@ -1,4 +1,4 @@
-import type { UiActionId } from "@nakhoda/shared";
+import { ACTION_ARGS, ACTION_IDS, type UiActionId } from "@nakhoda/shared";
 
 export type NavTarget = "workspace" | "crew" | "schedules" | "memory" | "usage" | "settings";
 
@@ -19,7 +19,12 @@ export interface ActionContext {
   interruptTarget(): string | null;
   interrupt(workspaceId: string): void;
   navigate(target: NavTarget): void;
+  openPalette(mode: PaletteMode): void;
+  /** While it is open only the palette chords and close act; the rest stay with its filter field. */
+  paletteOpen(): boolean;
 }
+
+export type PaletteMode = "actions" | "workspaces";
 
 /** A web UI action (not a mod action: those are argv templates the daemon runs). */
 export interface UiAction {
@@ -38,6 +43,7 @@ export const UI_ACTIONS: Record<UiActionId, UiAction> = {
   "workspace.urgent": { title: "Jump to the workspace that needs you", group: "Workspace", run: (ctx) => ctx.jumpToUrgent() },
   "workspace.new": { title: "New agent or terminal", group: "Workspace", run: (ctx) => ctx.newWorkspace() },
   "workspace.close": { title: "Close workspace", group: "Workspace", run: (ctx) => ctx.closeWorkspace() },
+  "workspace.pick": { title: "Go to workspace…", group: "Workspace", run: (ctx) => ctx.openPalette("workspaces") },
   "space.select": {
     title: "Show space",
     group: "Spaces",
@@ -75,11 +81,21 @@ export const UI_ACTIONS: Record<UiActionId, UiAction> = {
   "nav.memory": nav("memory", "Go to Memory"),
   "nav.usage": nav("usage", "Go to Usage"),
   "nav.settings": nav("settings", "Go to Settings"),
+  "app.palette": { title: "Command palette", group: "App", run: (ctx) => ctx.openPalette("actions") },
 };
+
+/** Every binding key, one per action and one per argument of actions that take one ("space.select:0"…). */
+export const BINDING_KEYS: readonly string[] = ACTION_IDS.flatMap((id) => ACTION_ARGS[id]?.map((arg) => `${id}:${arg}`) ?? [id]);
+
+/** The action and argument a binding key stands for. */
+export function splitBindingKey(key: string): { action: UiActionId; arg?: string } {
+  const at = key.indexOf(":");
+  return at === -1 ? { action: key as UiActionId } : { action: key.slice(0, at) as UiActionId, arg: key.slice(at + 1) };
+}
 
 /** Palette and Settings label of a binding key ("terminal.find", "space.select:0"). */
 export function bindingTitle(key: string): string {
-  const [id, arg] = key.split(":");
-  if (id === "space.select") return arg === "0" ? "Show all spaces" : `Show space ${arg}`;
-  return UI_ACTIONS[id as UiActionId].title;
+  const { action, arg } = splitBindingKey(key);
+  if (action === "space.select") return arg === "0" ? "Show all spaces" : `Show space ${arg}`;
+  return UI_ACTIONS[action].title;
 }

@@ -26,6 +26,8 @@ function context(over: Partial<ActionContext> = {}): ActionContext {
     interruptTarget: vi.fn(() => "ws-1"),
     interrupt: vi.fn(),
     navigate: vi.fn(),
+    openPalette: vi.fn(),
+    paletteOpen: () => false,
     ...over,
   };
 }
@@ -96,6 +98,8 @@ describe("defaultKeymap", () => {
       expect(browser["alt-shift-t"]).toBe("workspace.new");
       expect(browser["ctrl-shift-w"] ?? browser["cmd-w"]).toBeUndefined();
     }
+    expect(defaultKeymap(true, true)).toMatchObject({ "cmd-p": "workspace.pick", "cmd-shift-p": "app.palette" });
+    expect(linux).toMatchObject({ "ctrl-shift-o": "workspace.pick", "ctrl-shift-p": "app.palette" });
   });
 });
 
@@ -182,6 +186,15 @@ describe("dispatchKey", () => {
     expect(ctx.moveWorkspace).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  it("leaves every chord but the palette ones and close to an open palette", () => {
+    const ctx = context({ paletteOpen: () => true });
+    expect(dispatchKey(press({ altKey: true, key: "ArrowDown", code: "ArrowDown" }), keymap, ctx)).toBe(false);
+    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" }), keymap, ctx)).toBe(true);
+    expect(dispatchKey(press({ ctrlKey: true, shiftKey: true, key: "W", code: "KeyW" }), keymap, ctx)).toBe(true);
+    expect(ctx.moveWorkspace).not.toHaveBeenCalled();
+    expect(ctx.openPalette).toHaveBeenCalledWith("workspaces");
+  });
+
   it("passes the argument to the action", () => {
     const ctx = context();
     dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx);
@@ -206,6 +219,7 @@ describe("UI_ACTIONS", () => {
     expect(ctx.openFind).toHaveBeenCalledWith("ws-1");
     expect(ctx.interrupt).toHaveBeenCalledWith("ws-1");
     expect(vi.mocked(ctx.navigate).mock.calls.map((c) => c[0])).toEqual(["workspace", "crew", "schedules", "memory", "usage", "settings"]);
+    expect(vi.mocked(ctx.openPalette).mock.calls.map((c) => c[0])).toEqual(["workspaces", "actions"]);
   });
 
   it("do nothing without a terminal to act on", () => {

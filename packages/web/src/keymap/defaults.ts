@@ -20,6 +20,8 @@ export function defaultKeymap(mac: boolean, desktop: boolean): KeymapFile {
     [`${tabs}t`]: "workspace.new",
     [`${tabs}w`]: "workspace.close",
     [mac ? "cmd-," : "ctrl-,"]: "nav.settings",
+    [mac ? "cmd-p" : "ctrl-shift-o"]: "workspace.pick",
+    [mac ? "cmd-shift-p" : "ctrl-shift-p"]: "app.palette",
   };
   for (let digit = 0; digit <= 9; digit++) {
     keymap[`alt-${digit}`] = `space.select:${digit}`;
