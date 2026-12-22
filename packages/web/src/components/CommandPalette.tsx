@@ -127,7 +127,14 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
           onKeyDown={onKeyDown}
           className="w-full border-b border-slate-800 bg-transparent px-4 py-3 text-sm text-slate-100 outline-none placeholder:text-slate-500"
         />
-        <ul id={listId} role="listbox" aria-label={title} className="max-h-[50vh] overflow-y-auto py-1">
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={title}
+          // A click here must not blur the filter: the arrows and the Tab trap live on it.
+          onMouseDown={(e) => e.preventDefault()}
+          className="max-h-[50vh] overflow-y-auto py-1"
+        >
           {shown.length === 0 && <li className="px-4 py-2 text-xs text-slate-500">No match.</li>}
           {shown.map((item, i) => (
             <li

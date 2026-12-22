@@ -117,6 +117,8 @@ describe("CommandPalette", () => {
     expect(screen.getAllByRole("option")[2].getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByText("api"));
     expect(onRun).toHaveBeenCalledWith(items[2]);
+    // The filter keeps focus when the list is clicked.
+    expect(fireEvent.mouseDown(screen.getByRole("listbox"))).toBe(false);
     fireEvent.mouseDown(screen.getByRole("dialog"));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape" });
