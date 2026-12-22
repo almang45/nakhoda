@@ -1,6 +1,6 @@
 {
   "name": "nakhoda",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": true,
   "description": "Unified tmux-only AI Agent Harness for Claude CLI and Antigravity CLI with a Cmux-style UI — inspired by havban/awak",
   "keywords": [
