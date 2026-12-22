@@ -8,8 +8,8 @@ const items: PaletteItem[] = [
   { id: "ws-1", label: "api", detail: "Work", dot: "bg-amber-400" },
 ];
 
-function open(onRun = vi.fn(), onClose = vi.fn()) {
-  render(<CommandPalette title="Command palette" placeholder="Type a command…" items={items} onRun={onRun} onClose={onClose} />);
+function open(onRun = vi.fn(), onClose = vi.fn(), list = items) {
+  render(<CommandPalette title="Command palette" placeholder="Type a command…" items={list} onRun={onRun} onClose={onClose} />);
   return { onRun, onClose, input: screen.getByRole("combobox", { name: "Command palette" }) };
 }
 
@@ -46,6 +46,15 @@ describe("CommandPalette", () => {
     expect(screen.getByText("No match.")).toBeTruthy();
     expect(input.getAttribute("aria-activedescendant")).toBeNull();
     fireEvent.keyDown(input, { key: "Enter" });
+  });
+
+  it("ranks a label containing the query above scattered matches", () => {
+    const agent = { id: "workspace.new", label: "New agent or terminal", detail: "workspace.new" };
+    const { input, onRun } = open(vi.fn(), vi.fn(), [...items, agent]);
+    fireEvent.change(input, { target: { value: "new" } });
+    expect(options()).toEqual(["New agent or terminalworkspace.new", "Next workspaceworkspace.nextCtrl+Shift+]"]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRun).toHaveBeenCalledExactlyOnceWith(agent);
   });
 
   it("moves with the arrows (wrapping) and runs the active item on Enter", () => {

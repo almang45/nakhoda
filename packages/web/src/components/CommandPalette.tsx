@@ -33,13 +33,22 @@ export function matches(query: string, text: string): boolean {
   return true;
 }
 
+/** Matching items, those whose label contains the query as typed first ("new": "New agent" before "Next workspace"). */
+function search(query: string, items: PaletteItem[]): PaletteItem[] {
+  const typed = query.trim().toLowerCase();
+  const scattered = (item: PaletteItem) => Number(!item.label.toLowerCase().includes(typed));
+  return items
+    .filter((item) => matches(query, `${item.label} ${item.detail ?? ""}`))
+    .sort((a, b) => scattered(a) - scattered(b));
+}
+
 /** Modal list with a filter field: the command palette and the workspace picker. */
 export function CommandPalette({ title, placeholder, items, onRun, onClose }: Readonly<Props>) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
   useEscape(true, onClose);
-  const shown = items.filter((item) => matches(query, `${item.label} ${item.detail ?? ""}`));
+  const shown = search(query, items);
   const current = Math.min(active, shown.length - 1);
   useEffect(() => {
     const option = document.getElementById(`${listId}-${current}`);
