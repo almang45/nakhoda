@@ -145,6 +145,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
             <button
               type="button"
               className={buttonClass}
+              disabled={busy || locked}
               onClick={() => {
                 setConflict(null);
                 void save(setOverride(overrides, defaults, conflict.chord, conflict.key));

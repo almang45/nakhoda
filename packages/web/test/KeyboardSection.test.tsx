@@ -109,6 +109,18 @@ describe("KeyboardSection", () => {
     await waitFor(() => expect(api.saveKeymap).toHaveBeenCalledWith({ "alt-down": "nav.crew" }));
   });
 
+  it("does not replace a chord once keymap.json has problems", () => {
+    const { rerender } = renderSection();
+    record("Go to Crew");
+    fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    const replace = () => screen.getByRole<HTMLButtonElement>("button", { name: "Replace" });
+    expect(replace().disabled).toBe(false);
+    rerender(
+      <KeyboardSection overrides={{}} defaults={defaults} resolved={resolveKeymap(defaults, {}, new Set())} issues={[]} menuChords={new Set()} mac={false} locked onLoaded={onLoaded} />
+    );
+    expect(replace().disabled).toBe(true);
+  });
+
   it("ignores a chord the action already has and refuses menu chords", () => {
     renderSection({}, [], new Set(["cmd-t"]));
     record("Next workspace");
