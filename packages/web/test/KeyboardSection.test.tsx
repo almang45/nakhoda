@@ -19,10 +19,10 @@ const defaults: KeymapFile = { "ctrl-shift-f": "terminal.find", "alt-down": "wor
 
 const onLoaded = vi.fn();
 
-function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set(), locked = false) {
+function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set(), locked = false, mac = false) {
   const resolved = resolveKeymap(defaults, overrides, menuChords);
   return render(
-    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={false} locked={locked} onLoaded={onLoaded} />
+    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={mac} locked={locked} onLoaded={onLoaded} />
   );
 }
 
@@ -84,6 +84,16 @@ describe("KeyboardSection", () => {
     await waitFor(() => expect(onLoaded).toHaveBeenCalledWith({ bindings: { "ctrl-shift-j": "nav.crew" }, issues: [] }));
   });
 
+  it("records Option+digit on macOS as the character it types, elsewhere as the digit", async () => {
+    for (const [mac, chord] of [[true, "alt-#"], [false, "alt-3"]] as const) {
+      const { unmount } = renderSection({}, [], new Set(), false, mac);
+      record("Go to Crew");
+      fireEvent.keyDown(window, { key: "#", code: "Digit3", altKey: true });
+      await waitFor(() => expect(api.saveKeymap).toHaveBeenLastCalledWith({ [chord]: "nav.crew" }));
+      unmount();
+    }
+  });
+
   it("cancels recording with Escape and refuses chords that need a modifier", () => {
     renderSection();
     record("Go to Crew");
@@ -107,6 +117,18 @@ describe("KeyboardSection", () => {
     fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
     await waitFor(() => expect(api.saveKeymap).toHaveBeenCalledWith({ "alt-down": "nav.crew" }));
+  });
+
+  it("does not replace a chord once keymap.json has problems", () => {
+    const { rerender } = renderSection();
+    record("Go to Crew");
+    fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    const replace = () => screen.getByRole<HTMLButtonElement>("button", { name: "Replace" });
+    expect(replace().disabled).toBe(false);
+    rerender(
+      <KeyboardSection overrides={{}} defaults={defaults} resolved={resolveKeymap(defaults, {}, new Set())} issues={[]} menuChords={new Set()} mac={false} locked onLoaded={onLoaded} />
+    );
+    expect(replace().disabled).toBe(true);
   });
 
   it("ignores a chord the action already has and refuses menu chords", () => {
@@ -133,6 +155,29 @@ describe("KeyboardSection", () => {
     vi.mocked(api.saveKeymap).mockRejectedValueOnce(new Error("keymap has 1 invalid entry"));
     fireEvent.click(screen.getByRole("button", { name: "Unbind Ctrl+Shift+F from Find in terminal" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Could not save keymap.json: keymap has 1 invalid entry");
+  });
+
+  it("reads the keymap again after a refused save, before another can start", async () => {
+    renderSection();
+    const edited = { bindings: { "ctrl-k": "workspace.prev" }, issues: [] };
+    let answer: (state: typeof edited) => void = () => undefined;
+    vi.mocked(api.saveKeymap).mockRejectedValueOnce(new Error("keymap.json changed on disk; try again"));
+    vi.mocked(api.getKeymap).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const unbind = () => screen.getByRole<HTMLButtonElement>("button", { name: "Unbind Alt+↓ from Next workspace" });
+    fireEvent.click(unbind());
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not save keymap.json: keymap.json changed on disk; try again");
+    expect(api.getKeymap).toHaveBeenCalledWith(true);
+    expect(unbind().disabled).toBe(true);
+    answer(edited);
+    await waitFor(() => expect(onLoaded).toHaveBeenCalledExactlyOnceWith(edited));
+    await waitFor(() => expect(unbind().disabled).toBe(false));
+
+    vi.mocked(api.saveKeymap).mockRejectedValueOnce(new Error("down"));
+    vi.mocked(api.getKeymap).mockRejectedValueOnce(new Error("still down"));
+    fireEvent.click(unbind());
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("Could not save keymap.json: down. Could not reload it either: still down")
+    );
   });
 
   it("reloads and reveals the file, reporting failures", async () => {

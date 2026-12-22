@@ -615,7 +615,7 @@ export function App() {
       paletteOpen: () => palette !== null,
     };
   });
-  useKeymap(keymap, actionCtx);
+  useKeymap(keymap, actionCtx, IS_MAC);
 
   /** Closes the palette and gives the keyboard back to where it was, before the picked item runs. */
   const closePalette = () => {
@@ -623,6 +623,8 @@ export function App() {
     flushSync(() => setPalette(null));
     const back = paletteReturn.current;
     if (back?.isConnected) back.focus();
+    // Its terminal was replaced meanwhile. Flushed, so focus lands before the item runs and may move it on.
+    else if (focusTargetId) flushSync(() => pickFocus(focusTargetId));
   };
   const runPaletteItem = (item: PaletteItem) => {
     const mode = palette?.mode;
@@ -665,6 +667,7 @@ export function App() {
         workspace={ws}
         onDelete={onDelete}
         focusRequest={ws.id === focusTargetId ? focusPick.n : null}
+        holdFocus={palette !== null}
         findHint={chordHint(keymap, "terminal.find", IS_MAC)}
       />
     );

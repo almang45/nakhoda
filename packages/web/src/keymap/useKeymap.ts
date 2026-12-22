@@ -11,12 +11,17 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 /** Runs the action bound to this keydown; an unbound or disabled chord leaves the event untouched. */
-export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: ActionContext): boolean {
+export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: ActionContext, mac: boolean): boolean {
   // A dead key starts a character there (Option+U then u types ü, also in xterm's textarea).
   if (e.key === "Dead" && isEditable(e.target)) return false;
-  const chord = chordOf(e);
+  const chord = chordOf(e, mac);
   const binding = chord === null ? undefined : keymap.byChord.get(chord);
-  if (binding === undefined || (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action))) return false;
+  if (binding === undefined) return false;
+  if (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action)) {
+    // The browser would act on it instead: ⌘[ leaves the page, ⌘D adds a bookmark.
+    if (e.ctrlKey || e.metaKey) e.preventDefault();
+    return false;
+  }
   const action = UI_ACTIONS[binding.action];
   if (action.enabled && !action.enabled(ctx, binding.arg)) return false;
   // Stopped in the capture phase, so the terminal never sees a bound chord.
@@ -35,12 +40,12 @@ export function suspendKeymap(on: boolean): void {
 }
 
 /** The single keyboard dispatcher: one capture-phase listener on window, reading the latest context from `ctx`. */
-export function useKeymap(keymap: ResolvedKeymap, ctx: RefObject<ActionContext | null>): void {
+export function useKeymap(keymap: ResolvedKeymap, ctx: RefObject<ActionContext | null>, mac: boolean): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!suspended && ctx.current) dispatchKey(e, keymap, ctx.current);
+      if (!suspended && ctx.current) dispatchKey(e, keymap, ctx.current, mac);
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [keymap, ctx]);
+  }, [keymap, ctx, mac]);
 }

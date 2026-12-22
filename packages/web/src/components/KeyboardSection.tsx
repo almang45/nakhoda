@@ -42,6 +42,10 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
       onLoaded(await api.saveKeymap(next));
     } catch (err) {
       setError(`Could not save keymap.json: ${errorText(err)}`);
+      // The next save must build on the file as it is: repeating this one would overwrite the edit a 409 protected.
+      await api.getKeymap(true).then(onLoaded, (e: unknown) =>
+        setError(`Could not save keymap.json: ${errorText(err)}. Could not reload it either: ${errorText(e)}`)
+      );
     } finally {
       setBusy(false);
     }
@@ -76,7 +80,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
         setRecording(null);
         return;
       }
-      const raw = chordOf(e);
+      const raw = chordOf(e, mac);
       // A modifier on its own: keep waiting for the key.
       if (raw === null) return;
       setRecording(null);
@@ -89,7 +93,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
       suspendKeymap(false);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [recording]);
+  }, [recording, mac]);
 
   const reload = () => {
     setError(null);
@@ -145,6 +149,7 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
             <button
               type="button"
               className={buttonClass}
+              disabled={busy || locked}
               onClick={() => {
                 setConflict(null);
                 void save(setOverride(overrides, defaults, conflict.chord, conflict.key));

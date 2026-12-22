@@ -8,8 +8,8 @@ const items: PaletteItem[] = [
   { id: "ws-1", label: "api", detail: "Work", dot: "bg-amber-400" },
 ];
 
-function open(onRun = vi.fn(), onClose = vi.fn()) {
-  render(<CommandPalette title="Command palette" placeholder="Type a command…" items={items} onRun={onRun} onClose={onClose} />);
+function open(onRun = vi.fn(), onClose = vi.fn(), list = items) {
+  render(<CommandPalette title="Command palette" placeholder="Type a command…" items={list} onRun={onRun} onClose={onClose} />);
   return { onRun, onClose, input: screen.getByRole("combobox", { name: "Command palette" }) };
 }
 
@@ -48,6 +48,15 @@ describe("CommandPalette", () => {
     fireEvent.keyDown(input, { key: "Enter" });
   });
 
+  it("ranks a label containing the query above scattered matches", () => {
+    const agent = { id: "workspace.new", label: "New agent or terminal", detail: "workspace.new" };
+    const { input, onRun } = open(vi.fn(), vi.fn(), [...items, agent]);
+    fireEvent.change(input, { target: { value: "new" } });
+    expect(options()).toEqual(["New agent or terminalworkspace.new", "Next workspaceworkspace.nextCtrl+Shift+]"]);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRun).toHaveBeenCalledExactlyOnceWith(agent);
+  });
+
   it("moves with the arrows (wrapping) and runs the active item on Enter", () => {
     const { input, onRun } = open();
     fireEvent.keyDown(input, { key: "ArrowUp" });
@@ -57,9 +66,39 @@ describe("CommandPalette", () => {
     expect(fireEvent.keyDown(input, { key: "Tab" })).toBe(false);
     expect(fireEvent.keyDown(input, { key: "Tab", shiftKey: true })).toBe(false);
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
     expect(onRun).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onRun).toHaveBeenCalledExactlyOnceWith(items[1]);
+  });
+
+  it("runs once for a held Enter and keeps its repeats from what gets focus next", () => {
+    const { input, onRun } = open();
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    expect(onRun).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRun).toHaveBeenCalledOnce();
+
+    const terminal = document.createElement("textarea");
+    document.body.append(terminal);
+    const seen = vi.fn();
+    terminal.addEventListener("keydown", seen);
+    expect(fireEvent.keyDown(terminal, { key: "Enter", repeat: true })).toBe(false);
+    // Other keys pass, and their keyup does not end it.
+    fireEvent.keyDown(terminal, { key: "a" });
+    fireEvent.keyUp(terminal, { key: "a" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    expect(seen).toHaveBeenCalledOnce();
+    fireEvent.keyUp(terminal, { key: "Enter" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    expect(seen).toHaveBeenCalledTimes(2);
+
+    // A lost keyup: the next fresh Enter ends it too.
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(terminal, { key: "Enter" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    expect(seen).toHaveBeenCalledTimes(4);
+    terminal.remove();
   });
 
   it("scrolls the active item into view", () => {
@@ -78,6 +117,8 @@ describe("CommandPalette", () => {
     expect(screen.getAllByRole("option")[2].getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByText("api"));
     expect(onRun).toHaveBeenCalledWith(items[2]);
+    // The filter keeps focus when the list is clicked.
+    expect(fireEvent.mouseDown(screen.getByRole("listbox"))).toBe(false);
     fireEvent.mouseDown(screen.getByRole("dialog"));
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(window, { key: "Escape" });

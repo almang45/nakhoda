@@ -45,11 +45,13 @@ interface Props {
   onDelete?: () => void;
   /** Non-null: take the cursor, again whenever it changes, so Tab reaches the agent's autocomplete. */
   focusRequest?: number | null;
+  /** A focus request that arrives while this is set (the palette is open) is dropped, not replayed later. */
+  holdFocus?: boolean;
   /** Label of the chord bound to terminal.find, shown on the Find button. */
   findHint?: string | null;
 }
 
-export function TerminalPane({ workspace, onDelete, focusRequest = null, findHint = null }: Props) {
+export function TerminalPane({ workspace, onDelete, focusRequest = null, holdFocus = false, findHint = null }: Props) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -192,7 +194,8 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null, findHin
     fit.fit();
 
     const ws = new WebSocket(
-      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id)}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
+      // Allowlisted before encoding: encodeURIComponent alone keeps "..", which would resolve to another /ws path.
+      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id.replaceAll(/[^\w-]/g, ""))}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
       wsProtocols()
     );
 
@@ -259,8 +262,13 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null, findHin
     };
   }, [workspace.id, launch, relaunchReq.n, attachKey, openLink, cancelHide, scheduleHide]);
 
+  // A ref, so that releasing the hold does not run the request again.
+  const heldFocus = useRef(holdFocus);
   useEffect(() => {
-    if (focusRequest !== null) termRef.current?.focus();
+    heldFocus.current = holdFocus;
+  }, [holdFocus]);
+  useEffect(() => {
+    if (focusRequest !== null && !heldFocus.current) termRef.current?.focus();
   }, [focusRequest]);
 
   // terminal.find reaches the pane through the registry; the keymap dispatcher stops the chord before xterm sees it.

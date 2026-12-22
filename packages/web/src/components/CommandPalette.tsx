@@ -33,13 +33,45 @@ export function matches(query: string, text: string): boolean {
   return true;
 }
 
+/** Matching items, those whose label contains the query as typed first ("new": "New agent" before "Next workspace"). */
+function search(query: string, items: PaletteItem[]): PaletteItem[] {
+  const typed = query.trim().toLowerCase();
+  const scattered = (item: PaletteItem) => Number(!item.label.toLowerCase().includes(typed));
+  return items
+    .filter((item) => matches(query, `${item.label} ${item.detail ?? ""}`))
+    .sort((a, b) => scattered(a) - scattered(b));
+}
+
+/** Running an item moves focus at once; the Enter still held down must not reach the terminal or dialog there. */
+function swallowHeldEnter(): void {
+  const stop = () => {
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", onKeyUp, true);
+  };
+  const onKeyDown = (e: globalThis.KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    // A fresh press: the keyup went to another window.
+    if (!e.repeat) {
+      stop();
+      return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const onKeyUp = (e: globalThis.KeyboardEvent) => {
+    if (e.key === "Enter") stop();
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", onKeyUp, true);
+}
+
 /** Modal list with a filter field: the command palette and the workspace picker. */
 export function CommandPalette({ title, placeholder, items, onRun, onClose }: Readonly<Props>) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
   useEscape(true, onClose);
-  const shown = items.filter((item) => matches(query, `${item.label} ${item.detail ?? ""}`));
+  const shown = search(query, items);
   const current = Math.min(active, shown.length - 1);
   useEffect(() => {
     const option = document.getElementById(`${listId}-${current}`);
@@ -51,13 +83,17 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
     // The filter is the dialog's only tab stop; Tab must not walk out of it while the dialog stays open.
     if (e.key === "Tab") e.preventDefault();
     // Enter that ends an IME composition commits the text; it must not run the highlighted item.
-    if (shown.length === 0 || e.nativeEvent.isComposing) return;
+    // WebKit (Safari, the macOS app) sends that Enter after compositionend, marked only by keyCode 229.
+    if (shown.length === 0 || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const delta = e.key === "ArrowDown" ? 1 : -1;
       setActive((current + delta + shown.length) % shown.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
+      // Still held from before the palette opened.
+      if (e.repeat) return;
+      swallowHeldEnter();
       onRun(shown[current]);
     }
   };
@@ -91,7 +127,14 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
           onKeyDown={onKeyDown}
           className="w-full border-b border-slate-800 bg-transparent px-4 py-3 text-sm text-slate-100 outline-none placeholder:text-slate-500"
         />
-        <ul id={listId} role="listbox" aria-label={title} className="max-h-[50vh] overflow-y-auto py-1">
+        <ul
+          id={listId}
+          role="listbox"
+          aria-label={title}
+          // A click here must not blur the filter: the arrows and the Tab trap live on it.
+          onMouseDown={(e) => e.preventDefault()}
+          className="max-h-[50vh] overflow-y-auto py-1"
+        >
           {shown.length === 0 && <li className="px-4 py-2 text-xs text-slate-500">No match.</li>}
           {shown.map((item, i) => (
             <li

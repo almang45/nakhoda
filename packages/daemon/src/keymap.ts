@@ -26,6 +26,15 @@ export class KeymapFileProblemsError extends KeymapInvalidError {
   }
 }
 
+/** keymap.json holds a valid edit the daemon had not loaded: the client's overrides do not include it. */
+export class KeymapChangedError extends KeymapInvalidError {
+  override readonly status = 409;
+  constructor() {
+    super([]);
+    this.message = "keymap.json changed on disk; try again";
+  }
+}
+
 // Not followed (a symlink could point anywhere) and, through save's check, never replaced.
 const NOT_REGULAR: KeymapState = {
   bindings: {},
@@ -118,7 +127,7 @@ export class KeymapStore {
 
   /**
    * Replaces the whole file; any issue rejects the save and leaves the file as it was. So does a file on disk
-   * with problems: the overrides a client sends hold only the entries the daemon could read.
+   * with problems or with an edit not loaded yet: the overrides a client sends hold only what the daemon had read.
    */
   save(raw: unknown): Promise<KeymapState> {
     return this.serial(async () => {
@@ -128,6 +137,10 @@ export class KeymapStore {
       if (onDisk.issues.length > 0) {
         this.adopt(onDisk);
         throw new KeymapFileProblemsError(onDisk.issues);
+      }
+      if (!sameState(this.state, onDisk)) {
+        this.adopt(onDisk);
+        throw new KeymapChangedError();
       }
       await writeFileAtomic(this.file, `${JSON.stringify(next.bindings, null, 2)}\n`, { mode: 0o600 });
       logEvent("info", "keymap", "saved", { bindings: Object.keys(next.bindings).length });

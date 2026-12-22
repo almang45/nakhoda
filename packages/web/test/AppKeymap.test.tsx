@@ -50,9 +50,17 @@ vi.mock("../src/keymap/defaults", async (importActual) => {
 vi.mock("../src/components/TerminalPane", async () => {
   const { registerPane } = await import("../src/keymap/paneRegistry");
   return {
-    TerminalPane: ({ workspace, focusRequest, findHint }: { workspace: Workspace; focusRequest?: number | null; findHint?: string | null }) => {
+    TerminalPane: ({ workspace, focusRequest, holdFocus, findHint }: { workspace: Workspace; focusRequest?: number | null; holdFocus?: boolean; findHint?: string | null }) => {
       const root = useRef<HTMLDivElement | null>(null);
       const [finding, setFinding] = useState(false);
+      // As the real pane does (terminalPaneExit.test.tsx covers that one).
+      const held = useRef(holdFocus);
+      useEffect(() => {
+        held.current = holdFocus;
+      }, [holdFocus]);
+      useEffect(() => {
+        if (focusRequest != null && !held.current) root.current?.querySelector("textarea")?.focus();
+      }, [focusRequest]);
       useEffect(() => (root.current ? registerPane(workspace.id, { root: root.current, openFind: () => setFinding(true) }) : undefined), [workspace.id]);
       return (
         <div ref={root} data-testid="pane" data-focus={String(focusRequest)} title={findHint ?? ""}>
@@ -209,7 +217,7 @@ describe("App keymap (Linux defaults)", () => {
 });
 
 describe("App command palette (Linux defaults)", () => {
-  const palette = () => press(window, { ctrlKey: true, shiftKey: true, key: "P", code: "KeyP" });
+  const palette = () => press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
 
   it("lists enabled actions with their chords, runs one and gives focus back to the terminal", () => {
     render(<App />);
@@ -239,14 +247,68 @@ describe("App command palette (Linux defaults)", () => {
     expect(document.activeElement).toBe(launch);
 
     palette();
-    // Shortcuts stay off behind the palette: the key goes to its filter field.
-    expect(press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" })).toBe(true);
+    // Shortcuts stay off behind the palette, and the browser does not get the chord either.
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" })).toBe(false);
     expect(shown()).toEqual(["a"]);
     expect(document.activeElement).toBe(screen.getByRole("combobox"));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "next works" } });
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(shown()).toEqual(["b"]);
+  });
+
+  it("keeps the keyboard when a new terminal mounts under it", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([], []));
+    palette();
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    expect(shown()).toEqual(["a"]);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Command palette" }));
+  });
+
+  it("leaves the keyboard where it was when it closes, also when that was nowhere", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    palette();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("gives the keyboard to the terminal that replaced the one it came from", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    screen.getByLabelText("a input").focus();
+    palette();
+    FakeSocket.last?.emit(snapshot([ws("b")], []));
+    expect(shown()).toEqual(["b"]);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Command palette" }));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByLabelText("b input"));
+
+    // Before the item runs: find needs a focused terminal.
+    palette();
+    FakeSocket.last?.emit(snapshot([ws("c")], []));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "find" } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(screen.getByText("finding in c")).toBeTruthy();
+  });
+
+  it("does not change which split pane Tab from the sidebar goes back to", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    press(window, { ctrlKey: true, shiftKey: true, key: "D", code: "KeyD" });
+    // Pane a holds the focus request; b is the one last typed in.
+    screen.getByLabelText("b input").focus();
+    const launch = screen.getByTitle("New Agent or Terminal");
+    launch.focus();
+    palette();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(launch);
+    fireEvent.keyDown(launch, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByLabelText("b input"));
   });
 
   it("closes the workspace from the palette like the chord does", () => {
