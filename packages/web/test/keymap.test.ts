@@ -1,10 +1,11 @@
+import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseBinding, parseChord } from "@nakhoda/shared";
 import { chordOf, formatChord } from "../src/keymap/chord";
 import { MAC_MENU_CHORDS, defaultKeymap } from "../src/keymap/defaults";
 import { chordHint, resolveKeymap } from "../src/keymap/resolve";
 import { UI_ACTIONS, type ActionContext } from "../src/keymap/actions";
-import { dispatchKey } from "../src/keymap/useKeymap";
+import { dispatchKey, useKeymap } from "../src/keymap/useKeymap";
 import { getPane, paneContaining, registerPane } from "../src/keymap/paneRegistry";
 
 const key = (over: Partial<KeyboardEvent>) =>
@@ -238,6 +239,25 @@ describe("dispatchKey", () => {
     dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx, false);
     expect(ctx.canSelectSpace).toHaveBeenCalledWith(1);
     expect(ctx.selectSpace).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("useKeymap", () => {
+  it("passes the platform on: Option+3 types # on a UK Mac, Alt+3 selects space 3 elsewhere", () => {
+    const ctx = context();
+    const press = () => {
+      const e = new KeyboardEvent("keydown", { cancelable: true, altKey: true, key: "#", code: "Digit3" });
+      window.dispatchEvent(e);
+      return e.defaultPrevented;
+    };
+    const keymap = resolveKeymap(defaultKeymap(true, false), {}, new Set());
+    const { rerender, unmount } = renderHook(({ mac }) => useKeymap(keymap, { current: ctx }, mac), { initialProps: { mac: true } });
+    expect(press()).toBe(false);
+    expect(ctx.selectSpace).not.toHaveBeenCalled();
+    rerender({ mac: false });
+    expect(press()).toBe(true);
+    expect(ctx.selectSpace).toHaveBeenCalledExactlyOnceWith(3);
+    unmount();
   });
 });
 

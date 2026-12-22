@@ -19,10 +19,10 @@ const defaults: KeymapFile = { "ctrl-shift-f": "terminal.find", "alt-down": "wor
 
 const onLoaded = vi.fn();
 
-function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set(), locked = false) {
+function renderSection(overrides: KeymapFile = {}, issues: KeymapIssue[] = [], menuChords: ReadonlySet<string> = new Set(), locked = false, mac = false) {
   const resolved = resolveKeymap(defaults, overrides, menuChords);
   return render(
-    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={false} locked={locked} onLoaded={onLoaded} />
+    <KeyboardSection overrides={overrides} defaults={defaults} resolved={resolved} issues={issues} menuChords={menuChords} mac={mac} locked={locked} onLoaded={onLoaded} />
   );
 }
 
@@ -82,6 +82,16 @@ describe("KeyboardSection", () => {
     await waitFor(() => expect(api.saveKeymap).toHaveBeenCalledWith({ "ctrl-shift-j": "nav.crew" }));
     // Applied from the PUT answer, so the next edit builds on it even if the websocket lags.
     await waitFor(() => expect(onLoaded).toHaveBeenCalledWith({ bindings: { "ctrl-shift-j": "nav.crew" }, issues: [] }));
+  });
+
+  it("records Option+digit on macOS as the character it types, elsewhere as the digit", async () => {
+    for (const [mac, chord] of [[true, "alt-#"], [false, "alt-3"]] as const) {
+      const { unmount } = renderSection({}, [], new Set(), false, mac);
+      record("Go to Crew");
+      fireEvent.keyDown(window, { key: "#", code: "Digit3", altKey: true });
+      await waitFor(() => expect(api.saveKeymap).toHaveBeenLastCalledWith({ [chord]: "nav.crew" }));
+      unmount();
+    }
   });
 
   it("cancels recording with Escape and refuses chords that need a modifier", () => {
