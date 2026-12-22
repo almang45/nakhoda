@@ -34,6 +34,8 @@ describe("project brief in the agent context", () => {
   let dir: string;
   let repo: string;
   let harness: InstanceType<typeof NakhodaHarness>;
+  /** Settles with the usage records under way: under load a git lookup can outlast any polling limit. */
+  const recorded = () => Promise.all((harness as unknown as { usageWrites: Set<Promise<void>> }).usageWrites);
   const ws = (engine: "claude" | "agy", cwd: string) => ({ id: "ws-1", name: "alpha", engine, cwd, crewId: undefined, templateSlug: undefined, parentId: null });
   const build = (engine: "claude" | "agy" = "claude", cwd = repo) => harness.buildAgentContext(ws(engine, cwd));
 
@@ -302,7 +304,8 @@ describe("project brief in the agent context", () => {
       t.cb.onComplete("ok");
     };
     const flags = async (n: number) => {
-      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(n));
+      await recorded();
+      expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(n);
       return (await harness.usage.read(0, Date.now() + 1)).map((r) => ({ mapTools: r.mapTools, mapBrief: r.mapBrief, mapEnabled: r.mapEnabled }));
     };
     const on = await harness.createWorkspace({ engine: "claude", cwd: repo });
@@ -330,7 +333,7 @@ describe("project brief in the agent context", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
     for (const t of chat.turns) t.cb.onUsage(usage);
     clock.mockReturnValue(2_000);
-    await vi.waitFor(async () => expect(await harness.usage.read(0, 3_000)).toHaveLength(2));
+    await recorded();
     expect((await harness.usage.read(0, 3_000)).map((r) => [r.workspaceId, r.ts])).toEqual([[first.id, 1_000], [second.id, 1_000]]);
   });
 
@@ -363,7 +366,7 @@ describe("project brief in the agent context", () => {
       } finally {
         vi.useRealTimers();
       }
-      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(2));
+      await recorded();
       expect((await harness.usage.read(0, Date.now() + 1)).map((r) => [r.workspaceId, r.repo])).toEqual([[slow.id, null], [other.id, null]]);
     });
 
