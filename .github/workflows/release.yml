@@ -306,6 +306,21 @@ jobs:
           jq -n --arg pubkey "${TAURI_UPDATER_PUBKEY}" '{plugins: {updater: {pubkey: $pubkey}}}' > "${override}"
           echo "TAURI_RELEASE_OVERRIDE=${override}" >> "${GITHUB_ENV}"
 
+      # A self-signed certificate goes in a keychain here; the bundler then signs by APPLE_SIGNING_IDENTITY alone.
+      - name: Import a self-signed macOS signing certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          [ -n "${APPLE_CERTIFICATE}" ] || exit 0
+          kind="$(.github/scripts/import-self-signed-cert.sh)"
+          echo "macOS signing certificate: ${kind}"
+          [ "${kind}" != self-signed ] || echo "NAKHODA_SELF_SIGNED_CERT=1" >> "${GITHUB_ENV}"
+
       # Unset secrets expand to empty strings, which the bundler can mistake for configured signing;
       # export only the optional secrets that are actually set so unsigned builds stay unsigned.
       - name: Export optional signing secrets
@@ -321,6 +336,9 @@ jobs:
           set -euo pipefail
           for name in TAURI_SIGNING_PRIVATE_KEY_PASSWORD APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD \
                       APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${NAKHODA_SELF_SIGNED_CERT:-}" ] && [[ "${name}" == APPLE_CERTIFICATE* ]]; then
+              continue
+            fi
             value="${!name}"
             if [ -n "${value}" ]; then
               delimiter="EOF_$(openssl rand -hex 16)"
