@@ -317,6 +317,14 @@ describe("project brief in the agent context", () => {
       expect(sent()).toEqual([]);
     });
 
+    it("sends /, ! and # input unchanged, and the pointer with the next plain message", async () => {
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      for (const text of ["/compact", "!ls", "# note", "plain", "more"]) await harness.sendMessage(tmuxWs.id, text);
+      expect(sent()).toEqual(["/compact", "!ls", "# note", expect.stringMatching(pointer), "more"]);
+      expect(sent()[3]).toMatch(/ plain$/);
+    });
+
     it("aborts the refresh of a launch when the daemon stops, and survives one that throws", async () => {
       vi.mocked(buildMapInChild).mockImplementation((_p, _d, _r, _t, signal) => new Promise<boolean>((r) => signal?.addEventListener("abort", () => r(false))));
       await launch();

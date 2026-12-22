@@ -1750,7 +1750,8 @@ export class NakhodaHarness {
     if (!this.sessionBriefs.has(id)) return this.tmux.sendText(sessionName, text, true);
     return serialized(`send:${id}`, async () => {
       const known = this.sessionBriefs.get(id);
-      const changed = await this.changedSessionBrief(id, known);
+      // Claude Code runs /, ! and # only at the start of a line: the pointer waits for the next plain message.
+      const changed = /^\s*[/!#]/.test(text) ? undefined : await this.changedSessionBrief(id, known);
       const sent = await this.tmux.sendText(sessionName, changed ? `${contextChangedPointer(changed.file)} ${text}` : text, true);
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
       if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);
