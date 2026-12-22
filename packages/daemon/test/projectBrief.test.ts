@@ -366,6 +366,38 @@ describe("project brief in the agent context", () => {
       await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(2));
       expect((await harness.usage.read(0, Date.now() + 1)).map((r) => [r.workspaceId, r.repo])).toEqual([[slow.id, null], [other.id, null]]);
     });
+
+    const logged = async () => {
+      const logs = await fs.readdir(path.join(dir, "data", "usage")).catch(() => []);
+      return (await Promise.all(logs.map((f) => fs.readFile(path.join(dir, "data", "usage", f), "utf8")))).join("");
+    };
+
+    it("writes a turn still being recorded before the daemon exits", async () => {
+      const slow = await slowTurn(new Promise((r) => setTimeout(r, 300)));
+      chat().turns[0].cb.onUsage(usage);
+      harness.stop();
+      await harness.flushAfterStop();
+      expect(await logged()).toContain(slow.id);
+    });
+
+    it("gives up on a hung record after a second, and still writes the state", async () => {
+      await slowTurn(new Promise(() => undefined));
+      chat().turns[0].cb.onUsage(usage);
+      harness.stop();
+      const flush = vi.spyOn(harness.store, "flush");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const closed = harness.flushAfterStop();
+        await vi.advanceTimersByTimeAsync(999);
+        expect(flush).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await closed;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(process.stderr.write).mock.calls.some(([line]) => String(line).includes("usage_drain_timeout"))).toBe(true);
+    });
   });
 
   it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {
