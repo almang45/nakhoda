@@ -71,6 +71,20 @@ describe("GET /api/usage", () => {
     expect(report.bareCliUsd).toBeCloseTo(sum("costUsd"));
   });
 
+  it("labels the jobs and crews in the report, leaving out deleted and unused ones", async () => {
+    const { harness } = server;
+    const crew = await harness.hireCrew({ name: "Reviewer", role: "Reviews", engine: "claude", defaultCwd: dir });
+    const job = await harness.addJob({ title: "Fix login", instructions: "x", crewId: crew.id, autoStart: false });
+    await harness.addJob({ title: "No turns yet", instructions: "x", crewId: crew.id, autoStart: false });
+    const turn = { ts: Date.now() - 1000, kind: "turn" as const, workspaceId: "ws-1", engine: "claude" as const, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 1 };
+    await harness.usage.append({ ...turn, crewId: crew.id, jobId: job.id });
+    await harness.usage.append({ ...turn, crewId: "crew-gone", jobId: "job-gone" });
+
+    const report = (await (await get()).json()) as UsageReport;
+    expect(Object.keys(report.byJob).sort()).toEqual([job.id, "job-gone"].sort());
+    expect(report.labels).toEqual({ jobs: { [job.id]: "Fix login" }, crews: { [crew.id]: "Reviewer" } });
+  });
+
   it("rejects a bad range and a missing token", async () => {
     expect((await get("?from=yesterday")).status).toBe(400);
     expect((await get("?from=2026-02-01&to=2026-01-01")).status).toBe(400);

@@ -17,7 +17,17 @@ function Section({ title, note, children }: Readonly<{ title: string; note?: str
   );
 }
 
-function TotalsTable({ rows }: Readonly<{ rows: Array<[string, UsageTotals]> }>) {
+function NameCell({ id, label }: Readonly<{ id: string; label?: string }>) {
+  if (!label) return <td className="py-1 font-sans">{id}</td>;
+  return (
+    <td className="max-w-64 py-1 pr-3 font-sans" title={`${label} (${id})`}>
+      <div className="truncate">{label}</div>
+      <div className="truncate font-mono text-[10px] text-slate-500">{id}</div>
+    </td>
+  );
+}
+
+function TotalsTable({ rows, labels }: Readonly<{ rows: Array<[string, UsageTotals]>; labels?: Record<string, string> }>) {
   return (
     <table className="w-full text-left text-xs text-slate-300">
       <thead className="text-[10px] uppercase text-slate-500">
@@ -34,7 +44,7 @@ function TotalsTable({ rows }: Readonly<{ rows: Array<[string, UsageTotals]> }>)
       <tbody className="font-mono">
         {rows.map(([name, t]) => (
           <tr key={name} className="border-t border-slate-800/70">
-            <td className="py-1 font-sans">{name}</td>
+            <NameCell id={name} label={labels?.[name]} />
             <td className="py-1 text-right">{n(t.turns)}</td>
             <td className="py-1 text-right">{n(t.inputTokens)}</td>
             <td className="py-1 text-right">{n(t.outputTokens)}</td>
@@ -49,7 +59,7 @@ function TotalsTable({ rows }: Readonly<{ rows: Array<[string, UsageTotals]> }>)
 }
 
 const sorted = (map: Record<string, UsageTotals>): Array<[string, UsageTotals]> =>
-  Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
+  Object.entries(map).sort(([a, x], [b, y]) => y.costUsd - x.costUsd || a.localeCompare(b));
 
 export function UsageView() {
   const [from, setFrom] = useState("");
@@ -72,12 +82,12 @@ export function UsageView() {
     };
   }, [from, to]);
 
-  const groups: Array<[string, Record<string, UsageTotals>]> = report
+  const groups: Array<[string, Record<string, UsageTotals>, Record<string, string>?]> = report
     ? [
         ["By engine", report.byEngine],
         ["By account", report.byAccount],
-        ["By crew", report.byCrew],
-        ["By job", report.byJob],
+        ["By crew", report.byCrew, report.labels?.crews],
+        ["By job", report.byJob, report.labels?.jobs],
       ]
     : [];
   const savedPct = report && report.bareCliUsd > 0 ? Math.round((report.avoided.costUsd / report.bareCliUsd) * 100) : 0;
@@ -115,9 +125,9 @@ export function UsageView() {
             </Section>
             {groups
               .filter(([, map]) => Object.keys(map).length > 0)
-              .map(([title, map]) => (
+              .map(([title, map, labels]) => (
                 <Section key={title} title={title}>
-                  <TotalsTable rows={sorted(map)} />
+                  <TotalsTable rows={sorted(map)} labels={labels} />
                 </Section>
               ))}
             <Section
