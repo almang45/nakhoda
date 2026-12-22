@@ -34,6 +34,8 @@ describe("project brief in the agent context", () => {
   let dir: string;
   let repo: string;
   let harness: InstanceType<typeof NakhodaHarness>;
+  /** Settles with the usage records under way: under load a git lookup can outlast any polling limit. */
+  const recorded = () => Promise.all((harness as unknown as { usageWrites: Set<Promise<void>> }).usageWrites);
   const ws = (engine: "claude" | "agy", cwd: string) => ({ id: "ws-1", name: "alpha", engine, cwd, crewId: undefined, templateSlug: undefined, parentId: null });
   const build = (engine: "claude" | "agy" = "claude", cwd = repo) => harness.buildAgentContext(ws(engine, cwd));
 
@@ -302,7 +304,8 @@ describe("project brief in the agent context", () => {
       t.cb.onComplete("ok");
     };
     const flags = async (n: number) => {
-      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(n));
+      await recorded();
+      expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(n);
       return (await harness.usage.read(0, Date.now() + 1)).map((r) => ({ mapTools: r.mapTools, mapBrief: r.mapBrief, mapEnabled: r.mapEnabled }));
     };
     const on = await harness.createWorkspace({ engine: "claude", cwd: repo });
@@ -317,6 +320,87 @@ describe("project brief in the agent context", () => {
       { mapTools: true, mapBrief: true, mapEnabled: true },
       { mapTools: true, mapBrief: false, mapEnabled: false },
     ]);
+  });
+
+  it("logs turns in the order they ended, at the time they ended, when git answers the later one first", async () => {
+    const chat = harness.chat as unknown as { turns: { cb: { onUsage: (u: object) => void } }[] };
+    const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const first = await harness.createWorkspace({ engine: "claude", cwd: repo });
+    // No such folder: answered without running git, so ahead of the first turn's lookup.
+    const second = await harness.createWorkspace({ engine: "claude", cwd: path.join(dir, "gone") });
+    await harness.sendMessage(first.id, "one");
+    await harness.sendMessage(second.id, "two");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    for (const t of chat.turns) t.cb.onUsage(usage);
+    clock.mockReturnValue(2_000);
+    await recorded();
+    expect((await harness.usage.read(0, 3_000)).map((r) => [r.workspaceId, r.ts])).toEqual([[first.id, 1_000], [second.id, 1_000]]);
+  });
+
+  describe("usage of a turn whose repo lookup is slow", () => {
+    const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const chat = () => harness.chat as unknown as { turns: { cb: { onUsage: (u: object) => void } }[] };
+    /** A chat with one sent turn in a folder whose stat answers only when `answer` does. */
+    const slowTurn = async (answer: Promise<void>) => {
+      const cwd = path.join(dir, "stalled");
+      const slowWs = await harness.createWorkspace({ engine: "claude", cwd });
+      await harness.sendMessage(slowWs.id, "slow");
+      const stat = fs.stat;
+      const spy = vi.spyOn(fs, "stat").mockImplementation((async (p: string) => {
+        if (p === cwd) await answer;
+        return stat(p);
+      }) as typeof fs.stat);
+      return { id: slowWs.id, spy };
+    };
+
+    it("looks other workspaces up meanwhile, and logs their turns after a lookup that never returns", async () => {
+      const slow = await slowTurn(new Promise(() => undefined));
+      const other = await harness.createWorkspace({ engine: "claude", cwd: path.join(dir, "gone") });
+      await harness.sendMessage(other.id, "two");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        for (const t of chat().turns) t.cb.onUsage(usage);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(slow.spy).toHaveBeenCalledWith(path.join(dir, "gone"));
+        await vi.advanceTimersByTimeAsync(5_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      await recorded();
+      expect((await harness.usage.read(0, Date.now() + 1)).map((r) => [r.workspaceId, r.repo])).toEqual([[slow.id, null], [other.id, null]]);
+    });
+
+    const logged = async () => {
+      const logs = await fs.readdir(path.join(dir, "data", "usage")).catch(() => []);
+      return (await Promise.all(logs.map((f) => fs.readFile(path.join(dir, "data", "usage", f), "utf8")))).join("");
+    };
+
+    it("writes a turn still being recorded before the daemon exits", async () => {
+      const slow = await slowTurn(new Promise((r) => setTimeout(r, 300)));
+      chat().turns[0].cb.onUsage(usage);
+      harness.stop();
+      await harness.flushAfterStop();
+      expect(await logged()).toContain(slow.id);
+    });
+
+    it("gives up on a hung record after a second, and still writes the state", async () => {
+      await slowTurn(new Promise(() => undefined));
+      chat().turns[0].cb.onUsage(usage);
+      harness.stop();
+      const flush = vi.spyOn(harness.store, "flush");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const closed = harness.flushAfterStop();
+        await vi.advanceTimersByTimeAsync(999);
+        expect(flush).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await closed;
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(process.stderr.write).mock.calls.some(([line]) => String(line).includes("usage_drain_timeout"))).toBe(true);
+    });
   });
 
   it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {

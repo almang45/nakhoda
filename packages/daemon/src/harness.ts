@@ -117,6 +117,18 @@ const STATUS_POLL_MS = 3_000;
 
 const DEFAULT_MAX_MESSAGES = 500;
 
+// Git has its own cap, but the stat before it can hang on a stalled mount.
+const USAGE_REPO_TIMEOUT_MS = 5_000;
+// After the 3 s watch drain, and inside the daemon's 5 s shutdown limit with room for the last state write.
+const USAGE_DRAIN_MS = 1_000;
+
+/** What `work` resolves to, or `fallback` when that takes longer than `ms`. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const cut = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), ms)));
+  return Promise.race([work, cut]).finally(() => clearTimeout(timer));
+}
+
 function skippedNote(result: RollbackResult): string {
   const skipped = result.skippedPaths ?? [];
   return skipped.length > 0 ? ` Left untouched: ${skipped.join(", ")}.` : "";
@@ -209,6 +221,8 @@ export class NakhodaHarness {
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
   readonly usage: UsageLog;
+  /** Usage records not on disk yet; shutdown waits for them. */
+  private readonly usageWrites = new Set<Promise<void>>();
   readonly watches: WatchService;
   readonly keymap: KeymapStore;
   private readonly contextFiles: ContextFiles;
@@ -249,7 +263,7 @@ export class NakhodaHarness {
       wake: async (id, text) => {
         await this.sendMessage(id, text);
       },
-      avoided: (watch) => void this.recordAvoided(watch),
+      avoided: (watch) => this.trackUsage(this.recordAvoided(watch)),
       context: (id) => {
         const ws = this.store.getState().workspaces.find((w) => w.id === id);
         if (!ws) return null;
@@ -525,10 +539,12 @@ export class NakhodaHarness {
     this.mapBuilds.clear();
   }
 
-  /** After stop(): waits for watch checks still running, then writes the state for the last time. */
+  /** After stop(): waits (bounded) for watch checks and usage records still running, then writes the state for the last time. */
   async flushAfterStop(): Promise<void> {
     try {
       await this.watches.drain();
+      const written = Promise.allSettled(this.usageWrites).then(() => true);
+      if (!(await within(written, USAGE_DRAIN_MS, false))) logEvent("warn", "usage", "usage_drain_timeout", { count: this.usageWrites.size });
     } finally {
       await this.store.flush();
     }
@@ -1200,7 +1216,7 @@ export class NakhodaHarness {
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
-          onUsage: (u) => void this.recordTurnUsage(ws, u, mapFlags),
+          onUsage: (u) => this.trackUsage(this.recordTurnUsage(ws, u, mapFlags)),
           onMessage: (msg) => {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
@@ -1270,6 +1286,11 @@ export class NakhodaHarness {
     return { workspace: ws };
   }
 
+  private trackUsage(write: Promise<void>): void {
+    this.usageWrites.add(write);
+    void write.finally(() => this.usageWrites.delete(write));
+  }
+
   private async recordAvoided(watch: WatchInfo): Promise<void> {
     const ws = this.store.getState().workspaces.find((w) => w.id === watch.workspaceId);
     const last = await this.usage.lastTurn(watch.workspaceId).catch((err: unknown) => {
@@ -1282,20 +1303,26 @@ export class NakhodaHarness {
   }
 
   private async recordTurnUsage(ws: Workspace, u: TurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
-    const repo = await gitTopLevel(ws.cwd).catch(() => null);
-    await this.usage.append({
-      ts: Date.now(),
-      kind: "turn",
-      workspaceId: ws.id,
-      engine: ws.engine,
-      account: ws.account,
-      crewId: ws.crewId,
-      jobId: ws.jobId,
-      repo,
-      ...map,
-      // Older readers (summarizeUsage's mapAb) know only this one.
-      mapEnabled: map.mapBrief,
-      ...u,
+    // The turn's time and place in the log: git may answer a later turn first, so neither may depend on its await.
+    const ts = Date.now();
+    // Started outside the queue, so slow lookups run side by side and hold up later turns for one time limit at most.
+    const lookup = within(gitTopLevel(ws.cwd).catch(() => null), USAGE_REPO_TIMEOUT_MS, null);
+    await serialized("turn-usage", async () => {
+      const repo = await lookup;
+      await this.usage.append({
+        ts,
+        kind: "turn",
+        workspaceId: ws.id,
+        engine: ws.engine,
+        account: ws.account,
+        crewId: ws.crewId,
+        jobId: ws.jobId,
+        repo,
+        ...map,
+        // Older readers (summarizeUsage's mapAb) know only this one.
+        mapEnabled: map.mapBrief,
+        ...u,
+      });
     });
   }
 
