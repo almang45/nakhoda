@@ -81,6 +81,7 @@ export async function mainCheckout(root: string): Promise<string | null> {
   const common = out ? path.resolve(root, out) : "";
   // A bare repository or a submodule has no checkout beside its git dir.
   if (path.basename(common) !== ".git" || !fs.existsSync(common)) return null;
+  if ((await git(common, ["rev-parse", "--is-bare-repository"]))?.trim() === "true") return null;
   const main = fs.realpathSync(path.dirname(common));
   return main === root ? null : main;
 }

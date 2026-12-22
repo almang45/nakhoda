@@ -10,9 +10,12 @@ it("finds the main checkout of a linked worktree only", async () => {
   expect(await mainCheckout(linked)).toBe(repo);
   expect(await mainCheckout(repo)).toBeNull();
   expect(await mainCheckout(tmp("wt"))).toBeNull();
-  const bare = path.join(tmp("wt"), "bare.git");
-  sh(repo, "clone", "-q", "--bare", repo, bare);
-  const ofBare = path.join(tmp("wt"), "of-bare");
-  sh(bare, "worktree", "add", "-q", "--detach", ofBare);
-  expect(await mainCheckout(ofBare)).toBeNull();
+  // A bare repository stored as project/.git looks like a checkout by name only.
+  for (const name of ["bare.git", ".git"]) {
+    const bare = path.join(tmp("wt"), name);
+    sh(repo, "clone", "-q", "--bare", repo, bare);
+    const ofBare = path.join(tmp("wt"), "of-bare");
+    sh(bare, "worktree", "add", "-q", "--detach", ofBare);
+    expect(await mainCheckout(ofBare)).toBeNull();
+  }
 });
