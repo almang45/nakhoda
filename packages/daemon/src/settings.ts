@@ -9,7 +9,7 @@ const MAX_WORKDIRS = 50;
 const MAX_PATH_CHARS = 4096;
 
 export function defaultSettings(): NakhodaSettings {
-  return { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true };
+  return { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat" };
 }
 
 /** An absolute, normalized directory path (a leading ~ means home), or null when the value is unusable. */
@@ -69,10 +69,13 @@ export function normalizeSettings(raw: unknown): NakhodaSettings {
     if (typeof v === "boolean") settings[key] = v;
     else if (v !== undefined) logEvent("warn", "settings", "invalid_flag_dropped", { key, type: typeof v });
   }
+  const backend = (raw as Record<string, unknown>).childrenBackend;
+  if (backend === "chat" || backend === "tmux") settings.childrenBackend = backend;
+  else if (backend !== undefined) logEvent("warn", "settings", "invalid_children_backend_dropped", { type: typeof backend });
   return settings;
 }
 
-const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief"]);
+const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend"]);
 
 /**
  * Validates a settings PATCH body. `defaultClaudeAccount` takes a discovered profile name, or
@@ -89,6 +92,11 @@ export function parseSettingsPatch(body: Record<string, unknown>, accounts: stri
     if (!(key in body)) continue;
     if (typeof body[key] !== "boolean") throw new ValidationError(`${key} must be true or false`);
     patch[key] = body[key];
+  }
+  if ("childrenBackend" in body) {
+    const backend = body.childrenBackend;
+    if (backend !== "chat" && backend !== "tmux") throw new ValidationError("childrenBackend must be chat or tmux");
+    patch.childrenBackend = backend;
   }
   return patch;
 }

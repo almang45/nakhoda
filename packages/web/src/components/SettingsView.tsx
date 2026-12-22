@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { BUILTIN_MODS, type BuiltinModId, type NakhodaSettings, type OpsSnapshot } from "@nakhoda/shared";
+import { BUILTIN_MODS, type BuiltinModId, type NakhodaSettings, type OpsSnapshot, type RuntimeBackend } from "@nakhoda/shared";
 import { ArrowDown, ArrowUp, Download, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { desktopVersion, isDesktop, requestUpdateCheck } from "../updater";
@@ -110,6 +110,26 @@ function AccountSection({
             {acc} (~/.claude-{acc})
           </option>
         ))}
+      </select>
+    </Section>
+  );
+}
+
+function ChildrenBackendSection({ current, busy, save }: Readonly<{ current: RuntimeBackend; busy: boolean; save: Save }>) {
+  return (
+    <Section
+      title="Crew jobs and child agents"
+      description="Where they run when nobody picks a backend. Applies to Claude engines; running agents stay as they are."
+    >
+      <select
+        aria-label="Backend for crew jobs and child agents"
+        value={current}
+        disabled={busy}
+        onChange={(e) => void save({ childrenBackend: e.target.value as RuntimeBackend })}
+        className="w-full rounded-lg border border-slate-700 bg-black/40 px-2.5 py-2 text-xs text-slate-100"
+      >
+        <option value="chat">Chat (one Claude process per turn)</option>
+        <option value="tmux">tmux (a live Claude terminal you can attach to)</option>
       </select>
     </Section>
   );
@@ -285,6 +305,7 @@ export function SettingsView({ ops, keyboard }: Readonly<Props>) {
               busy={busy}
               save={save}
             />
+            <ChildrenBackendSection current={settings.childrenBackend} busy={busy} save={save} />
             <WorkdirsSection workdirs={settings.workdirs} busy={busy} save={save} />
             <ModsSection disabled={settings.disabledMods} busy={busy} save={save} />
           </>

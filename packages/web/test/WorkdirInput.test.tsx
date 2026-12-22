@@ -19,7 +19,7 @@ afterEach(() => {
   delete (Element.prototype as Partial<Element>).scrollIntoView;
 });
 beforeEach(() => {
-  vi.mocked(api.getSettings).mockReset().mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a"], disabledMods: [], projectMap: true, projectBrief: true });
+  vi.mocked(api.getSettings).mockReset().mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a"], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat" });
   vi.mocked(api.updateSettings).mockReset();
 });
 
@@ -57,7 +57,7 @@ describe("WorkdirInput", () => {
   });
 
   it("registers the typed folder and shows it as the daemon stored it", async () => {
-    vi.mocked(api.updateSettings).mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a", "/Users/me/b"], disabledMods: [], projectMap: true, projectBrief: true });
+    vi.mocked(api.updateSettings).mockResolvedValue({ defaultClaudeAccount: null, workdirs: ["/repo/a", "/Users/me/b"], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat" });
     const onChange = vi.fn();
     render(<WorkdirInput value="~/b" onChange={onChange} />);
     await screen.findByPlaceholderText(/pick a registered one/);
@@ -67,7 +67,7 @@ describe("WorkdirInput", () => {
   });
 
   it("removes a registered folder", async () => {
-    vi.mocked(api.updateSettings).mockResolvedValue({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true });
+    vi.mocked(api.updateSettings).mockResolvedValue({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat" });
     render(<WorkdirInput value="/repo/a" onChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove from registered folders" }));
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ workdirs: [] }));

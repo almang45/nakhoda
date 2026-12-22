@@ -59,6 +59,10 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** Claude's own transcript of `sessionId` (tmux only), as its hooks reported it. */
+  transcriptPath?: string;
+  /** Transcript time up to which a tmux job's tokens are already in `usage`. */
+  usageAt?: number;
   /** The agent exited and its pane is a plain shell now: prompts are refused until the agent is relaunched. */
   agentExited?: boolean;
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
@@ -336,6 +340,8 @@ export interface NakhodaSettings {
   projectMap: boolean;
   /** Project brief injected into every Claude agent's context (needs `projectMap`). */
   projectBrief: boolean;
+  /** Backend of crew jobs and child agents on a Claude engine when none is asked for; other engines are unaffected. */
+  childrenBackend: RuntimeBackend;
 }
 
 export interface InfraState {

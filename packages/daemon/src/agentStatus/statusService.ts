@@ -31,11 +31,20 @@ export function isResumableSessionId(id: string | undefined): id is string {
   return id !== undefined && RESUMABLE_SESSION_ID.test(id);
 }
 
+/** A tmux agent's turn is over: `done`, or `error` after an API failure. */
+export interface TurnEnd {
+  status: "done" | "error";
+  /** Claude's final reply, or the error text; absent when a screen rule noticed the end. */
+  reply?: string;
+  fromHook: boolean;
+}
+
 export interface AgentStatusDeps {
   findWorkspace: (id: string) => Workspace | undefined;
   /** Broadcast the workspace and schedule a state save. */
   publish: (ws: Workspace) => void;
   notify: (title: string, body: string, level: NotificationToast["level"], workspaceId: string) => void;
+  onTmuxTurnEnd?: (ws: Workspace, end: TurnEnd) => void;
 }
 
 // A pane must be quiet this long before its screen is judged, so rules never see a half-drawn frame.
@@ -91,9 +100,12 @@ export class AgentStatusService {
     return isClaudeEngine(ws.engine) && (this.lastHookAt.has(ws.id) || ws.statusSource?.kind === "hook");
   }
 
-  transition(ws: Workspace, change: StatusChange, source: StatusSource): void {
+  transition(ws: Workspace, change: StatusChange, source: StatusSource, reply?: string): void {
     this.apply(ws, change, source);
     this.deps.publish(ws);
+    if (ws.backend === "tmux" && (change.status === "done" || change.status === "error")) {
+      this.deps.onTmuxTurnEnd?.(ws, { status: change.status, reply, fromHook: source.kind === "hook" });
+    }
   }
 
   /**
@@ -152,6 +164,7 @@ export class AgentStatusService {
       isResumableSessionId(evt.sessionId) &&
       ws.sessionId !== evt.sessionId;
     if (sessionChanged) ws.sessionId = evt.sessionId;
+    if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
@@ -162,7 +175,7 @@ export class AgentStatusService {
     };
     if (evt.event === "PermissionRequest" && change) return this.awaitApproval(ws, evt, change, source, signal);
     // Informational events leave the status and its recorded source untouched.
-    if (change) this.transition(ws, change, source);
+    if (change) this.transition(ws, change, source, evt.reply);
     else if (sessionChanged) this.deps.publish(ws);
     return {};
   }
@@ -383,6 +396,8 @@ export class AgentStatusService {
   private isHookStale(ws: Workspace, paneActivity: number, now: number): boolean {
     if (ws.status !== "working" && ws.status !== "blocked") return false;
     if (this.approvals.pendingFor(ws.id).length > 0) return false;
+    // Stop left it working because background agents run; a quiet pane is expected until they wake it.
+    if (ws.statusSource?.kind === "hook" && ws.statusSource.event === "Stop") return false;
     const hookAt = Math.max(this.lastHookAt.get(ws.id) ?? 0, ws.statusSource?.kind === "hook" ? ws.statusSource.at : 0);
     return now - hookAt >= HOOK_STALE_MS && now - paneActivity >= HOOK_STALE_MS;
   }
