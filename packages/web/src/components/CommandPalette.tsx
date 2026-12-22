@@ -42,6 +42,29 @@ function search(query: string, items: PaletteItem[]): PaletteItem[] {
     .sort((a, b) => scattered(a) - scattered(b));
 }
 
+/** Running an item moves focus at once; the Enter still held down must not reach the terminal or dialog there. */
+function swallowHeldEnter(): void {
+  const stop = () => {
+    window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", onKeyUp, true);
+  };
+  const onKeyDown = (e: globalThis.KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    // A fresh press: the keyup went to another window.
+    if (!e.repeat) {
+      stop();
+      return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const onKeyUp = (e: globalThis.KeyboardEvent) => {
+    if (e.key === "Enter") stop();
+  };
+  window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", onKeyUp, true);
+}
+
 /** Modal list with a filter field: the command palette and the workspace picker. */
 export function CommandPalette({ title, placeholder, items, onRun, onClose }: Readonly<Props>) {
   const [query, setQuery] = useState("");
@@ -67,6 +90,9 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
       setActive((current + delta + shown.length) % shown.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
+      // Still held from before the palette opened.
+      if (e.repeat) return;
+      swallowHeldEnter();
       onRun(shown[current]);
     }
   };

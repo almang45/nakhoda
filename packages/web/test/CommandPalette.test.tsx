@@ -71,6 +71,35 @@ describe("CommandPalette", () => {
     expect(onRun).toHaveBeenCalledExactlyOnceWith(items[1]);
   });
 
+  it("runs once for a held Enter and keeps its repeats from what gets focus next", () => {
+    const { input, onRun } = open();
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    expect(onRun).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onRun).toHaveBeenCalledOnce();
+
+    const terminal = document.createElement("textarea");
+    document.body.append(terminal);
+    const seen = vi.fn();
+    terminal.addEventListener("keydown", seen);
+    expect(fireEvent.keyDown(terminal, { key: "Enter", repeat: true })).toBe(false);
+    // Other keys pass, and their keyup does not end it.
+    fireEvent.keyDown(terminal, { key: "a" });
+    fireEvent.keyUp(terminal, { key: "a" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    expect(seen).toHaveBeenCalledOnce();
+    fireEvent.keyUp(terminal, { key: "Enter" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    expect(seen).toHaveBeenCalledTimes(2);
+
+    // A lost keyup: the next fresh Enter ends it too.
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(terminal, { key: "Enter" });
+    fireEvent.keyDown(terminal, { key: "Enter", repeat: true });
+    expect(seen).toHaveBeenCalledTimes(4);
+    terminal.remove();
+  });
+
   it("scrolls the active item into view", () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
