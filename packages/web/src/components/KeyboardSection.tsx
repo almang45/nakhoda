@@ -42,6 +42,10 @@ export function KeyboardSection({ overrides, defaults, resolved, issues, menuCho
       onLoaded(await api.saveKeymap(next));
     } catch (err) {
       setError(`Could not save keymap.json: ${errorText(err)}`);
+      // The next save must build on the file as it is: repeating this one would overwrite the edit a 409 protected.
+      await api.getKeymap(true).then(onLoaded, (e: unknown) =>
+        setError(`Could not save keymap.json: ${errorText(err)}. Could not reload it either: ${errorText(e)}`)
+      );
     } finally {
       setBusy(false);
     }

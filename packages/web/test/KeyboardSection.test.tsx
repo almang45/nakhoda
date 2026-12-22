@@ -147,6 +147,29 @@ describe("KeyboardSection", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("Could not save keymap.json: keymap has 1 invalid entry");
   });
 
+  it("reads the keymap again after a refused save, before another can start", async () => {
+    renderSection();
+    const edited = { bindings: { "ctrl-k": "workspace.prev" }, issues: [] };
+    let answer: (state: typeof edited) => void = () => undefined;
+    vi.mocked(api.saveKeymap).mockRejectedValueOnce(new Error("keymap.json changed on disk; try again"));
+    vi.mocked(api.getKeymap).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const unbind = () => screen.getByRole<HTMLButtonElement>("button", { name: "Unbind Alt+↓ from Next workspace" });
+    fireEvent.click(unbind());
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not save keymap.json: keymap.json changed on disk; try again");
+    expect(api.getKeymap).toHaveBeenCalledWith(true);
+    expect(unbind().disabled).toBe(true);
+    answer(edited);
+    await waitFor(() => expect(onLoaded).toHaveBeenCalledExactlyOnceWith(edited));
+    await waitFor(() => expect(unbind().disabled).toBe(false));
+
+    vi.mocked(api.saveKeymap).mockRejectedValueOnce(new Error("down"));
+    vi.mocked(api.getKeymap).mockRejectedValueOnce(new Error("still down"));
+    fireEvent.click(unbind());
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe("Could not save keymap.json: down. Could not reload it either: still down")
+    );
+  });
+
   it("reloads and reveals the file, reporting failures", async () => {
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Reload" }));
