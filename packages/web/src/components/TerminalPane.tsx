@@ -192,8 +192,8 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null, findHin
     fit.fit();
 
     const ws = new WebSocket(
-      // Allowlisted, not encoded: encodeURIComponent keeps "..", which would resolve to another /ws path.
-      `${getWsBase()}/ws/terminal/${workspace.id.replaceAll(/[^\w-]/g, "")}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
+      // Allowlisted before encoding: encodeURIComponent alone keeps "..", which would resolve to another /ws path.
+      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id.replaceAll(/[^\w-]/g, ""))}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
       wsProtocols()
     );
 
