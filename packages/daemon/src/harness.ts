@@ -1766,7 +1766,10 @@ export class NakhodaHarness {
     const brief = await this.briefOnce(ws);
     if (!brief || brief === known) return undefined;
     try {
-      return { brief, file: await this.contextFiles.write(id, await this.buildAgentContext(ws, undefined, brief)) };
+      const context = await this.ownContext(ws, brief);
+      // A part failed to read: the next message tries again rather than pointing to a file without it.
+      if (context === undefined) return undefined;
+      return { brief, file: await this.contextFiles.write(id, context) };
     } catch (err) {
       // The brief is an extra: the message must still be sent.
       logEvent("warn", "harness", "context_file_write_failed", { workspaceId: id, error: errorMessage(err) });

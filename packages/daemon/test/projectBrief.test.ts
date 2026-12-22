@@ -325,6 +325,17 @@ describe("project brief in the agent context", () => {
       expect(sent()[3]).toMatch(/ plain$/);
     });
 
+    it("points to no context file with a part missing, and does so once it can be read", async () => {
+      await harness.memory.append("MEMORY", "a shared fact", "test");
+      const tmuxWs = await launch();
+      await Promise.all(builds());
+      vi.spyOn(harness.memory, "readForInjection").mockRejectedValueOnce(new Error("EIO"));
+      await harness.sendMessage(tmuxWs.id, "one");
+      await harness.sendMessage(tmuxWs.id, "two");
+      expect(sent()).toEqual(["one", expect.stringMatching(pointer)]);
+      expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("a shared fact");
+    });
+
     it("aborts the refresh of a launch when the daemon stops, and survives one that throws", async () => {
       vi.mocked(buildMapInChild).mockImplementation((_p, _d, _r, _t, signal) => new Promise<boolean>((r) => signal?.addEventListener("abort", () => r(false))));
       await launch();
