@@ -75,6 +75,16 @@ export async function repoRoot(dir: string): Promise<string | null> {
   return root === path.parse(root).root || root === home ? null : root;
 }
 
+/** The main checkout of the repository that `root` (a repoRoot) is a linked worktree of; null for anything else. */
+export async function mainCheckout(root: string): Promise<string | null> {
+  const out = (await git(root, ["rev-parse", "--git-common-dir"]))?.trim();
+  const common = out ? path.resolve(root, out) : "";
+  // A bare repository or a submodule has no checkout beside its git dir.
+  if (path.basename(common) !== ".git" || !fs.existsSync(common)) return null;
+  const main = fs.realpathSync(path.dirname(common));
+  return main === root ? null : main;
+}
+
 /** Like git() for one call whose exit code matters: `{ code, out }` when git ran and exited, null when it did not. */
 export function gitRun(cwd: string, args: string[]): Promise<{ code: number; out: string } | null> {
   const bin = resolveGitBin();

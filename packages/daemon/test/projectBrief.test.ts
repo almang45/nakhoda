@@ -240,6 +240,33 @@ describe("project brief in the agent context", () => {
       expect(await fs.readFile(contextFile(tmuxWs.id), "utf8")).toContain("<project-brief>");
     });
 
+    it.each(["tmux", "chat"] as const)("starts a %s agent in a new worktree with the main checkout's index, without waiting", async (backend) => {
+      execFileSync("git", ["-C", repo, "add", "-A"]);
+      execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]);
+      await index();
+      let end!: () => void;
+      const held = new Promise<void>((r) => (end = r));
+      vi.mocked(buildMapInChild).mockImplementation(async (_prefix, dataDir, root) => {
+        await held;
+        await updateMap({ dataDir, root });
+        return true;
+      });
+      const wtWs = await harness.createWorkspace({ engine: "claude", backend, cwd: repo, worktree: true, name: "job", prompt: "go" });
+      const running = builds();
+      expect(running).toHaveLength(1);
+      expect(vi.mocked(buildMapInChild).mock.calls[0][2]).toBe(wtWs.cwd);
+      const chat = harness.chat as unknown as { turns: { prompt: string; opts: { systemPrompt: string } }[] };
+      const context = backend === "tmux" ? await fs.readFile(contextFile(wtWs.id), "utf8") : chat.turns[0].opts.systemPrompt;
+      expect(context).toContain("A tiny repository used for brief tests.");
+      end();
+      await Promise.all(running);
+      // The worktree's own index says the same, so there is nothing to point to.
+      if (backend === "tmux") {
+        await harness.sendMessage(wtWs.id, "next");
+        expect(sent()).toEqual(["go", "next"]);
+      }
+    });
+
     it("runs a chat's first turn without waiting for the build, and points to the brief in a later one", async () => {
       const end = heldBuild();
       const chat = harness.chat as unknown as { turns: { prompt: string; cb: { onUpdateWorkspace: (p: object) => void; onComplete: (r: string) => void } }[] };

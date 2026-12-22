@@ -1871,7 +1871,8 @@ export class NakhodaHarness {
    * event loop). `refresh`: "wait" gives the build BRIEF_TIMEOUT_MS; when it is cut off the brief comes from what is
    * already indexed and `report.degraded` is set, so a frozen chat does not count it as the context it knows.
    * "background" (launches: the check alone takes seconds in a large repo) reads the index first, then starts the build
-   * without waiting. "none" only reads. No brief ("", degraded and `report.noFullBuild`) until one full build.
+   * without waiting; a worktree without a full build borrows the main checkout's index. "none" only reads. No brief
+   * ("", degraded and `report.noFullBuild`) until one full build.
    */
   private async projectBrief(
     ws: Pick<Workspace, "id" | "engine" | "cwd">,
@@ -1900,12 +1901,19 @@ export class NakhodaHarness {
     }
     if (report) report.brief = "";
     try {
-      // Until one build has seen every file, no brief: it then appears once, complete, instead of partial then different.
-      if (!lib.hasFullBuild(this.store.dataDir, root)) {
-        if (report) Object.assign(report, { degraded: true, noFullBuild: true });
-        return "";
+      const dataDir = this.store.dataDir;
+      let mapOf = root;
+      if (!lib.hasFullBuild(dataDir, root)) {
+        // The map is per checkout, so a new worktree has none yet: it launches with the one of the main checkout.
+        const main = refresh === "background" ? await lib.mainCheckout(root) : null;
+        // Until one build has seen every file, no brief: it then appears once, complete, instead of partial then different.
+        if (!main || !lib.hasFullBuild(dataDir, main)) {
+          if (report) Object.assign(report, { degraded: true, noFullBuild: true });
+          return "";
+        }
+        mapOf = main;
       }
-      const brief = await lib.readBrief({ dataDir: this.store.dataDir, root });
+      const brief = await lib.readBrief({ dataDir, root, mapOf });
       if (report) report.brief = brief;
       return brief;
     } finally {
