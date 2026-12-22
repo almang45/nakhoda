@@ -16,7 +16,12 @@ export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: Actio
   if (e.key === "Dead" && isEditable(e.target)) return false;
   const chord = chordOf(e);
   const binding = chord === null ? undefined : keymap.byChord.get(chord);
-  if (binding === undefined || (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action))) return false;
+  if (binding === undefined) return false;
+  if (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action)) {
+    // The browser would act on it instead: ⌘[ leaves the page, ⌘D adds a bookmark.
+    if (e.ctrlKey || e.metaKey) e.preventDefault();
+    return false;
+  }
   const action = UI_ACTIONS[binding.action];
   if (action.enabled && !action.enabled(ctx, binding.arg)) return false;
   // Stopped in the capture phase, so the terminal never sees a bound chord.

@@ -203,6 +203,24 @@ describe("dispatchKey", () => {
     expect(ctx.openPalette).toHaveBeenCalledWith("workspaces");
   });
 
+  it("keeps a blocked Ctrl or Cmd chord from the browser while the palette is open", () => {
+    const ctx = context({ paletteOpen: () => true });
+    const mac = resolveKeymap(defaultKeymap(true, false), {}, new Set());
+    const back = press({ metaKey: true, key: "[", code: "BracketLeft" });
+    expect(dispatchKey(back, mac, ctx)).toBe(false);
+    expect(back.defaultPrevented).toBe(true);
+    const next = press({ ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" });
+    expect(dispatchKey(next, keymap, ctx)).toBe(false);
+    expect(next.defaultPrevented).toBe(true);
+    // Alt chords and unbound keys (⌘A, ⌘V) stay with the filter field.
+    for (const init of [{ altKey: true, key: "ArrowDown", code: "ArrowDown" }, { metaKey: true, key: "a", code: "KeyA" }]) {
+      const e = press(init);
+      expect(dispatchKey(e, mac, ctx)).toBe(false);
+      expect(e.defaultPrevented).toBe(false);
+    }
+    expect(ctx.moveWorkspace).not.toHaveBeenCalled();
+  });
+
   it("passes the argument to the action", () => {
     const ctx = context();
     dispatchKey(press({ altKey: true, key: "¡", code: "Digit1" }), keymap, ctx);

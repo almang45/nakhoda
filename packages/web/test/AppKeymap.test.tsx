@@ -239,8 +239,8 @@ describe("App command palette (Linux defaults)", () => {
     expect(document.activeElement).toBe(launch);
 
     palette();
-    // Shortcuts stay off behind the palette: the key goes to its filter field.
-    expect(press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" })).toBe(true);
+    // Shortcuts stay off behind the palette, and the browser does not get the chord either.
+    expect(press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" })).toBe(false);
     expect(shown()).toEqual(["a"]);
     expect(document.activeElement).toBe(screen.getByRole("combobox"));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "next works" } });
