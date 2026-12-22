@@ -30,7 +30,11 @@ if grep -Eq '"(iOS Distribution|iPhone Distribution|Apple Distribution|Developer
   exit 0
 fi
 
-: "${APPLE_SIGNING_IDENTITY:?a self-signed APPLE_CERTIFICATE needs APPLE_SIGNING_IDENTITY (its name or SHA-1)}"
+# Not ${VAR:?}: under the EXIT trap, bash 3.2 would exit 0 from it.
+[ -n "${APPLE_SIGNING_IDENTITY:-}" ] || {
+  echo "a self-signed APPLE_CERTIFICATE needs APPLE_SIGNING_IDENTITY (its name or SHA-1)" >&2
+  exit 1
+}
 if ! grep -Fq -- "${APPLE_SIGNING_IDENTITY}" <<< "${identities}"; then
   echo "APPLE_SIGNING_IDENTITY does not match an identity in APPLE_CERTIFICATE:" >&2
   grep -E '^ +[0-9]+\)' <<< "${identities}" | sort -u >&2 || echo "  (no code signing identity)" >&2
