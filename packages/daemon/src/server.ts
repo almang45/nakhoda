@@ -8,7 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
-import { NakhodaHarness } from "./harness.js";
+import { JobOpenError, NakhodaHarness, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
@@ -562,6 +562,14 @@ export async function startServer(options: {
         return;
       }
 
+      const jobIdMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+      if (jobIdMatch && req.method === "DELETE") {
+        const jobId = decodeURIComponent(jobIdMatch[1]);
+        if (!harness.store.getState().jobs.some((j) => j.id === jobId)) throw new HttpError(404, `Job not found: ${jobId}`);
+        sendJson(res, 200, harness.archiveJobs([jobId])[0]);
+        return;
+      }
+
       const jobMatch = pathname.match(/^\/api\/jobs\/([^/]+)\/(start|review)$/);
       if (jobMatch && req.method === "POST") {
         const jobId = decodeURIComponent(jobMatch[1]);
@@ -852,6 +860,10 @@ export async function startServer(options: {
       }
       if (err instanceof KeymapInvalidError) {
         sendJson(res, err.status, { error: err.message, issues: err.issues });
+        return;
+      }
+      if (err instanceof JobOpenError) {
+        sendJson(res, 409, { error: err.message, code: "job_open" });
         return;
       }
       if (err instanceof HttpError || err instanceof ValidationError) {
@@ -1226,7 +1238,7 @@ async function handleSocketCommand(
     case "crew":
       return {
         crew: crewForSocket(harness.store.getState().crew),
-        jobs: harness.store.getState().jobs,
+        jobs: harness.store.getState().jobs.filter((j) => args.all === true || j.archivedAt === undefined),
       };
     case "job.add":
       return harness.addJob({
@@ -1240,6 +1252,11 @@ async function handleSocketCommand(
       });
     case "job.send_back":
       return harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""));
+    case "job_archive":
+      if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
+      return harness.archiveJobs(args.jobIds.map(String));
+    case "job_prune":
+      return harness.pruneJobs(parseOlderThan(args.olderThan), parseOptionalBool(args.dryRun, "dryRun"));
     case "schedule.list":
       return harness.store.getState().schedules;
     case "schedule.pause":

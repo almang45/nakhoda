@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useEscape } from "../escape";
 import type { AgentEngine, CrewJob, CrewMember, RoleTemplate } from "@nakhoda/shared";
 import {
+  Archive,
   CheckCircle2,
   FileText,
   Pencil,
@@ -36,6 +37,7 @@ function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine 
 export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts, defaultAccount }: Props) {
   const [showHire, setShowHire] = useState(false);
   const [showNewJob, setShowNewJob] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [memoryCrew, setMemoryCrew] = useState<CrewMember | null>(null);
   const [memoryText, setMemoryText] = useState("");
   const [memoryLoading, setMemoryLoading] = useState(false);
@@ -257,6 +259,8 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
     { key: "failed", label: "Failed", accent: "border-rose-500/60" },
   ];
 
+  const archivedCount = jobs.filter((j) => j.archivedAt !== undefined).length;
+
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#0b0e14] p-5">
       <div className="flex items-center justify-between mb-5">
@@ -269,6 +273,15 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {archivedCount > 0 && (
+            <button
+              onClick={() => setShowArchived((v) => !v)}
+              aria-pressed={showArchived}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 aria-pressed:bg-slate-800"
+            >
+              <Archive className="h-3.5 w-3.5" /> Show archived ({archivedCount})
+            </button>
+          )}
           <button
             onClick={() => setShowHire(true)}
             className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
@@ -371,7 +384,7 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
       {/* Kanban Columns */}
       <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto md:grid-cols-5 min-h-0">
         {columns.map((col) => {
-          const items = jobs.filter((j) => j.status === col.key);
+          const items = jobs.filter((j) => j.status === col.key && (showArchived || j.archivedAt === undefined));
           return (
             <div
               key={col.key}
@@ -469,6 +482,19 @@ export function CrewBoard({ crew, jobs, onOpenWorkspace, workspaceIds, accounts,
                           </button>
                         </div>
                       )}
+
+                      {(job.status === "done" || job.status === "failed") &&
+                        (job.archivedAt === undefined ? (
+                          <button
+                            onClick={() => runJobAction(() => api.archiveJob(job.id))}
+                            aria-label={`Archive ${job.title}`}
+                            className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200"
+                          >
+                            <Archive className="h-3 w-3" /> Archive
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-500">Archived</span>
+                        ))}
                     </div>
                   );
                 })}

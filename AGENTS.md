@@ -95,6 +95,8 @@ nakhoda wait --children all --timeout 600  # daemon-side waiter; exit 124 on tim
 nakhoda crew
 nakhoda job add "Fix auth bug" "Verify token refresh flow" --crew crew-concierge
 nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # follow-up in the job's own workspace
+nakhoda job rm job-1a2b3c4d                # archives done/failed jobs (`CrewJob.archivedAt`); never deletes them, usage labels need the title
+nakhoda job prune --older-than 30d --dry-run   # `nakhoda crew --all` lists archived jobs; retry or send-back un-archives
 nakhoda ops
 nakhoda new --name fixer --worktree        # own git worktree at <repo>/.nakhoda/worktrees/fixer, branch nakhoda/fixer
 nakhoda checkpoint "$NAKHODA_WORKSPACE" "before risky change"

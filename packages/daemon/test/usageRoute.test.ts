@@ -83,6 +83,10 @@ describe("GET /api/usage", () => {
     const report = (await (await get()).json()) as UsageReport;
     expect(Object.keys(report.byJob).sort()).toEqual([job.id, "job-gone"].sort());
     expect(report.labels).toEqual({ jobs: { [job.id]: "Fix login" }, crews: { [crew.id]: "Reviewer" } });
+
+    job.status = "done";
+    harness.archiveJobs([job.id]);
+    expect(((await (await get()).json()) as UsageReport).labels?.jobs).toEqual({ [job.id]: "Fix login" });
   });
 
   it("rejects a bad range and a missing token", async () => {

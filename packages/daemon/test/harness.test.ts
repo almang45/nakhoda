@@ -27,6 +27,7 @@ vi.mock("../src/ops/index.js", async () => ({
 const { NakhodaHarness } = await import("../src/harness.js");
 const { CronValidationError } = await import("../src/scheduler.js");
 const { ScheduleBusyError } = await import("../src/scheduleRuns.js");
+const { parseOlderThan } = await import("../src/harness.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
 const { ContextFiles } = await import("../src/agentContext.js");
@@ -1724,6 +1725,95 @@ describe("NakhodaHarness", () => {
       expect(harness.store.getState().crew.some((c) => c.id === member.id)).toBe(false);
       await expect(fs.access(member.memoryPath)).resolves.toBeUndefined();
       expect(harness.removeCrew(member.id)).toBe(false);
+    });
+  });
+
+  describe("job archive", () => {
+    const DAY = 86_400_000;
+    const jobIn = async (status: CrewJob["status"], ageMs = 0): Promise<CrewJob> => {
+      const job = await harness.addJob({ title: `${status} job`, instructions: "I", crewId: "crew-concierge", autoStart: false });
+      job.status = status;
+      job.updatedAt = Date.now() - ageMs;
+      return job;
+    };
+
+    it.each(["todo", "in_progress", "review"] as const)("refuses a %s job and archives nothing else in the call", async (status) => {
+      const done = await jobIn("done");
+      const open = await jobIn(status);
+      expect(() => harness.archiveJobs([done.id, open.id])).toThrow(`is ${status}; only done or failed jobs`);
+      expect(done.archivedAt).toBeUndefined();
+      expect(open.archivedAt).toBeUndefined();
+    });
+
+    it("refuses unknown ids and an empty list", async () => {
+      const done = await jobIn("done");
+      expect(() => harness.archiveJobs([done.id, "job-missing"])).toThrow("Job not found: job-missing");
+      expect(done.archivedAt).toBeUndefined();
+      expect(() => harness.archiveJobs([])).toThrow(ValidationError);
+    });
+
+    it("archives once, survives a restart, and names only a workspace that still exists", async () => {
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge" });
+      const { workspaceId } = job;
+      await harness.reviewJob(job.id, "approve");
+      expect(harness.archiveJobs([job.id])).toEqual([{ id: job.id, title: "T", workspaceId }]);
+      expect(harness.findWorkspace(workspaceId!)).toBeDefined();
+      const at = job.archivedAt;
+      expect(at).toBeTypeOf("number");
+      expect(eventsOf("jobs_updated").at(-1)?.jobs).toContainEqual(expect.objectContaining({ id: job.id, archivedAt: at }));
+
+      const emitted = eventsOf("jobs_updated").length;
+      await harness.removeWorkspace(workspaceId!);
+      expect(harness.archiveJobs([job.id])).toEqual([{ id: job.id, title: "T" }]);
+      expect(job.archivedAt).toBe(at);
+      expect(eventsOf("jobs_updated")).toHaveLength(emitted);
+
+      await restart();
+      expect(harness.store.getState().jobs.find((j) => j.id === job.id)?.archivedAt).toBe(at);
+    });
+
+    it("prunes only finished jobs older than the cutoff, and nothing on a dry run", async () => {
+      const oldDone = await jobIn("done", 31 * DAY);
+      const oldFailed = await jobIn("failed", 31 * DAY);
+      const recent = await jobIn("done", 29 * DAY);
+      const open = await Promise.all((["todo", "in_progress", "review"] as const).map((s) => jobIn(s, 90 * DAY)));
+      const expected = [oldDone.id, oldFailed.id].sort();
+
+      expect(harness.pruneJobs(30 * DAY, true).map((j) => j.id).sort()).toEqual(expected);
+      expect(harness.store.getState().jobs.every((j) => j.archivedAt === undefined)).toBe(true);
+
+      expect(harness.pruneJobs(30 * DAY).map((j) => j.id).sort()).toEqual(expected);
+      expect([recent, ...open].every((j) => j.archivedAt === undefined)).toBe(true);
+      expect(harness.pruneJobs(30 * DAY)).toEqual([]);
+    });
+
+    it("parses whole hours and days only", () => {
+      expect(parseOlderThan("12h")).toBe(DAY / 2);
+      expect(parseOlderThan("30d")).toBe(30 * DAY);
+      for (const bad of ["30", "-1d", "1.5d", "30m", "", undefined, 30]) expect(() => parseOlderThan(bad)).toThrow(ValidationError);
+    });
+
+    it("shows a job again once it is retried or sent back", async () => {
+      const failed = await jobIn("failed");
+      harness.archiveJobs([failed.id]);
+      await harness.startJob(failed.id);
+      expect(failed).toMatchObject({ status: "in_progress", archivedAt: undefined });
+
+      await turnStarted(1);
+      lastTurn().cb.onComplete("done");
+      await harness.reviewJob(failed.id, "approve");
+      harness.archiveJobs([failed.id]);
+      await harness.reviewJob(failed.id, "send_back", "one more thing");
+      expect(failed).toMatchObject({ status: "in_progress", archivedAt: undefined });
+    });
+
+    it("lets a crew member with only archived jobs be removed", async () => {
+      const member = await harness.hireCrew({ name: "Temp", role: "temp", engine: "agy" });
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
+      job.status = "failed";
+      harness.archiveJobs([job.id]);
+      expect(harness.removeCrew(member.id)).toBe(true);
+      expect(job.archivedAt).toBeDefined();
     });
   });
 

@@ -7,6 +7,7 @@ import type {
   FileDiff,
   PullRequestDiff,
   WorkspaceChanges,
+  ArchivedJob,
   CrewJob,
   CrewMember,
   DeliveryChannelsState,
@@ -299,6 +300,11 @@ export const api = {
     req<CrewJob>(`/api/jobs/${encodeURIComponent(id)}/review`, {
       method: "POST",
       body: JSON.stringify({ decision, feedback }),
+    }),
+
+  archiveJob: (id: string) =>
+    req<ArchivedJob>(`/api/jobs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
 
   addSchedule: (payload: {

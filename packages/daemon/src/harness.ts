@@ -22,6 +22,7 @@ import {
   type MemoryKind,
   type FileDiff,
   type WorkspaceChanges,
+  type ArchivedJob,
   type CrewJob,
   type CrewMember,
   type AgentPersonality,
@@ -190,6 +191,24 @@ function sliceCodePoints(text: string, n: number): string {
   return text.slice(0, end);
 }
 
+const isFinished = (job: CrewJob): boolean => job.status === "done" || job.status === "failed";
+
+/** Maps to 409: the job still needs a decision, so it cannot be archived. */
+export class JobOpenError extends ValidationError {
+  constructor(job: CrewJob) {
+    super(`Job ${job.id} is ${job.status}; only done or failed jobs can be archived`);
+  }
+}
+
+const PRUNE_UNIT_MS = { h: 3_600_000, d: 86_400_000 };
+
+/** `--older-than`: whole hours or days. */
+export function parseOlderThan(raw: unknown): number {
+  const m = /^(\d{1,5})([hd])$/.exec(typeof raw === "string" ? raw : "");
+  if (!m) throw new ValidationError("olderThan must be a whole number of hours or days, e.g. 12h or 30d");
+  return Number(m[1]) * PRUNE_UNIT_MS[m[2] as keyof typeof PRUNE_UNIT_MS];
+}
+
 export class NakhodaHarness {
   readonly store: DataStore;
   readonly tmux = new TmuxBackend();
@@ -299,6 +318,7 @@ export class NakhodaHarness {
     this.hierarchy = new AgentHierarchy({
       workspaces: () => this.store.getState().workspaces,
       findWorkspace: (ref) => this.findWorkspace(ref),
+      isArchived: (ws) => this.store.getState().jobs.some((j) => j.id === ws.jobId && j.archivedAt !== undefined),
       deliver: async (parentId, text, fromName) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName });
       },
@@ -1986,7 +2006,7 @@ export class NakhodaHarness {
   removeCrew(id: string): boolean {
     const s = this.store.getState();
     if (!s.crew.some((c) => c.id === id)) return false;
-    const openJobs = s.jobs.filter((j) => j.crewId === id && j.status !== "done" && j.status !== "failed");
+    const openJobs = s.jobs.filter((j) => j.crewId === id && !isFinished(j));
     if (openJobs.length > 0) {
       throw new ValidationError(`Crew member has ${openJobs.length} open job(s); finish or fail them first`);
     }
@@ -2135,6 +2155,8 @@ export class NakhodaHarness {
       this.releaseJobClaim(job, prev, err);
       throw err;
     }
+    // Running again, so it must be visible again.
+    job.archivedAt = undefined;
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
     let ws: Workspace;
     const create = (p: string | undefined) =>
@@ -2200,12 +2222,48 @@ export class NakhodaHarness {
         `Review feedback — please address and re-verify:\n${text}`
       );
       job.status = "in_progress";
+      job.archivedAt = undefined;
       job.feedback = text;
       job.updatedAt = Date.now();
     }
     this.store.scheduleSave();
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
     return job;
+  }
+
+  /** All or nothing: one unknown or open job archives none of them. Workspaces are left alone. */
+  archiveJobs(ids: string[]): ArchivedJob[] {
+    if (ids.length === 0) throw new ValidationError("At least one job id is required");
+    const jobs = [...new Set(ids)].map((id) => {
+      const job = this.store.getState().jobs.find((j) => j.id === id);
+      if (!job) throw new Error(`Job not found: ${id}`);
+      if (!isFinished(job)) throw new JobOpenError(job);
+      return job;
+    });
+    return this.archive(jobs);
+  }
+
+  /** Archives finished jobs last updated before the cutoff; open jobs still need a decision and are never touched. */
+  pruneJobs(olderThanMs: number, dryRun = false): ArchivedJob[] {
+    const cutoff = Date.now() - olderThanMs;
+    const jobs = this.store.getState().jobs.filter((j) => isFinished(j) && j.archivedAt === undefined && j.updatedAt < cutoff);
+    return dryRun ? jobs.map((j) => this.archivedJob(j)) : this.archive(jobs);
+  }
+
+  private archive(jobs: CrewJob[]): ArchivedJob[] {
+    const fresh = jobs.filter((j) => j.archivedAt === undefined);
+    if (fresh.length > 0) {
+      for (const job of fresh) job.archivedAt = Date.now();
+      this.store.scheduleSave();
+      this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+      logEvent("info", "crew", "jobs_archived", { jobIds: fresh.map((j) => j.id) });
+    }
+    return jobs.map((j) => this.archivedJob(j));
+  }
+
+  private archivedJob({ id, title, workspaceId }: CrewJob): ArchivedJob {
+    const live = this.store.getState().workspaces.some((w) => w.id === workspaceId);
+    return { id, title, ...(live ? { workspaceId } : {}) };
   }
 
   // ---- Scheduled Prompts ----
