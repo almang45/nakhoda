@@ -832,6 +832,8 @@ export interface UsageReport {
   byAccount: Record<string, UsageTotals>;
   byCrew: Record<string, UsageTotals>;
   byJob: Record<string, UsageTotals>;
+  /** Job titles and crew names by id; a deleted job or crew has none. Absent from older daemons. */
+  labels?: { jobs: Record<string, string>; crews: Record<string, string> };
   /** Estimated: what the no-change watch checks would have cost as chat turns. */
   avoided: UsageTotals;
   /** Estimated cost of the same work driven by a bare CLI: used + avoided. */

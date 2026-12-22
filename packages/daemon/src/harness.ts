@@ -535,7 +535,15 @@ export class NakhodaHarness {
   }
 
   async usageReport(range: { from: number; to: number }): Promise<UsageReport> {
-    return summarizeUsage(await this.usage.read(range.from, range.to), range.from, range.to);
+    const report = summarizeUsage(await this.usage.read(range.from, range.to), range.from, range.to);
+    const { jobs, crew } = this.store.getState();
+    return {
+      ...report,
+      labels: {
+        jobs: Object.fromEntries(jobs.filter((j) => j.id in report.byJob).map((j) => [j.id, j.title])),
+        crews: Object.fromEntries(crew.filter((c) => c.id in report.byCrew).map((c) => [c.id, c.name])),
+      },
+    };
   }
 
   /** fromWorkspace is the caller's own workspace; an agent may only watch for itself. */

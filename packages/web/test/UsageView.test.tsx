@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageReport, UsageTotals } from "@nakhoda/shared";
 
@@ -53,6 +53,24 @@ describe("UsageView", () => {
     expect(screen.getByText(/Not controlled: grouped by setting\./)).toBeTruthy();
     expect(screen.getByText("9,000 (n=4)")).toBeTruthy();
     expect(screen.getByText("14,000 (n=1)")).toBeTruthy();
+  });
+
+  it("names jobs and crews, falls back to the id, and sorts by cost", async () => {
+    vi.mocked(api.getUsage).mockResolvedValue({
+      ...report,
+      byCrew: { "crew-a": totals(1, 0.5), "crew-gone": totals(1, 2) },
+      byJob: { "job-a": totals(1, 0.5), "job-b": totals(1, 3), "job-gone": totals(1, 1) },
+      labels: { jobs: { "job-a": "Fix login", "job-b": "Add search" }, crews: { "crew-a": "Reviewer" } },
+    });
+    render(<UsageView />);
+    const names = async (title: string) =>
+      within((await screen.findByText(title)).closest("section")!)
+        .getAllByRole("row")
+        .slice(1)
+        .map((r) => [...r.querySelectorAll("td:first-child > div")].map((d) => d.textContent).join("|") || r.querySelector("td")!.textContent);
+    expect(await names("By job")).toEqual(["Add search|job-b", "job-gone", "Fix login|job-a"]);
+    expect(await names("By crew")).toEqual(["crew-gone", "Reviewer|crew-a"]);
+    expect(screen.getByTitle("Add search (job-b)")).toBeTruthy();
   });
 
   it("refetches for a chosen range and shows a daemon error", async () => {
