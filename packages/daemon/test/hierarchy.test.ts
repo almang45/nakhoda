@@ -207,6 +207,29 @@ describe("agent hierarchy", () => {
   });
 
   describe("notes to the parent", () => {
+    it("sends nothing for a workspace whose job is archived, not even when it is removed", async () => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const kid = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: boss.id });
+      const crewId = harness.store.getState().crew[0].id;
+      const job = await harness.addJob({ title: "T", instructions: "I", crewId, autoStart: false });
+      job.status = "done";
+      kid.jobId = job.id;
+      setStatus(kid, "working");
+      setStatus(kid, "done");
+      await settle();
+      expect(sentTo(boss)).toHaveLength(1);
+
+      harness.archiveJobs([job.id]);
+      // The note made the parent busy; a busy parent would only queue the next one and hide a leak.
+      setStatus(boss, "idle");
+      setStatus(kid, "working");
+      setStatus(kid, "done");
+      await settle();
+      await harness.removeWorkspace(kid.id);
+      await settle();
+      expect(sentTo(boss)).toHaveLength(1);
+    });
+
     let parent: Workspace;
     let child: Workspace;
 

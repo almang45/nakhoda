@@ -144,3 +144,51 @@ describe("runJobCommand", () => {
     expect(call).not.toHaveBeenCalled();
   });
 });
+
+describe("runJobCommand rm and prune", () => {
+  const archive = (argv: string[], jobs: unknown[] = []) => {
+    const call = vi.fn(async () => jobs);
+    const lines: string[] = [];
+    return { call, lines, done: runJobCommand(argv, call, { log: (l) => lines.push(l) }, "/repo", "") };
+  };
+
+  it("archives every id and points at a workspace that still exists", async () => {
+    const { call, lines, done } = archive(["job", "rm", "job-1", "job-2"], [{ id: "job-1", title: "A", workspaceId: "ws-1" }, { id: "job-2", title: "B" }]);
+    expect(await done).toBe(true);
+    expect(call).toHaveBeenCalledWith("job_archive", { jobIds: ["job-1", "job-2"] });
+    expect(lines).toEqual(["Archived job-1  A", "  workspace still exists; remove it with: nakhoda kill ws-1", "Archived job-2  B"]);
+  });
+
+  it("prunes at 30d by default and reports when nothing matches", async () => {
+    const { call, lines, done } = archive(["job", "prune"]);
+    await done;
+    expect(call).toHaveBeenCalledWith("job_prune", { olderThan: "30d", dryRun: false });
+    expect(lines).toEqual(["No finished jobs older than 30d."]);
+  });
+
+  it("passes the cutoff and labels a dry run", async () => {
+    const { call, lines, done } = archive(["job", "prune", "--older-than", "7d", "--dry-run"], [{ id: "job-1", title: "A" }]);
+    await done;
+    expect(call).toHaveBeenCalledWith("job_prune", { olderThan: "7d", dryRun: true });
+    expect(lines).toEqual(["Would archive job-1  A"]);
+  });
+
+  it.each([
+    [["job", "rm"], /Missing <job-id>/],
+    [["job", "rm", "job-1", "--force"], /Not a job id: "--force"/],
+    [["job", "prune", "--older-than"], /needs a duration/],
+    [["job", "prune", "--older-than", "--dry-run"], /needs a duration/],
+    [["job", "prune", "--dryrun"], /Unknown argument: --dryrun/],
+  ])("rejects %j without calling the daemon", async (argv, message) => {
+    const { call, done } = archive(argv);
+    await expect(done).rejects.toThrow(message);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each(["rm", "prune"])("prints %s usage", async (sub) => {
+    const { call, lines, done } = archive(["job", sub, "--help"]);
+    await done;
+    expect(lines[0]).toContain(`Usage: nakhoda job ${sub}`);
+    expect(call).not.toHaveBeenCalled();
+  });
+});

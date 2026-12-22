@@ -170,9 +170,19 @@ export interface CrewJob {
   worktree?: boolean;
   /** The worktree the job last ran in; a retry reuses it while it still exists. */
   worktreeInfo?: WorkspaceWorktree;
+  /** Epoch ms a finished job was archived: hidden from the board and `nakhoda crew`, kept so usage rows keep its title. */
+  archivedAt?: number;
   createdAt: number;
   updatedAt: number;
   usage: TokenUsage;
+}
+
+/** One job that was archived, or would be by a dry run. */
+export interface ArchivedJob {
+  id: string;
+  title: string;
+  /** Set only while the job's workspace still exists; archiving never removes it. */
+  workspaceId?: string;
 }
 
 export interface ScheduledPrompt {

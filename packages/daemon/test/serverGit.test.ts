@@ -180,6 +180,37 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await sock("job.send_back", { jobId: "job-missing", feedback: "x" })).error).toMatch(/Job not found/);
   });
 
+  it("archives finished jobs over HTTP and the control socket", async () => {
+    const { jobs, crew } = server.harness.store.getState();
+    const add = async (title: string): Promise<CrewJob> => {
+      const { body } = await post<CrewJob>("/api/jobs", { title, instructions: "x", crewId: crew[0].id, autoStart: false });
+      return jobs.find((j) => j.id === body.id)!;
+    };
+    const del = (id: string) => api<{ error?: string }>(`/api/jobs/${id}`, { method: "DELETE" });
+    const listed = async (args: Record<string, unknown> = {}) =>
+      ((await sock("crew", args)).data as { jobs: CrewJob[] }).jobs.map((j) => j.id);
+
+    const a = await add("A");
+    const b = await add("B");
+    expect((await del("job-missing")).status).toBe(404);
+    expect((await del(a.id)).status).toBe(409);
+    expect((await sock("job_archive", { jobIds: [a.id] })).error).toMatch(/is todo/);
+    expect((await sock("job_archive", { jobIds: ["job-missing"] })).error).toMatch(/Job not found/);
+    expect((await sock("job_archive", { jobIds: a.id })).error).toMatch(/must be an array/);
+
+    a.status = "done";
+    b.status = "failed";
+    b.updatedAt = 0;
+    expect(await del(a.id)).toEqual({ status: 200, body: { id: a.id, title: "A" } });
+    expect(await listed()).toEqual([b.id]);
+    expect((await sock("job_prune", { olderThan: "soon" })).error).toMatch(/olderThan/);
+    expect((await sock("job_prune", { olderThan: "30d", dryRun: true })).data).toEqual([{ id: b.id, title: "B" }]);
+    expect(await listed()).toEqual([b.id]);
+    expect((await sock("job_prune", { olderThan: "30d" })).data).toEqual([{ id: b.id, title: "B" }]);
+    expect(await listed()).toEqual([]);
+    expect((await listed({ all: true })).sort()).toEqual([a.id, b.id].sort());
+  });
+
   it("serves uncommitted changes and per-file diffs over HTTP and the control socket", async () => {
     const ws = (await post<Workspace>("/api/workspaces", { name: "diffy", engine: "shell", backend: "tmux", cwd: repo })).body;
     await fs.writeFile(path.join(repo, "f.txt"), "v2\n");

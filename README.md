@@ -108,6 +108,8 @@ node packages/cli/dist/index.js explain reviewer   # status, its source (hook ev
 node packages/cli/dist/index.js notify "Build & tests passed"
 node packages/cli/dist/index.js job add "Fix auth bug" "Check token refresh" --crew crew-concierge
 node packages/cli/dist/index.js job send-back job-1a2b3c4d "Re-review at the new head"   # same workspace, keeps context
+node packages/cli/dist/index.js job rm job-1a2b3c4d      # archive finished jobs: hidden, not deleted (crew --all lists them)
+node packages/cli/dist/index.js job prune --older-than 30d --dry-run   # finished jobs older than the cutoff
 node packages/cli/dist/index.js ops
 node packages/cli/dist/index.js new --name fixer --worktree --cwd ~/repo   # isolated git worktree
 node packages/cli/dist/index.js checkpoint fixer "before refactor"

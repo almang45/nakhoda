@@ -175,6 +175,8 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId">): string {
 }
 
 export interface HierarchyHost {
+  /** The workspace belongs to an archived job, so its parent gets no more automatic notes. */
+  isArchived(ws: Workspace): boolean;
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
   /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
@@ -328,7 +330,7 @@ export class AgentHierarchy {
 
   private sendAutomaticNote(child: Workspace, text: string): void {
     const parentId = child.parentId;
-    if (!parentId || child.notifyParent === false || this.dying.has(parentId)) return;
+    if (!parentId || child.notifyParent === false || this.dying.has(parentId) || this.host.isArchived(child)) return;
     const parent = this.byId(parentId);
     if (!parent) return;
     if (!acceptsNotes(parent)) {

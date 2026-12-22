@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, CrewMember } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
-  api: { listTemplates: vi.fn(async () => []) },
+  api: { listTemplates: vi.fn(async () => []), archiveJob: vi.fn(async () => ({})) },
 }));
 
+const { api } = await import("../src/api");
 const { CrewBoard } = await import("../src/components/CrewBoard");
 
 const member = { id: "crew-1", name: "Rina", role: "Reviewer", avatarColor: "#6366f1", engine: "claude" } as CrewMember;
@@ -45,5 +46,29 @@ describe("CrewBoard job cards", () => {
     expect(onOpen).toHaveBeenCalledWith("ws-live");
     expect(screen.getByText("Chat closed")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /Send Back/ })).toHaveLength(1);
+  });
+
+  it("archives finished cards only and hides archived ones until asked", () => {
+    const finished = { ...job("a", "ws-gone"), status: "done" } as CrewJob;
+    const archived = { ...job("b", "ws-gone"), status: "failed", archivedAt: 1 } as CrewJob;
+    render(
+      <CrewBoard
+        crew={[member]}
+        jobs={[finished, archived, job("c", "ws-gone")]}
+        onOpenWorkspace={vi.fn()}
+        workspaceIds={new Set()}
+        accounts={[]}
+        defaultAccount={null}
+      />
+    );
+    const buttons = screen.getAllByRole("button", { name: /^Archive / });
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["Archive Job a"]);
+    fireEvent.click(buttons[0]);
+    expect(api.archiveJob).toHaveBeenCalledWith("a");
+
+    expect(screen.queryByText("Job b")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Show archived \(1\)/ }));
+    expect(screen.getByText("Job b")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /^Archive / })).toHaveLength(1);
   });
 });

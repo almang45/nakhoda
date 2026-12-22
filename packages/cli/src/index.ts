@@ -49,10 +49,12 @@ Usage:
   nakhoda interrupt <target>
   nakhoda kill <target>
   nakhoda notify <message>
-  nakhoda crew
+  nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
   nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]  (exit 75: queued, all profiles over cap)
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
+  nakhoda job rm <job-id>... | job prune [--older-than 30d] [--dry-run]
+                            archive done or failed jobs (hidden, not deleted); workspaces are left alone
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)
@@ -308,7 +310,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "crew") {
-    const data = await callSocket("crew");
+    const data = await callSocket("crew", { all: argv.includes("--all") });
     console.log(JSON.stringify(data, null, 2));
     return;
   }

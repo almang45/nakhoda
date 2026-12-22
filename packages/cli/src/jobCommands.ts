@@ -1,3 +1,5 @@
+import type { ArchivedJob } from "@nakhoda/shared";
+
 type SocketCall = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 interface CommandIo {
@@ -11,11 +13,15 @@ export const EXIT_JOB_QUEUED = 75;
 
 const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]\n  exit 75: job created but queued (all profiles over cap); it does not run until restarted";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
+const RM_USAGE = "Usage: nakhoda job rm <job-id>...\n  archives done or failed jobs; their workspaces are left alone";
+const PRUNE_USAGE = "Usage: nakhoda job prune [--older-than 30d] [--dry-run]\n  archives done or failed jobs last updated before the cutoff (hours or days: 12h, 30d)";
 
-/** Handles `nakhoda job add|send-back ...`; returns false for any other command. */
+/** Handles `nakhoda job add|send-back|rm|prune ...`; returns false for any other command. */
 export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string, fromWorkspace = process.env.NAKHODA_WORKSPACE): Promise<boolean> {
   if (argv[0] !== "job") return false;
   if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io);
+  if (argv[1] === "rm") return archiveJobs(argv.slice(2), call, io);
+  if (argv[1] === "prune") return pruneJobs(argv.slice(2), call, io);
   if (argv[1] !== "add") return false;
   const args = argv.slice(2);
   if (args.some((a) => a === "-h" || a === "--help")) {
@@ -73,5 +79,47 @@ async function sendBack(args: string[], call: SocketCall, io: CommandIo): Promis
   if (!feedback) throw new Error(`Missing <feedback> for job send-back\n${SEND_BACK_USAGE}`);
   const job = await call("job.send_back", { jobId, feedback });
   io.log(JSON.stringify(job, null, 2));
+  return true;
+}
+
+const wantsUsage = (args: string[]): boolean => args.some((a) => a === "-h" || a === "--help");
+
+function printArchived(jobs: ArchivedJob[], verb: string, io: CommandIo): void {
+  for (const j of jobs) {
+    io.log(`${verb} ${j.id}  ${j.title}`);
+    if (j.workspaceId) io.log(`  workspace still exists; remove it with: nakhoda kill ${j.workspaceId}`);
+  }
+}
+
+async function archiveJobs(args: string[], call: SocketCall, io: CommandIo): Promise<boolean> {
+  if (wantsUsage(args)) {
+    io.log(RM_USAGE);
+    return true;
+  }
+  if (args.length === 0) throw new Error(`Missing <job-id> for job rm\n${RM_USAGE}`);
+  const bad = args.find((a) => !a.trim() || a.startsWith("-"));
+  if (bad !== undefined) throw new Error(`Not a job id: "${bad}"\n${RM_USAGE}`);
+  printArchived((await call("job_archive", { jobIds: args })) as ArchivedJob[], "Archived", io);
+  return true;
+}
+
+async function pruneJobs(args: string[], call: SocketCall, io: CommandIo): Promise<boolean> {
+  if (wantsUsage(args)) {
+    io.log(PRUNE_USAGE);
+    return true;
+  }
+  let olderThan = "30d";
+  let dryRun = false;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--dry-run") dryRun = true;
+    else if (args[i] === "--older-than") {
+      const value = args[++i];
+      if (!value || value.startsWith("-")) throw new Error(`--older-than needs a duration\n${PRUNE_USAGE}`);
+      olderThan = value;
+    } else throw new Error(`Unknown argument: ${args[i]}\n${PRUNE_USAGE}`);
+  }
+  const jobs = (await call("job_prune", { olderThan, dryRun })) as ArchivedJob[];
+  if (jobs.length === 0) io.log(`No finished jobs older than ${olderThan}.`);
+  printArchived(jobs, dryRun ? "Would archive" : "Archived", io);
   return true;
 }
