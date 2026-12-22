@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
 
+const focus = vi.hoisted(() => vi.fn());
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
@@ -10,7 +11,7 @@ vi.mock("@xterm/xterm", () => ({
     loadAddon = vi.fn();
     attachCustomKeyEventHandler = vi.fn();
     open = vi.fn();
-    focus = vi.fn();
+    focus = focus;
     write = vi.fn();
     writeln = vi.fn();
     dispose = vi.fn();
@@ -59,6 +60,20 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("TerminalPane focus", () => {
+  it("drops a request made while focus is held and does not replay it on release", () => {
+    focus.mockClear();
+    const { rerender } = render(<TerminalPane workspace={base} focusRequest={1} holdFocus />);
+    rerender(<TerminalPane workspace={base} focusRequest={1} />);
+    expect(focus).not.toHaveBeenCalled();
+    rerender(<TerminalPane workspace={base} focusRequest={2} />);
+    expect(focus).toHaveBeenCalledOnce();
+    rerender(<TerminalPane workspace={base} focusRequest={2} holdFocus />);
+    rerender(<TerminalPane workspace={base} focusRequest={2} />);
+    expect(focus).toHaveBeenCalledOnce();
+  });
 });
 
 describe("TerminalPane connection", () => {

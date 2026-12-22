@@ -50,11 +50,16 @@ vi.mock("../src/keymap/defaults", async (importActual) => {
 vi.mock("../src/components/TerminalPane", async () => {
   const { registerPane } = await import("../src/keymap/paneRegistry");
   return {
-    TerminalPane: ({ workspace, focusRequest, findHint }: { workspace: Workspace; focusRequest?: number | null; findHint?: string | null }) => {
+    TerminalPane: ({ workspace, focusRequest, holdFocus, findHint }: { workspace: Workspace; focusRequest?: number | null; holdFocus?: boolean; findHint?: string | null }) => {
       const root = useRef<HTMLDivElement | null>(null);
       const [finding, setFinding] = useState(false);
+      // As the real pane does (terminalPaneExit.test.tsx covers that one).
+      const held = useRef(holdFocus);
       useEffect(() => {
-        if (focusRequest != null) root.current?.querySelector("textarea")?.focus();
+        held.current = holdFocus;
+      }, [holdFocus]);
+      useEffect(() => {
+        if (focusRequest != null && !held.current) root.current?.querySelector("textarea")?.focus();
       }, [focusRequest]);
       useEffect(() => (root.current ? registerPane(workspace.id, { root: root.current, openFind: () => setFinding(true) }) : undefined), [workspace.id]);
       return (
@@ -259,6 +264,32 @@ describe("App command palette (Linux defaults)", () => {
     FakeSocket.last?.emit(snapshot([ws("a")], []));
     expect(shown()).toEqual(["a"]);
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Command palette" }));
+  });
+
+  it("leaves the keyboard where it was when it closes, also when that was nowhere", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    palette();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not change which split pane Tab from the sidebar goes back to", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    press(window, { ctrlKey: true, shiftKey: true, key: "D", code: "KeyD" });
+    // Pane a holds the focus request; b is the one last typed in.
+    screen.getByLabelText("b input").focus();
+    const launch = screen.getByTitle("New Agent or Terminal");
+    launch.focus();
+    palette();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.activeElement).toBe(launch);
+    fireEvent.keyDown(launch, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByLabelText("b input"));
   });
 
   it("closes the workspace from the palette like the chord does", () => {
