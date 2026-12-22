@@ -251,7 +251,8 @@ filesystems where the file watch does not fire) and applies without a restart:
 { "cmd-shift-j": "workspace.next", "ctrl-1": null, "alt-9": "space.select:9" }
 ```
 
-Chords are `ctrl`, `alt`, `cmd`, `shift` plus a key, joined by `-`; `null` unbinds a default. Invalid entries are listed
+Chords are `ctrl`, `alt`, `cmd`, `shift` plus a key, joined by `-`; `null` unbinds a default. Off macOS, Alt plus the
+number row is always `alt-0`…`alt-9`: an AZERTY entry recorded in 0.3.9 as `alt-&` or similar no longer fires; record it again. Invalid entries are listed
 in Settings and logged (`invalid_binding`), the rest still apply, and the file is never rewritten by a failed load.
 While the file has problems, Settings does not edit it and `PUT` answers 409: a save would drop the entries the
 daemon could not read. A `PUT` over a hand edit the daemon had not loaded yet also answers 409, once: the edit is
