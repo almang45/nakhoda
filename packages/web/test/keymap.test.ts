@@ -41,6 +41,14 @@ describe("chordOf", () => {
     expect(chordOf(key({ altKey: true, key: "∂", code: "KeyD" }))).toBe("alt-d");
   });
 
+  it("reads Alt+digit from the number row on layouts that type ASCII symbols there", () => {
+    // French AZERTY on Linux, then a German Mac.
+    expect(chordOf(key({ altKey: true, key: "&", code: "Digit1" }))).toBe("alt-1");
+    expect(chordOf(key({ altKey: true, key: "(", code: "Digit5" }))).toBe("alt-5");
+    expect(chordOf(key({ altKey: true, key: "[", code: "Digit5" }))).toBe("alt-5");
+    expect(chordOf(key({ ctrlKey: true, key: "&", code: "Digit1" }))).toBe("ctrl-&");
+  });
+
   it("reads shifted punctuation by physical key and named keys by name", () => {
     expect(chordOf(key({ ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" }))).toBe("ctrl-shift-]");
     expect(chordOf(key({ metaKey: true, shiftKey: true, key: "P", code: "KeyP" }))).toBe("cmd-shift-p");

@@ -57,6 +57,8 @@ export function chordOf(e: ChordEvent): string | null {
  * types another character (Option+1 is "¡", Option+U a dead key) and Shift turns "]" into "}".
  */
 function keyName(e: ChordEvent): string | undefined {
+  // Alt+digit is the number row on every layout: AZERTY types "&" there, Option+5 on a German Mac "[".
+  if (e.altKey && /^Digit\d$/.test(e.code)) return physicalKey(e.code);
   const shiftedSymbol = e.shiftKey && e.key.length === 1 && !/[a-z]/i.test(e.key);
   // eslint-disable-next-line no-control-regex
   if (!NO_CHARACTER.has(e.key) && !/[^\x00-\x7f]/.test(e.key) && !shiftedSymbol) return e.key.toLowerCase();
