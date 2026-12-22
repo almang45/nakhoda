@@ -334,6 +334,40 @@ describe("project brief in the agent context", () => {
     expect((await harness.usage.read(0, 3_000)).map((r) => [r.workspaceId, r.ts])).toEqual([[first.id, 1_000], [second.id, 1_000]]);
   });
 
+  describe("usage of a turn whose repo lookup is slow", () => {
+    const usage = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 };
+    const chat = () => harness.chat as unknown as { turns: { cb: { onUsage: (u: object) => void } }[] };
+    /** A chat with one sent turn in a folder whose stat answers only when `answer` does. */
+    const slowTurn = async (answer: Promise<void>) => {
+      const cwd = path.join(dir, "stalled");
+      const slowWs = await harness.createWorkspace({ engine: "claude", cwd });
+      await harness.sendMessage(slowWs.id, "slow");
+      const stat = fs.stat;
+      const spy = vi.spyOn(fs, "stat").mockImplementation((async (p: string) => {
+        if (p === cwd) await answer;
+        return stat(p);
+      }) as typeof fs.stat);
+      return { id: slowWs.id, spy };
+    };
+
+    it("looks other workspaces up meanwhile, and logs their turns after a lookup that never returns", async () => {
+      const slow = await slowTurn(new Promise(() => undefined));
+      const other = await harness.createWorkspace({ engine: "claude", cwd: path.join(dir, "gone") });
+      await harness.sendMessage(other.id, "two");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        for (const t of chat().turns) t.cb.onUsage(usage);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(slow.spy).toHaveBeenCalledWith(path.join(dir, "gone"));
+        await vi.advanceTimersByTimeAsync(5_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(2));
+      expect((await harness.usage.read(0, Date.now() + 1)).map((r) => [r.workspaceId, r.repo])).toEqual([[slow.id, null], [other.id, null]]);
+    });
+  });
+
   it("launches tmux and chat Claude with --mcp-config=<path> as one argument, ahead of --settings", () => {
     Object.assign((harness as unknown as { agentStatus: object }).agentStatus, { settingsPath: "/data/hooks/claude-settings.json" });
     const agentCommand = (harness as unknown as { agentCommand: (w: object, c: string, e?: string[]) => string[] }).agentCommand.bind(harness);

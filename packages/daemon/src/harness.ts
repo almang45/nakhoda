@@ -117,6 +117,16 @@ const STATUS_POLL_MS = 3_000;
 
 const DEFAULT_MAX_MESSAGES = 500;
 
+// Git has its own cap, but the stat before it can hang on a stalled mount.
+const USAGE_REPO_TIMEOUT_MS = 5_000;
+
+/** What `work` resolves to, or `fallback` when that takes longer than `ms`. */
+function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const cut = new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), ms)));
+  return Promise.race([work, cut]).finally(() => clearTimeout(timer));
+}
+
 function skippedNote(result: RollbackResult): string {
   const skipped = result.skippedPaths ?? [];
   return skipped.length > 0 ? ` Left untouched: ${skipped.join(", ")}.` : "";
@@ -1276,8 +1286,10 @@ export class NakhodaHarness {
   private async recordTurnUsage(ws: Workspace, u: TurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
     // The turn's time and place in the log: git may answer a later turn first, so neither may depend on its await.
     const ts = Date.now();
+    // Started outside the queue, so slow lookups run side by side and hold up later turns for one time limit at most.
+    const lookup = within(gitTopLevel(ws.cwd).catch(() => null), USAGE_REPO_TIMEOUT_MS, null);
     await serialized("turn-usage", async () => {
-      const repo = await gitTopLevel(ws.cwd).catch(() => null);
+      const repo = await lookup;
       await this.usage.append({
         ts,
         kind: "turn",
