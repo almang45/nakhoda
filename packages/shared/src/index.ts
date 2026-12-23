@@ -83,6 +83,8 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** The terminal runs a newer session that nobody has spoken in yet; `sessionId` still names the one before it. */
+  sessionUnused?: boolean;
   /** Claude's own transcript of `sessionId` (tmux only), as its hooks reported it. */
   transcriptPath?: string;
   /** Transcript time up to which a tmux job's tokens are already in `usage`. */
