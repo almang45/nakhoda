@@ -87,6 +87,7 @@ describe("children on tmux", () => {
   afterEach(async () => {
     harness.stop();
     await harness.store.flush();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
@@ -503,7 +504,16 @@ describe("children on tmux", () => {
       expect(commands()).toHaveLength(5);
     });
 
+    /** Puts the transcript where Claude, and so the resume check, looks for it. */
+    const inConfigDir = async () => {
+      vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+      await fs.mkdir(path.join(dir, "projects", "p"), { recursive: true });
+      transcript = path.join(dir, "projects", "p", `${SESSION}.jsonl`);
+      await fs.writeFile(transcript, "");
+    };
+
     it("keeps it when the child's session is resumed", async () => {
+      await inConfigDir();
       const { ws } = await start((await boss()).id);
       await hook(ws, "SessionStart");
       await harness.ensureTerminalSession(ws, "resume");
@@ -518,8 +528,7 @@ describe("children on tmux", () => {
       };
       /** A started child, past its time to connect. */
       const launched = async () => {
-        await fs.mkdir(path.join(dir, "projects", "p"), { recursive: true });
-        transcript = path.join(dir, "projects", "p", `${SESSION}.jsonl`);
+        await inConfigDir();
         const { ws } = await start((await boss()).id);
         const now = Date.now();
         await check(now + 60_000);
