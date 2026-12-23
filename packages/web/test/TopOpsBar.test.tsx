@@ -165,6 +165,31 @@ describe("needs you", () => {
     expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
   });
 
+  it("does not open again by itself once it ran empty", () => {
+    const base = ops(null);
+    const bar = (needsYou: string[]) => (
+      <TopOpsBar
+        ops={{ ...base, andon: { ...base.andon, lamp: needsYou.length > 0 ? "red" : "green", blockedCount: needsYou.length, needsYou } }}
+        splitMode={false}
+        onToggleSplit={vi.fn()}
+        opsDrawerOpen={false}
+        onToggleOpsDrawer={vi.fn()}
+        onOpsUpdated={vi.fn()}
+        onOpenSettings={vi.fn()}
+        workspaces={[{ id: "a", name: "a", status: "blocked", activity: "", updatedAt: 1 } as Workspace]}
+        spaces={[]}
+        onOpenWorkspace={vi.fn()}
+      />
+    );
+    const list = () => screen.queryByRole("region", { name: "Needs you" });
+    const view = render(bar(["a"]));
+    fireEvent.click(screen.getByRole("button", { name: "1 needs you" }));
+    expect(list()).toBeTruthy();
+    view.rerender(bar([]));
+    view.rerender(bar(["a"]));
+    expect(list()).toBeNull();
+  });
+
   it("is not a link while nothing waits", () => {
     openAccounts(ops(null));
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "All clear" }).disabled).toBe(true);

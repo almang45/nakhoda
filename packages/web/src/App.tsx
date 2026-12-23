@@ -430,6 +430,11 @@ export function App() {
     api.markRead(urgent.id).catch((err: unknown) => console.warn("[nakhoda] could not mark workspace read", err));
   };
 
+  /** Opening a workspace also acknowledges its error, so the andon lamp stops counting it. */
+  const markSeen = (w: Workspace) => {
+    if (w.unread > 0 || w.needsAttention || w.status === "error") api.markRead(w.id).catch(console.warn);
+  };
+
   const moveWorkspace = (delta: 1 | -1) => {
     if (treeRows.length === 0) return;
     const idx = treeRows.findIndex((r) => r.workspace.id === activeId);
@@ -439,13 +444,9 @@ export function App() {
     const next = treeRows[(from + delta + treeRows.length) % treeRows.length]?.workspace;
     if (next) {
       showWorkspace(next.id);
+      markSeen(next);
       setNav("workspace");
     }
-  };
-
-  /** Opening a workspace also acknowledges its error, so the andon lamp stops counting it. */
-  const markSeen = (w: Workspace) => {
-    if (w.unread > 0 || w.needsAttention || w.status === "error") api.markRead(w.id).catch(console.warn);
   };
 
   /** Shows a workspace, switching the space filter when it lives in another space. */

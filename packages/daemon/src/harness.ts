@@ -126,8 +126,6 @@ export type EventListener = (event: ServerEvent) => void;
 const OPS_POLL_MS = 15_000;
 // Coalesces a burst of status changes (hook events arrive in clusters) into one lamp update.
 const ANDON_SYNC_MS = 250;
-/** What can change which workspaces the lamp counts. */
-const ANDON_EVENTS: ReadonlySet<ServerEvent["type"]> = new Set(["workspace_updated", "workspace_removed", "jobs_updated", "spaces_updated"]);
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
 // One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
@@ -268,6 +266,9 @@ export function parseOlderThan(raw: unknown): number {
   return Number(m[1]) * PRUNE_UNIT_MS[m[2] as keyof typeof PRUNE_UNIT_MS];
 }
 
+/** `startedAt`: when the call was made, which can be before the caller asked. */
+type ListedSessions = AccountSessions & { startedAt: number };
+
 export class NakhodaHarness {
   readonly store: DataStore;
   readonly tmux = new TmuxBackend();
@@ -310,7 +311,7 @@ export class NakhodaHarness {
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
   /** Running `claude agents` calls, by account and config dir. */
-  private readonly sessionLists = new Map<string, Promise<AccountSessions>>();
+  private readonly sessionLists = new Map<string, Promise<ListedSessions>>();
   /** What failed in the last status listing: accounts, and "ps" for the process list. */
   private readonly failedListings = new Set<string>();
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
@@ -411,12 +412,11 @@ export class NakhodaHarness {
     this.subscribe((event) => this.hierarchy.onEvent(event));
     // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
     this.subscribe((event) => {
-      if (!ANDON_EVENTS.has(event.type)) return;
+      if (event.type !== "workspace_updated" && event.type !== "workspace_removed") return;
       // Before the first snapshot nothing can be synced; recording the key then would skip the change for good.
       if (!this.opsCache) return;
       // Streamed chat messages and title changes also emit workspace_updated; only lamp changes need a sync.
-      const state = this.store.getState();
-      const key = state.workspaces.map((w) => `${w.id}:${andonLamp(w, state)}`).join();
+      const key = this.store.getState().workspaces.map((w) => `${w.id}:${andonLamp(w)}`).join();
       if (key === this.andonKey) return;
       this.andonKey = key;
       this.scheduleAndonSync();
@@ -622,10 +622,10 @@ export class NakhodaHarness {
   private async syncAndon(): Promise<void> {
     try {
       const state = this.store.getState();
-      await this.ops.syncAndonBridge(state, !state.settings.disabledMods.includes("andon"));
+      await this.ops.syncAndonBridge(state.workspaces, !state.settings.disabledMods.includes("andon"));
       if (!this.opsCache || this.stopped) return;
       const prev = this.opsCache.andon;
-      const andon = this.ops.andonState(this.store.getState());
+      const andon = this.ops.andonState(this.store.getState().workspaces);
       this.opsCache = { ...this.opsCache, andon };
       const changed =
         !prev ||
@@ -805,12 +805,12 @@ export class NakhodaHarness {
 
   private async opsSnapshot(): Promise<OpsSnapshot> {
     const state = this.store.getState();
-    const snap = await this.ops.snapshot(state, {
+    const snap = await this.ops.snapshot(state.workspaces, {
       defaultAccount: state.settings.defaultClaudeAccount,
       disabledMods: state.settings.disabledMods,
     });
     // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
-    return { ...snap, andon: this.ops.andonState(this.store.getState()) };
+    return { ...snap, andon: this.ops.andonState(this.store.getState().workspaces) };
   }
 
   getSettings(): NakhodaSettings {
@@ -873,8 +873,9 @@ export class NakhodaHarness {
         if (live) {
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
-          // Hook and listing activity ("Using Bash…") and a blocked reason are more useful than the foreground command.
-          if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.statusSource?.kind !== "listing" && w.status !== "blocked") {
+          // Hook and listing activity ("Using Bash…") and a blocked or error reason are more useful than the foreground command.
+          const told = w.statusSource?.kind === "hook" || w.statusSource?.kind === "listing" || w.status === "blocked" || w.status === "error";
+          if (w.activity !== nextActivity && !told) {
             w.activity = nextActivity;
             touched.add(w);
           }
@@ -1039,7 +1040,7 @@ export class NakhodaHarness {
    * One `claude agents` call per account at a time, shared by everyone who asks while it runs; with `fresh`, the next one.
    * Attached agents that moved to another session (/clear) since the last look get that session recorded.
    */
-  private async listSessions(account: string, opts: { configDir?: string; fresh?: boolean } = {}): Promise<AccountSessions> {
+  private async listSessions(account: string, opts: { configDir?: string; fresh?: boolean } = {}): Promise<ListedSessions> {
     const key = `${account}:${opts.configDir ?? ""}`;
     const running = this.sessionLists.get(key);
     if (running && !opts.fresh) return running;
@@ -1048,10 +1049,11 @@ export class NakhodaHarness {
     const next = this.sessionLists.get(key);
     if (next) return next;
     const env = this.backgroundListEnv(account);
+    const startedAt = Date.now();
     const list = listAccountSessions(account, opts.configDir ? { ...env, CLAUDE_CONFIG_DIR: opts.configDir } : env)
       .then((listed) => {
         this.recordAttachedSessions(account, listed);
-        return listed;
+        return { ...listed, startedAt };
       })
       .finally(() => this.sessionLists.delete(key));
     this.sessionLists.set(key, list);
@@ -1080,18 +1082,18 @@ export class NakhodaHarness {
   /** Status of attached background sessions and of Claude started by hand, which have no hooks. Runs Claude only while one is on screen. */
   private async pollListings(): Promise<void> {
     try {
-      const hookless = this.store.getState().workspaces.filter((w) => (w.claudeBg || w.byHand) && w.externalRef);
+      const hookless = this.store.getState().workspaces.filter((w) => ((w.claudeBg && !w.agentExited) || w.byHand) && w.externalRef);
       if (hookless.length === 0) return;
       const live = new Map((await this.tmux.listSessions()).map((s) => [s.name, s]));
       const shown = hookless.filter((w) => live.has(w.externalRef ?? ""));
-      const attached = shown.filter((w) => w.claudeBg);
+      const attached = shown.filter((w) => w.claudeBg && !w.agentExited);
       const byHand = shown.filter((w) => w.byHand);
       const accounts = new Set(attached.map((w) => w.account ?? DEFAULT_BG_ACCOUNT));
       // Which account the user started is only known once a listing has it.
       const all = byHand.some((w) => !w.byHand?.account) ? await this.backgroundAccounts() : [];
       for (const a of [...byHand.flatMap((w) => w.byHand?.account ?? []), ...all]) accounts.add(a);
       const startedAt = Date.now();
-      const lists = new Map<string, AccountSessions | undefined>();
+      const lists = new Map<string, ListedSessions | undefined>();
       await Promise.all(
         [...accounts].map(async (a) => {
           const listed = await this.statusListing(a);
@@ -1107,7 +1109,7 @@ export class NakhodaHarness {
     }
   }
 
-  private async statusListing(account: string): Promise<AccountSessions | undefined> {
+  private async statusListing(account: string): Promise<ListedSessions | undefined> {
     try {
       const listed = await this.listSessions(account);
       this.failedListings.delete(account);
@@ -1132,12 +1134,12 @@ export class NakhodaHarness {
     }
   }
 
-  private applyAttached(attached: Workspace[], listed: AccountSessions | undefined, startedAt: number): void {
+  private applyAttached(attached: Workspace[], listed: ListedSessions | undefined, startedAt: number): void {
     for (const ws of attached) {
-      // Closed, or resumed as a session of its own, while Claude was answering.
-      if (this.stopped || !ws.claudeBg || this.findWorkspace(ws.id) !== ws) continue;
+      // Closed, left for a shell, or resumed as a session of its own, while Claude was answering.
+      if (this.stopped || !ws.claudeBg || ws.agentExited || this.findWorkspace(ws.id) !== ws) continue;
       const { id } = ws.claudeBg;
-      this.agentStatus.applyListed(ws, listed?.agents.find((a) => a.id === id)?.state, startedAt);
+      this.agentStatus.applyListed(ws, listed?.agents.find((a) => a.id === id)?.state, listed?.startedAt ?? startedAt);
     }
   }
 
@@ -1310,7 +1312,7 @@ export class NakhodaHarness {
     if (this.backgroundAttaches.has(key)) throw new ValidationError(`Background session ${id} is already being attached`);
     this.backgroundAttaches.add(key);
     try {
-      const agent = (await this.listSessions(account)).agents.find((a) => a.id === id);
+      const agent = (await this.listSessions(account, { fresh: true })).agents.find((a) => a.id === id);
       if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
       const resumed = this.resumedAs(agent);
       if (resumed) throw new ValidationError(`Background session ${id} continues in "${workspaceLabel(resumed)}"`);
@@ -2177,6 +2179,10 @@ export class NakhodaHarness {
       sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
     });
     if (!created) return false;
+    // What Claude lists for the attached session says nothing about what runs here now.
+    if (ws.statusSource?.kind === "listing" && (asShell || sessionId)) {
+      this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
+    }
     if (sessionId && (ws.claudeBg || hand || ws.handSession || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId, hand);
     this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
     ws.remoteControl = undefined;
@@ -2426,6 +2432,15 @@ export class NakhodaHarness {
     if (ws.status === "error") ws.errorSeenAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
+  }
+
+  /** Deciding on a job settles the errors its workspaces have now; a later one there counts again. */
+  private settleJobErrors(job: CrewJob, except?: Workspace): void {
+    for (const ws of this.store.getState().workspaces) {
+      if (ws === except || ws.jobId !== job.id || ws.status !== "error") continue;
+      ws.errorSeenAt = Date.now();
+      this.emit({ type: "workspace_updated", workspace: ws });
+    }
   }
 
   // ---- Agent context, memory & transcripts ----
@@ -3131,6 +3146,8 @@ export class NakhodaHarness {
         throw err;
       }
     }
+    // Retried: the earlier workspaces are done with, but not one that failed right away.
+    this.settleJobErrors(job, ws);
     job.engine = ws.engine;
     if (ws.worktree) job.worktreeInfo = ws.worktree;
     this.store.scheduleSave();
@@ -3293,6 +3310,7 @@ export class NakhodaHarness {
       job.pendingRound = undefined;
       closeRound(job);
       job.updatedAt = Date.now();
+      this.settleJobErrors(job);
     } else {
       const text = feedback?.trim();
       if (!text) throw new ValidationError("feedback is required to send a job back");
@@ -3333,7 +3351,10 @@ export class NakhodaHarness {
   private archive(jobs: CrewJob[]): ArchivedJob[] {
     const fresh = jobs.filter((j) => j.archivedAt === undefined);
     if (fresh.length > 0) {
-      for (const job of fresh) job.archivedAt = Date.now();
+      for (const job of fresh) {
+        job.archivedAt = Date.now();
+        this.settleJobErrors(job);
+      }
       this.store.scheduleSave();
       this.emitJobs();
       logEvent("info", "crew", "jobs_archived", { jobIds: fresh.map((j) => j.id) });

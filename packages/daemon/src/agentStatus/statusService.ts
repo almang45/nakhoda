@@ -83,6 +83,7 @@ export class AgentStatusService {
   // Workspace id -> when its last hook arrived.
   private readonly lastHookAt = new Map<string, number>();
   private readonly screenJudgedAt = new Map<string, number>();
+  private readonly enteredAt = new Map<string, number>();
 
   constructor(
     private readonly deps: AgentStatusDeps,
@@ -370,6 +371,11 @@ export class AgentStatusService {
     return outcome;
   }
 
+  /** The user pressed Enter in the workspace's terminal. */
+  noteEnter(workspaceId: string): void {
+    this.enteredAt.set(workspaceId, Date.now());
+  }
+
   /**
    * The state `claude agents` lists for a session that has no hooks, read from a call started at `startedAt`.
    * undefined means Claude could not say: the last known status stays, marked as unknown.
@@ -377,13 +383,14 @@ export class AgentStatusService {
   applyListed(ws: Workspace, state: string | undefined, startedAt: number): void {
     if (this.usesHooks(ws)) return;
     const from = ws.statusSource;
+    // Also when Claude could not say: a session that ended meanwhile is not "unknown".
+    if (from && from.kind !== "listing" && from.at + LISTING_SETTLE_MS > startedAt) return;
     const listed = state === undefined ? undefined : LISTED.get(state);
     if (!listed || state === undefined) {
       // What a rule recognised on the screen meanwhile is better than nothing.
       if (from?.kind !== "screen" || from.rule === QUIET_GUESS) this.markUnknown(ws);
       return;
     }
-    if (from && from.kind !== "listing" && from.at + LISTING_SETTLE_MS > startedAt) return;
     let { status, activity } = listed;
     // "done" means a turn ended; a session that was not seen working stays as it was.
     if (status === "done" && ws.status !== "working" && ws.status !== "blocked" && ws.status !== "done") {
@@ -452,7 +459,9 @@ export class AgentStatusService {
         // A hook that arrived during the read knows better.
         if (!this.isHookStale(ws, live.activity, now)) continue;
       }
-      if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
+      // New output alone is no new error: opening the terminal redraws the old one. Enter means the user tried again.
+      const retried = status === "error" && (this.enteredAt.get(ws.id) ?? 0) > (ws.statusSource?.at ?? 0);
+      if (status === ws.status && !retried && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;
       if (hookDriven) {
@@ -462,7 +471,8 @@ export class AgentStatusService {
         kind: "screen",
         rule: match.rule,
         detail: match.detail,
-        at: now,
+        // The same error, now read from the screen, keeps its time.
+        at: status === "error" && ws.status === "error" && !retried ? (ws.statusSource?.at ?? now) : now,
       });
     }
   }
@@ -497,6 +507,7 @@ export class AgentStatusService {
     this.approvals.forgetSession(workspaceId);
     this.lastHookAt.delete(workspaceId);
     this.screenJudgedAt.delete(workspaceId);
+    this.enteredAt.delete(workspaceId);
   }
 
   stop(): void {

@@ -168,7 +168,7 @@ describe("Claude started by hand", () => {
     lists({ work: [session(CLAUDE, S1, "blocked")] });
     await poll();
     expect(ws).toMatchObject({ status: "blocked", needsAttention: true });
-    expect(harness().ops.andonState(state()).needsYou).toEqual([ws.id]);
+    expect(harness().ops.andonState(state().workspaces).needsYou).toEqual([ws.id]);
     lists({ work: [session(CLAUDE, S1, "done")] });
     await poll();
     expect(ws).toMatchObject({ status: "done", needsAttention: false });
