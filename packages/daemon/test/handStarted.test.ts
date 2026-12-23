@@ -92,10 +92,12 @@ describe("Claude started by hand", () => {
   const state = () => server.harness.store.getState();
   let activity = 1;
 
-  const transcript = async (account: string, id: string) => {
+  const said = { type: "user", message: { content: "hi" } };
+  const cleared = { type: "user", message: { content: "<command-name>/clear</command-name>" } };
+  const transcript = async (account: string, id: string, entry: object = said) => {
     const project = path.join(home, account === "default" ? ".claude" : `.claude-${account}`, "projects", "-slug");
     await fs.mkdir(project, { recursive: true });
-    await fs.writeFile(path.join(project, `${id}.jsonl`), "{}\n");
+    await fs.writeFile(path.join(project, `${id}.jsonl`), `${JSON.stringify(entry)}\n`);
   };
   /** What each account lists; an Error makes its listing fail. */
   const lists = (by: Record<string, OpenSession[] | Error>) =>
@@ -266,6 +268,7 @@ describe("Claude started by hand", () => {
     lists({ work: [session(CLAUDE, S1, "done")] });
     await poll();
     lists({ work: [session(CLAUDE, S2, "done")] });
+    await transcript("work", S2, cleared);
     await poll();
     expect(ws.handSession?.id).toBe(S1);
     await transcript("work", S2);
@@ -344,7 +347,8 @@ describe("Claude started by hand", () => {
       return result;
     };
     expect(await recorded("Work", "work", S1)).toEqual({ id: S1, account: "work" });
-    expect(await recorded("Work", "home", S2)).toBeUndefined();
+    // A pin keeps its account out of the other spaces, not the other accounts out of its own.
+    expect(await recorded("Work", "home", S2)).toEqual({ id: S2, account: "home" });
     expect(await recorded("Other", "work", S1)).toBeUndefined();
     expect(await recorded("Other", "home", S2)).toEqual({ id: S2, account: "home" });
   });
@@ -359,6 +363,59 @@ describe("Claude started by hand", () => {
     await poll();
     expect(ws).toMatchObject({ status: "working", byHand: { account: "work" } });
     expect(ws.handSession).toBeUndefined();
+  });
+
+  it("waits for every named account before it takes a process for the default account's", async () => {
+    addSpace("Work", "work");
+    await fs.mkdir(path.join(home, ".claude"));
+    for (const account of ["work", "default"]) await transcript(account, S1);
+    const ws = await shell();
+    foreground(ws, "claude");
+    lists({ default: [session(CLAUDE, S1, "working")], work: new Error("timeout") });
+    await poll();
+    expect(ws).toMatchObject({ status: "working", byHand: {} });
+    expect(ws.handSession).toBeUndefined();
+    lists({ default: [session(CLAUDE, S1, "working")], work: [session(CLAUDE, S1, "working")] });
+    await poll();
+    expect(ws.byHand?.account).toBe("work");
+    expect(ws.handSession).toBeUndefined();
+  });
+
+  it("follows a session that was moved to another account", async () => {
+    const ws = await shell();
+    foreground(ws, "claude");
+    for (const account of ["work", "home"]) {
+      await transcript(account, S1);
+      lists({ [account]: [session(CLAUDE, S1, "done")] });
+      // Known to run on one account, so only that one is asked.
+      ws.byHand = {};
+      await poll();
+      expect(ws.handSession).toEqual({ id: S1, account });
+    }
+  });
+
+  it.each(["refused here", "gone"])("resumes the workspace's own session when the one started by hand is %s", async (why) => {
+    const ws = await exited();
+    ws.handSession = { id: S1, account: "home" };
+    if (why === "refused here") {
+      addSpace("Home", "home");
+      await transcript("home", S1);
+    }
+    expect(await harness().resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+    tmux().hasSession.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await harness().ensureTerminalSession(ws, "resume");
+    expect(tmux().ensureSession.mock.calls.at(-1)![0].command.at(-1)).toBe(`--resume=${S3}`);
+    expect(ws).toMatchObject({ engine: "claude:work", account: "work", sessionId: S3 });
+  });
+
+  it("does not count the turns run by hand once their session is resumed", async () => {
+    const ws = await shell();
+    ws.createdAt = 1;
+    await transcript("work", S1);
+    ws.handSession = { id: S1, account: "work" };
+    const before = Date.now();
+    await harness().ensureTerminalSession(ws, "resume");
+    expect(ws.usageAt).toBeGreaterThanOrEqual(before);
   });
 
   it("does not resume a recorded session whose account the workspace may no longer use", async () => {

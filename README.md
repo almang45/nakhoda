@@ -353,10 +353,12 @@ jobs, schedules, notes) are refused, because the shell would run them as command
 that shell, or in a raw shell workspace, shows its real status (see [Agent status](#agent-status-hooks-and-screen-rules))
 but still receives no prompts: they would reach the shell the moment it exits. Its session is saved once it has a
 conversation, follows `/clear`, and is what **Resume** continues after you left it or the terminal was killed; resuming
-it in a raw shell turns that workspace into a Claude one. Not saved, status only: a session in a job's workspace, one
-that another workspace or job continues, another account in a crew member's workspace, and an account that a space
-other than this one pins (or, in a space that pins one, any other account). A job is not sent back into its session
-while you have that session open by hand. **Exiting the shell** closes the
+it in a raw shell turns that workspace into a Claude one for good. Not saved, status only: a session in a job's
+workspace, one that another workspace or job continues, another account in a crew member's workspace, and an account
+that only other spaces pin (a pin does not keep other accounts out of its own space). When a saved session's account is
+no longer allowed or its transcript is gone, **Resume** continues the workspace's own session. A job is not sent back
+into its session while that session is open elsewhere or Claude cannot say; the feedback is kept, and
+`nakhoda job start <id>` sends it later. **Exiting the shell** closes the
 workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a
 schedule stays, with **Restart**/**New session** and **Close**. A killed session or tmux server never closes workspaces.
 **Resume** shows only when the running daemon can resume the session (`GET /api/workspaces/:id/resume`); otherwise the

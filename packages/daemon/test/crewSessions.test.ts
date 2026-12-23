@@ -14,9 +14,10 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+const listAccountSessions = vi.hoisted(() => vi.fn(async (_account: string) => ({ agents: [], running: new Set<string>() })));
 vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
-  listAccountSessions: async () => ({ agents: [], running: new Set() }),
+  listAccountSessions,
 }));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
@@ -633,6 +634,21 @@ describe("on tmux", () => {
     vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
     await rt.harness.startJob(j.id);
     expect([old.parentId, wsOf(j).parentId]).toEqual([boss.id, null]);
+  });
+
+  it.each([
+    { name: "is open elsewhere", list: (id: string) => Promise.resolve({ agents: [], running: new Set([id]) }), reason: /still open, started by hand/ },
+    { name: "cannot be checked", list: () => Promise.reject(new Error("timeout")), reason: /Could not check/ },
+  ])("sends nothing back into a session that $name, and keeps the feedback for the next start", async ({ list, reason }) => {
+    const { j, old, session } = await exited("shell");
+    const workspaces = rt.harness.store.getState().workspaces.length;
+    listAccountSessions.mockImplementationOnce(() => list(session));
+    await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(reason);
+    expect(rt.harness.store.getState().workspaces).toHaveLength(workspaces);
+    expect(j).toMatchObject({ status: "review", workspaceId: old.id, pendingRound: { feedback: "FIX-AUTH" } });
+    await rt.harness.startWaitingJob(j.id);
+    expect(wsOf(j).sessionId).toBe(session);
+    expect(await rt.lastPrompt(wsOf(j))).toContain("FIX-AUTH");
   });
 
   it("settles the error of the earlier workspace when the job is retried", async () => {

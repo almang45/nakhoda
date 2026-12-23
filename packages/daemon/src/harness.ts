@@ -84,7 +84,7 @@ import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./claudeBackground.js";
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
-import { describeSessions, findClaudeSessions } from "./claudeSessions.js";
+import { describeSessions, findClaudeSessions, hasConversation } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertWorkdirsExist, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
@@ -187,7 +187,7 @@ const recordedSession = (ws: Workspace): string | undefined => (ws.claudeBg ? ws
 const backgroundEngine = (account: string): AgentEngine =>
   account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
 /** The workspace as it will be once it resumes `hand`: a Claude workspace on that session's account. */
-const resumedByHand = (ws: Workspace, hand = ws.handSession): Workspace =>
+const resumedByHand = (ws: Workspace, hand: Workspace["handSession"]): Workspace =>
   hand ? { ...ws, engine: backgroundEngine(hand.account), account: hand.account, sessionId: hand.id, transcriptPath: undefined } : ws;
 const ownAccount = (ws: Workspace): string | undefined => (isClaudeEngine(ws.engine) ? (ws.account ?? DEFAULT_BG_ACCOUNT) : undefined);
 /** Where a Claude in the foreground can only have been started by the user. */
@@ -960,17 +960,26 @@ export class NakhodaHarness {
     return id;
   }
 
+  /** The session started by hand, unless its account is refused here or its transcript is gone: then the workspace's own one is resumed. */
+  private async usableHand(ws: Workspace): Promise<Workspace["handSession"]> {
+    const hand = ws.handSession;
+    if (!hand || !this.accountAllowed(ws, hand.account)) return undefined;
+    return (await hasClaudeTranscript(backgroundEngine(hand.account), hand.id)) ? hand : undefined;
+  }
+
   /** The recorded session `--resume` can continue, or why it cannot; `unchecked` when it may be open elsewhere. */
   private async resumeTarget(ws: Workspace): Promise<{ id: string; unchecked?: true } | { reason: string }> {
     if (ws.herdr) return { reason: "This terminal is attached to a session that runs elsewhere" };
-    const target = resumedByHand(ws);
-    if (!isClaudeEngine(target.engine)) return { reason: `${ws.engine} sessions cannot be resumed` };
-    const none = { reason: "This workspace has no Claude session to resume" };
-    if (!ws.claudeBg && !isResumableSessionId(target.sessionId)) return none;
+    const hand = await this.usableHand(ws);
+    const target = resumedByHand(ws, hand);
     // The workspace may have moved to another space since the session was recorded.
-    if (ws.handSession && !this.accountAllowed(ws, ws.handSession.account)) {
-      return { reason: `The Claude session belongs to account ${ws.handSession.account}, which this workspace's space does not use` };
-    }
+    const refused =
+      ws.handSession && !this.accountAllowed(ws, ws.handSession.account)
+        ? { reason: `The Claude session belongs to account ${ws.handSession.account}, which this workspace's space does not use` }
+        : undefined;
+    if (!isClaudeEngine(target.engine)) return refused ?? { reason: ws.handSession ? "The Claude session has no transcript to resume" : `${ws.engine} sessions cannot be resumed` };
+    const none = refused ?? { reason: "This workspace has no Claude session to resume" };
+    if (!ws.claudeBg && !isResumableSessionId(target.sessionId)) return none;
     const listed = await this.accountSessions(target);
     if (ws.claudeBg) {
       const { id: bgId } = ws.claudeBg;
@@ -978,7 +987,7 @@ export class NakhodaHarness {
       if (listed.agents.some((a) => a.id === bgId && a.running)) return { reason: "The background session is still running" };
     }
     // Read after the listing, which updates a background agent's id, and checked: persisted state is not trusted.
-    const id = recordedSession(ws);
+    const id = ws.claudeBg ? ws.claudeBg.sessionId : target.sessionId;
     if (!isResumableSessionId(id)) return none;
     const reason = await this.resumeBlocked(target, id);
     if (reason) return { reason };
@@ -1007,7 +1016,7 @@ export class NakhodaHarness {
   /** Sessions used in the workspace's folder since it was created, for one whose own session is unknown or empty. */
   private async sessionCandidates(ws: Workspace): Promise<Pick<ResumeInfo, "candidates" | "unchecked" | "reason">> {
     if (ws.herdr || ws.claudeBg || !isClaudeEngine(ws.engine)) return {};
-    const own = resumedByHand(ws);
+    const own = resumedByHand(ws, await this.usableHand(ws));
     if (isResumableSessionId(own.sessionId) && (await this.hasTranscript(own, own.sessionId))) return {};
     const all = await findClaudeSessions(ws.engine, ws.cwd, ws.createdAt);
     if (all.length === 0) return {};
@@ -1162,22 +1171,24 @@ export class NakhodaHarness {
     const sessions = accounts.flatMap((account) => (lists.get(account)?.interactive ?? []).map((s) => ({ ...s, account })));
     const found = panePid && procs ? sessionInPane(panePid, sessions, procs) : undefined;
     const { sessionId, account } = ws.byHand;
+    // Taken for the default account only once no named one can still turn out to list it.
+    const sure = found && (found.account !== DEFAULT_BG_ACCOUNT || ownAccount(ws) === DEFAULT_BG_ACCOUNT || [...lists.values()].every(Boolean));
+    if (found && sure) ws.byHand = { sessionId: found.sessionId, account: found.account };
     // Without a match, only complete answers mean that it is another Claude than before.
-    if (found) ws.byHand = { sessionId: found.sessionId, account: found.account };
-    else if (procs && [...lists.values()].every(Boolean)) ws.byHand = {};
+    else if (!found && procs && [...lists.values()].every(Boolean)) ws.byHand = {};
     if (ws.byHand.sessionId !== sessionId || ws.byHand.account !== account) {
       this.store.scheduleSave();
       this.emit({ type: "workspace_updated", workspace: ws });
     }
     this.agentStatus.applyListed(ws, found?.state, startedAt);
-    if (found) await this.recordHandSession(ws, found.sessionId, found.account);
+    if (found && sure) await this.recordHandSession(ws, found.sessionId, found.account);
   }
 
-  /** An account that a space pins is used in that space only, and there no other; a workspace's own account always is. */
+  /** An account that a space pins is used in that space only, next to any other; a workspace's own account always is. */
   private accountAllowed(ws: Workspace, account: string): boolean {
     if (account === ownAccount(ws)) return true;
-    const pinned = ws.spaceId ? this.spaces.find(ws.spaceId)?.account : undefined;
-    return pinned ? pinned === account : !this.store.getState().spaces.some((s) => s.account === account);
+    const pinnedBy = this.store.getState().spaces.filter((s) => s.account === account);
+    return pinnedBy.length === 0 || pinnedBy.some((s) => s.id === ws.spaceId);
   }
 
   /** Another workspace or a job continues this session, or is about to. */
@@ -1188,7 +1199,8 @@ export class NakhodaHarness {
 
   /** Remembers the session for Resume. A job's workspace keeps the job's session, whatever the user runs there. */
   private async recordHandSession(ws: Workspace, id: string, account: string): Promise<void> {
-    if (ws.jobId || ws.handSession?.id === id) return;
+    // An id is not enough: a session moved to another account keeps it.
+    if (ws.jobId || (ws.handSession?.id === id && ws.handSession.account === account)) return;
     if (id === ws.sessionId && account === ownAccount(ws)) {
       // Back in the workspace's own session.
       if (ws.handSession) this.setHandSession(ws, undefined);
@@ -1196,8 +1208,8 @@ export class NakhodaHarness {
     }
     // A crew member's engines are its own setting; another account must not get in through its terminal.
     if ((ws.crewId && account !== ownAccount(ws)) || !this.accountAllowed(ws, account)) return;
-    // Claude writes one with the first prompt; until then the session before it is the one worth resuming.
-    if (!(await hasClaudeTranscript(backgroundEngine(account), id))) return;
+    // Until somebody spoke in it, the session before it is the one worth resuming.
+    if (!(await hasConversation(backgroundEngine(account), id))) return;
     if (this.findWorkspace(ws.id) !== ws || ws.byHand?.sessionId !== id || this.sessionTaken(ws, id)) return;
     this.setHandSession(ws, { id, account });
     logEvent("info", "claude_bg", "hand_session_recorded", { workspaceId: ws.id, account });
@@ -2109,7 +2121,7 @@ export class NakhodaHarness {
       // The user exited this pane on purpose; looking at it must not start it again.
       if (phase === "closed") return { sessionName, created: false, ended: true };
       // A fresh agent would overwrite the recorded session id, or bury one that was never recorded: let the user choose.
-      const own = resumedByHand(ws);
+      const own = resumedByHand(ws, ws.handSession);
       const recorded = !ws.herdr && isClaudeEngine(own.engine) && isResumableSessionId(own.sessionId);
       const found = recorded ? {} : await this.sessionCandidates(ws);
       if (recorded || found.candidates || found.reason) return { sessionName, created: false, ended: true };
@@ -2141,7 +2153,8 @@ export class NakhodaHarness {
     ws: Workspace,
     { sessionName, launch, sessionId, replacesShell }: { sessionName: string; launch: TerminalLaunch; sessionId?: string; replacesShell: boolean }
   ): Promise<boolean> {
-    const hand = sessionId !== undefined && ws.handSession?.id === sessionId ? ws.handSession : undefined;
+    const usable = sessionId === undefined ? undefined : await this.usableHand(ws);
+    const hand = usable?.id === sessionId ? usable : undefined;
     const target = hand ? resumedByHand(ws, hand) : ws;
     const agentEnv = buildAgentEnv({
       engine: target.engine,
@@ -2198,6 +2211,8 @@ export class NakhodaHarness {
     if (hand) {
       ws.engine = backgroundEngine(hand.account);
       ws.account = hand.account;
+      // The turns the user ran by hand are not this workspace's.
+      ws.usageAt = Date.now();
     }
     ws.handSession = undefined;
     ws.sessionId = sessionId;
@@ -3294,6 +3309,13 @@ export class NakhodaHarness {
     if (open) throw new ValidationError(`The job's Claude session was started by hand in "${workspaceLabel(open)}"; exit it there first`);
     if ((await existingDirOrHome(cwd)) !== cwd) return fresh(`its folder is gone: ${cwd}`);
     if (!(await hasClaudeTranscript(engine, id))) return fresh("its Claude transcript is gone");
+    // Asked anew: a Claude just started by hand is not matched to its pane yet, or cannot be.
+    const account = claudeProfileFromEngine(engine) ?? DEFAULT_BG_ACCOUNT;
+    const running = await this.listSessions(account, { fresh: true }).catch((err: unknown) => {
+      logEvent("warn", "claude_bg", "list_failed", { account, jobId: job.id, error: errorMessage(err) });
+      throw new ValidationError("Could not check whether the job's Claude session is open elsewhere");
+    });
+    if (running.running.has(id)) throw new ValidationError("The job's Claude session is still open, started by hand or in the background; exit it there first");
     return { engine, id, cwd };
   }
 

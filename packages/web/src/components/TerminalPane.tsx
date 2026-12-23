@@ -468,10 +468,13 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
               <Play className="h-3 w-3" /> Reattach
             </button>
           )}
+          {resume?.resumable && workspace.engine === "shell" && (
+            <span className="mr-1 text-slate-400">Resuming turns this shell workspace into a Claude one for good.</span>
+          )}
           {resume?.resumable && (
             <button
               onClick={() => relaunch("resume", undefined, resume.unchecked)}
-              title={`claude --resume ${workspace.sessionId}`}
+              title="Continue the last Claude session"
               className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
             >
               <History className="h-3 w-3" /> {resume.unchecked ? "Resume anyway" : "Resume"}
