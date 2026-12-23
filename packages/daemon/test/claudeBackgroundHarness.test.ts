@@ -19,6 +19,10 @@ const listAccountAgents = vi.fn();
 vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
   listAccountAgents: (...args: unknown[]) => listAccountAgents(...args),
+  listAccountSessions: async (...args: unknown[]) => {
+    const agents = (await listAccountAgents(...args)) as Array<{ running?: boolean; sessionId?: string }>;
+    return { agents, running: new Set(agents.filter((a) => a.running).map((a) => a.sessionId)) };
+  },
 }));
 
 const { startServer } = await import("../src/server.js");
@@ -132,6 +136,25 @@ describe("Claude background sessions", () => {
       // The newer attachment holds the conversation, so the older workspace may not run it as well.
       again.createdAt = ws.createdAt + 1;
       expect(await server.harness.resumeInfo(ws.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(/continues in/) });
+    });
+
+    it("goes by the session its agent moved to, in every other workspace too", async () => {
+      const { harness } = server;
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: first, running: true }]);
+      const attached = await harness.attachBackgroundAgent("work", "ef9e1f4f");
+      const other = await harness.createWorkspace({ engine: "claude:work", backend: "tmux", cwd: dir });
+      const said = { type: "user", cwd: dir, timestamp: new Date().toISOString(), message: { content: "hi" } };
+      for (const id of [first, moved]) await fs.writeFile(path.join(project(), `${id}.jsonl`), JSON.stringify(said));
+      const later = new Date(Date.now() + 5000);
+      for (const id of [first, moved]) await fs.utimes(path.join(project(), `${id}.jsonl`), later, later);
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: moved, running: false }]);
+      // The session it left is free, the one it is in belongs to the attached workspace.
+      expect((await harness.resumeInfo(other.id)).candidates?.map((c) => c.id)).toEqual([first]);
+      expect(attached.claudeBg?.sessionId).toBe(moved);
+      attached.claudeBg = { id: "ef9e1f4f", sessionId: first };
+      attached.createdAt = other.createdAt + 1;
+      other.sessionId = first;
+      expect(await harness.resumeInfo(other.id)).toEqual({ live: false, resumable: true });
     });
 
     it("checks a resume once, before it stops the shell", async () => {

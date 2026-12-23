@@ -358,8 +358,9 @@ pane says why not. After a daemon restart the page reloads all workspaces first,
 offers **Reattach**. A new session id is written to disk at once, so a killed daemon does not lose the conversation.
 When no resumable session is recorded, **Resume…** lists the Claude sessions used in the same folder, on the same
 account, since the workspace was created: the ten used last, with title and dates, without those that belong to another
-workspace or are open in another process; one is resumed only when you pick it. If Claude cannot say which sessions are
-open, the list says so. A workspace attached to a background agent offers **Resume** once that agent's process is gone,
+workspace or are open in another process; one is resumed only when you pick it. A recorded session that is open in
+another process is not resumed either. If Claude cannot say which sessions are open, the pane says so and leaves the
+choice to you (**Resume anyway**). A workspace attached to a background agent offers **Resume** once that agent's process is gone,
 and then runs the session itself (a workspace attached before this version can do so while Claude still lists the agent).
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.

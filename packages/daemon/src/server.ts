@@ -929,7 +929,8 @@ export async function startServer(options: {
     ws: WebSocket,
     wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>,
     launch: TerminalLaunch,
-    sessionId: string | undefined
+    sessionId: string | undefined,
+    unchecked: boolean
   ): Promise<void> => {
     // The browser sends its size the moment the socket opens; hold frames until the bridge listens.
     const early: RawData[] = [];
@@ -939,7 +940,7 @@ export async function startServer(options: {
     ws.on("message", hold);
     try {
       const tmuxBin = await harness.tmux.ensureSupported();
-      const { sessionName, ended } = await harness.ensureTerminalSession(wsModel, launch, sessionId);
+      const { sessionName, ended } = await harness.ensureTerminalSession(wsModel, launch, sessionId, unchecked);
 
       // The client may have gone away while the session was being prepared.
       if (ws.readyState !== ws.OPEN) return;
@@ -1016,9 +1017,11 @@ export async function startServer(options: {
 
       // With launch=resume: the session the user picked from the candidates; the harness checks that it is one.
       const session = url.searchParams.get("session") ?? undefined;
+      // The user was told that the session may be open elsewhere.
+      const unchecked = url.searchParams.get("unchecked") === "1";
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        attachTerminal(ws, wsModel, launch, session).catch((err: unknown) => {
+        attachTerminal(ws, wsModel, launch, session, unchecked).catch((err: unknown) => {
           const reason =
             err instanceof TmuxUnsupportedError
               ? "tmux_unsupported"

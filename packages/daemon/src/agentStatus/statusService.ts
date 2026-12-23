@@ -166,14 +166,17 @@ export class AgentStatusService {
     if (evt.event === "SessionEnd" && ws.backend !== "chat") this.approvals.forgetSession(ws.id);
     // Remembered so an ended tmux session can be relaunched with `--resume`; chat turns set it from their stream.
     // Not from SessionEnd: after /clear it can land after the new SessionStart and bring back the cleared id.
-    const sessionChanged =
-      ws.backend === "tmux" &&
-      evt.event !== "SessionEnd" &&
-      isResumableSessionId(evt.sessionId) &&
-      ws.sessionId !== evt.sessionId &&
-      // A session nobody spoke in yet must not replace the conversation before it: Claude keeps no transcript of it.
-      !(ws.sessionId && (evt.event === "Notification" || (evt.event === "SessionStart" && (evt.trigger === "startup" || evt.trigger === "clear"))));
+    const namesSession = ws.backend === "tmux" && evt.event !== "SessionEnd" && isResumableSessionId(evt.sessionId);
+    const differs = namesSession && ws.sessionId !== evt.sessionId;
+    // A session nobody spoke in yet must not replace the conversation before it: Claude keeps no transcript of it.
+    const unused =
+      differs &&
+      Boolean(ws.sessionId) &&
+      (evt.event === "Notification" || (evt.event === "SessionStart" && (evt.trigger === "startup" || evt.trigger === "clear")));
+    const sessionChanged = differs && !unused;
     if (sessionChanged) ws.sessionId = evt.sessionId;
+    const unusedChanged = namesSession && Boolean(ws.sessionUnused) !== unused;
+    if (unusedChanged) ws.sessionUnused = unused || undefined;
     if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
     if (sessionChanged) this.deps.onSessionChange?.(ws);
 
@@ -187,7 +190,7 @@ export class AgentStatusService {
     if (evt.event === "PermissionRequest" && change) return this.awaitApproval(ws, evt, change, source, signal);
     // Informational events leave the status and its recorded source untouched.
     if (change) this.transition(ws, change, source, evt.reply);
-    else if (sessionChanged) this.deps.publish(ws);
+    else if (sessionChanged || unusedChanged) this.deps.publish(ws);
     return {};
   }
 

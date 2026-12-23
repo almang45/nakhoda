@@ -27,8 +27,8 @@ export interface ResumeInfo {
   reason?: string;
   /** Sessions found in the workspace's folder instead; a guess, so one is resumed only when the user picks it. */
   candidates?: SessionCandidate[];
-  /** Claude could not say which sessions are open, so a candidate may still run elsewhere. */
-  candidatesUnchecked?: boolean;
+  /** Claude could not say which sessions are open, so this one (or a candidate) may run elsewhere: the user has to accept that. */
+  unchecked?: boolean;
 }
 
 /** A Claude session found by its transcript. */
@@ -83,6 +83,8 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** The terminal runs a newer session that nobody has spoken in yet; `sessionId` still names the one before it. */
+  sessionUnused?: boolean;
   /** Claude's own transcript of `sessionId` (tmux only), as its hooks reported it. */
   transcriptPath?: string;
   /** Transcript time up to which a tmux job's tokens are already in `usage`. */

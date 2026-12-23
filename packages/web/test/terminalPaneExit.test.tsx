@@ -142,11 +142,21 @@ describe("TerminalPane after an exit", () => {
 
   it("warns when the found sessions may still be open elsewhere", async () => {
     getResumeInfo.mockResolvedValue({
-      live: false, resumable: false, candidatesUnchecked: true, candidates: [{ id: "id-1", prompt: "Fix", startedAt: 1, updatedAt: 2 }],
+      live: false, resumable: false, unchecked: true, candidates: [{ id: "id-1", prompt: "Fix", startedAt: 1, updatedAt: 2 }],
     });
     render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
     fireEvent.click(await screen.findByText("Resume…"));
     expect(screen.getByRole("alert").textContent).toMatch(/still open/);
+    fireEvent.click(screen.getByText(/Fix/));
+    expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&session=id-1&unchecked=1$/);
+  });
+
+  it("asks before it resumes a session that could not be checked", async () => {
+    getResumeInfo.mockResolvedValue({ live: false, resumable: true, unchecked: true });
+    render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    fireEvent.click(await screen.findByText("Resume anyway"));
+    expect(screen.queryByText("Resume")).toBeNull();
+    expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&unchecked=1$/);
   });
 
   it("brings Resume back after a failed request and once the session is free again", async () => {

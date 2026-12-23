@@ -14,6 +14,10 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountSessions: async () => ({ agents: [], running: new Set() }),
+}));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
@@ -200,9 +204,10 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
   });
 
   it.runIf(backend === "tmux").each([
-    { name: "resumes the session once after the daemon died while resuming it", userResumed: false },
-    { name: "sends the round to the terminal the user resumed after the daemon died while resuming it", userResumed: true },
-  ])("$name", async ({ userResumed }) => {
+    { name: "resumes the session once after the daemon died while resuming it", userLaunched: null },
+    { name: "sends the round to the terminal the user resumed after the daemon died while resuming it", userLaunched: "resume" },
+    { name: "leaves alone the empty session the user started after the daemon died while resuming it", userLaunched: "agent" },
+  ] as const)("$name", async ({ userLaunched }) => {
     const j = await add();
     const old = wsOf(j);
     await finish(j, "built");
@@ -230,18 +235,36 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       vi.mocked(next.tmux.ensureSession).mockResolvedValue(true);
       // Without hooks, as where no nakhoda CLI is built, the job would run as a chat.
       vi.spyOn(next.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
-      if (userResumed) await next.ensureTerminalSession(next.findWorkspace(old.id)!, "resume");
+      if (userLaunched) await next.ensureTerminalSession(next.findWorkspace(old.id)!, userLaunched);
+      vi.mocked(next.tmux.sendText).mockClear();
       await next.startJob(job.id);
       expect(next.findWorkspace(job.workspaceId ?? "")?.sessionId).toBe(sessionOf(old));
       expect(job.rounds?.at(-1)?.freshReason).toBeUndefined();
       const launches = [...vi.mocked(next.tmux.ensureSession).mock.calls, ...vi.mocked(next.tmux.createSession).mock.calls];
       expect(launches.filter(([o]) => o.command.join(" ").includes(`--resume=${sessionOf(old)}`))).toHaveLength(1);
       expect(next.store.getState().workspaces.filter((w) => w.sessionId === sessionOf(old))).toHaveLength(1);
-      expect(job.workspaceId === old.id).toBe(userResumed);
+      expect(job.workspaceId === old.id).toBe(userLaunched === "resume");
+      expect(vi.mocked(next.tmux.sendText).mock.calls.filter(([name]) => name === old.externalRef)).toHaveLength(userLaunched === "resume" ? 1 : 0);
+      // The user's own terminal stays open, without the session the job took along.
+      if (userLaunched === "agent") expect(next.findWorkspace(old.id)).toMatchObject({ sessionId: undefined, parentId: null });
     } finally {
       next.stop();
       await next.store.flush();
     }
+  });
+
+  it.runIf(backend === "tmux")("sends a round after /clear to the job's session, not to the empty one", async () => {
+    const j = await add();
+    const old = wsOf(j);
+    const session = sessionOf(old);
+    await finish(j, "built");
+    await keepTranscript(old);
+    await rt.hook(old, "SessionStart", { source: "clear" }, "22222222-2222-4222-8222-222222222222");
+    await rt.harness.reviewJob(j.id, "send_back", "Fix it");
+    expect(j.workspaceId).not.toBe(old.id);
+    expectResumed(wsOf(j), session);
+    expect(j.rounds?.at(-1)?.freshReason).toBeUndefined();
+    expect(rt.harness.findWorkspace(old.id)?.sessionId).toBeUndefined();
   });
 
   it("retries a failed round in the same session", async () => {
@@ -509,6 +532,18 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(results.map((x) => x.status).sort()).toEqual(["fulfilled", "rejected"]);
     const winner = results[0].status === "fulfilled" ? boss.id : lead.id;
     expect([wsOf(j).parentId, j.parentId]).toEqual([winner, winner]);
+  });
+
+  it.runIf(backend === "tmux")("gives a cleared session the whole task when a job without a request is sent back", async () => {
+    const j = await add({ request: undefined, parent: undefined });
+    expect(j.requestId).toBeUndefined();
+    const ws = wsOf(j);
+    await finish(j, "built");
+    await rt.hook(ws, "SessionStart", { source: "clear" }, "22222222-2222-4222-8222-222222222222");
+    await rt.harness.reviewJob(j.id, "send_back", "Fix it");
+    expect(j.workspaceId).toBe(ws.id);
+    expect(await rt.lastPrompt(ws)).toMatch(/Do it[^]*new session[^]*built[^]*Fix it/);
+    expect(j.rounds?.at(-1)?.freshReason).toMatch(/new session/);
   });
 
   it("still needs an open workspace to send back a job without a request", async () => {
