@@ -39,7 +39,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
   - **Infra Chip**: Live `kubectl` context/namespace + `gcloud` project indicator that flashes **red** on prod (`prod`/`prd`/`production`, excluding `nonprod`/`preprod`), with one-click switcher.
   - **Ops Drawer**: Git `.claude/worktrees` + Nakhoda `.nakhoda/worktrees` board, Claude background jobs, and bots (`launchd` jobs on macOS, systemd user units on Linux).
 - **Inter-Agent Control Socket & CLI**: Unix domain socket (mode `0600`, see [Data & socket paths](#data--socket-paths)) so every agent can spawn, message, read, and coordinate sibling agents.
-- **Parent/Child Agents**: agents spawned from inside a workspace become its children (nested in the sidebar with a status summary on the parent). Children `report` to their parent, the parent gets a tagged note when a child is blocked/done/errored/exits, `wait --children any|all` blocks daemon-side, and killing a parent kills its subtree.
+- **Parent/Child Agents**: agents spawned from inside a workspace become its children (hidden in the sidebar behind a count and status summary on the parent's row; click it to show them). Children `report` to their parent, the parent gets a tagged note when a child is blocked/done/errored/exits, `wait --children any|all` blocks daemon-side, and killing a parent kills its subtree.
 
 ## Quick Start
 

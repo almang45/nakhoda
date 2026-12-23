@@ -15,7 +15,7 @@ const { api } = await import("../src/api");
 const { SpaceBar } = await import("../src/components/SpaceBar");
 const { SpaceDialog } = await import("../src/components/SpaceDialog");
 const { WorkspaceList, statusDotClass } = await import("../src/components/WorkspaceList");
-const { flattenWorkspaceTree } = await import("../src/workspaceTree");
+const { flattenWorkspaceTree, foldWorkspaceTree } = await import("../src/workspaceTree");
 
 const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: "work", createdAt: 0 };
 const pro: Space = { id: "sp-2", name: "Pro", color: "#10b981", account: null, createdAt: 0 };
@@ -138,7 +138,7 @@ describe("WorkspaceList", () => {
         grouped
         collapsed={new Set()}
         onToggleSection={onToggleSection}
-        collapsedTrees={new Set()}
+        expandedTrees={new Set(["boss"])}
         onToggleTree={onToggleTree}
         selectedId="boss"
         secondaryId="loose"
@@ -151,12 +151,49 @@ describe("WorkspaceList", () => {
   };
 
   it("toggles a parent's children from its summary line", () => {
-    const { onToggleTree } = renderList({ collapsedTrees: new Set(["boss"]) });
+    const { onToggleTree } = renderList({ expandedTrees: new Set() });
     const toggle = screen.getByRole("button", { name: "Show children of boss" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(toggle).getByText("1 child · 1 working")).toBeTruthy();
     fireEvent.click(toggle);
     expect(onToggleTree).toHaveBeenCalledWith("boss");
+  });
+
+  describe("with a folded grandchild", () => {
+    const tree = (over: Partial<Workspace>) => [
+      ws("boss", { spaceId: "sp-1", unread: 1 }),
+      ws("kid", { spaceId: "sp-1", parentId: "boss" }),
+      ws("grandkid", { spaceId: "sp-1", parentId: "kid", backend: "tmux", ...over }),
+    ];
+    const folded = (over: Partial<Workspace>, expanded: string[] = []) => ({
+      rows: foldWorkspaceTree(flattenWorkspaceTree(tree(over)), new Set(expanded)),
+      expandedTrees: new Set(expanded),
+    });
+    const rowCard = (id: string) => screen.getByText(id).closest("button")!.parentElement!;
+
+    it("tints the visible ancestor and adds up unread", () => {
+      renderList(folded({ status: "blocked", unread: 2 }));
+      expect(rowCard("boss").className).toMatch(/orange/);
+      expect(within(rowCard("boss")).getByText("3")).toBeTruthy();
+    });
+
+    it("tints only the row that hides it", () => {
+      renderList({ ...folded({ needsAttention: true }, ["boss"]), selectedId: null });
+      expect(rowCard("boss").className).not.toMatch(/orange/);
+      expect(rowCard("kid").className).toMatch(/orange/);
+    });
+
+    it("marks the folded space section", () => {
+      const quiet = tree({ status: "blocked" }).map((w) => ({ ...w, unread: 0 }));
+      renderList({ rows: foldWorkspaceTree(flattenWorkspaceTree(quiet), new Set()), collapsed: new Set(["sp-1"]) });
+      expect(screen.getByLabelText("needs you")).toBeTruthy();
+    });
+
+    it("shows its approval card, with its name, on the visible ancestor", () => {
+      renderList(folded({ status: "blocked", pendingApprovals: [{ id: "p2" } as never] }));
+      expect(screen.getByText("approval")).toBeTruthy();
+      expect(screen.getByText("grandkid asks:")).toBeTruthy();
+    });
   });
 
   it("folds a collapsed space to a count with its attention marker, and toggles from the header", () => {
