@@ -155,11 +155,15 @@ export function claudeProfileDir(profile: string): string {
   return path.join(os.homedir(), `.claude-${profile}`);
 }
 
+/** The config dir an engine's sessions live in; plain `claude` runs with the daemon's own. */
+export function claudeConfigDir(engine: AgentEngine): string {
+  const profile = claudeProfileFromEngine(engine);
+  return profile ? claudeProfileDir(profile) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+}
+
 /** Claude finds a session to resume by its transcript, `<config dir>/projects/<cwd slug>/<session id>.jsonl`. */
 export async function hasClaudeTranscript(engine: AgentEngine, sessionId: string): Promise<boolean> {
-  const profile = claudeProfileFromEngine(engine);
-  const root = profile ? claudeProfileDir(profile) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const projects = path.join(root, "projects");
+  const projects = path.join(claudeConfigDir(engine), "projects");
   try {
     // Claude's slug rule is its own, so every project folder is checked instead of guessing the name.
     for (const dir of await fs.readdir(projects)) {

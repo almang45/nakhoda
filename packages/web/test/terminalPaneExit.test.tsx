@@ -123,6 +123,21 @@ describe("TerminalPane after an exit", () => {
     expect(screen.getByText("New session")).toBeTruthy();
   });
 
+  it("resumes a found session only after the user picked it from the list", async () => {
+    const at = { startedAt: 1, updatedAt: 2 };
+    getResumeInfo.mockResolvedValue({
+      live: false, resumable: false, reason: "No session",
+      candidates: [{ id: "id-1", prompt: "Fix the bug", ...at }, { id: "id-2", prompt: null, ...at }],
+    });
+    render(<TerminalPane workspace={{ ...base, sessionId: undefined }} connection={1} />);
+    act(() => sockets[0].onclose?.());
+    fireEvent.click(await screen.findByText("Resume…"));
+    expect(sockets).toHaveLength(1);
+    expect(screen.getByText(/First prompt not shown/)).toBeTruthy();
+    fireEvent.click(screen.getByText(/Fix the bug/));
+    expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&session=id-1$/);
+  });
+
   it("offers only to reattach while the terminal is still running", async () => {
     getResumeInfo.mockResolvedValue({ live: true, resumable: false });
     render(<TerminalPane workspace={base} connection={1} />);

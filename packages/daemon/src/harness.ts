@@ -48,6 +48,8 @@ import {
   type JobRoundKind,
   type JobSession,
   type ResumeInfo,
+  type SessionCandidate,
+  type ClaudeBgLink,
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
@@ -81,6 +83,7 @@ import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd 
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
+import { findClaudeSessions } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertWorkdirsExist, hasClaudeTranscript, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
@@ -176,6 +179,8 @@ function maxMessagesPerWorkspace(): number {
 
 // Workspace.account for plain `claude` is already "default", so attached workspaces match their list rows.
 const DEFAULT_BG_ACCOUNT = "default";
+/** The session a workspace continues with `--resume`: its own, or the background session it is attached to. */
+const recordedSession = (ws: Workspace): string | undefined => (ws.claudeBg ? ws.claudeBg.sessionId : ws.sessionId);
 const backgroundEngine = (account: string): AgentEngine =>
   account === DEFAULT_BG_ACCOUNT ? "claude" : `claude:${account}`;
 
@@ -876,35 +881,63 @@ export class NakhodaHarness {
     return paneCommand(this.paneMarkers.fileFor(workspaceId), shell, agent);
   }
 
-  /** Command for a session being recreated: the agent, the agent resuming its last Claude session, or a shell. */
-  private async relaunchCommand(ws: Workspace, contextFile: string, launch: TerminalLaunch): Promise<string[]> {
+  /** Command for a session being recreated: the agent, the agent resuming its last (or the picked) Claude session, or a shell. */
+  private async relaunchCommand(ws: Workspace, contextFile: string, launch: TerminalLaunch, picked?: string): Promise<string[]> {
     if (launch === "shell") return this.paneCommand(ws.id);
     if (launch !== "resume" || ws.herdr) return this.sessionCommand(ws, contextFile);
-    // Re-checked here: persisted state is not trusted to have come through the hook validation.
-    const blocked = await this.resumeBlocked(ws);
+    if (picked !== undefined && !(await this.sessionCandidates(ws)).some((c) => c.id === picked)) {
+      throw new ValidationError("That Claude session is not one this workspace can resume");
+    }
+    const blocked = picked === undefined ? await this.resumeBlocked(ws) : undefined;
     if (blocked) throw new ValidationError(blocked);
-    return this.paneCommand(ws.id, this.agentCommand(ws, contextFile, [`--resume=${ws.sessionId}`]));
+    return this.paneCommand(ws.id, this.agentCommand(ws, contextFile, [`--resume=${picked ?? recordedSession(ws)}`]));
   }
 
-  /** Why `--resume` cannot continue this workspace's session; undefined when it can. */
+  /** Why `--resume` cannot continue this workspace's recorded session; undefined when it can. */
   private async resumeBlocked(ws: Workspace): Promise<string | undefined> {
-    if (ws.herdr || ws.claudeBg) return "This terminal is attached to a session that runs elsewhere";
+    if (ws.herdr) return "This terminal is attached to a session that runs elsewhere";
     if (!isClaudeEngine(ws.engine)) return `${ws.engine} sessions cannot be resumed`;
-    const id = ws.sessionId;
+    const id = recordedSession(ws);
+    // Checked on every use: persisted state is not trusted to have come through the hook validation.
     if (!isResumableSessionId(id)) return "This workspace has no Claude session to resume";
     // A job's next round continues the session in a newer workspace; two agents must not write one conversation.
     const newer = this.store.getState().workspaces.find((w) => w.id !== ws.id && w.sessionId === id && w.createdAt > ws.createdAt);
     if (newer) return `The Claude session continues in "${workspaceLabel(newer)}"`;
-    return (await hasClaudeTranscript(ws.engine, id)) ? undefined : "The Claude session has no transcript to resume";
+    if (!(await hasClaudeTranscript(ws.engine, id))) return "The Claude session has no transcript to resume";
+    return ws.claudeBg ? this.backgroundRunning(ws, ws.claudeBg) : undefined;
+  }
+
+  /** A second agent on a running background session would write the same conversation. */
+  private async backgroundRunning(ws: Workspace, bg: ClaudeBgLink): Promise<string | undefined> {
+    const account = ws.account ?? DEFAULT_BG_ACCOUNT;
+    try {
+      const agents = await listAccountAgents(account, this.backgroundListEnv(account));
+      return agents.some((a) => a.id === bg.id && a.running) ? "The background session is still running" : undefined;
+    } catch (err) {
+      logEvent("warn", "claude_bg", "list_failed", { account, error: errorMessage(err) });
+      return "Could not check whether the background session still runs";
+    }
+  }
+
+  /** Sessions started in the workspace's folder since it was created, for one whose own session is unknown or empty. */
+  private async sessionCandidates(ws: Workspace): Promise<SessionCandidate[]> {
+    if (ws.herdr || ws.claudeBg || !isClaudeEngine(ws.engine)) return [];
+    if (isResumableSessionId(ws.sessionId) && (await hasClaudeTranscript(ws.engine, ws.sessionId))) return [];
+    const found = await findClaudeSessions(ws.engine, ws.cwd, ws.createdAt);
+    const { workspaces, jobs } = this.store.getState();
+    const taken = new Set([...workspaces.filter((w) => w.id !== ws.id).map(recordedSession), ...jobs.map((j) => j.session?.id)]);
+    return found.filter((c) => !taken.has(c.id));
   }
 
   /** Asked when a terminal has ended, so that no client offers a session this daemon cannot resume. */
   async resumeInfo(idOrName: string): Promise<ResumeInfo> {
     const ws = this.requireWorkspace(idOrName);
     if (ws.backend !== "tmux") throw new ValidationError("Chat workspaces have no terminal to resume");
-    const live = Boolean(ws.externalRef) && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef ?? ""));
+    if (ws.externalRef && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef))) return { live: true, resumable: false };
     const reason = await this.resumeBlocked(ws);
-    return { live, resumable: !live && !reason, ...(reason ? { reason } : {}) };
+    if (!reason) return { live: false, resumable: true };
+    const candidates = await this.sessionCandidates(ws);
+    return { live: false, resumable: false, reason, ...(candidates.length > 0 ? { candidates } : {}) };
   }
 
   /** Live Herdr terminals, each marked with the workspace already attached to it. */
@@ -998,7 +1031,7 @@ export class NakhodaHarness {
         backend: "tmux",
         name: agent.name ?? `bg-${id}`,
         cwd: agent.cwd ?? undefined,
-        claudeBg: { id },
+        claudeBg: { id, ...(agent.sessionId ? { sessionId: agent.sessionId } : {}) },
       });
       logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
       return ws;
@@ -1122,7 +1155,7 @@ export class NakhodaHarness {
     /** Space id or name; a child always joins its parent's space. */
     space?: string;
     /** Attach a Claude Code background session instead of starting an agent (tmux backend only). */
-    claudeBg?: { id: string };
+    claudeBg?: ClaudeBgLink;
     /** Workspace that asked for this one (socket caller); its crew launch settings carry over like a parent's. */
     creator?: string;
     /** Open request to join; by default the parent's active one. A job's workspace follows its job. */
@@ -1231,7 +1264,7 @@ export class NakhodaHarness {
       templateSlug: template?.slug,
       spaceId: space?.id ?? null,
       ...(opts.herdr ? { herdr: { address: opts.herdr.address, ...(opts.herdr.shell ? { shell: true } : {}) } } : {}),
-      ...(opts.claudeBg ? { claudeBg: { id: opts.claudeBg.id } } : {}),
+      ...(opts.claudeBg ? { claudeBg: opts.claudeBg } : {}),
       account: claudeProfileFromEngine(engine) ?? "default",
       worktree,
       createdAt: Date.now(),
@@ -1768,12 +1801,12 @@ export class NakhodaHarness {
    * Every terminal is a tmux session streamed over control mode: make sure it exists before attaching.
    * A tmux workspace whose session died (or never got one) is given a fresh one under its stable name.
    */
-  async ensureTerminalSession(ws: Workspace, launch: TerminalLaunch = "auto"): Promise<TerminalSession> {
+  async ensureTerminalSession(ws: Workspace, launch: TerminalLaunch = "auto", picked?: string): Promise<TerminalSession> {
     // One at a time per workspace: a second attach must not clear the marker of the shell the first one just started.
-    return serialized(`terminal:${ws.id}`, () => this.launchTerminalSession(ws, launch));
+    return serialized(`terminal:${ws.id}`, () => this.launchTerminalSession(ws, launch, picked));
   }
 
-  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch): Promise<TerminalSession> {
+  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch, picked?: string): Promise<TerminalSession> {
     // Closed while this launch was waiting for its turn: a new session would belong to no workspace.
     if (this.findWorkspace(ws.id) !== ws) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
     if (ws.backend === "chat") {
@@ -1796,7 +1829,7 @@ export class NakhodaHarness {
     const phase = this.paneMarkers.read(ws.id);
     if (alive && phase && ws.engine !== "shell" && (launch === "agent" || launch === "resume")) {
       // Built first, so a launch that is refused leaves the shell running.
-      await this.relaunchCommand(ws, this.contextFiles.pathFor(ws.id), launch);
+      await this.relaunchCommand(ws, this.contextFiles.pathFor(ws.id), launch, picked);
       await this.saveTranscript(ws);
       await this.tmux.killSession(sessionName);
       // killSession is best effort; clearing the marker of a surviving shell would let prompts reach it.
@@ -1806,13 +1839,13 @@ export class NakhodaHarness {
     if (!alive) {
       // The user exited this pane on purpose; looking at it must not start it again.
       if (launch === "auto" && phase === "closed") return { sessionName, created: false, ended: true };
-      // A fresh agent would overwrite the recorded session id, losing the conversation: let the user choose.
-      if (launch === "auto" && !ws.herdr && isClaudeEngine(ws.engine) && isResumableSessionId(ws.sessionId)) {
+      // A fresh agent would overwrite the recorded session id, or bury one that was never recorded: let the user choose.
+      if (launch === "auto" && !ws.herdr && isClaudeEngine(ws.engine) && (isResumableSessionId(ws.sessionId) || (await this.sessionCandidates(ws)).length > 0)) {
         return { sessionName, created: false, ended: true };
       }
       const read: ContextRead = { degraded: false };
       const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(ws, read));
-      const command = await this.relaunchCommand(ws, contextFile, launch);
+      const command = await this.relaunchCommand(ws, contextFile, launch, picked);
       const asShell = launch === "shell" && ws.engine !== "shell";
       await this.paneMarkers.reset(ws.id, asShell ? "shell" : null);
       ws.agentExited = asShell || undefined;
@@ -1824,6 +1857,7 @@ export class NakhodaHarness {
         sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
       });
       if (created) {
+        if (launch === "resume") this.adoptSession(ws, picked ?? ws.claudeBg?.sessionId);
         this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
         ws.remoteControl = undefined;
         if (!asShell && this.wantsRemoteControl(ws)) this.remoteChecks.set(ws.id, null);
@@ -1839,6 +1873,15 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
     }
     return { sessionName, created };
+  }
+
+  /** The workspace now runs this session itself, no longer attached to a background agent. */
+  private adoptSession(ws: Workspace, sessionId: string | undefined): void {
+    if (!sessionId) return;
+    ws.sessionId = sessionId;
+    ws.transcriptPath = undefined;
+    ws.claudeBg = undefined;
+    this.store.saveNow();
   }
 
   /** Kills ws and its descendants (except --outlive-parent children, which become roots). */

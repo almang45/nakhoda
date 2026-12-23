@@ -17,6 +17,7 @@ const agent = (over: Partial<BackgroundAgent>): BackgroundAgent => ({
   name: "EAG Automation",
   cwd: "/repo",
   state: "done",
+  running: false,
   startedAt: Date.now() - 3 * 24 * 3_600_000,
   account: "gdn",
   importedAs: null,

@@ -100,7 +100,9 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
   // Attaching again (pane reused, effect re-run) must not repeat a relaunch: that would kill the shell now running.
   const spentRelaunch = useRef(0);
   const attached = workspace.herdr || workspace.claudeBg;
-  const relaunch = (next: TerminalLaunch) => setRelaunchReq((r) => nextRelaunch(r, workspace.id, next));
+  const relaunch = (next: TerminalLaunch, session?: string) => setRelaunchReq((r) => nextRelaunch(r, workspace.id, next, session));
+  // The attach whose list of found sessions is open, so a new attach starts with it closed.
+  const [pickingKey, setPickingKey] = useState<string | null>(null);
   const showRelaunch = (ended || Boolean(workspace.agentExited)) && workspace.backend === "tmux";
   const resume = useResumeInfo(workspace, showRelaunch, attachKey, connection);
   // Not while disconnected: the click would reach a daemon whose state this page has not seen yet.
@@ -233,7 +235,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
 
     const ws = new WebSocket(
       // Allowlisted before encoding: encodeURIComponent alone keeps "..", which would resolve to another /ws path.
-      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id.replaceAll(/[^\w-]/g, ""))}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
+      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id.replaceAll(/[^\w-]/g, ""))}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch, relaunchReq.session)}`,
       wsProtocols()
     );
 
@@ -298,7 +300,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
       unregister();
       term.dispose();
     };
-  }, [workspace.id, launch, relaunchReq.n, attachKey, openLink, cancelHide, scheduleHide]);
+  }, [workspace.id, launch, relaunchReq.n, relaunchReq.session, attachKey, openLink, cancelHide, scheduleHide]);
 
   // A ref, so that releasing the hold does not run the request again.
   const heldFocus = useRef(holdFocus);
@@ -413,6 +415,24 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
           </div>
         )}
       </div>
+      {showRelaunch && pickingKey === attachKey && resume?.candidates && (
+        <div className="max-h-48 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-[11px]">
+          <p className="mb-1 text-slate-400">
+            Started in this folder on this account after the workspace was created, perhaps not by it. Pick the one to continue:
+          </p>
+          {resume.candidates.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => relaunch("resume", c.id)}
+              title={`claude --resume ${c.id}`}
+              className="block w-full truncate rounded px-2 py-1 text-left text-slate-200 hover:bg-slate-700"
+            >
+              {c.prompt ? `“${c.prompt}”` : "First prompt not shown"}
+              <span className="text-slate-400"> · started {new Date(c.startedAt).toLocaleString()}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {showRelaunch && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-xs">
           <span className="mr-1 text-slate-400">{relaunchNote(workspace, ended, connection, resume)}</span>
@@ -432,6 +452,16 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
               className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
             >
               <History className="h-3 w-3" /> Resume
+            </button>
+          )}
+          {resume?.candidates && (
+            <button
+              onClick={() => setPickingKey((k) => (k === attachKey ? null : attachKey))}
+              aria-expanded={pickingKey === attachKey}
+              title="Claude sessions found in this folder"
+              className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
+            >
+              <History className="h-3 w-3" /> Resume…
             </button>
           )}
           {canStart && (

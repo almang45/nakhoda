@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { BackgroundAgent } from "@nakhoda/shared";
+import { isResumableSessionId } from "./agentStatus/statusService.js";
 import { ValidationError } from "./runtime/engines.js";
 import { cleanPaneTitle } from "./runtime/paneTitle.js";
 
@@ -47,6 +48,8 @@ export function parseAgentsJson(stdout: string, account: string): Omit<Backgroun
         cwd: typeof r.cwd === "string" && r.cwd.startsWith("/") ? r.cwd : null,
         state: typeof r.state === "string" ? r.state.slice(0, 32) : "unknown",
         startedAt: typeof r.startedAt === "number" ? r.startedAt : null,
+        ...(typeof r.sessionId === "string" && isResumableSessionId(r.sessionId) ? { sessionId: r.sessionId } : {}),
+        running: typeof r.pid === "number",
         account,
       },
     ];

@@ -911,6 +911,57 @@ describe("NakhodaHarness", () => {
       expect(await harness.resumeInfo(next.id)).toMatchObject({ resumable: true });
     });
 
+    describe("without a recorded session", () => {
+      const session = (n: number): string => `77daff52-58fa-4ac8-aaea-00000000000${n}`;
+      const said = async (n: number): Promise<void> => {
+        await keepTranscript(session(n));
+        const entry = { type: "user", cwd: dir, timestamp: new Date(Date.now() + 1000).toISOString(), message: { content: `prompt ${n}` } };
+        await fs.writeFile(path.join(dir, "claude", "projects", "-some-slug", `${session(n)}.jsonl`), JSON.stringify(entry));
+      };
+      const command = (): string => vi.mocked(harness.tmux.ensureSession).mock.calls.at(-1)?.[0].command.join(" ") ?? "";
+      let ws: Workspace;
+      beforeEach(async () => {
+        ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+        vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      });
+
+      it.each([1, 2])("waits for the user to pick, with %i found", async (count) => {
+        for (let n = 1; n <= count; n++) await said(n);
+        // Neither looking at the pane nor a plain resume may choose, or start over.
+        await expect(harness.ensureTerminalSession(ws)).resolves.toMatchObject({ ended: true });
+        await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toThrow(/no Claude session/);
+        expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+        const info = await harness.resumeInfo(ws.id);
+        expect(info).toMatchObject({ live: false, resumable: false });
+        expect(info.candidates?.map((c) => c.prompt).sort()).toEqual(["prompt 1", "prompt 2"].slice(0, count));
+
+        await harness.ensureTerminalSession(ws, "resume", session(1));
+        expect(command()).toContain(`--resume=${session(1)}`);
+        expect(ws.sessionId).toBe(session(1));
+      });
+
+      it("refuses a session that was not offered, among them another workspace's and a closed job's", async () => {
+        await said(1);
+        await said(2);
+        const other = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+        other.sessionId = session(1);
+        harness.store.getState().jobs.push({ id: "job-1", session: { engine: "claude", id: session(2), cwd: dir } } as CrewJob);
+        expect((await harness.resumeInfo(ws.id)).candidates).toBeUndefined();
+        for (const id of [session(1), session(2), "--dangerously-skip-permissions"]) {
+          await expect(harness.ensureTerminalSession(ws, "resume", id)).rejects.toBeInstanceOf(ValidationError);
+        }
+        expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+      });
+
+      it("offers nothing in place of a session that can be resumed", async () => {
+        ws.sessionId = SESSION;
+        await keepTranscript();
+        await said(1);
+        expect(await harness.resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+        await expect(harness.ensureTerminalSession(ws, "resume", session(1))).rejects.toBeInstanceOf(ValidationError);
+      });
+    });
+
     it("offers a running terminal for attaching, not for resuming, until its agent exits", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
       ws.sessionId = SESSION;

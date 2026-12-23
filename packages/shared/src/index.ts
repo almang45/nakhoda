@@ -25,6 +25,17 @@ export interface ResumeInfo {
   resumable: boolean;
   /** Why not, when not resumable. */
   reason?: string;
+  /** Sessions found in the workspace's folder instead; a guess, so one is resumed only when the user picks it. */
+  candidates?: SessionCandidate[];
+}
+
+/** A Claude session found by its transcript. */
+export interface SessionCandidate {
+  id: string;
+  startedAt: number;
+  updatedAt: number;
+  /** Start of the first prompt; null when it lies too deep in the transcript. */
+  prompt: string | null;
 }
 
 export interface TokenUsage {
@@ -80,7 +91,7 @@ export interface Workspace {
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
   herdr?: HerdrLink;
   /** Attached to a Claude Code background session (`claude attach <id>`) instead of starting an agent. */
-  claudeBg?: { id: string };
+  claudeBg?: ClaudeBgLink;
   account?: string;
   /** Parent workspace in the agent tree; null (or absent in pre-hierarchy state) for roots. */
   parentId?: string | null;
@@ -813,6 +824,13 @@ export interface HerdrTerminal {
 }
 
 /** A Claude Code background session (`claude --bg`), as `claude agents --json --all` lists it. */
+export interface ClaudeBgLink {
+  /** Short id, as `claude attach` takes it. */
+  id: string;
+  /** Full session id for `--resume` once the background agent is gone; absent on workspaces attached before 0.3.12. */
+  sessionId?: string;
+}
+
 export interface BackgroundAgent {
   id: string;
   name: string | null;
@@ -820,6 +838,9 @@ export interface BackgroundAgent {
   /** e.g. "running", "done", "stopped". */
   state: string;
   startedAt: number | null;
+  sessionId?: string;
+  /** Its process is alive; false for a finished or stopped session. */
+  running: boolean;
   /** Claude profile whose config dir holds the session ("gdn" for ~/.claude-gdn). */
   account: string;
   /** Workspace already attached to this session, if any. */
