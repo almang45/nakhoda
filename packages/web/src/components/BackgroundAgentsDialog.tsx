@@ -12,7 +12,7 @@ interface Props {
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-function ago(ms: number | null): string {
+export function ago(ms: number | null): string {
   if (!ms) return "";
   const mins = Math.max(0, Math.round((Date.now() - ms) / 60_000));
   if (mins < 60) return `${mins}m ago`;

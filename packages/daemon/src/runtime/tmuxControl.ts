@@ -20,6 +20,8 @@ export interface TmuxControlOptions {
   socketName: string;
   sessionName: string;
   env: NodeJS.ProcessEnv;
+  /** The user pressed Enter in the terminal. */
+  onEnter?: () => void;
 }
 
 type TerminalFrame =
@@ -422,6 +424,7 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
     }
     if (msg.type === "input" && typeof msg.data === "string") {
       if (msg.data) sendInput(Buffer.from(msg.data, "utf8"));
+      if (msg.data.includes("\r")) options.onEnter?.();
     } else if (
       msg.type === "resize" &&
       Number.isInteger(msg.cols) &&

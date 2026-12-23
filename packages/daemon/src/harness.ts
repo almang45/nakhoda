@@ -587,7 +587,7 @@ export class NakhodaHarness {
       const changed =
         !prev ||
         prev.lamp !== andon.lamp ||
-        prev.blockedCount !== andon.blockedCount ||
+        prev.needsYou?.join() !== andon.needsYou?.join() ||
         prev.workingCount !== andon.workingCount ||
         prev.totalCount !== andon.totalCount;
       if (changed) this.emit({ type: "ops_updated", ops: this.opsCache });
@@ -829,8 +829,8 @@ export class NakhodaHarness {
         if (live) {
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
-          // Hook activity ("Using Bash…") and a blocked reason are more useful than the foreground command.
-          if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.status !== "blocked") {
+          // Hook activity ("Using Bash…") and a blocked or error reason are more useful than the foreground command.
+          if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.status !== "blocked" && w.status !== "error") {
             w.activity = nextActivity;
             touched.add(w);
           }
@@ -2200,8 +2200,19 @@ export class NakhodaHarness {
     if (!ws) return;
     ws.unread = 0;
     ws.needsAttention = false;
+    if (ws.status === "error") ws.errorSeenAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
+  }
+
+  /** Deciding on a job settles the errors its workspaces have now; a later one there counts again. */
+  private settleJobErrors(job: CrewJob, except?: Workspace): void {
+    for (const ws of this.store.getState().workspaces) {
+      if (ws === except || ws.jobId !== job.id || ws.status !== "error") continue;
+      ws.errorSeenAt = Date.now();
+      ws.needsAttention = false;
+      this.emit({ type: "workspace_updated", workspace: ws });
+    }
   }
 
   // ---- Agent context, memory & transcripts ----
@@ -2907,6 +2918,8 @@ export class NakhodaHarness {
         throw err;
       }
     }
+    // Retried: the earlier workspaces are done with, but not one that failed right away.
+    this.settleJobErrors(job, ws);
     job.engine = ws.engine;
     if (ws.worktree) job.worktreeInfo = ws.worktree;
     this.store.scheduleSave();
@@ -3067,6 +3080,7 @@ export class NakhodaHarness {
       job.pendingRound = undefined;
       closeRound(job);
       job.updatedAt = Date.now();
+      this.settleJobErrors(job);
     } else {
       const text = feedback?.trim();
       if (!text) throw new ValidationError("feedback is required to send a job back");
@@ -3107,7 +3121,10 @@ export class NakhodaHarness {
   private archive(jobs: CrewJob[]): ArchivedJob[] {
     const fresh = jobs.filter((j) => j.archivedAt === undefined);
     if (fresh.length > 0) {
-      for (const job of fresh) job.archivedAt = Date.now();
+      for (const job of fresh) {
+        job.archivedAt = Date.now();
+        this.settleJobErrors(job);
+      }
       this.store.scheduleSave();
       this.emitJobs();
       logEvent("info", "crew", "jobs_archived", { jobIds: fresh.map((j) => j.id) });

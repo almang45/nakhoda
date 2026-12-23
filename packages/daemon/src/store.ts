@@ -35,6 +35,21 @@ export interface PersistedState {
   settings: NakhodaSettings;
   watches: WatchInfo[];
   requests: WorkRequest[];
+  /** Set once errors carry `errorSeenAt`; false for a state from a version that never cleared them. */
+  errorsTracked: boolean;
+}
+
+/** Errors from before they could be acknowledged would otherwise all light the lamp on the first start. */
+function settleOldErrors(state: PersistedState): boolean {
+  if (state.errorsTracked) return false;
+  state.errorsTracked = true;
+  const old = state.workspaces.filter((w) => w.status === "error");
+  for (const ws of old) {
+    ws.errorSeenAt = Date.now();
+    ws.needsAttention = false;
+  }
+  if (old.length > 0) logEvent("info", "store", "old_errors_settled", { count: old.length });
+  return true;
 }
 
 export class DataStore {
@@ -55,6 +70,7 @@ export class DataStore {
     settings: defaultSettings(),
     watches: [],
     requests: [],
+    errorsTracked: true,
   };
   private token = "";
   private saveTimer: NodeJS.Timeout | null = null;
@@ -92,7 +108,8 @@ export class DataStore {
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
       const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces);
-      if (legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      const errorsSeen = settleOldErrors(this.state);
+      if (errorsSeen || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";
@@ -192,6 +209,7 @@ export class DataStore {
       // Entries are validated when the harness resumes them.
       watches: Array.isArray(state.watches) ? state.watches : [],
       requests: Array.isArray(state.requests) ? state.requests : [],
+      errorsTracked: state.errorsTracked === true,
     };
   }
 

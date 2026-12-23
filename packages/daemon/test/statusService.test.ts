@@ -346,6 +346,39 @@ describe("AgentStatusService", () => {
       expect(ws.status).toBe("done");
     });
 
+    it("takes the same error again as a new one only after Enter, not after a redraw", async () => {
+      ws.engine = "agy";
+      const start = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      const poll = (now: number) => {
+        clock.mockReturnValue(now);
+        const session = { name: "jd-00aaaa", windows: 1, attached: true, activity: now - SCREEN_QUIET_MS, cwd: "", currentCommand: "agy" };
+        return service.pollScreens(workspaces, [session], capture, now);
+      };
+      capture.mockResolvedValue("API Error: overloaded");
+      await poll(start);
+      expect(ws).toMatchObject({ status: "error", statusSource: { kind: "screen", at: start } });
+      await poll(start + 10_000);
+      expect(ws.statusSource?.at).toBe(start);
+      service.noteEnter(ws.id);
+      await poll(start + 20_000);
+      expect(ws.statusSource?.at).toBe(start + 20_000);
+      await poll(start + 30_000);
+      expect(ws.statusSource?.at).toBe(start + 20_000);
+      // A retry that succeeds leaves a quiet screen: no new error, however often.
+      capture.mockResolvedValue("All good");
+      for (const later of [40_000, 50_000]) {
+        service.noteEnter(ws.id);
+        await poll(start + later);
+        expect(ws.statusSource?.at).toBe(start + 20_000);
+      }
+      capture.mockResolvedValue("API Error: overloaded");
+      service.noteEnter(ws.id);
+      await poll(start + 60_000);
+      expect(ws.statusSource?.at).toBe(start + 60_000);
+      clock.mockRestore();
+    });
+
     it("waits for output to go quiet", async () => {
       ws.engine = "agy";
       const now = Date.now();

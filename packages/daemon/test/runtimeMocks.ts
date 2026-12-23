@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
+import { andonState } from "../src/ops/andon.js";
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 
 // The real module, not the mock: importing it normally from inside its own vi.mock factory deadlocks.
@@ -84,9 +85,6 @@ export class MockOpsManager {
     migrationAvailable: false,
     defaultAccount: null,
   }));
-  andonState = vi.fn((workspaces: Array<{ status: string }>) => {
-    const workingCount = workspaces.filter((w) => w.status === "working").length;
-    return { lamp: workingCount ? "yellow" : "green", blockedCount: 0, workingCount, totalCount: workspaces.length, bridgeDir: "" };
-  });
-  syncAndonBridge = vi.fn(async (workspaces: Array<{ status: string }>) => this.andonState(workspaces));
+  andonState = vi.fn((workspaces: Workspace[]) => andonState(workspaces, ""));
+  syncAndonBridge = vi.fn(async (workspaces: Workspace[]) => this.andonState(workspaces));
 }

@@ -339,6 +339,54 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("ops_updated")).toHaveLength(1);
     });
 
+    it("keeps the reason of an error instead of the foreground command", async () => {
+      await harness.init();
+      const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
+      harness.agentStatus.transition(ws, { status: "error", activity: "Error: API" }, { kind: "screen", rule: "agy:api-error", at: Date.now() });
+      vi.mocked(harness.tmux.listSessions).mockResolvedValue([{ name: ws.externalRef!, currentCommand: "agy", activity: Date.now() }] as never);
+      await (harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
+      expect(ws.activity).toBe("Error: API");
+    });
+
+    it("stops counting an error when the workspace is opened or its job decided, but counts the next one, without waiting for the ops poll", async () => {
+      await harness.init();
+      // The timers are fake but not the clock: without this, two steps can share a millisecond.
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => ++now);
+      const andon = () => eventsOf("ops_updated").at(-1)?.ops.andon;
+      const fail = async (ws: Workspace) => {
+        harness.agentStatus.transition(ws, { status: "error", activity: "Error: API" }, { kind: "runtime", detail: "x", at: Date.now() });
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      const opened = await harness.createWorkspace({ engine: "shell", name: "opened" });
+      await fail(opened);
+      expect(andon()?.needsYou).toEqual([opened.id]);
+      harness.markRead(opened.id);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(andon()?.needsYou).toEqual([]);
+
+      const ofJob = await harness.createWorkspace({ engine: "shell", name: "job" });
+      const state = harness.store.getState();
+      ofJob.jobId = "j";
+      for (const decide of [() => harness.reviewJob("j", "approve"), () => harness.archiveJobs(["j"]), () => harness.pruneJobs(-1000)]) {
+        state.jobs = [{ id: "j", title: "t", status: "failed", updatedAt: 0, workspaceId: ofJob.id } as CrewJob];
+        await fail(ofJob);
+        // As a failed chat turn does.
+        ofJob.needsAttention = true;
+        expect(andon()?.needsYou).toEqual([ofJob.id]);
+        await decide();
+        expect(ofJob.needsAttention).toBe(false);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(andon()?.needsYou).toEqual([]);
+      }
+      await fail(ofJob);
+      expect(andon()?.needsYou).toEqual([ofJob.id]);
+      await harness.removeWorkspace(ofJob.id);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(andon()?.needsYou).toEqual([]);
+      clock.mockRestore();
+    });
+
     it("still syncs a lamp change that arrived before the first ops snapshot", async () => {
       const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
       ws.status = "working";

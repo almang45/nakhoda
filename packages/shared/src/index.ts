@@ -72,6 +72,8 @@ export interface Workspace {
   activity: string;
   unread: number;
   needsAttention: boolean;
+  /** When its error was last dealt with (workspace opened, job decided, first start after the upgrade): that error no longer lights the andon lamp. */
+  errorSeenAt?: number;
   pinned?: boolean;
   crewId?: string;
   /** Crew member whose launch settings (env, tool rules) this workspace inherited from the crew workspace that created it. */
@@ -490,6 +492,8 @@ export interface InfraState {
 export interface AndonState {
   lamp: "red" | "yellow" | "green";
   blockedCount: number;
+  /** Ids of the workspaces in `blockedCount`; absent from an older daemon. */
+  needsYou?: string[];
   workingCount: number;
   totalCount: number;
   bridgeDir: string;

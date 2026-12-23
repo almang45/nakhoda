@@ -119,7 +119,23 @@ describe("DataStore", () => {
       settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true },
       watches: [],
       requests: [{ id: "req-1" }],
+      errorsTracked: true,
     });
+  });
+
+  it("takes the errors of an older version as seen, once", async () => {
+    const failed = { id: "w1", name: "k", engine: "shell", backend: "tmux", messages: [], status: "error", needsAttention: true };
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ workspaces: [failed, { ...failed, id: "w2", status: "blocked" }] }), "utf8");
+    await new DataStore(dir).init();
+    const persisted = await readState();
+    expect(persisted.workspaces.map((w) => typeof w.errorSeenAt)).toEqual(["number", "undefined"]);
+    expect(persisted.workspaces.map((w) => w.needsAttention)).toEqual([false, true]);
+
+    delete persisted.workspaces[0].errorSeenAt;
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify(persisted), "utf8");
+    const store = new DataStore(dir);
+    await store.init();
+    expect(store.getState().workspaces[0].errorSeenAt).toBeUndefined();
   });
 
   it("migrates legacy herdr state once and persists the result", async () => {

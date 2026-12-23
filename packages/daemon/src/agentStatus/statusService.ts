@@ -70,6 +70,7 @@ export class AgentStatusService {
   // Workspace id -> when its last hook arrived.
   private readonly lastHookAt = new Map<string, number>();
   private readonly screenJudgedAt = new Map<string, number>();
+  private readonly enteredAt = new Map<string, number>();
 
   constructor(
     private readonly deps: AgentStatusDeps,
@@ -353,6 +354,11 @@ export class AgentStatusService {
     return outcome;
   }
 
+  /** The user pressed Enter in the workspace's terminal. */
+  noteEnter(workspaceId: string): void {
+    this.enteredAt.set(workspaceId, Date.now());
+  }
+
   /**
    * Screen-rule fallback for tmux panes without hooks: judge each pane once per burst of output,
    * after it has been quiet for SCREEN_QUIET_MS. Hook-driven panes are judged only when stale.
@@ -397,7 +403,9 @@ export class AgentStatusService {
         // A hook that arrived during the read knows better.
         if (!this.isHookStale(ws, live.activity, now)) continue;
       }
-      if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
+      // New output alone is no new error: opening the terminal redraws the old one. Enter means the user tried again.
+      const retried = match.status === "error" && (this.enteredAt.get(ws.id) ?? 0) > (ws.statusSource?.at ?? 0);
+      if (status === ws.status && !retried && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;
       if (hookDriven) {
@@ -407,7 +415,8 @@ export class AgentStatusService {
         kind: "screen",
         rule: match.rule,
         detail: match.detail,
-        at: now,
+        // The same error, now read from the screen, keeps its time.
+        at: status === "error" && ws.status === "error" && !retried ? (ws.statusSource?.at ?? now) : now,
       });
     }
   }
@@ -442,6 +451,7 @@ export class AgentStatusService {
     this.approvals.forgetSession(workspaceId);
     this.lastHookAt.delete(workspaceId);
     this.screenJudgedAt.delete(workspaceId);
+    this.enteredAt.delete(workspaceId);
   }
 
   stop(): void {

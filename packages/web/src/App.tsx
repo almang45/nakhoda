@@ -186,6 +186,7 @@ export function App() {
       depth > 0 ||
       children.length > 0 ||
       !isQuietCrewJob(w) ||
+      ops?.andon.needsYou?.includes(w.id) ||
       w.id === shownId ||
       w.id === shownSecondaryId
   );
@@ -429,6 +430,11 @@ export function App() {
     api.markRead(urgent.id).catch((err: unknown) => console.warn("[nakhoda] could not mark workspace read", err));
   };
 
+  /** Opening a workspace also acknowledges its error, so the andon lamp stops counting it. */
+  const markSeen = (w: Workspace) => {
+    if (w.unread > 0 || w.needsAttention || w.status === "error") api.markRead(w.id).catch(console.warn);
+  };
+
   const moveWorkspace = (delta: 1 | -1) => {
     if (treeRows.length === 0) return;
     const idx = treeRows.findIndex((r) => r.workspace.id === activeId);
@@ -438,6 +444,7 @@ export function App() {
     const next = treeRows[(from + delta + treeRows.length) % treeRows.length]?.workspace;
     if (next) {
       showWorkspace(next.id);
+      markSeen(next);
       setNav("workspace");
     }
   };
@@ -449,7 +456,10 @@ export function App() {
       const home = filterFor(w, spaces);
       if (home !== spaceFilter) setSpaceFilter(home);
     }
-    if (w) reveal(w);
+    if (w) {
+      reveal(w);
+      markSeen(w);
+    }
     showWorkspace(typeof target === "string" ? target : target.id);
     setNav("workspace");
   };
@@ -462,9 +472,7 @@ export function App() {
     } else {
       showWorkspace(w.id);
     }
-    if (w.unread > 0 || w.needsAttention) {
-      api.markRead(w.id).catch(() => {});
-    }
+    markSeen(w);
   };
 
   const handleCreateWorkspace = () =>
@@ -634,8 +642,6 @@ export function App() {
     closePalette();
     if (mode === "workspaces") {
       openWorkspace(item.id);
-      const w = workspaces.find((x) => x.id === item.id);
-      if (w && (w.unread > 0 || w.needsAttention)) api.markRead(w.id).catch(console.warn);
       return;
     }
     const { action, arg } = splitBindingKey(item.id);
@@ -860,6 +866,9 @@ export function App() {
           onOpsUpdated={setOps}
           onOpenSettings={() => setNav("settings")}
           activeAccounts={activeAccounts}
+          workspaces={workspaces}
+          spaces={spaces}
+          onOpenWorkspace={openWorkspace}
         />
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
