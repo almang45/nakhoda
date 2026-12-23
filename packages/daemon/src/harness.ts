@@ -2040,8 +2040,8 @@ export class NakhodaHarness {
       sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
     });
     if (!created) return false;
-    // What Claude lists for the attached session says nothing about what runs here now.
-    if (ws.statusSource?.kind === "listing" && (asShell || sessionId)) {
+    // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
+    if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
     }
     if (sessionId && (ws.claudeBg || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId);
