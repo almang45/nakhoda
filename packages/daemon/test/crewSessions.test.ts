@@ -550,7 +550,7 @@ describe("on tmux", () => {
     const { j, old } = await exited("gone");
     const sub = rt.harness.requests.create({ title: "sub", fromWorkspace: old.id });
     const subJob = await rt.harness.addJob({ ...base, request: sub.id, parent: old.id });
-    const sched = rt.harness.addSchedule({ name: "nightly", cron: "0 0 * * *", prompt: "x", targetWorkspaceId: old.id });
+    const sched = rt.harness.addSchedule({ name: "nightly", cron: "0 0 * * *", prompt: "x", engine: "claude", targetWorkspaceId: old.id });
     await rt.harness.reviewJob(j.id, "send_back", "fix");
     const { id } = wsOf(j);
     expect([sub.orchestratorWorkspaceId, subJob.parentId, wsOf(subJob).parentId, sched.targetWorkspaceId]).toEqual([id, id, id, id]);
