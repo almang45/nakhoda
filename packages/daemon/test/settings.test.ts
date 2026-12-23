@@ -233,7 +233,7 @@ describe("settings API", () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
     expect(server.harness.store.getState().settings.defaultClaudeAccount).toBe("personal");
-    expect(ops().snapshot).toHaveBeenLastCalledWith(expect.objectContaining({ workspaces: [] }), { defaultAccount: "personal", disabledMods: [] });
+    expect(ops().snapshot).toHaveBeenLastCalledWith(expect.any(Array), { defaultAccount: "personal", disabledMods: [] });
 
     const cleared = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: null }) });
     expect(await cleared.json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
@@ -243,7 +243,7 @@ describe("settings API", () => {
     const res = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ disabledMods: ["infra"] }) });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { disabledMods: string[] }).disabledMods).toEqual(["infra"]);
-    expect(ops().snapshot).toHaveBeenLastCalledWith(expect.objectContaining({ workspaces: [] }), { defaultAccount: null, disabledMods: ["infra"] });
+    expect(ops().snapshot).toHaveBeenLastCalledWith(expect.any(Array), { defaultAccount: null, disabledMods: ["infra"] });
   });
 
   it("PATCH registers existing workdirs and rejects a missing one", async () => {

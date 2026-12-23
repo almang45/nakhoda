@@ -619,6 +619,18 @@ describe("on tmux", () => {
     expect([old.parentId, wsOf(j).parentId]).toEqual([boss.id, null]);
   });
 
+  it("settles the error of the earlier workspace when the job is retried", async () => {
+    rt.harness.requests.close(base.request ?? "", "done");
+    const j = await rt.harness.addJob({ ...base, request: undefined });
+    const old = wsOf(j);
+    rt.harness.agentStatus.transition(old, { status: "error", activity: "API error" }, { kind: "runtime", detail: "x", at: Date.now() });
+    await vi.waitFor(() => expect(j.status).toBe("failed"));
+    expect(old.errorSeenAt).toBeUndefined();
+    await rt.harness.startJob(j.id);
+    expect(wsOf(j).id).not.toBe(old.id);
+    expect(old.errorSeenAt).toBeGreaterThan(0);
+  });
+
   it("makes no loop when a child of the replaced workspace asked for the round", async () => {
     const { j, old } = await exited("gone");
     const helper = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "helper", cwd: rt.dir, parent: old.id });

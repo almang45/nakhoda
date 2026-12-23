@@ -426,4 +426,11 @@ describe("App errors", () => {
     fireEvent.click(within(sidebar()).getByText("counted"));
     expect(api.markRead).toHaveBeenCalledWith("counted");
   });
+
+  it("acknowledges an error reached with Alt+Down", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b", { status: "error" })], []));
+    fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
+    expect(api.markRead).toHaveBeenCalledWith("b");
+  });
 });

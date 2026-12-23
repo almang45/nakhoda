@@ -954,6 +954,7 @@ export async function startServer(options: {
         socketName: harness.tmux.getSocketName(),
         sessionName,
         env: tmuxClientEnv(),
+        onEnter: () => harness.agentStatus.noteEnter(wsModel.id),
       });
       terminals.add(bridge);
       ws.once("close", () => terminals.delete(bridge));
