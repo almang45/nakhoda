@@ -302,7 +302,8 @@ export class AgentHierarchy {
       this.lastNotified.delete(ws.id);
       return;
     }
-    if (!ws.parentId || ws.notifyParent === false) return;
+    // The parent was told that its agent exited; a Claude the user started there since is the user's own.
+    if (!ws.parentId || ws.notifyParent === false || ws.agentExited) return;
     this.cancelPendingNote(ws.id);
     const status = ws.status;
     const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);

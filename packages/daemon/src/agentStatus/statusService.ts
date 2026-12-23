@@ -114,7 +114,8 @@ export class AgentStatusService {
 
   /** Hook-driven once a hook has actually arrived, so a Claude without hook support still gets screen rules. */
   usesHooks(ws: Workspace): boolean {
-    return isClaudeEngine(ws.engine) && (this.lastHookAt.has(ws.id) || ws.statusSource?.kind === "hook");
+    // Claude started by hand has none; earlier hooks came from the agent before it.
+    return isClaudeEngine(ws.engine) && !ws.byHand && (this.lastHookAt.has(ws.id) || ws.statusSource?.kind === "hook");
   }
 
   transition(ws: Workspace, change: StatusChange, source: StatusSource, reply?: string): void {
@@ -185,14 +186,17 @@ export class AgentStatusService {
     // A session nobody spoke in yet must not replace the conversation before it: Claude keeps no transcript of it.
     const unused =
       differs &&
-      Boolean(ws.sessionId) &&
+      Boolean(ws.handSession ?? ws.sessionId) &&
       (evt.event === "Notification" || (evt.event === "SessionStart" && (evt.trigger === "startup" || evt.trigger === "clear")));
     const sessionChanged = differs && !unused;
     if (sessionChanged) ws.sessionId = evt.sessionId;
+    // The user speaks to a session of the agent's own again, so that is the one to continue; starting it is not enough.
+    const leavesHand = namesSession && evt.event !== "SessionStart" && evt.event !== "Notification" && ws.handSession !== undefined;
+    if (leavesHand) ws.handSession = undefined;
     const unusedChanged = namesSession && Boolean(ws.sessionUnused) !== unused;
     if (unusedChanged) ws.sessionUnused = unused || undefined;
     if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
-    if (sessionChanged) this.deps.onSessionChange?.(ws);
+    if (sessionChanged || leavesHand) this.deps.onSessionChange?.(ws);
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
@@ -418,13 +422,13 @@ export class AgentStatusService {
     const byName = new Map(sessions.map((s) => [s.name, s]));
     for (const ws of workspaces) {
       // Screen rules describe the agent; they mean nothing for the shell it left behind.
-      if (ws.backend !== "tmux" || !ws.externalRef || ws.agentExited) continue;
+      if (ws.backend !== "tmux" || !ws.externalRef || (ws.agentExited && !ws.byHand)) continue;
       // Claude's own listing knows better, as long as it answers.
       if (ws.statusSource?.kind === "listing" && ws.statusSource.state !== "unknown") continue;
       const live = byName.get(ws.externalRef);
       if (!live || live.activity <= 0) continue;
       // Claude Code started by hand in a raw shell has no hooks, so its screen is judged like a Claude workspace's.
-      const claudeInShell = ws.engine === "shell" && foregroundProgram(live.currentCommand) === "claude";
+      const claudeInShell = (ws.engine === "shell" || ws.byHand !== undefined) && foregroundProgram(live.currentCommand) === "claude";
       const quiet = now - live.activity >= SCREEN_QUIET_MS;
       if (!quiet && !claudeInShell) continue;
       const hookDriven = this.usesHooks(ws);
@@ -443,7 +447,7 @@ export class AgentStatusService {
       // A running turn repaints constantly and is never quiet; a half-drawn frame can hide its hint, but not fake it.
       if (!quiet && status !== "working") continue;
       this.screenJudgedAt.set(ws.id, live.activity);
-      if (ws.claudeBg && match.rule === QUIET_GUESS) {
+      if ((ws.claudeBg || ws.byHand) && match.rule === QUIET_GUESS) {
         this.markUnknown(ws);
         continue;
       }

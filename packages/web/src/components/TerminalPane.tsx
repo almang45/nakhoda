@@ -57,11 +57,13 @@ function relaunchNote(workspace: Workspace, ended: boolean, connection: number |
   if (connection === null) return "Disconnected from the daemon; reconnecting…";
   if (resume?.live) return "Disconnected; the terminal is still running.";
   const what = ended ? "Session ended." : "Agent exited; this is a shell.";
-  if (resume?.resumable && resume.unchecked) {
-    return `${what} Could not check whether the session is open elsewhere; if it is, close it there first, or its conversation splits.`;
-  }
   // A raw shell never had a session, so there is nothing to explain.
-  return resume?.reason && workspace.engine !== "shell" ? `${what} ${resume.reason}.` : what;
+  const why = resume?.reason && (workspace.engine !== "shell" || workspace.handSession) ? ` ${resume.reason}.` : "";
+  const own = why && resume?.resumable ? " Resume continues this workspace's own, older session." : "";
+  if (resume?.resumable && resume.unchecked) {
+    return `${what}${why}${own} Could not check whether the session is open elsewhere; if it is, close it there first, or its conversation splits.`;
+  }
+  return `${what}${why}${own}`;
 }
 
 const RESUME_RETRY_MS = 5_000;
@@ -73,7 +75,7 @@ const RESUME_RECHECK_MS = 30_000;
  */
 function useResumeInfo(workspace: Workspace, show: boolean, key: string, connection: number | null): ResumeInfo | undefined {
   const [answer, setAnswer] = useState<{ key: string; info: ResumeInfo } | null>(null);
-  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}:${Boolean(workspace.agentExited)}`;
+  const askKey = `${key}:${connection}:${workspace.handSession?.id ?? workspace.sessionId ?? ""}:${Boolean(workspace.agentExited)}`;
   const ask = show && connection !== null;
   useEffect(() => {
     if (!ask) return;
@@ -118,7 +120,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
     setRelaunchReq((r) => nextRelaunch(r, workspace.id, next, session, unchecked));
   // The attach whose list of found sessions is open, so a new attach starts with it closed.
   const [pickingKey, setPickingKey] = useState<string | null>(null);
-  const showRelaunch = (ended || Boolean(workspace.agentExited)) && workspace.backend === "tmux";
+  const showRelaunch = (ended || (Boolean(workspace.agentExited) && !workspace.byHand)) && workspace.backend === "tmux";
   const resume = useResumeInfo(workspace, showRelaunch, attachKey, connection);
   // Not while disconnected: the click would reach a daemon whose state this page has not seen yet.
   const canStart = connection !== null && !resume?.live;
@@ -468,10 +470,13 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
               <Play className="h-3 w-3" /> Reattach
             </button>
           )}
+          {resume?.resumable && workspace.engine === "shell" && (
+            <span className="mr-1 text-slate-400">Resuming turns this shell workspace into a Claude one for good.</span>
+          )}
           {resume?.resumable && (
             <button
               onClick={() => relaunch("resume", undefined, resume.unchecked)}
-              title={`claude --resume ${workspace.sessionId}`}
+              title={resume.reason ? "Continue this workspace's own Claude session" : "Continue the last Claude session"}
               className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
             >
               <History className="h-3 w-3" /> {resume.unchecked ? "Resume anyway" : "Resume"}

@@ -99,6 +99,14 @@ describe("TerminalPane after an exit", () => {
     expect(sockets.at(-1)!.url).toContain("?launch=resume");
   });
 
+  it("hides the exit footer while a Claude started by hand runs in that shell", () => {
+    const exited = { ...base, agentExited: true };
+    const { rerender } = render(<TerminalPane workspace={{ ...exited, byHand: {} }} />);
+    expect(screen.queryByText(/this is a shell/)).toBeNull();
+    rerender(<TerminalPane workspace={exited} />);
+    expect(screen.getByText(/this is a shell/)).toBeTruthy();
+  });
+
   it("does not repeat a relaunch when the same pane attaches again", async () => {
     const { rerender } = render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
     fireEvent.click(await screen.findByText("Resume"));
@@ -157,6 +165,27 @@ describe("TerminalPane after an exit", () => {
     fireEvent.click(await screen.findByText("Resume anyway"));
     expect(screen.queryByText("Resume")).toBeNull();
     expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&unchecked=1$/);
+  });
+
+  it("says before the click that resuming in a raw shell makes it a Claude workspace, and only there", async () => {
+    const handSession = { id: "77daff52-58fa-4ac8-aaea-16e6c46071b4", account: "work" };
+    const { unmount } = render(<TerminalPane workspace={{ ...base, agentExited: true, handSession }} />);
+    await screen.findByText("Resume");
+    expect(screen.queryByText(/into a Claude one for good/)).toBeNull();
+    unmount();
+    render(<TerminalPane workspace={{ ...base, engine: "shell", sessionId: undefined, handSession }} />);
+    act(() => sockets.at(-1)!.onmessage?.({ data: JSON.stringify({ type: "exit" }) }));
+    const button = (await screen.findByText("Resume")).closest("button")!;
+    expect(button.previousElementSibling?.textContent).toMatch(/into a Claude one for good/);
+  });
+
+  it.each([false, true])("says why Resume continues an older session (unchecked: %s)", async (unchecked) => {
+    const reason = "The Claude session belongs to account home, which this workspace's space does not use";
+    getResumeInfo.mockResolvedValue({ live: false, resumable: true, reason, ...(unchecked ? { unchecked } : {}) });
+    render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    const button = (await screen.findByText(unchecked ? "Resume anyway" : "Resume")).closest("button")!;
+    expect(button.title).toBe("Continue this workspace's own Claude session");
+    expect(screen.getByText(/belongs to account home/).textContent).toMatch(/Resume continues this workspace's own, older session/);
   });
 
   it("brings Resume back after a failed request and once the session is free again", async () => {

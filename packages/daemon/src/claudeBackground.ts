@@ -60,7 +60,30 @@ export function parseAgentsJson(stdout: string, account: string): Omit<Backgroun
   });
 }
 
+/** An interactive session some terminal has open. */
+export interface OpenSession {
+  pid: number;
+  sessionId: string;
+  startedAt: number;
+  /** Named like the `state` of a background session; undefined when Claude reports something unknown. */
+  state?: string;
+}
+
+const STATE_OF_STATUS: ReadonlyMap<unknown, string> = new Map([
+  ["busy", "working"],
+  ["waiting", "blocked"],
+  ["idle", "done"],
+]);
+
+function parseOpenSession(r: Record<string, unknown>): OpenSession[] {
+  const { pid, sessionId, startedAt } = r;
+  if (r.kind !== "interactive" || typeof pid !== "number" || typeof startedAt !== "number" || typeof sessionId !== "string") return [];
+  if (!isResumableSessionId(sessionId)) return [];
+  return [{ pid, sessionId, startedAt, state: STATE_OF_STATUS.get(r.status) }];
+}
+
 export interface AccountSessions {
+  interactive: OpenSession[];
   agents: Omit<BackgroundAgent, "importedAs">[];
   /** Full ids of the sessions a process has open, interactive ones included. */
   running: Set<string>;
@@ -69,5 +92,5 @@ export interface AccountSessions {
 export async function listAccountSessions(account: string, env: Record<string, string>, run: AgentsRunner = defaultRunner): Promise<AccountSessions> {
   const stdout = await run(env);
   const open = parseRows(stdout).filter((r) => typeof r.pid === "number");
-  return { agents: parseAgentsJson(stdout, account), running: new Set(open.map((r) => r.sessionId).filter((id) => typeof id === "string")) };
+  return { interactive: open.flatMap(parseOpenSession), agents: parseAgentsJson(stdout, account), running: new Set(open.map((r) => r.sessionId).filter((id) => typeof id === "string")) };
 }

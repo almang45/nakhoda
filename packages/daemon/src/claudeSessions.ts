@@ -51,6 +51,9 @@ function promptOf(entry: Entry): string | undefined {
   return typed && label(typed);
 }
 
+/** False when read to its end without a prompt or an answer (a slash command or an image has only the latter): nothing to resume. */
+const hasSpoken = (entries: Entry[], size: number): boolean => size > HEAD_BYTES || entries.some((e) => e.type === "assistant" || promptOf(e));
+
 async function readCandidate(file: string, cwds: ReadonlySet<string>, since: number): Promise<FoundSession | null> {
   const head = await readRegularFile(file, HEAD_BYTES);
   if (!head || head.mtimeMs < since) return null;
@@ -58,9 +61,8 @@ async function readCandidate(file: string, cwds: ReadonlySet<string>, since: num
   const cwd = entries.find((e) => typeof e.cwd === "string")?.cwd;
   const startedAt = Date.parse(entries.find((e) => typeof e.timestamp === "string")?.timestamp ?? "");
   if (!cwd || !cwds.has(cwd) || Number.isNaN(startedAt)) return null;
+  if (!hasSpoken(entries, head.size)) return null;
   const prompt = entries.map(promptOf).find(Boolean) ?? null;
-  // Read to its end without a prompt or an answer (a slash command or an image has only the latter): nothing to resume.
-  if (prompt === null && head.size <= HEAD_BYTES && !entries.some((e) => e.type === "assistant")) return null;
   return { file, id: path.basename(file, ".jsonl"), startedAt, updatedAt: Math.round(head.mtimeMs), prompt };
 }
 
@@ -109,6 +111,16 @@ export async function findClaudeSessions(engine: AgentEngine, cwd: string, since
     if (errorCode(err) !== "ENOENT") logEvent("warn", "sessions", "transcript_lookup_failed", { engine, error: errorMessage(err) });
   }
   return found.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** Whether the account holds a conversation for this session; a bare `/clear` leaves a transcript as well. */
+export async function hasConversation(engine: AgentEngine, id: string): Promise<boolean> {
+  const files = (await skipUnreadable(claudeConfigDir(engine), () => transcriptFiles(engine))) ?? [];
+  for (const file of files.filter((f) => path.basename(f, ".jsonl") === id)) {
+    const head = await skipUnreadable(file, () => readRegularFile(file, HEAD_BYTES));
+    if (head && hasSpoken(parseEntries(head.text), head.size)) return true;
+  }
+  return false;
 }
 
 /** The title the user gave the session, else Claude's own. */
