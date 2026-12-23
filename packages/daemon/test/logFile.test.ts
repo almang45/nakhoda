@@ -28,7 +28,9 @@ describe("LogFile", () => {
     expect(await mode(path.join(dir, "logs"))).toBe(0o700);
     expect(await mode(log.file)).toBe(0o600);
     await fs.chmod(log.file, 0o644);
+    await fs.chmod(path.join(dir, "logs"), 0o755);
     log.append("b\n");
+    expect(await mode(path.join(dir, "logs"))).toBe(0o700);
     expect(await mode(log.file)).toBe(0o600);
     expect(await fs.readFile(log.file, "utf8")).toBe("a\nb\n");
   });
@@ -68,10 +70,13 @@ describe("what a log line may carry", () => {
       b: "Authorization: Bearer abc.def",
       c: "http://localhost/#token=abc.def",
       d: "key sk-ant-abc123",
+      f: "?access_token=abc&x=1 SLACK_TOKEN=abc AWS_SECRET_ACCESS_KEY='abc' db_password=\"abc\"",
+      g: "fatal: unable to access 'https://user:abc@example.com/repo.git/'",
       e: "new-session: Command failed: tmux -e KEY=abc123\nabc123",
     });
     expect(out).not.toMatch(/daemon-token|abc/);
     expect(out).toContain("new-session: Command failed");
+    expect(out).toContain("https://[removed]@example.com/repo.git/");
   });
 
   it("drops the input JSON.parse quotes", () => {

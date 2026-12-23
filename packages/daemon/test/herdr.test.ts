@@ -112,6 +112,9 @@ describe("HerdrClient", () => {
       async () => "/opt/hc"
     );
     await expect(failing.listLive()).rejects.toThrow(/hc ls failed: server not running/);
+    const refused = Object.assign(new Error("Command failed: /bin/hc ls --json\nnot logged in"), { cmd: "/bin/hc ls --json", code: 1 });
+    const refusing = new HerdrClient(async () => Promise.reject(refused), async () => "/bin/hc");
+    await expect(refusing.listLive()).rejects.toThrow("hc ls failed: hc failed (exit 1): not logged in");
   });
 });
 

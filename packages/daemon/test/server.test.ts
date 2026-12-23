@@ -84,6 +84,14 @@ describe("server error mapping", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("answers an unexpected failure without the command line it ran", async () => {
+    const err = Object.assign(new Error("Command failed: tmux -e KEY=abc123\nno server"), { cmd: "tmux -e KEY=abc123", code: 1 });
+    vi.spyOn(server.harness, "listBackgroundAgents").mockRejectedValueOnce(err);
+    const res = await api("/api/claude-bg");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "tmux failed (exit 1): no server" });
+  });
+
   it("CORS preflight from an allowed origin permits PUT (memory and template saves)", async () => {
     const res = await fetch(`${baseUrl}/api/memory/MEMORY`, {
       method: "OPTIONS",

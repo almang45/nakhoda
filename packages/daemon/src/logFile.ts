@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, fchmodSync, fstatSync, mkdirSync, openSync, renameSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, fchmodSync, fstatSync, mkdirSync, openSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 export const LOG_FILE_MAX_BYTES = 5 * 1024 * 1024;
@@ -8,7 +8,10 @@ const MAX_LINE_BYTES = 64 * 1024;
 const REMOVED = "[removed]";
 // Fields that hold what a user or an agent wrote. The log says that something happened, never what was said.
 const CONTENT_KEYS = new Set(["text", "prompt", "body", "content", "input", "stdout", "stderr", "feedback", "label"]);
-const CREDENTIALS = /\b(Bearer\s+|token[=.])[^\s"'&]+|\b(?:sk-ant-|gh[pousr]_|github_pat_|xox[a-z]-)[\w-]+/gi;
+// NAME=value for any name that ends like a secret's (access_token, AWS_SECRET_ACCESS_KEY); no prefix is matched, so a long word costs nothing.
+const CREDENTIAL_VALUES = /(\bBearer\s+|\btoken\.|(?:token|secret|key|passwd|password)=["']?)[^\s"'&]+/gi;
+const CREDENTIAL_TOKENS = /\b(?:sk-ant-|gh[pousr]_|github_pat_|xox[a-z]-)[\w-]+/gi;
+const URL_LOGINS = /(https?:\/\/)[^\s/@"']+@/gi;
 
 /** JSON.parse quotes its input in the message, and that input may be a prompt or a state file. */
 function withoutJsonSnippet(text: string): string {
@@ -25,7 +28,10 @@ function withoutCommandLine(text: string): string {
 function scrubString(value: string, secrets: ReadonlySet<string>): string {
   let out = value;
   for (const secret of secrets) out = out.replaceAll(secret, REMOVED);
-  out = withoutCommandLine(withoutJsonSnippet(out)).replace(CREDENTIALS, (_match, prefix?: string) => `${prefix ?? ""}${REMOVED}`);
+  out = withoutCommandLine(withoutJsonSnippet(out))
+    .replace(URL_LOGINS, `$1${REMOVED}@`)
+    .replace(CREDENTIAL_VALUES, `$1${REMOVED}`)
+    .replace(CREDENTIAL_TOKENS, REMOVED);
   return out.length > MAX_STRING_CHARS ? `${out.slice(0, MAX_STRING_CHARS)}…` : out;
 }
 
@@ -54,6 +60,7 @@ export class LogFile {
     const data = Buffer.from(line, "utf8");
     if (data.length > MAX_LINE_BYTES) throw new Error("log line too long");
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    if ((statSync(this.dir).mode & 0o077) !== 0) chmodSync(this.dir, 0o700);
     let fd = this.open();
     try {
       const size = fstatSync(fd).size;
@@ -63,7 +70,8 @@ export class LogFile {
         this.rotate();
         fd = this.open();
       }
-      writeSync(fd, data);
+      // Not writeSync, which may write only a part of the line.
+      writeFileSync(fd, data);
     } finally {
       if (fd >= 0) closeSync(fd);
     }

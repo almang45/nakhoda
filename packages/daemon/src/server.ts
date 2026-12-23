@@ -897,7 +897,7 @@ export async function startServer(options: {
         return;
       }
       // Never echo a non-Error throwable: String() of an arbitrary value may carry a stack trace.
-      const message = err instanceof Error ? err.message : "Internal server error";
+      const message = err instanceof Error ? errorMessage(err) : "Internal server error";
       logEvent("error", "http", "request_failed", { method: req.method, path: pathname, error: errorMessage(err) });
       if (!res.headersSent) sendJson(res, 500, { error: message });
       else res.end();
