@@ -21,6 +21,10 @@ export type SocketCall = (
 // Claude hook payloads carry whole file contents for Write/Edit; only a summary is ever needed.
 const MAX_STDIN_BYTES = 1024 * 1024;
 const MAX_FIELD_CHARS = 4000;
+// A job's result; twice the longest report the daemon passes to a parent.
+const MAX_REPLY_CHARS = 32_000;
+// Background work Claude wakes up for by itself; a shell left running (a dev server) must not hold a turn open.
+const AGENT_TASKS = new Set(["subagent", "workflow"]);
 // Status hooks are fire-and-forget; Claude's own hook timeout (10s) is the outer bound.
 const STATUS_TIMEOUT_MS = 5000;
 const FORWARDED_FIELDS = [
@@ -32,6 +36,8 @@ const FORWARDED_FIELDS = [
   "message",
   "source",
   "reason",
+  "transcript_path",
+  "last_assistant_message",
 ] as const;
 
 async function readStdin(stdin: AsyncIterable<Buffer | string>): Promise<{ text: string; oversize: boolean }> {
@@ -75,6 +81,12 @@ export function trimHookPayload(raw: unknown): Record<string, unknown> {
   if (payload.tool_input !== undefined) payload.tool_input = trimToolInput(payload.tool_input);
   if (typeof payload.message === "string" && payload.message.length > MAX_FIELD_CHARS) {
     payload.message = payload.message.slice(0, MAX_FIELD_CHARS);
+  }
+  if (typeof payload.last_assistant_message === "string") {
+    payload.last_assistant_message = payload.last_assistant_message.slice(0, MAX_REPLY_CHARS);
+  }
+  if (Array.isArray(source.background_tasks)) {
+    payload.agents_running = source.background_tasks.some((t: { type?: unknown } | null) => AGENT_TASKS.has(String(t?.type)));
   }
   return payload;
 }

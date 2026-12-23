@@ -43,7 +43,10 @@ export function mapHookEvent(evt: HookEvent, current: WorkspaceStatus): StatusCh
       }
       return null;
     case "Stop":
+      if (evt.agentsRunning) return { status: "working", activity: "Waiting for background agents" };
       return { status: "done", activity: "Turn finished" };
+    case "StopFailure":
+      return { status: "error", activity: `Error: ${(evt.reply ?? "API error").slice(0, 200)}`, detail: "Claude API error" };
     case "SessionEnd":
       // `claude -p` ends its session after every chat turn; keep "done" so the finished turn stays unread.
       if (current === "done") return null;

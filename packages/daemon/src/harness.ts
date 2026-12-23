@@ -70,7 +70,8 @@ import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
-import { AgentStatusService, isResumableSessionId, type HookReply } from "./agentStatus/statusService.js";
+import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
+import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
@@ -83,6 +84,7 @@ import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
+import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
@@ -115,6 +117,8 @@ const OPS_POLL_MS = 15_000;
 const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
+// Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
+const REMOTE_CONNECT_MS = 30_000;
 
 const DEFAULT_MAX_MESSAGES = 500;
 
@@ -255,6 +259,10 @@ export class NakhodaHarness {
   private readonly paneMarkers: PaneMarkers;
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
   private readonly keptAfterExit = new Set<string>();
+  /** tmux jobs whose finished turn is being read from the transcript, by workspace id. */
+  private readonly turnEnds = new Map<string, TurnEnd>();
+  /** Sessions started with Remote Control whose link is still to be checked: when to look, null until Claude has started. */
+  private readonly remoteChecks = new Map<string, number | null>();
   private readonly transcriptSnapshotAt = new Map<string, number>();
   /**
    * Per Claude chat: the system prompt its session began with, the latest context it was told about, and
@@ -279,10 +287,13 @@ export class NakhodaHarness {
     this.agentStatus = new AgentStatusService({
       findWorkspace: (id) => this.store.getState().workspaces.find((w) => w.id === id),
       publish: (ws) => {
+        // Busy again: a turn end still being read is not the end after all.
+        if (ws.status === "working" || ws.status === "blocked") this.turnEnds.delete(ws.id);
         this.emit({ type: "workspace_updated", workspace: ws });
         this.store.scheduleSave();
       },
       notify: (title, body, level, workspaceId) => this.notify(title, body, level, workspaceId, true),
+      onTmuxTurnEnd: (ws, end) => this.tmuxTurnEnded(ws, end),
     });
     this.skills = new SkillManager(this.store.dataDir);
     this.templates = new TemplateStore(path.join(this.store.dataDir, "templates"));
@@ -381,6 +392,7 @@ export class NakhodaHarness {
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
     this.reconcileAfterRestart();
     this.hierarchy.baseline();
+    this.settleEndedTmuxJobs();
     await this.syncExternalTerminals();
     this.opsCache = await this.opsSnapshot();
     this.watches.resume();
@@ -405,9 +417,35 @@ export class NakhodaHarness {
       await this.agentStatus.pollScreens(this.store.getState().workspaces, sessions, (name) =>
         this.tmux.captureScreen(name, 0)
       );
+      await this.checkRemoteControl();
     } catch (err) {
       logEvent("error", "harness", "status_poll_failed", { error: errorMessage(err) });
     }
+  }
+
+  /** Remote Control is per account and Claude starts without it when it is off, so say once that a child has none. */
+  private async checkRemoteControl(now = Date.now()): Promise<void> {
+    for (const [id, due] of this.remoteChecks) {
+      const ws = this.findWorkspace(id);
+      if (!ws || ws.agentExited) {
+        this.remoteChecks.delete(id);
+        continue;
+      }
+      if (!ws.transcriptPath || !ws.sessionId) continue;
+      if (due === null) this.remoteChecks.set(id, now + REMOTE_CONNECT_MS);
+      if (due === null || now < due) continue;
+      this.remoteChecks.delete(id);
+      if ((await remoteControlConnected(ws.transcriptPath, ws.sessionId)) !== false) continue;
+      ws.remoteControl = "off";
+      logEvent("warn", "harness", "remote_control_off", { workspaceId: id, account: ws.account });
+      this.emit({ type: "workspace_updated", workspace: ws });
+      this.store.scheduleSave();
+    }
+  }
+
+  /** Children only: their parent started them, so the user may be anywhere when they need an answer. */
+  private wantsRemoteControl(ws: Pick<Workspace, "engine" | "parentId" | "claudeBg">): boolean {
+    return this.store.getState().settings.childrenRemoteControl && Boolean(ws.parentId) && isClaudeEngine(ws.engine) && !ws.claudeBg;
   }
 
   /** Follows panes whose agent exited into a shell, and closes workspaces whose shell was exited. */
@@ -432,6 +470,7 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.hierarchy.agentExited(ws);
+    await this.cutTmuxTurn(ws, "The agent exited before completing the job.", true);
     // The next throttled snapshot may come too late if the shell is exited right away.
     await this.saveTranscript(ws);
   }
@@ -539,6 +578,11 @@ export class NakhodaHarness {
         ws.activity = "Interrupted (daemon restarted)";
         changed = true;
       }
+      // Launched by a version that counted no tmux tokens: start now, not with one turn holding its whole history.
+      if (ws.backend === "tmux" && isClaudeEngine(ws.engine) && !ws.transcriptPath && ws.usageAt === undefined) {
+        ws.usageAt = Date.now();
+        changed = true;
+      }
     }
     for (const job of state.jobs) {
       if (job.status !== "in_progress") continue;
@@ -552,6 +596,15 @@ export class NakhodaHarness {
     }
     if (reconcileInterruptedRuns(state.schedules)) changed = true;
     if (changed) this.store.scheduleSave();
+  }
+
+  /** A turn end is settled from memory, so one that landed just before the old daemon stopped is settled here. */
+  private settleEndedTmuxJobs(): void {
+    for (const ws of this.store.getState().workspaces) {
+      if (ws.backend !== "tmux" || !this.runningJob(ws) || ws.status === "working" || ws.status === "blocked") continue;
+      const status = ws.status === "error" ? "error" : "done";
+      this.tmuxTurnEnded(ws, { status, fromHook: ws.status === "done" && ws.statusSource?.kind === "hook" });
+    }
   }
 
   stop(): void {
@@ -683,6 +736,8 @@ export class NakhodaHarness {
       ...(patch.disabledMods ? { disabledMods: patch.disabledMods } : {}),
       ...(patch.projectMap === undefined ? {} : { projectMap: patch.projectMap }),
       ...(patch.projectBrief === undefined ? {} : { projectBrief: patch.projectBrief }),
+      ...(patch.childrenBackend === undefined ? {} : { childrenBackend: patch.childrenBackend }),
+      ...(patch.childrenRemoteControl === undefined ? {} : { childrenRemoteControl: patch.childrenRemoteControl }),
     });
     await this.refreshOps();
     return this.getSettings();
@@ -716,6 +771,7 @@ export class NakhodaHarness {
     const tmuxSessions = await this.tmux.listSessions();
     const tmuxByName = new Map(tmuxSessions.map((s) => [s.name, s]));
     const touched = new Set<Workspace>();
+    const lost: Workspace[] = [];
     for (const w of state.workspaces) {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
@@ -729,6 +785,7 @@ export class NakhodaHarness {
           }
         } else if (w.status !== "idle") {
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, "tmux session not found");
+          lost.push(w);
           touched.add(w);
         }
       }
@@ -737,6 +794,9 @@ export class NakhodaHarness {
     for (const w of touched) {
       this.emit({ type: "workspace_updated", workspace: w });
     }
+    // A job's tokens are counted together with its result, below.
+    for (const w of lost) if (!this.runningJob(w)) await this.countTmuxTurn(w);
+    await this.failLostJobs(tmuxByName);
     if (touched.size > 0) {
       this.store.scheduleSave();
     }
@@ -744,15 +804,24 @@ export class NakhodaHarness {
     return tmuxSessions;
   }
 
+  /** Fails running jobs whose session tmux confirms is gone: an empty session list alone may be a tmux timeout. */
+  private async failLostJobs(live: ReadonlyMap<string, TmuxSessionInfo>): Promise<void> {
+    for (const w of this.store.getState().workspaces) {
+      if (w.backend !== "tmux" || !w.externalRef || live.has(w.externalRef) || !this.runningJob(w)) continue;
+      if (await this.tmux.sessionGone(w.externalRef)) await this.cutTmuxTurn(w, "The terminal session ended before the job completed.", true);
+    }
+  }
+
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
   private async sessionCommand(
-    ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId">,
-    contextFile: string
+    ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId" | "parentId">,
+    contextFile: string,
+    promptFile?: string
   ): Promise<string[]> {
     // Attached terminals keep running elsewhere: detaching ends the pane, so the user can reattach.
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
     if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
-    return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile));
+    return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile, [], promptFile));
   }
 
   /** Runs the agent, then a shell in the same pane; no agent means a raw shell. */
@@ -900,17 +969,18 @@ export class NakhodaHarness {
   }
 
   /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
-  private agentCommand(ws: Pick<Workspace, "name" | "engine" | "crewId" | "jobId">, contextFile: string, extraArgs: string[] = []): string[] {
+  private agentCommand(ws: Pick<Workspace, "name" | "engine" | "crewId" | "jobId" | "parentId">, contextFile: string, extraArgs: string[] = [], promptFile?: string): string[] {
     const command = engineCommand(ws.engine, {
       claudeSettingsPath: this.agentStatus.claudeSettingsPath,
       claudeMcpConfigPath: this.mapMcpConfigPath(),
       crew: this.crewLaunchFor(ws),
       name: this.sessionNameFor(ws),
+      remoteControl: this.wantsRemoteControl(ws),
     });
     // The context wrapper appends its flag after these, so extra args reach the agent intact.
     // A changed brief is pointed to in this file, which lies outside the cwd.
     const readGrant = isClaudeEngine(ws.engine) ? contextReadGrant(contextFile) : undefined;
-    return withContextFile(ws.engine, [...command, ...(readGrant ? [readGrant] : []), ...extraArgs], contextFile);
+    return withContextFile(ws.engine, [...command, ...(readGrant ? [readGrant] : []), ...extraArgs], contextFile, promptFile);
   }
 
   /** A job's session carries the whole job title; the workspace name shortens it for the sidebar. */
@@ -1038,8 +1108,8 @@ export class NakhodaHarness {
     const creator = opts.creator ? this.findWorkspace(opts.creator) : undefined;
     const launchCrewId = [parent, creator].map((w) => w?.crewId ?? w?.launchCrewId).find(Boolean);
     let cwd = opts.cwd || os.homedir();
-    const backend: RuntimeBackend =
-      opts.backend || (engine === "shell" ? "tmux" : "chat");
+    const defaultBackend = parent ? this.childBackend(engine) : "chat";
+    const backend: RuntimeBackend = opts.backend || (engine === "shell" ? "tmux" : defaultBackend);
     const name =
       opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
     Object.assign(launch, { workspaceId: id, engine, backend });
@@ -1095,15 +1165,21 @@ export class NakhodaHarness {
             cliBinDir: this.cliBinDir,
           });
 
+    const { checkpointLabel, prompt } = opts;
+    // Claude takes its first prompt as an argument: text typed while it still starts up can lose its Enter.
+    const promptAsArg = Boolean(prompt) && backend === "tmux" && isClaudeEngine(engine) && !opts.claudeBg;
     let preamble: string | undefined;
     const read: ContextRead = { degraded: false };
     if (backend === "tmux" && agentEnv) {
       const sessionName = tmuxSessionNameFor(id);
       const context = await timed("agentContext", () => this.buildAgentContext(ws, read));
       const contextFile = await timed("contextFile", () => this.contextFiles.write(id, context));
+      const promptFile = promptAsArg && prompt ? await this.contextFiles.write(`${id}-prompt`, prompt) : undefined;
       try {
         await this.paneMarkers.reset(id);
-        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile));
+        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile, promptFile));
+        // The agent starts on its prompt at once, so the checkpoint cannot wait until the workspace is listed.
+        if (promptAsArg && checkpointLabel) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
         await timed("tmuxSession", () =>
           this.tmux.createSession({ sessionName, cwd, command, sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env) })
         );
@@ -1131,18 +1207,25 @@ export class NakhodaHarness {
     // The awaits above leave room for the space to be deleted or the root moved; spaces only fix stored workspaces.
     if (parent) ws.spaceId = parent.spaceId ?? null;
     else if (ws.spaceId && this.spaces.find(ws.spaceId)?.id !== ws.spaceId) ws.spaceId = null;
+    if (promptAsArg && prompt) {
+      this.appendMessage(ws, { id: crypto.randomUUID(), role: "user", content: prompt, timestamp: Date.now() });
+      this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Started on its prompt" }, "launched with a prompt");
+    }
     this.store.getState().workspaces.unshift(ws);
+    // Linked in the same step that lists it: a hook that arrives right away must find its job.
+    const job = ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId) : undefined;
+    if (job) job.workspaceId = ws.id;
     if (ws.externalRef) {
       this.hierarchy.markSessionStarted(ws.id);
       this.rememberSessionBrief(ws, read.brief);
+      if (this.wantsRemoteControl(ws)) this.remoteChecks.set(ws.id, null);
     }
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
     if (worktree) this.refreshWorktreeBoard();
-    const { checkpointLabel, prompt } = opts;
-    if (checkpointLabel) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
+    if (checkpointLabel && !promptAsArg) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
 
-    if (prompt) {
+    if (prompt && !promptAsArg) {
       await timed("prompt", () => this.sendMessage(ws.id, prompt, { preamble }));
     }
 
@@ -1375,10 +1458,105 @@ export class NakhodaHarness {
     });
   }
 
+  /** Crew jobs and child agents that name no backend; tmux needs Claude's hooks to notice the end of a turn. */
+  private childBackend(engine: AgentEngine): RuntimeBackend {
+    const tmux = this.store.getState().settings.childrenBackend === "tmux";
+    return tmux && isClaudeEngine(engine) && this.agentStatus.claudeSettingsPath !== null ? "tmux" : "chat";
+  }
+
+  /** The job this workspace is running now; a retried job's earlier workspace keeps its jobId but no longer counts. */
+  private runningJob(ws: Workspace): CrewJob | undefined {
+    if (!ws.jobId) return undefined;
+    return this.store.getState().jobs.find((j) => j.id === ws.jobId && j.workspaceId === ws.id && j.status === "in_progress");
+  }
+
+  private tmuxTurnEnded(ws: Workspace, end: TurnEnd): void {
+    this.finishTmuxTurn(ws, end).catch((err: unknown) =>
+      logEvent("error", "harness", "tmux_turn_end_failed", { workspaceId: ws.id, error: errorMessage(err) })
+    );
+  }
+
+  /**
+   * Ends a tmux Claude turn the way a chat turn ends: usage first, then the job's result or failure, if it has one.
+   * shortcut: a Stop that another hook blocks still completes the job unless new activity shows while the transcript
+   * is read; upgrade when Claude tells hooks the turn really ended.
+   */
+  private async finishTmuxTurn(ws: Workspace, end: TurnEnd): Promise<void> {
+    if (!isClaudeEngine(ws.engine)) return;
+    this.turnEnds.set(ws.id, end);
+    try {
+      const since = ws.usageAt ?? ws.createdAt;
+      const turn = await readFlushedTurn(ws.transcriptPath, since, end.reply);
+      // Superseded by a later end, removed, or already busy again: that turn's own end settles the job.
+      if (this.turnEnds.get(ws.id) !== end || this.findWorkspace(ws.id) !== ws) return;
+      if (ws.status === "working" || ws.status === "blocked") return;
+      this.addTmuxUsage(ws, turn, since);
+      this.settleTmuxJob(ws, end, turn);
+    } finally {
+      if (this.turnEnds.get(ws.id) === end) this.turnEnds.delete(ws.id);
+    }
+  }
+
+  /**
+   * Ends a turn that gets no Stop hook any more: its tokens count, and an end already in hand still settles the job.
+   * With `agentGone`, so does a finished turn in the transcript, whose Stop was lost.
+   */
+  private async cutTmuxTurn(ws: Workspace, reason: string, agentGone = false): Promise<void> {
+    const end = this.turnEnds.get(ws.id);
+    this.turnEnds.delete(ws.id);
+    const turn = await this.countTmuxTurn(ws);
+    if (end) this.settleTmuxJob(ws, end, turn);
+    else if (agentGone && turn?.ended) this.settleTmuxJob(ws, { status: "done", fromHook: false }, turn);
+    this.failJob(ws, reason);
+  }
+
+  /** Counts what the transcript holds right now, without waiting for a final reply. */
+  private async countTmuxTurn(ws: Workspace): Promise<TranscriptTurn | null> {
+    if (!isClaudeEngine(ws.engine)) return null;
+    const since = ws.usageAt ?? ws.createdAt;
+    const turn = await readFlushedTurn(ws.transcriptPath, since, undefined, 0);
+    this.addTmuxUsage(ws, turn, since);
+    return turn;
+  }
+
+  private settleTmuxJob(ws: Workspace, end: TurnEnd, turn: TranscriptTurn | null): void {
+    if (end.status === "error") {
+      this.failJob(ws, end.reply ? `Error: ${end.reply}` : ws.activity);
+    } else if (end.reply === undefined && turn?.error !== undefined) {
+      this.failJob(ws, `Error: ${turn.error}`);
+    } else if (end.reply === undefined && turn?.interrupted) {
+      this.failJob(ws, "Interrupted before completion.");
+    } else if (end.fromHook || turn?.ended) {
+      this.checkJobCompletion(ws, end.reply ?? turn?.text ?? "");
+    } else {
+      // A quiet or idle screen alone (Claude still starting, a dialog, an open question) is no proof that the turn ended.
+      logEvent("warn", "harness", "tmux_turn_without_reply", { workspaceId: ws.id, jobId: ws.jobId });
+    }
+  }
+
+  /** Adds the calls made after `since`; skipped when another read counted them meanwhile. */
+  private addTmuxUsage(ws: Workspace, turn: TranscriptTurn | null, since: number): void {
+    if (!turn || turn.at <= since || (ws.usageAt ?? ws.createdAt) !== since) return;
+    const { usage: u, at } = turn;
+    ws.usageAt = at;
+    ws.usage = {
+      inputTokens: ws.usage.inputTokens + u.inputTokens,
+      outputTokens: ws.usage.outputTokens + u.outputTokens,
+      cacheReadTokens: (ws.usage.cacheReadTokens ?? 0) + u.cacheReadTokens,
+      cacheWriteTokens: (ws.usage.cacheWriteTokens ?? 0) + u.cacheWriteTokens,
+      costUsd: ws.usage.costUsd + u.costUsd,
+    };
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.store.scheduleSave();
+    const mapTools = this.mapMcpConfigPath() !== null;
+    // The file is written at launch only, so it still shows what this session's system prompt holds.
+    const context = fs.readFile(this.contextFiles.pathFor(ws.id), "utf8").catch(() => "");
+    this.trackUsage(context.then((text) => this.recordTurnUsage(ws, u, { mapTools, mapBrief: /^<project-brief>\n/m.test(text) })));
+  }
+
   private checkJobCompletion(ws: Workspace, summary: string): void {
-    if (!ws.jobId) return;
-    const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
-    if (!job || job.status !== "in_progress") return;
+    const job = this.runningJob(ws);
+    if (!job) return;
     job.status = "review";
     job.resultSummary = summary.slice(0, 800);
     job.usage = { ...ws.usage };
@@ -1406,9 +1584,8 @@ export class NakhodaHarness {
   }
 
   private failJob(ws: Workspace, reason: string): void {
-    if (!ws.jobId) return;
-    const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
-    if (!job || job.status !== "in_progress") return;
+    const job = this.runningJob(ws);
+    if (!job) return;
     job.status = "failed";
     job.resultSummary = reason.slice(0, 800);
     job.usage = { ...ws.usage };
@@ -1479,6 +1656,8 @@ export class NakhodaHarness {
       this.chat.interrupt(ws.id);
     }
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
+    // A chat turn reports its own interruption when its process ends.
+    if (ws.backend === "tmux") await this.cutTmuxTurn(ws, "Interrupted before completion.");
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
@@ -1543,7 +1722,11 @@ export class NakhodaHarness {
         command,
         sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
       });
-      if (created) this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
+      if (created) {
+        this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
+        ws.remoteControl = undefined;
+        if (!asShell && this.wantsRemoteControl(ws)) this.remoteChecks.set(ws.id, null);
+      }
     }
     if (created || ws.externalRef !== sessionName) {
       logEvent("info", "harness", "terminal_session_created", { workspaceId: ws.id, session: sessionName });
@@ -1574,6 +1757,7 @@ export class NakhodaHarness {
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     if (ws.backend === "tmux" && ws.externalRef) {
+      await this.cutTmuxTurn(ws, "Interrupted before completion.");
       await this.tmux.killSession(ws.externalRef);
     } else {
       this.chat.interrupt(ws.id);
@@ -1584,6 +1768,9 @@ export class NakhodaHarness {
     this.sessionBriefs.delete(ws.id);
     await this.contextFiles.remove(ws.id).catch((err: unknown) => {
       logEvent("warn", "harness", "context_file_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    });
+    await this.contextFiles.remove(`${ws.id}-prompt`).catch((err: unknown) => {
+      logEvent("warn", "harness", "prompt_file_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
     });
     await this.paneMarkers.remove(ws.id).catch((err: unknown) => {
       logEvent("warn", "harness", "pane_marker_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
@@ -2204,7 +2391,7 @@ export class NakhodaHarness {
    * Over cap is a wait, not a failure: a todo job stays todo, visibly, and can be started again (no auto-retry).
    * startJob's pre-check already unparents on HierarchyError, so only a child/depth cap race at createWorkspace reaches that branch.
    */
-  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
+  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
     Object.assign(job, prev);
     if (err instanceof OverCapError && prev.status === "todo") {
       job.resultSummary = err.message.slice(0, 800);
@@ -2219,9 +2406,10 @@ export class NakhodaHarness {
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
   }
 
-  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
+  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
     if (err instanceof HierarchyError || err instanceof OverCapError) return this.releaseJobClaim(job, prev, err);
     job.status = "failed";
+    job.workspaceId ??= prev.workspaceId;
     job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
     job.updatedAt = Date.now();
     this.store.scheduleSave();
@@ -2237,11 +2425,13 @@ export class NakhodaHarness {
       throw new ValidationError(`Job ${job.id} is already in progress`);
     }
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
-    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil };
+    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId };
     job.status = "in_progress";
     job.resultSummary = undefined;
     job.waitingReason = undefined;
     job.blockedUntil = undefined;
+    // The previous run's workspace must not finish or fail this one.
+    job.workspaceId = undefined;
     job.updatedAt = Date.now();
     let engine: AgentEngine;
     let parent = job.parentId;
@@ -2272,7 +2462,7 @@ export class NakhodaHarness {
       this.createWorkspace({
         name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
-        backend: "chat",
+        backend: this.childBackend(engine),
         cwd: job.cwd,
         crewId: member.id,
         jobId: job.id,
@@ -2301,7 +2491,6 @@ export class NakhodaHarness {
         throw err;
       }
     }
-    job.workspaceId = ws.id;
     job.engine = ws.engine;
     if (ws.worktree) job.worktreeInfo = ws.worktree;
     this.store.scheduleSave();
@@ -2322,15 +2511,19 @@ export class NakhodaHarness {
     } else {
       const text = feedback?.trim();
       if (!text) throw new ValidationError("feedback is required to send a job back");
-      if (!job.workspaceId || !this.findWorkspace(job.workspaceId)) {
+      const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+      if (!ws) {
         throw new ValidationError("Job has no workspace to send feedback to; start it again instead");
       }
+      // Refused like a busy chat: typed into a working terminal it queues, and its Enter could answer a permission prompt.
+      if (ws.backend === "tmux" && (ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
       // Status moves only once the turn is actually running, so a failed send leaves it in review.
       await this.sendMessage(
-        job.workspaceId,
+        ws.id,
         `Review feedback — please address and re-verify:\n${text}`
       );
-      job.status = "in_progress";
+      // Interrupted while the feedback was being pasted: nothing runs, so it stays in review.
+      if (ws.backend === "chat" || ws.status === "working" || ws.status === "blocked") job.status = "in_progress";
       job.archivedAt = undefined;
       job.feedback = text;
       job.updatedAt = Date.now();

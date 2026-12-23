@@ -249,6 +249,11 @@ describe("WorkspaceList", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("says when a child has no Remote Control", () => {
+    renderList({ rows: flattenWorkspaceTree([ws("a", { remoteControl: "off" }), ws("b")]) });
+    expect(screen.getAllByText(/remote: off/)).toHaveLength(1);
+  });
+
   it("maps statuses to dot styles", () => {
     expect(statusDotClass(ws("x", { needsAttention: true }))).toMatch(/orange/);
     expect(statusDotClass(ws("x", { status: "working" }))).toMatch(/amber/);

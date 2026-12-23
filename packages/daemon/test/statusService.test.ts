@@ -419,6 +419,26 @@ describe("AgentStatusService", () => {
       await reply;
     });
 
+    it("leaves a quiet pane alone while Claude waits for its background agents", async () => {
+      await hook("Stop", { agents_running: true });
+      expect(ws).toMatchObject({ status: "working", activity: "Waiting for background agents" });
+      const t0 = Date.now();
+      capture.mockClear();
+      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: t0, cwd: "", currentCommand: "claude" }];
+      await service.pollScreens(workspaces, sessions, capture, t0 + 2 * HOOK_STALE_MS);
+      expect(capture).not.toHaveBeenCalled();
+      expect(ws.status).toBe("working");
+    });
+
+    it("keeps a transcript path only when it is this session's file", async () => {
+      const id = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      await hook("UserPromptSubmit", { session_id: id, transcript_path: "/p/other.jsonl" });
+      await hook("UserPromptSubmit", { session_id: id, transcript_path: `p/${id}.jsonl` });
+      expect(ws.transcriptPath).toBeUndefined();
+      await hook("UserPromptSubmit", { session_id: id, transcript_path: `/p/${id}.jsonl` });
+      expect(ws.transcriptPath).toBe(`/p/${id}.jsonl`);
+    });
+
     it("skips Claude panes once hooks report, and survives capture failures", async () => {
       const now = Date.now();
       const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, cwd: "", currentCommand: "claude" }];

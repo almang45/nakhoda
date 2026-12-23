@@ -24,6 +24,7 @@ export class MockTmuxBackend {
     sessionEnv?: Record<string, string>;
   }): Promise<boolean> => false);
   hasSession = vi.fn(async (_name: string): Promise<boolean> => false);
+  sessionGone = vi.fn(async (_name: string): Promise<boolean> => false);
   sendText = vi.fn(async (_name: string, _text: string, _enter?: boolean): Promise<void> => undefined);
   interrupt = vi.fn(async (_name: string): Promise<void> => undefined);
   killSession = vi.fn(async (_name: string): Promise<void> => undefined);

@@ -263,7 +263,10 @@ describe("project brief in the agent context", () => {
       // The worktree's own index says the same, so there is nothing to point to.
       if (backend === "tmux") {
         await harness.sendMessage(wtWs.id, "next");
-        expect(sent()).toEqual(["go", "next"]);
+        expect(sent()).toEqual(["next"]);
+        // Claude gets its first prompt as an argument, from a file.
+        const { command } = vi.mocked(harness.tmux.createSession).mock.calls.at(-1)![0];
+        expect(await fs.readFile(command.find((arg) => arg.endsWith(`${wtWs.id}-prompt.md`))!, "utf8")).toBe("go");
       }
     });
 

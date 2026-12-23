@@ -337,13 +337,16 @@ A workspace is `working`, `blocked` (needs you), `done`, `idle` or `error`. Wher
   Claude with `--settings <that file>`. Claude merges it with your settings, so your `~/.claude*` files
   are never read or changed and your own hooks keep running. Each registered event (`SessionStart`,
   `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification`, `Stop`,
-  `SessionEnd`) runs `nakhoda hook <event>`, which forwards a trimmed copy of the hook JSON to the
+  `StopFailure`, `SessionEnd`) runs `nakhoda hook <event>`, which forwards a trimmed copy of the hook JSON to the
   control socket. The daemon validates it (256 KiB cap, event allowlist, field patterns, the workspace
   must exist) and maps it: prompt/tool events → `working`, `PermissionRequest` and permission/elicitation
-  notifications → `blocked`, `Stop` → `done`, `SessionEnd` → `idle`. The hook always exits `0`, so a
+  notifications → `blocked`, `Stop` → `done` (`working` while background sub-agents still run),
+  `StopFailure` (an API error) → `error`, `SessionEnd` → `idle`. The hook always exits `0`, so a
   stopped daemon never blocks Claude. If a hook-driven pane sits in `working`/`blocked` with no hook
-  and no output for 5 minutes (a missed `Stop`, say) and no Web UI approval is pending, the screen
-  rules re-judge it once; hooks take over again with the next event.
+  and no output for 5 minutes (a missed `Stop`, or `Esc`, which sends none) and no Web UI approval is
+  pending, the screen rules re-judge it once; hooks take over again with the next event. A `blocked` pane
+  that matches no rule becomes `done` only if Claude's transcript shows the turn is over (interrupted,
+  failed or answered); while a question is still open it stays `blocked`.
   The hook command is `NAKHODA_HOOK_COMMAND` (absolute path to the `nakhoda` CLI) if set, else the
   desktop app's bundled `nakhoda-cli` sidecar (`NAKHODA_CLI_PATH`, set by the Tauri shell), else the CLI
   built next to the daemon, else `nakhoda` on `PATH`. In the desktop app the daemon (re)links
@@ -362,6 +365,29 @@ Moving into `blocked` or `done` raises one notification per transition (in-app t
 notification through the Notification API / Tauri when the window is not focused).
 `nakhoda explain <target>` and `GET /api/workspaces/:id/explain` show the status, the hook event or
 screen rule that set it, and when.
+
+### Crew jobs and child agents: chat or tmux
+
+`childrenBackend` (Settings page, or `PATCH /api/settings {"childrenBackend":"tmux"}`) picks where crew jobs and
+`nakhoda new` children run when no `--backend` is given: `chat` (default) or `tmux`. It applies to Claude engines
+while hooks are on; `agy` stays on chat and `shell` on tmux.
+
+A tmux job ends like a chat one: `Stop` moves it to review with Claude's last message as the result and reports it to
+the parent; an API error, an interrupt from Nakhoda, a closed session or an exited agent fails it. Tokens come from
+Claude's own transcript and match the chat path. Differences from chat:
+
+- Cost is estimated from the price table (chat stores the cost Claude reports).
+- A permission prompt waits in the terminal and marks the child `blocked`, instead of being denied at once.
+- `nakhoda send --wait` returns no reply for a tmux child; use `nakhoda wait --children`.
+- Claude asks once whether to trust a new folder, and the job stays `blocked` until someone answers.
+- `Esc` in the terminal, also at a permission prompt, fails the job as interrupted only when Claude reports that it is
+  idle or the pane has been quiet for 5 minutes. Type a new prompt before that and the job goes on.
+
+`childrenRemoteControl` (default `true`, Settings page or `PATCH /api/settings`) starts the tmux Claude children of an
+agent with `--remote-control`, so the Claude desktop, mobile and web apps list them under the name `claude agents` shows.
+Workspaces without a parent, chat children and other engines never get it. While connected, Anthropic stores the session's
+transcript; switch it off if that is not allowed for your code. Remote Control is per account: when Claude does not connect
+it, the child runs on, its row shows `remote: off` and the daemon logs `remote_control_off`.
 
 ### Permission approvals
 

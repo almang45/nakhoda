@@ -18,6 +18,7 @@ import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
 import { mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { readFlushedTurn } from "./turnTranscript.js";
 
 /** What `nakhoda hook PermissionRequest` prints back to Claude; an empty object means "no decision". */
 export interface HookReply {
@@ -31,11 +32,20 @@ export function isResumableSessionId(id: string | undefined): id is string {
   return id !== undefined && RESUMABLE_SESSION_ID.test(id);
 }
 
+/** A tmux agent's turn is over: `done`, or `error` after an API failure. */
+export interface TurnEnd {
+  status: "done" | "error";
+  /** Claude's final reply, or the error text; absent when the end was noticed without a Stop hook. */
+  reply?: string;
+  fromHook: boolean;
+}
+
 export interface AgentStatusDeps {
   findWorkspace: (id: string) => Workspace | undefined;
   /** Broadcast the workspace and schedule a state save. */
   publish: (ws: Workspace) => void;
   notify: (title: string, body: string, level: NotificationToast["level"], workspaceId: string) => void;
+  onTmuxTurnEnd?: (ws: Workspace, end: TurnEnd) => void;
 }
 
 // A pane must be quiet this long before its screen is judged, so rules never see a half-drawn frame.
@@ -91,9 +101,17 @@ export class AgentStatusService {
     return isClaudeEngine(ws.engine) && (this.lastHookAt.has(ws.id) || ws.statusSource?.kind === "hook");
   }
 
-  transition(ws: Workspace, change: StatusChange, source: StatusSource): void {
+  transition(ws: Workspace, change: StatusChange, source: StatusSource, reply?: string): void {
+    const wasBusy = ws.status === "working" || ws.status === "blocked";
     this.apply(ws, change, source);
     this.deps.publish(ws);
+    if (ws.backend !== "tmux") return;
+    if (change.status === "done" || change.status === "error") {
+      this.deps.onTmuxTurnEnd?.(ws, { status: change.status, reply, fromHook: source.kind === "hook" });
+    } else if (wasBusy && change.status === "idle" && source.kind === "hook" && source.event === "Notification") {
+      // Claude waits at its prompt, but its Stop never came (lost, or the user pressed Esc): the transcript decides.
+      this.deps.onTmuxTurnEnd?.(ws, { status: "done", fromHook: false });
+    }
   }
 
   /**
@@ -152,6 +170,7 @@ export class AgentStatusService {
       isResumableSessionId(evt.sessionId) &&
       ws.sessionId !== evt.sessionId;
     if (sessionChanged) ws.sessionId = evt.sessionId;
+    if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
@@ -162,7 +181,7 @@ export class AgentStatusService {
     };
     if (evt.event === "PermissionRequest" && change) return this.awaitApproval(ws, evt, change, source, signal);
     // Informational events leave the status and its recorded source untouched.
-    if (change) this.transition(ws, change, source);
+    if (change) this.transition(ws, change, source, evt.reply);
     else if (sessionChanged) this.deps.publish(ws);
     return {};
   }
@@ -364,6 +383,12 @@ export class AgentStatusService {
       this.screenJudgedAt.set(ws.id, live.activity);
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
       if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
+      if (status === "done" && ws.status === "blocked" && hookDriven) {
+        // Either a question no rule knows, or one the user left with Esc, which runs no Stop hook.
+        if (!(await turnIsOver(ws))) continue;
+        // A hook that arrived during the read knows better.
+        if (!this.isHookStale(ws, live.activity, now)) continue;
+      }
       if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;
@@ -383,6 +408,8 @@ export class AgentStatusService {
   private isHookStale(ws: Workspace, paneActivity: number, now: number): boolean {
     if (ws.status !== "working" && ws.status !== "blocked") return false;
     if (this.approvals.pendingFor(ws.id).length > 0) return false;
+    // Stop left it working because background agents run; a quiet pane is expected until they wake it.
+    if (ws.statusSource?.kind === "hook" && ws.statusSource.event === "Stop") return false;
     const hookAt = Math.max(this.lastHookAt.get(ws.id) ?? 0, ws.statusSource?.kind === "hook" ? ws.statusSource.at : 0);
     return now - hookAt >= HOOK_STALE_MS && now - paneActivity >= HOOK_STALE_MS;
   }
@@ -412,6 +439,12 @@ export class AgentStatusService {
   stop(): void {
     this.approvals.cancelAll();
   }
+}
+
+/** What the whole transcript ends on: an interrupt, an error or Claude's own text ends the turn, an open tool call does not. */
+async function turnIsOver(ws: Workspace): Promise<boolean> {
+  const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
+  return turn !== null && (turn.interrupted || turn.ended || turn.error !== undefined);
 }
 
 const SCREEN_ACTIVITY: Record<Exclude<WorkspaceStatus, "blocked" | "error">, string> = {

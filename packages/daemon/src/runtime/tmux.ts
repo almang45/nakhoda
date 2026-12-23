@@ -134,6 +134,16 @@ export class TmuxBackend {
     }
   }
 
+  /** True only when tmux says the session (or its whole server) is gone; a timeout or other failure proves nothing. */
+  async sessionGone(sessionName: string): Promise<boolean> {
+    try {
+      await this.run(["has-session", "-t", `=${sessionName}`]);
+      return false;
+    } catch (err) {
+      return /can't find session|no server running|error connecting to .*No such file/.test(errorMessage(err));
+    }
+  }
+
   /** Creates the session unless it already exists; returns true when it was created. */
   async ensureSession(options: Parameters<TmuxBackend["createSession"]>[0]): Promise<boolean> {
     if (await this.hasSession(options.sessionName)) return false;

@@ -1,4 +1,6 @@
+import path from "node:path";
 import { ValidationError } from "../runtime/engines.js";
+import { isPathString } from "../safeFs.js";
 
 /** Claude Code hook events Nakhoda registers; anything else is rejected as a forged or misrouted call. */
 export const HOOK_EVENTS = [
@@ -9,6 +11,7 @@ export const HOOK_EVENTS = [
   "PermissionRequest",
   "Notification",
   "Stop",
+  "StopFailure",
   "SessionEnd",
 ] as const;
 
@@ -26,6 +29,7 @@ const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const KEYWORD_PATTERN = /^[a-z_]{1,64}$/;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const MAX_MESSAGE_CHARS = 2000;
+const MAX_REPLY_CHARS = 32_000;
 
 /** A hook call after validation: only the fields Nakhoda acts on, all bounded and typed. */
 export interface HookEvent {
@@ -41,6 +45,12 @@ export interface HookEvent {
   message?: string;
   /** SessionStart source (startup, resume, clear, compact) or SessionEnd reason. */
   trigger?: string;
+  /** Claude's JSONL transcript of this session. */
+  transcriptPath?: string;
+  /** Stop: Claude's final reply. StopFailure: the API error shown to the user. */
+  reply?: string;
+  /** Stop: background sub-agents still run and will wake the session, so the turn is only paused. */
+  agentsRunning?: boolean;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -94,10 +104,14 @@ export function parseHookRequest(args: Record<string, unknown>): HookEvent {
     throw new ValidationError("hook payload field message must be a string");
   }
 
+  const sessionId = optionalString(payload, "session_id", SESSION_ID_PATTERN);
+  const transcript = payload.transcript_path;
+  const reply = payload.last_assistant_message;
+
   return {
     workspaceId: workspace,
     event,
-    sessionId: optionalString(payload, "session_id", SESSION_ID_PATTERN),
+    sessionId,
     toolName: optionalString(payload, "tool_name", TOOL_NAME_PATTERN),
     toolInput,
     commandSha256: optionalString(payload, "command_sha256", SHA256_HEX_PATTERN),
@@ -105,6 +119,13 @@ export function parseHookRequest(args: Record<string, unknown>): HookEvent {
     message: typeof message === "string" ? sanitizeText(message, MAX_MESSAGE_CHARS) : undefined,
     trigger:
       optionalString(payload, "source", KEYWORD_PATTERN) ?? optionalString(payload, "reason", KEYWORD_PATTERN),
+    // Dropped rather than rejected when it is not this session's file: the status is still right without it.
+    transcriptPath:
+      isPathString(transcript) && path.isAbsolute(transcript) && path.basename(transcript) === `${sessionId}.jsonl`
+        ? transcript
+        : undefined,
+    reply: typeof reply === "string" ? sanitizeText(reply, MAX_REPLY_CHARS) : undefined,
+    agentsRunning: payload.agents_running === true || undefined,
   };
 }
 

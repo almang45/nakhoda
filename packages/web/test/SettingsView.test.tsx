@@ -24,6 +24,8 @@ const settings = (over: Partial<NakhodaSettings> = {}): NakhodaSettings => ({
   disabledMods: [],
   projectMap: true,
   projectBrief: true,
+  childrenBackend: "chat",
+  childrenRemoteControl: true,
   ...over,
 });
 
@@ -58,6 +60,23 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/is not accessible/);
     expect(screen.getByLabelText<HTMLInputElement>("Folder to register").value).toBe("/x");
+  });
+
+  it("switches the backend of crew jobs and child agents", async () => {
+    render(<SettingsView ops={null} />);
+    const select = await screen.findByLabelText<HTMLSelectElement>("Backend for crew jobs and child agents");
+    expect(select.value).toBe("chat");
+    fireEvent.change(select, { target: { value: "tmux" } });
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenBackend: "tmux" }));
+    await waitFor(() => expect(select.value).toBe("tmux"));
+  });
+
+  it("switches Remote Control for child agents", async () => {
+    render(<SettingsView ops={null} />);
+    const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: /Remote Control/ });
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenRemoteControl: false }));
   });
 
   it("switches a mod off", async () => {

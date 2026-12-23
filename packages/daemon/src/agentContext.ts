@@ -112,9 +112,23 @@ export class ContextFiles {
   }
 }
 
-/** Wraps a Claude command so it appends the context file as its system prompt; other engines are unchanged. */
-export function withContextFile(engine: AgentEngine, command: string[], contextFile: string): string[] {
+/**
+ * Wraps a Claude command so it appends the context file as its system prompt, and starts on the prompt in
+ * `promptFile` if given; other engines are unchanged.
+ */
+export function withContextFile(engine: AgentEngine, command: string[], contextFile: string, promptFile?: string): string[] {
   if (!isClaudeEngine(engine)) return command;
+  if (promptFile) {
+    return [
+      "/bin/sh",
+      "-c",
+      'f=$1; p=$2; shift 2; exec "$@" --append-system-prompt "$(cat -- "$f")" -- "$(cat -- "$p")"',
+      "nakhoda-context",
+      contextFile,
+      promptFile,
+      ...command,
+    ];
+  }
   return [
     "/bin/sh",
     "-c",
