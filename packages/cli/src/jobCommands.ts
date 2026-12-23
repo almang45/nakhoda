@@ -9,10 +9,10 @@ interface CommandIo {
   setExitCode?: (code: number) => void;
 }
 
-/** `job add` created the job but it is queued (every profile over cap), so it is not running. */
+/** `job add` created the job but it is not running: queued (every profile over cap), or refused for its space. */
 export const EXIT_JOB_QUEUED = 75;
 
-const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent] [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  --request ID where the crew member already has a job: the work becomes that job's next round, in the same session, folder and worktree\n  without --request that is refused; for other work run `nakhoda request new` first\n  exit 75: job created but queued (all profiles over cap); run it later with `nakhoda job start <job-id>`";
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent] [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  --request ID where the crew member already has a job: the work becomes that job's next round, in the same session, folder and worktree\n  without --request that is refused; for other work run `nakhoda request new` first\n  exit 75: job created but not running (all profiles over cap, or no engine allowed in its space); run it later with `nakhoda job start <job-id>`";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 const START_USAGE = "Usage: nakhoda job start <job-id>\n  runs a queued or failed job, or a follow-up that could not start";
 const RM_USAGE = "Usage: nakhoda job rm <job-id>...\n  archives done or failed jobs; their workspaces are left alone";
@@ -68,10 +68,13 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   const job = (await call("job.add", { title, instructions, crewId, cwd, worktree, parent, parentImplicit, space, ...work })) as {
     id?: string;
     waitingReason?: string;
+    status?: string;
+    resultSummary?: string;
   };
   io.log(JSON.stringify(job, null, 2));
-  if (job.waitingReason) {
-    io.log(`queued: ${job.waitingReason}`);
+  const refused = job.status === "failed" ? job.resultSummary : undefined;
+  if (job.waitingReason || refused) {
+    io.log(refused ?? `queued: ${job.waitingReason}`);
     if (job.id) io.log(`run it later with: nakhoda job start ${job.id}`);
     io.setExitCode?.(EXIT_JOB_QUEUED);
   }

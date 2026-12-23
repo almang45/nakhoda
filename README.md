@@ -190,6 +190,20 @@ node packages/cli/dist/index.js list                          # grouped by space
 
 Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space; asked for from another space, it stays in its own, top-level, and still reports back. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
 
+#### Limit an engine or account to spaces
+
+`engineSpaces` names, per engine or account, the spaces it may run in. One that is not listed runs everywhere; without the setting nothing changes. The value replaces the whole map and takes space **ids** (`nakhoda space`):
+
+```bash
+curl -X PATCH "$NAKHODA_URL/api/settings" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"engineSpaces": {"claude:work": ["sp-1a2b3c4d"]}}'     # {} removes every limit
+```
+
+- It covers launches, crew picks, schedules, messages, watches, job starts, retries and send-backs, Resume, attached background sessions and `space move`. Plain `claude` counts as the account it really runs on. "No space" is not a space: a limited account does not run there.
+- A refused launch or message says which space to use. A crew member runs on the first engine its job's space allows; with none, the job is kept as `failed`. A refused send-back keeps its feedback: move the job (`nakhoda space move <job-id> Work`), then `nakhoda job start <job-id>`.
+- Turns and terminals that already run are not stopped, and what you type in a terminal yourself cannot be limited.
+- Deleting its last space leaves the account allowed nowhere, until you change the setting. A space's `account` only chooses what plain `claude` means there; it limits nothing.
+
 ### Agent trees
 
 ```bash

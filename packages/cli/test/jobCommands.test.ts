@@ -55,6 +55,15 @@ describe("runJobCommand parent", () => {
     expect(codes).toEqual([75]);
   });
 
+  it("prints why a job was refused, and that it is kept", async () => {
+    const call = vi.fn(async () => ({ id: "job-1", status: "failed", resultSummary: "Could not start: claude:work may not run without a space" }));
+    const lines: string[] = [];
+    const codes: number[] = [];
+    await runJobCommand(["job", "add", "T"], call, { log: (l) => lines.push(l), setExitCode: (c) => codes.push(c) }, "/repo", undefined);
+    expect(lines.slice(1)).toEqual(["Could not start: claude:work may not run without a space", "run it later with: nakhoda job start job-1"]);
+    expect(codes).toEqual([75]);
+  });
+
   it("passes --space on and refuses it without a value", async () => {
     const { call, done } = run(["job", "add", "T", "--space", "Work"]);
     await done;

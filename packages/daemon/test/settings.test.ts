@@ -41,6 +41,33 @@ afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
+describe("engineSpaces", () => {
+  const patch = (engineSpaces: unknown, stored?: Record<string, string[]>) =>
+    parseSettingsPatch({ engineSpaces }, ["work"], ["sp-1"], stored).engineSpaces;
+
+  it("takes known engines and spaces only", () => {
+    expect(patch({ "claude:work": ["sp-1", "sp-1"], agy: [], claude: ["sp-1"] })).toEqual({ "claude:work": ["sp-1"], agy: [], claude: ["sp-1"] });
+    expect(patch({})).toEqual({});
+    for (const bad of [null, [], "x", { shell: ["sp-1"] }, { "": [] }, { "claude:gone": [] }, { "claude:../x": [] }, { agy: "sp-1" }, { agy: ["sp-2"] }, { agy: [7] }]) {
+      expect(() => patch(bad)).toThrow(ValidationError);
+    }
+  });
+
+  it("keeps a stored account and space that are gone since", () => {
+    const stored = { "claude:gone": ["sp-old"] };
+    expect(patch(stored, stored)).toEqual(stored);
+  });
+
+  it("reads a damaged list as allowed nowhere, never as unlimited", () => {
+    expect(normalizeSettings({ engineSpaces: { "claude:work": "sp-1", agy: ["sp-1", 3], shell: ["sp-1"], bad: [] } }).engineSpaces).toEqual({
+      "claude:work": [],
+      agy: ["sp-1"],
+    });
+    expect(normalizeSettings({ engineSpaces: [] }).engineSpaces).toEqual({});
+    expect(normalizeSettings({})).not.toHaveProperty("engineSpaces");
+  });
+});
+
 describe("normalizeSettings", () => {
   it.each([undefined, null, "x", 42])("defaults %j", (raw) => {
     expect(normalizeSettings(raw)).toEqual(defaultSettings());

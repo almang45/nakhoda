@@ -723,7 +723,7 @@ export async function startServer(options: {
 
       if (pathname === "/api/claude-bg/attach" && req.method === "POST") {
         const body = await readBody(req);
-        sendJson(res, 201, await harness.attachBackgroundAgent(body.account, body.id));
+        sendJson(res, 201, await harness.attachBackgroundAgent(body.account, body.id, optionalSpaceRef(body.space)));
         return;
       }
 

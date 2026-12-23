@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { parsePullRequestUrl, type WatchInfo } from "@nakhoda/shared";
 import { ValidationError, whichBin } from "./runtime/engines.js";
+import { EngineSpaceError } from "./engineSpaces.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { errorMessage, logEvent, shortErrorMessage } from "./log.js";
 
@@ -432,8 +433,8 @@ export class WatchService {
     try {
       await this.deps.wake(info.workspaceId, text);
     } catch (err) {
-      // The chat is mid-turn: keep the old baseline so the next check reports the same news.
-      if (err instanceof ChatBusyError) return "busy";
+      // The chat is mid-turn, or not allowed in its space until it is moved: keep the old baseline so the next check reports the same news.
+      if (err instanceof ChatBusyError || err instanceof EngineSpaceError) return "busy";
       // Refused by shutdown: keep the watch and its baseline, so the news is sent after the restart.
       if (this.disposed) return "gone";
       logEvent("warn", "watch", "watch_wake_failed", { watchId: id, error: errorMessage(err) });
@@ -455,7 +456,7 @@ export class WatchService {
     try {
       await this.deps.wake(info.workspaceId, info.pendingNotice ?? "");
     } catch (err) {
-      if (err instanceof ChatBusyError) return "busy";
+      if (err instanceof ChatBusyError || err instanceof EngineSpaceError) return "busy";
       // Refused by shutdown: the watch and its notice stay saved for the next start.
       if (this.disposed) return "gone";
       logEvent("warn", "watch", "watch_wake_failed", { watchId: info.id, error: errorMessage(err) });

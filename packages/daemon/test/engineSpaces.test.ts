@@ -1,0 +1,255 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentEngine, CrewJob, CrewMember, Space, Workspace } from "@nakhoda/shared";
+import { JobRuntime, sessionOf } from "./jobRuntime.js";
+
+vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
+  TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
+}));
+vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
+  ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
+}));
+const listed = vi.hoisted(() => ({ agents: [] as Array<{ id: string; running: boolean }> }));
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountSessions: async () => ({ agents: listed.agents, interactive: [], running: new Set<string>() }),
+}));
+vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
+
+const { NakhodaHarness } = await import("../src/harness.js");
+const { EngineSpaceError } = await import("../src/engineSpaces.js");
+
+const WORK: AgentEngine = "claude:work";
+
+describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s", (backend) => {
+  let rt: JobRuntime;
+  let work: Space;
+  let other: Space;
+  let member: CrewMember;
+  const state = () => rt.harness.store.getState();
+  const limit = () => (state().settings.engineSpaces = { [WORK]: [work.id] });
+  const launch = (engine: AgentEngine, space?: Space, over: object = {}): Promise<Workspace> =>
+    rt.harness.createWorkspace({ engine, backend, cwd: rt.dir, space: space?.id, ...over });
+  const wsOf = (j: CrewJob): Workspace => rt.harness.findWorkspace(j.workspaceId ?? "")!;
+  const job = (over: object = {}) => rt.harness.addJob({ title: "Build", instructions: "Do it", crewId: member.id, cwd: rt.dir, ...over });
+  const finish = async (j: CrewJob, text = "built") => {
+    const ws = wsOf(j);
+    await rt.finish(ws, text);
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    const dir = path.join(rt.dir, `.${ws.engine.replace(":", "-")}`, "projects", "-slug");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${sessionOf(ws)}.jsonl`), "{}\n");
+  };
+  const overCap = (account: string) =>
+    vi.mocked(rt.harness.ops.readAccountGuard).mockResolvedValue({
+      accounts: { [account]: { h5: 99, d7: 99, cap: 90, h5Reset: null, d7Reset: null, updated: Date.now() / 1000 } },
+      activeAccount: "",
+      availableAccounts: [],
+      migrationAvailable: false,
+      defaultAccount: null,
+    });
+
+  beforeEach(async () => {
+    rt = await JobRuntime.start(NakhodaHarness, backend);
+    vi.stubEnv("HOME", rt.dir);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    for (const account of ["work", "home"]) await fs.mkdir(path.join(rt.dir, `.claude-${account}`));
+    vi.mocked(rt.harness.ops.discoverAccounts).mockResolvedValue(["work", "home"]);
+    work = await rt.harness.spaces.create({ name: "Work" });
+    other = await rt.harness.spaces.create({ name: "Other" });
+    member = await rt.harness.hireCrew({ name: "Ada", engines: [WORK] });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    listed.agents = [];
+    await rt.close();
+  });
+
+  it("changes nothing without the setting", async () => {
+    for (const space of [undefined, work, other]) expect((await launch(WORK, space)).engine).toBe(WORK);
+  });
+
+  it("launches it in that space only, and every other engine everywhere", async () => {
+    await rt.harness.updateSettings({ engineSpaces: { [WORK]: [work.id] } });
+    expect((await launch(WORK, work)).spaceId).toBe(work.id);
+    await expect(launch(WORK, other)).rejects.toThrow('claude:work may not run in space "Other", only in "Work"');
+    vi.mocked(rt.harness.tmux.createSession).mockClear();
+    await expect(launch(WORK)).rejects.toThrow(/claude:work may not run without a space/);
+    expect(rt.harness.tmux.createSession).not.toHaveBeenCalled();
+    for (const space of [undefined, work, other]) {
+      for (const engine of ["claude:home", "agy", "shell"] as const) await launch(engine, space, engine === "shell" ? { backend: "tmux" } : {});
+    }
+    await rt.harness.updateSettings({ engineSpaces: {} });
+    await launch(WORK);
+  });
+
+  it("checks plain claude as the account it really runs on", async () => {
+    limit();
+    state().settings.defaultClaudeAccount = "work";
+    await expect(launch("claude")).rejects.toThrow(/claude:work may not run/);
+    state().settings.defaultClaudeAccount = null;
+    expect((await launch("claude")).engine).toBe("claude");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(rt.dir, ".claude-work"));
+    await expect(launch("claude")).rejects.toThrow(/claude \(the account of claude:work\) may not run/);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    await fs.symlink(path.join(rt.dir, ".claude-work"), path.join(rt.dir, ".claude"));
+    await expect(launch("claude")).rejects.toThrow(/may not run/);
+    await launch("claude", work);
+  });
+
+  it("allows it nowhere once its space is deleted", async () => {
+    limit();
+    const ws = await launch(WORK, work);
+    rt.harness.spaces.remove(work.id);
+    await expect(launch(WORK)).rejects.toThrow(/Settings allow it in no space/);
+    await expect(rt.harness.sendMessage(ws.id, "hi")).rejects.toBeInstanceOf(EngineSpaceError);
+  });
+
+  it("undoes a launch whose space is deleted before it is listed", async () => {
+    if (backend === "chat") return;
+    limit();
+    vi.mocked(rt.harness.tmux.createSession).mockImplementationOnce(async () => void rt.harness.spaces.remove(work.id));
+    const before = state().workspaces.length;
+    await expect(launch(WORK, work)).rejects.toBeInstanceOf(EngineSpaceError);
+    expect(rt.harness.tmux.killSession).toHaveBeenCalledOnce();
+    expect(state().workspaces).toHaveLength(before);
+  });
+
+  it("refuses a message to an open workspace, says how to fix it, and takes it after the move", async () => {
+    const root = await launch("agy", undefined, { backend: "chat" });
+    const ws = await launch(WORK, undefined, { parent: root.id });
+    limit();
+    await expect(rt.harness.sendMessage(ws.id, "hi")).rejects.toThrow(`nakhoda space move ${root.id} "Work"`);
+    expect(ws.messages).toEqual([]);
+    rt.harness.moveToSpace(root.id, "Work");
+    await rt.harness.sendMessage(ws.id, "hi");
+    expect(ws.messages.at(-1)?.content).toBe("hi");
+  });
+
+  it("moves no part of a tree to a space where one of its agents may not run", async () => {
+    limit();
+    const root = await launch("agy", work, { backend: "chat" });
+    const ws = await launch(WORK, undefined, { parent: root.id });
+    for (const target of ["Other", null]) expect(() => rt.harness.moveToSpace(root.id, target)).toThrow(EngineSpaceError);
+    expect([root.spaceId, ws.spaceId]).toEqual([work.id, work.id]);
+  });
+
+  it("attaches a background session in the space it is given", async () => {
+    limit();
+    listed.agents = [{ id: "ef9e1f4f", running: true }];
+    await expect(rt.harness.attachBackgroundAgent("work", "ef9e1f4f")).rejects.toThrow(/without a space/);
+    expect((await rt.harness.attachBackgroundAgent("work", "ef9e1f4f", "Work")).spaceId).toBe(work.id);
+  });
+
+  it("queues a note for a parent that may not run, and delivers it after the move", async () => {
+    const parent = await launch(WORK, undefined, { backend: "chat" });
+    const child = await launch("agy", undefined, { backend: "chat", parent: parent.id });
+    limit();
+    expect(await rt.harness.hierarchy.report(child.id, "found it")).toMatchObject({ queued: true });
+    rt.harness.moveToSpace(parent.id, "Work");
+    await vi.waitFor(() => expect(rt.turnsOf(parent).at(-1)?.prompt).toContain("found it"));
+  });
+
+  describe("crew", () => {
+    it("picks the first engine the space allows", async () => {
+      limit();
+      member.engines = [WORK, "claude:home"];
+      expect((await job()).engine).toBe("claude:home");
+      expect((await job({ space: "Work" })).engine).toBe(WORK);
+      expect((await rt.harness.createWorkspace({ crewId: member.id, cwd: rt.dir })).engine).toBe("claude:home");
+    });
+
+    it("waits when the only allowed engine is over its cap", async () => {
+      limit();
+      member.engines = [WORK, "claude:home"];
+      overCap("home");
+      expect(await job()).toMatchObject({ status: "todo", waitingReason: expect.stringMatching(/over cap/) as string });
+    });
+
+    it("keeps a job without any allowed engine, as failed with the way out", async () => {
+      limit();
+      const j = await job();
+      expect(j).toMatchObject({ status: "failed", resultSummary: expect.stringContaining(`nakhoda space move ${j.id} "Work"`) as string });
+      expect(j.workspaceId).toBeUndefined();
+      await expect(rt.harness.startJob(j.id)).rejects.toBeInstanceOf(EngineSpaceError);
+      rt.harness.moveToSpace(j.id, "Work");
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j)).toMatchObject({ engine: WORK, spaceId: work.id });
+    });
+
+    it.each([
+      ["open", true],
+      ["closed", true],
+      ["open", false],
+    ])("keeps the feedback of a refused send-back (%s workspace, in a request: %s)", async (workspace, inRequest) => {
+      // Another engine is allowed, but the session is not moved to it.
+      member.engines = [WORK, "claude:home"];
+      const request = inRequest ? rt.harness.requests.create({ title: "jobs-PROJ-1" }).id : undefined;
+      const j = await job({ request });
+      const first = wsOf(j);
+      expect(first.engine).toBe(WORK);
+      await finish(j);
+      if (workspace === "closed") await rt.harness.removeWorkspace(first.id);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toThrow(`run it with: nakhoda job start ${j.id}`);
+      await expect(rt.harness.reviewJob(j.id, "send_back", "two")).rejects.toBeInstanceOf(EngineSpaceError);
+      await expect(rt.harness.startWaitingJob(j.id)).rejects.toBeInstanceOf(EngineSpaceError);
+      expect(j).toMatchObject({ status: "review", pendingRound: { feedback: "one\n\ntwo" } });
+
+      rt.harness.moveToSpace(j.id, "Work");
+      await rt.harness.startWaitingJob(j.id);
+      expect(j.status).toBe("in_progress");
+      expect(j.pendingRound).toBeUndefined();
+      expect(wsOf(j)).toMatchObject({ engine: WORK, spaceId: work.id });
+      expect(wsOf(j).id === first.id).toBe(workspace === "open");
+      if (workspace === "closed") expect(wsOf(j).sessionId).toBe(sessionOf(first));
+      expect(await rt.lastPrompt(wsOf(j))).toContain("one\n\ntwo");
+    });
+
+    it("leaves a finished job as it was when its next round finds no allowed engine", async () => {
+      const j = await job({ request: rt.harness.requests.create({ title: "jobs-PROJ-1" }).id });
+      await finish(j);
+      await rt.harness.removeWorkspace(j.workspaceId ?? "");
+      j.session = undefined;
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toThrow(`space move ${j.id} "Work"`);
+      expect(j).toMatchObject({ status: "review", pendingRound: { feedback: "one" } });
+    });
+
+    it("retries a failed job in its own space only", async () => {
+      const request = rt.harness.requests.create({ title: "jobs-PROJ-1" }).id;
+      const j = await job({ request, space: "Other" });
+      await finish(j);
+      j.status = "failed";
+      limit();
+      await expect(rt.harness.startJob(j.id)).rejects.toThrow(/may not run in space "Other"/);
+      expect(j.status).toBe("failed");
+      rt.harness.moveToSpace(j.id, "Work");
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j).spaceId).toBe(work.id);
+    });
+  });
+
+  it("fails a schedule run with the way out, and runs it after the move", async () => {
+    const schedule = (over: object) => rt.harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: WORK, cwd: rt.dir, ...over });
+    limit();
+    for (const sched of [schedule({}), schedule({ targetCrewId: member.id })]) {
+      await rt.harness.triggerSchedule(sched.id);
+      expect(sched).toMatchObject({ lastStatus: "error", lastError: expect.stringContaining(`nakhoda space move ${sched.id} "Work"`) as string });
+      rt.harness.moveToSpace(sched.id, "Work");
+      await rt.harness.triggerSchedule(sched.id);
+      expect(sched.lastStatus).toBe("running");
+      expect(rt.harness.findWorkspace(sched.runWorkspaceId ?? "")).toMatchObject({ engine: WORK, spaceId: work.id });
+    }
+    state().settings.engineSpaces = {};
+    const target = await launch(WORK);
+    limit();
+    const sched = schedule({ targetWorkspaceId: target.id });
+    await rt.harness.triggerSchedule(sched.id);
+    expect(sched).toMatchObject({ lastStatus: "error", lastError: expect.stringContaining(`space move ${target.id}`) as string });
+  });
+});

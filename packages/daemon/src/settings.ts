@@ -3,8 +3,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { BUILTIN_MODS, type AgentEngine, type BuiltinModId, type NakhodaSettings } from "@nakhoda/shared";
-import { CLAUDE_PROFILE_PATTERN, ValidationError, claudeProfileFromEngine } from "./runtime/engines.js";
+import { CLAUDE_PROFILE_PATTERN, ValidationError, claudeProfileFromEngine, parseEngine } from "./runtime/engines.js";
 import { errorMessage, logEvent } from "./log.js";
+
+type EngineSpaces = NonNullable<NakhodaSettings["engineSpaces"]>;
 
 const MAX_WORKDIRS = 50;
 const MAX_PATH_CHARS = 4096;
@@ -73,16 +75,50 @@ export function normalizeSettings(raw: unknown): NakhodaSettings {
   const backend = (raw as Record<string, unknown>).childrenBackend;
   if (backend === "chat" || backend === "tmux") settings.childrenBackend = backend;
   else if (backend !== undefined) logEvent("warn", "settings", "invalid_children_backend_dropped", { type: typeof backend });
+  const engineSpaces = (raw as Record<string, unknown>).engineSpaces;
+  if (engineSpaces !== undefined) settings.engineSpaces = normalizeEngineSpaces(engineSpaces);
   return settings;
 }
 
-const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl"]);
+/** A damaged list stays a limit without spaces: dropping it would open the account to every space. */
+function normalizeEngineSpaces(raw: unknown): EngineSpaces {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    logEvent("error", "settings", "invalid_engine_spaces_dropped", { type: typeof raw });
+    return {};
+  }
+  const limits: EngineSpaces = {};
+  for (const [key, ids] of Object.entries(raw)) {
+    if (!isLimitable(key)) {
+      logEvent("error", "settings", "invalid_engine_spaces_dropped", { engine: key });
+      continue;
+    }
+    if (!Array.isArray(ids)) logEvent("error", "settings", "invalid_engine_spaces_emptied", { engine: key });
+    limits[key] = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  }
+  return limits;
+}
+
+/** A shell is the user's own; what is typed there cannot be limited. */
+function isLimitable(key: string): key is AgentEngine {
+  try {
+    return key !== "" && parseEngine(key) !== "shell";
+  } catch {
+    return false;
+  }
+}
+
+const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl", "engineSpaces"]);
 
 /**
  * Validates a settings PATCH body. `defaultClaudeAccount` takes a discovered profile name, or
- * null/"" to go back to inheriting the daemon's CLAUDE_CONFIG_DIR. `workdirs` replaces the whole list.
+ * null/"" to go back to inheriting the daemon's CLAUDE_CONFIG_DIR. `workdirs` and `engineSpaces` replace the whole value.
  */
-export function parseSettingsPatch(body: Record<string, unknown>, accounts: string[]): Partial<NakhodaSettings> {
+export function parseSettingsPatch(
+  body: Record<string, unknown>,
+  accounts: string[],
+  spaceIds: string[] = [],
+  stored: EngineSpaces = {}
+): Partial<NakhodaSettings> {
   const unknownKeys = Object.keys(body).filter((k) => !SETTINGS_KEYS.has(k));
   if (unknownKeys.length > 0) throw new ValidationError(`Unknown setting: ${unknownKeys.join(", ")}`);
   const patch: Partial<NakhodaSettings> = {};
@@ -99,7 +135,28 @@ export function parseSettingsPatch(body: Record<string, unknown>, accounts: stri
     if (backend !== "chat" && backend !== "tmux") throw new ValidationError("childrenBackend must be chat or tmux");
     patch.childrenBackend = backend;
   }
+  if ("engineSpaces" in body) patch.engineSpaces = parseEngineSpaces(body.engineSpaces, accounts, spaceIds, stored);
   return patch;
+}
+
+function parseEngineSpaces(value: unknown, accounts: string[], spaceIds: string[], stored: EngineSpaces): EngineSpaces {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError("engineSpaces must be an object of engine to a list of space ids");
+  }
+  // What is stored already may name an account or a space that is gone since; that must not block other changes.
+  const known = new Set<unknown>([...spaceIds, ...Object.values(stored).flat()]);
+  const limits: EngineSpaces = {};
+  for (const [key, ids] of Object.entries(value)) {
+    const profile = isLimitable(key) ? claudeProfileFromEngine(key) : null;
+    if (!isLimitable(key) || (profile && !accounts.includes(profile) && !(key in stored))) {
+      throw new ValidationError(`engineSpaces cannot limit "${key}" (known: ${["claude", ...accounts.map((a) => `claude:${a}`), "agy"].join(", ")})`);
+    }
+    if (!Array.isArray(ids)) throw new ValidationError(`engineSpaces.${key} must be a list of space ids`);
+    const unknown = ids.filter((id) => !known.has(id));
+    if (unknown.length > 0) throw new ValidationError(`Unknown space id for ${key}: ${unknown.map(String).join(", ")}`);
+    limits[key] = [...new Set(ids as string[])];
+  }
+  return limits;
 }
 
 function parseDisabledMods(value: unknown): BuiltinModId[] {

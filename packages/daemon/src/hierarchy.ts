@@ -10,6 +10,7 @@ import type {
 } from "@nakhoda/shared";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
+import { EngineSpaceError } from "./engineSpaces.js";
 import { AgentExitedError } from "./runtime/paneLifecycle.js";
 import { errorMessage, logEvent } from "./log.js";
 
@@ -360,7 +361,8 @@ export class AgentHierarchy {
       await this.host.deliver(parentId, note.text, note.fromName);
       return false;
     } catch (err) {
-      if (!(err instanceof ChatBusyError)) throw err;
+      // Refused for its space: moving it there updates the workspace, which sends the queue.
+      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) throw err;
       this.enqueue(parentId, [note]);
       return true;
     }
