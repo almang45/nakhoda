@@ -30,26 +30,29 @@ export function takeWorkFlag(args: string[], i: number, into: Record<string, unk
   return true;
 }
 
+/** Agent-written text must not move the cursor, recolour or fake lines in the reader's terminal. */
+const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ");
+
 function describe(r: WorkRequest): string {
-  return `${r.id}  ${r.status.padEnd(14)} ${r.title}${r.source ? ` · ${r.source.kind}:${r.source.ref}` : ""}`;
+  return oneLine(`${r.id}  ${r.status.padEnd(14)} ${r.title}${r.source ? ` · ${r.source.kind}:${r.source.ref}` : ""}`);
 }
 
 function describeRound(r: JobRound): string {
   const outcome = r.failed ? "failed" : "ended";
   const state = r.endedAt === undefined ? "running" : outcome;
   const [first = ""] = (r.resultText ?? "").trim().split("\n", 1);
-  return `    ${r.round}. ${r.kind} (${state})${first ? `: ${first.slice(0, 120)}` : ""}`;
+  return `    ${r.round}. ${r.kind} (${state})${first ? `: ${oneLine(first).slice(0, 120)}` : ""}${r.freshReason ? ` [new session: ${oneLine(r.freshReason)}]` : ""}`;
 }
 
 function printDetail(d: RequestDetail, io: CommandIo): void {
   io.log(describe(d));
-  if (d.source?.url) io.log(`  source: ${d.source.url}`);
-  for (const l of d.links) io.log(`  ${l.kind}: ${l.ref}${l.url && l.url !== l.ref ? ` ${l.url}` : ""}`);
+  if (d.source?.url) io.log(oneLine(`  source: ${d.source.url}`));
+  for (const l of d.links) io.log(oneLine(`  ${l.kind}: ${l.ref}${l.url && l.url !== l.ref ? ` ${l.url}` : ""}`));
   for (const j of d.jobs) {
-    io.log(`  ${j.id}  ${j.status.padEnd(11)} ${j.crewId}  ${j.title}`);
+    io.log(oneLine(`  ${j.id}  ${j.status.padEnd(11)} ${j.crewId}  ${j.title}`));
     for (const r of j.rounds ?? []) io.log(describeRound(r));
   }
-  if (d.summary) io.log(`\n${d.summary}`);
+  if (d.summary) io.log(`\n${d.summary.split("\n").map(oneLine).join("\n")}`);
 }
 
 async function newRequest(args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<void> {

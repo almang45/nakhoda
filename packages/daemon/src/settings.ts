@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { BUILTIN_MODS, type AgentEngine, type BuiltinModId, type NakhodaSettings } from "@nakhoda/shared";
-import { CLAUDE_PROFILE_PATTERN, ValidationError } from "./runtime/engines.js";
+import { CLAUDE_PROFILE_PATTERN, ValidationError, claudeProfileFromEngine } from "./runtime/engines.js";
 import { errorMessage, logEvent } from "./log.js";
 
 const MAX_WORKDIRS = 50;
@@ -152,6 +153,22 @@ export async function assertWorkdirsExist(workdirs: string[], previous: string[]
 /** The config dir a profile maps to; matches engines.ts. */
 export function claudeProfileDir(profile: string): string {
   return path.join(os.homedir(), `.claude-${profile}`);
+}
+
+/** Claude finds a session to resume by its transcript, `<config dir>/projects/<cwd slug>/<session id>.jsonl`. */
+export async function hasClaudeTranscript(engine: AgentEngine, sessionId: string): Promise<boolean> {
+  const profile = claudeProfileFromEngine(engine);
+  const root = profile ? claudeProfileDir(profile) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+  const projects = path.join(root, "projects");
+  try {
+    // Claude's slug rule is its own, so every project folder is checked instead of guessing the name.
+    for (const dir of await fs.readdir(projects)) {
+      if (existsSync(path.join(projects, dir, `${sessionId}.jsonl`))) return true;
+    }
+  } catch (err) {
+    logEvent("warn", "settings", "claude_projects_unreadable", { projects, error: errorMessage(err) });
+  }
+  return false;
 }
 
 /**

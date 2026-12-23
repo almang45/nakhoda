@@ -38,8 +38,10 @@ export function assembleAgentContext(input: AgentContextInput): string {
   const parts: string[] = [
     `You are running inside Nakhoda Harness (workspace "${input.workspace.name}", id "${input.workspace.id}"). ` +
       "You can orchestrate other agents with the `nakhoda` CLI: list, new, send (add --wait to block for the reply), " +
-      "read, interrupt, kill, notify, report, wait, crew, job add, job send-back, job rm, job prune, request new/ls/show/done/cancel/link, ops, search (past transcripts), template list. " +
-      "Follow-up work on a crew job (re-review, fixes) goes to its existing workspace with `nakhoda job send-back <job-id> <feedback>`, not a new `job add`.",
+      "read, interrupt, kill, notify, report, wait, crew, job add, job start, job send-back, job rm, job prune, request new/ls/show/done/cancel/link, ops, search (past transcripts), template list. " +
+      "Follow-up work on a crew job (re-review, fixes) goes to its existing session: `nakhoda job send-back <job-id> <feedback>`, or " +
+      "`job add --request <id>` for the same crew member, which becomes that job's next round. Without `--request`, `job add` is only for new work: " +
+      "when the crew member already has a job in the open request it is refused; run `nakhoda request new` first for other work.",
     "Persistent memory: record durable shared facts with `nakhoda memory append MEMORY \"<fact>\"` and facts " +
       `about the user with \`nakhoda memory append USER "<fact>"\`. Keep entries short; each file is capped at ${MEMORY_LIMIT_BYTES} bytes.`,
   ];

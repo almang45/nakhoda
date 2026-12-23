@@ -143,7 +143,20 @@ export function followUpKind(job: CrewJob, first: JobRoundKind): JobRoundKind {
   return last === "research" ? "research" : "fix";
 }
 
-export function openRound(job: CrewJob, round: Pick<JobRound, "kind" | "workspaceId" | "feedback">): void {
+export type RoundStart = Pick<JobRound, "kind" | "workspaceId" | "feedback" | "freshReason">;
+
+/** First prompt of a new session that takes over a job: the new agent knows nothing of the earlier rounds. */
+export function takeoverPrompt(job: CrewJob, task: string, reason: string, followUp: string | undefined): string {
+  const result = job.rounds?.findLast((r) => r.resultText !== undefined)?.resultText;
+  return [
+    task,
+    `You take over this job in a new session (${reason}).`,
+    ...(result ? [`Result of the last round:\n${result}`] : []),
+    ...(followUp ? [`Do only this round now:\n${followUp}`] : []),
+  ].join("\n\n");
+}
+
+export function openRound(job: CrewJob, round: RoundStart): void {
   closeRound(job);
   const rounds = (job.rounds ??= []);
   rounds.push({
@@ -176,7 +189,7 @@ export function recordRoundUsage(job: CrewJob, ws: Workspace): void {
 }
 
 /** Lists, events and command replies go to every client and into agents' context, so they leave the round texts out. */
-export function withoutRounds({ rounds: _rounds, ...job }: CrewJob): CrewJob {
+export function withoutRounds({ rounds: _rounds, pendingRound: _pending, ...job }: CrewJob): CrewJob {
   return job;
 }
 
@@ -205,10 +218,22 @@ function seedRound(job: CrewJob, kind: JobRoundKind): JobRound {
   };
 }
 
+/** An older daemon finished the job without ending its round. */
+function endStaleRound(job: CrewJob): boolean {
+  const round = job.rounds?.at(-1);
+  if (!round || round.endedAt !== undefined || job.status === "in_progress") return false;
+  round.usage ??= combineUsage(job.usage, totalUsage((job.rounds ?? []).slice(0, -1)), -1);
+  closeRound(job, { text: job.resultSummary, failed: job.status === "failed" });
+  round.endedAt = job.updatedAt;
+  return true;
+}
+
 export interface RequestMigrationReport {
   created: number;
   attached: number;
   seeded: number;
+  /** Rounds an older daemon left open. */
+  ended: number;
   settled: number;
 }
 
@@ -243,16 +268,18 @@ export function migrateRequests(state: {
   workspaces: Workspace[];
   crew: CrewMember[];
 }): RequestMigrationReport {
-  const report: RequestMigrationReport = { created: 0, attached: 0, seeded: 0, settled: 0 };
+  const report: RequestMigrationReport = { created: 0, attached: 0, seeded: 0, ended: 0, settled: 0 };
   const known = new Set(state.requests.map((r) => r.id));
   const made = new Map<string, WorkRequest>(state.requests.filter((r) => r.synthetic).map((r) => [r.id, r]));
   const names = new Map(state.workspaces.map((w) => [w.id, w.name]));
   const templates = new Map(state.crew.map((c) => [c.id, c.templateSlug]));
   for (const job of state.jobs) {
-    if (job.rounds === undefined && job.status !== "todo") {
+    // An empty list with a workspace: the job ran under an older daemon that keeps no rounds.
+    if (job.status !== "todo" && (job.rounds === undefined || (job.rounds.length === 0 && job.workspaceId))) {
       job.rounds = [seedRound(job, firstRoundKind(templates.get(job.crewId)))];
       report.seeded++;
     }
+    if (endStaleRound(job)) report.ended++;
     if (job.requestId !== undefined && known.has(job.requestId)) continue;
     if (job.requestId === undefined) report.attached++;
     job.requestId ??= syntheticId(job.parentId);
@@ -324,6 +351,18 @@ export class RequestService {
     if (own) return own;
     const joined = this.find(ws.requestId);
     return joined && !joined.synthetic && isOpenRequest(joined) ? joined : undefined;
+  }
+
+  /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
+  ownerOf(job: Pick<CrewJob, "requestId">): WorkRequest | undefined {
+    const request = this.find(job.requestId);
+    return request?.synthetic ? undefined : request;
+  }
+
+  /** The job that holds this crew member's session in the request. */
+  crewJob(request: WorkRequest | undefined, crewId: string): CrewJob | undefined {
+    if (!request || request.synthetic) return undefined;
+    return this.host.state().jobs.find((j) => j.requestId === request.id && j.crewId === crewId);
   }
 
   detail(id: string): RequestDetail {

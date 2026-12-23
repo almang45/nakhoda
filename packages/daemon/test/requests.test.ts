@@ -130,7 +130,7 @@ describe("migration", () => {
     const s = state([job("a", { status: "review" }), job("b", { parentId: "ws-boss" })]);
     migrateRequests(s);
     const before = structuredClone(s);
-    expect(migrateRequests(s)).toEqual({ created: 0, attached: 0, seeded: 0, settled: 0 });
+    expect(migrateRequests(s)).toEqual({ created: 0, attached: 0, seeded: 0, ended: 0, settled: 0 });
     expect(s).toEqual(before);
     s.jobs[0].status = "done";
     expect(migrateRequests(s).settled).toBe(1);
@@ -146,6 +146,21 @@ describe("migration", () => {
     migrateRequests(s);
     expect(s.jobs.map((j) => j.requestId)).toEqual(ids);
     expect(new Set(s.requests.map((r) => r.id))).toEqual(new Set(ids));
+  });
+
+  it("adds what an older daemon finished during a downgrade to the rounds, once", () => {
+    const s = state([
+      job("open", { status: "review", resultSummary: "late", rounds: [{ round: 1, kind: "implement", startedAt: 10 }] }),
+      job("empty", { rounds: [], workspaceId: "ws-1", resultSummary: "ran" }),
+      job("never", { rounds: [], status: "failed", resultSummary: "Could not start" }),
+      job("running", { rounds: [{ round: 1, kind: "implement", startedAt: 10 }], status: "in_progress" }),
+    ]);
+    expect(migrateRequests(s)).toMatchObject({ ended: 1, seeded: 1 });
+    expect(s.jobs[0].rounds).toMatchObject([{ endedAt: 20, resultText: "late", usage: { inputTokens: 5 } }]);
+    expect(s.jobs[1].rounds).toMatchObject([{ round: 1, resultText: "ran", workspaceId: "ws-1" }]);
+    expect(s.jobs[2].rounds).toEqual([]);
+    expect(s.jobs[3].rounds?.[0].endedAt).toBeUndefined();
+    expect(migrateRequests(s)).toMatchObject({ ended: 0, seeded: 0 });
   });
 
   it("loads a 12 MB state, keeps every job and message, and writes it back once", async () => {
@@ -270,6 +285,15 @@ describe.each(["chat", "tmux"] as const)("requests with jobs on %s", (backend) =
     await expect(add({ request: "req-nope" })).rejects.toBeInstanceOf(NotFoundError);
   });
 
+  it("gives work in a request without a source no other ticket", async () => {
+    boss.source = { kind: "jira", ref: "PROJ-1" };
+    const req = rt.harness.requests.create({ title: "Upgrade CI", fromWorkspace: boss.id });
+    const j = await add({ request: req.id });
+    expect([j.source, wsOf(j).source]).toEqual([undefined, undefined]);
+    rt.harness.requests.close(req.id, "done");
+    expect((await add()).source).toEqual(boss.source);
+  });
+
   it("never joins a request the migration made", async () => {
     await add();
     migrateRequests(rt.harness.store.getState());
@@ -299,8 +323,10 @@ it("ends the round of a chat job the daemon restart cut off", async () => {
   const rt = await JobRuntime.start(NakhodaHarness, "chat");
   try {
     const j = await rt.harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge" });
+    const ws = rt.harness.findWorkspace(j.workspaceId ?? "")!;
+    ws.usage = { ...ws.usage, inputTokens: 500 };
     (rt.harness as unknown as { reconcileAfterRestart(): void }).reconcileAfterRestart();
-    expect(j.rounds).toMatchObject([{ failed: true, resultText: j.resultSummary }]);
+    expect(j.rounds).toMatchObject([{ failed: true, resultText: j.resultSummary, usage: { inputTokens: 500 } }]);
   } finally {
     await rt.close();
   }

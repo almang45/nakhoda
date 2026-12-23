@@ -10,6 +10,7 @@ const MAX_INCOMPLETE_MAPS = 200;
 
 type MapLib = typeof MapNs;
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
@@ -45,6 +46,7 @@ import {
   type WorkRequest,
   type WorkSource,
   type JobRoundKind,
+  type JobSession,
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
@@ -67,7 +69,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { andonLamp } from "./ops/andon.js";
@@ -79,16 +81,16 @@ import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
-import { assertWorkdirsExist, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
+import { assertWorkdirsExist, hasClaudeTranscript, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
-import { gitTopLevel, removeNakhodaWorktree } from "./git/worktree.js";
+import { gitTopLevel, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
 import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
-import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
+import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
 import { MemoryStore } from "./memory.js";
@@ -111,7 +113,7 @@ import {
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
-import { RequestService, closeRound, firstRoundKind, followUpKind, openRound, recordRoundUsage, withoutRounds } from "./requests.js";
+import { RequestService, closeRound, firstRoundKind, followUpKind, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
 import { KeymapStore } from "./keymap.js";
 
 export type EventListener = (event: ServerEvent) => void;
@@ -157,6 +159,13 @@ async function existingDirOrHome(dir: string): Promise<string> {
     logEvent("warn", "harness", "cwd_unavailable", { cwd: dir, error: errorMessage(err) });
   }
   return os.homedir();
+}
+
+/** Main checkout of the repo that holds `dir`; undefined outside a repo. */
+async function repoOf(dir: string | undefined): Promise<string | undefined> {
+  if (!dir || !existsSync(dir)) return undefined;
+  const top = await gitTopLevel(dir);
+  return top ? mainWorktreeOf(top) : undefined;
 }
 
 function maxMessagesPerWorkspace(): number {
@@ -207,6 +216,23 @@ function sliceCodePoints(text: string, n: number): string {
 }
 
 const isFinished = (job: CrewJob): boolean => job.status === "done" || job.status === "failed";
+
+const NO_WORKSPACE = "Job has no workspace to send feedback to; start it again instead";
+
+/** One more round of a job that already ran. */
+interface FollowUp {
+  /** Derived from the last round when absent. */
+  kind?: JobRoundKind;
+  /** Recorded on the round; absent when it repeats the job's own instructions. */
+  feedback?: string;
+  prompt: string;
+  /** A round run again may leave an account that is over its cap; a new one stays with its session. */
+  retry?: true;
+}
+
+const jobTask = (job: CrewJob): string => `Job: ${job.title}\n\nInstructions:\n${job.instructions}`;
+
+const startHint = (job: CrewJob): string => `nakhoda job start ${job.id}`;
 
 /** Maps to 409: the job still needs a decision, so it cannot be archived. */
 export class JobOpenError extends ValidationError {
@@ -601,6 +627,7 @@ export class NakhodaHarness {
         job.status = "failed";
         job.resultSummary = "Interrupted: the daemon restarted while this job was running.";
         closeRound(job, { text: job.resultSummary, failed: true });
+        if (ws) recordRoundUsage(job, ws);
         job.updatedAt = Date.now();
         changed = true;
       }
@@ -831,12 +858,14 @@ export class NakhodaHarness {
   private async sessionCommand(
     ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId" | "parentId">,
     contextFile: string,
-    promptFile?: string
+    promptFile?: string,
+    resumeSessionId?: string
   ): Promise<string[]> {
     // Attached terminals keep running elsewhere: detaching ends the pane, so the user can reattach.
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
     if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
-    return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile, [], promptFile));
+    const resume = resumeSessionId ? [`--resume=${resumeSessionId}`] : [];
+    return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile, resume, promptFile));
   }
 
   /** Runs the agent, then a shell in the same pane; no agent means a raw shell. */
@@ -1078,8 +1107,12 @@ export class NakhodaHarness {
     request?: string;
     /** Defaults to the request's source, then the parent's. */
     source?: WorkSource;
-    /** Kind of the round a job's workspace starts. */
-    roundKind?: JobRoundKind;
+    /** The round a job's workspace starts. */
+    round?: RoundStart;
+    /** Claude session to continue; the caller checked that it exists for this engine and cwd. */
+    resumeSessionId?: string;
+    /** Workspace this one takes the place of; it does not count against the parent's child limit. */
+    replaces?: string;
   }): Promise<Workspace> {
     // Per-await durations, logged once per launch, failed ones too: a slow Launch must be attributable (#134).
     const started = Date.now();
@@ -1115,15 +1148,16 @@ export class NakhodaHarness {
   ): Promise<Workspace> {
     const templateSlug = opts.templateSlug;
     const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
-    const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
+    const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts.replaces) : null;
     const space = this.workspaceSpace(parent, opts.space);
     const request = this.workspaceRequest(opts, parent);
-    const source = opts.source ?? request?.source ?? parent?.source;
+    // A request without a source is work of its own: the parent's ticket is not its ticket.
+    const source = opts.source ?? (request ?? parent)?.source;
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
     if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space)) };
-    // An attach must keep the config dir that holds the session, so the default-account pin is skipped.
+    // An attach or resume must keep the config dir that holds the session, so the default-account pin is skipped.
     const engine =
-      opts.claudeBg && opts.engine
+      (opts.claudeBg || opts.resumeSessionId) && opts.engine
         ? opts.engine
         : await timed("resolveEngine", () =>
             resolveDefaultEngine(
@@ -1168,6 +1202,7 @@ export class NakhodaHarness {
       jobId: opts.jobId,
       ...(request ? { requestId: request.id } : {}),
       ...(source ? { source } : {}),
+      ...(opts.resumeSessionId ? { sessionId: opts.resumeSessionId } : {}),
       parentId: parent?.id ?? null,
       ...(parent && opts.notifyParent === false ? { notifyParent: false } : {}),
       ...(parent && opts.outliveParent ? { outliveParent: true } : {}),
@@ -1207,7 +1242,7 @@ export class NakhodaHarness {
       const promptFile = promptAsArg && prompt ? await this.contextFiles.write(`${id}-prompt`, prompt) : undefined;
       try {
         await this.paneMarkers.reset(id);
-        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile, promptFile));
+        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile, promptFile, opts.resumeSessionId));
         // The agent starts on its prompt at once, so the checkpoint cannot wait until the workspace is listed.
         if (promptAsArg && checkpointLabel) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
         await timed("tmuxSession", () =>
@@ -1227,7 +1262,7 @@ export class NakhodaHarness {
     if (parent) {
       // Re-check after the await: a concurrent create may have used the last child slot or killed the parent.
       try {
-        this.hierarchy.resolveParent(parent.id);
+        this.hierarchy.resolveParent(parent.id, opts.replaces);
       } catch (err) {
         if (ws.externalRef) await this.tmux.killSession(ws.externalRef);
         throw err;
@@ -1246,7 +1281,11 @@ export class NakhodaHarness {
     const job = ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId) : undefined;
     if (job) {
       job.workspaceId = ws.id;
-      openRound(job, { kind: opts.roundKind ?? "implement", workspaceId: ws.id });
+      job.session = undefined;
+      job.pendingRound = undefined;
+      openRound(job, { kind: "implement", ...opts.round, workspaceId: ws.id });
+      const owner = this.requests.ownerOf(job);
+      if (owner) owner.crewSessions = { ...owner.crewSessions, [job.crewId]: ws.id };
     }
     if (ws.externalRef) {
       this.hierarchy.markSessionStarted(ws.id);
@@ -1606,14 +1645,17 @@ export class NakhodaHarness {
     const header = `Job ready for review: ${job.title} (${job.id})\n\n`;
     const room = MAX_REPORT_CHARS - header.length;
     const body = summary.length > room ? `${sliceCodePoints(summary, room - TRUNCATED_MARK.length)}${TRUNCATED_MARK}` : summary;
-    this.reportJobToParent(ws, header + body);
+    this.reportJobToParent(ws, job, header + body);
   }
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
-  private reportJobToParent(ws: Workspace, text: string): void {
-    if (!ws.parentId) return;
-    this.hierarchy.report(ws.id, text).catch((err) =>
-      logEvent("warn", "harness", "job_report_failed", { workspaceId: ws.id, parentId: ws.parentId, error: errorMessage(err) })
+  private reportJobToParent(ws: Workspace, job: CrewJob, text: string): void {
+    // Whoever asked for the last round gets its result, even when another workspace started the session.
+    const asker = this.requests.ownerOf(job) && job.parentId !== ws.id && job.parentId ? this.findWorkspace(job.parentId) : undefined;
+    const to = asker && acceptsNotes(asker) ? asker.id : ws.parentId;
+    if (!to) return;
+    this.hierarchy.report(ws.id, text, to).catch((err) =>
+      logEvent("warn", "harness", "job_report_failed", { workspaceId: ws.id, parentId: to, error: errorMessage(err) })
     );
   }
 
@@ -1628,7 +1670,7 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emitJobs();
     this.notify(`Job failed: ${job.title}`, "Open Crew Board to retry it.", "error", ws.id);
-    this.reportJobToParent(ws, `Job failed: ${job.title} (${job.id})\n\n${job.resultSummary}`);
+    this.reportJobToParent(ws, job, `Job failed: ${job.title} (${job.id})\n\n${job.resultSummary}`);
   }
 
   async readWorkspace(
@@ -1812,16 +1854,94 @@ export class NakhodaHarness {
     });
     this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
+    const session = await this.sessionOf(ws);
     const state = this.store.getState();
+    const job = state.jobs.find((j) => j.workspaceId === ws.id);
+    if (job) job.session = session;
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
 
-    const worktreeInUse = Boolean(ws.worktree) && state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path);
+    const worktreeInUse = (): boolean =>
+      state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path) ||
+      // A round being launched has no workspace yet.
+      state.jobs.some((j) => j.status === "in_progress" && j.workspaceId !== ws.id && j.worktreeInfo?.path === ws.worktree?.path);
     const warning = await releaseWorkspaceGit(ws, { worktreeInUse });
     if (warning) this.notify(`${workspaceLabel(ws)}: worktree kept`, warning, "warning");
     if (ws.worktree) this.refreshWorktreeBoard();
     return warning;
+  }
+
+  /** What a later workspace needs to continue this one's conversation. */
+  private async sessionOf(ws: Workspace): Promise<JobSession> {
+    const checkout = ws.worktree
+      ? await worktreeCheckout(ws.worktree).catch((err: unknown) => {
+          logEvent("warn", "harness", "worktree_checkout_unreadable", { workspaceId: ws.id, error: errorMessage(err) });
+          return null;
+        })
+      : null;
+    return { engine: ws.engine, ...(ws.sessionId ? { id: ws.sessionId } : {}), cwd: ws.cwd, ...(checkout ? { checkout } : {}) };
+  }
+
+  /** The new workspace takes the old one's place, so that no session is listed twice. */
+  private async replaceWorkspace(old: Workspace, ws: Workspace): Promise<void> {
+    this.moveReferences(old, ws);
+    try {
+      // Same lock as a relaunch, so the terminal cannot come back between the check and the removal.
+      await serialized(`terminal:${old.id}`, async () => {
+        const live =
+          old.backend === "tmux" && old.externalRef && this.paneMarkers.read(old.id) !== "closed" && !(await this.tmux.sessionGone(old.externalRef));
+        if (live) {
+          // The user may be working in that terminal. It is no longer the job's, so it leaves the parent's child limit.
+          if (old.sessionId === ws.sessionId) old.sessionId = undefined;
+          old.parentId = null;
+          this.store.scheduleSave();
+          this.emit({ type: "workspace_updated", workspace: old });
+          logEvent("info", "harness", "replaced_workspace_kept", { workspaceId: old.id, replacedBy: ws.id });
+          return;
+        }
+        // Before the removal, which deletes what is left under the old id; a failed move keeps the workspace.
+        const repo = old.worktree?.repoRoot ?? old.cwd;
+        if (await gitTopLevel(repo)) await moveCheckpoints(repo, old.id, ws.id);
+        await this.removeSingleWorkspace(old);
+      });
+    } catch (err) {
+      logEvent("error", "harness", "replaced_workspace_not_removed", { workspaceId: old.id, replacedBy: ws.id, error: errorMessage(err) });
+    }
+  }
+
+  /** Points everything that names the old workspace at the new one, in one step so nothing is routed to neither. */
+  private moveReferences(old: Workspace, ws: Workspace): void {
+    const { workspaces, requests, schedules, jobs } = this.store.getState();
+    // A child that asked for the round is now the new workspace's parent; it cannot be its child too.
+    const above = ancestorIds(ws, workspaces);
+    for (const child of workspaces) {
+      if (child.parentId !== old.id || child.id === ws.id) continue;
+      child.parentId = !above.includes(child.id) && (child.spaceId ?? null) === (ws.spaceId ?? null) ? ws.id : null;
+      this.emit({ type: "workspace_updated", workspace: child });
+    }
+    for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
+    for (const j of jobs) if (j.parentId === old.id) j.parentId = ws.id;
+    for (const s of schedules) if (s.targetWorkspaceId && this.findWorkspace(s.targetWorkspaceId)?.id === old.id) s.targetWorkspaceId = ws.id;
+    this.emitJobs();
+    this.emitSchedules();
+  }
+
+  /** Moves a workspace under whoever asked for its next round, so their notes and `wait --children` see it. */
+  private adopt(ws: Workspace, asker: Workspace): void {
+    if (ws.parentId === asker.id || ws.id === asker.id) return;
+    try {
+      this.hierarchy.resolveParent(asker.id);
+      if (ancestorIds(asker, this.store.getState().workspaces).includes(ws.id)) throw new HierarchyError(`${asker.name} runs under ${ws.name}`);
+      if ((asker.spaceId ?? null) !== (ws.spaceId ?? null)) throw new HierarchyError(`${asker.name} is in another space`);
+    } catch (err) {
+      if (!(err instanceof HierarchyError)) throw err;
+      logEvent("info", "harness", "round_asker_not_parent", { workspaceId: ws.id, askerId: asker.id, error: err.message });
+      return;
+    }
+    ws.parentId = asker.id;
+    ws.outliveParent = true;
+    this.emit({ type: "workspace_updated", workspace: ws });
   }
 
   // ---- Git worktrees & checkpoints ----
@@ -2393,12 +2513,22 @@ export class NakhodaHarness {
       logEvent("warn", "harness", "job_implicit_parent_gone", { parent: opts.parent });
     }
     const request = opts.request ? this.requests.requireOpen(opts.request) : this.requests.activeFor(parent);
-    const source = opts.source ?? request?.source ?? parent?.source;
+    // A request without a source is work of its own: the parent's ticket is not its ticket.
+    const source = opts.source ?? (request ?? parent)?.source;
     if (parent && !acceptsNotes(parent)) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace cannot receive notes: ${parent.name}`);
       logEvent("warn", "harness", "job_parent_cannot_receive", { parentId: parent.id });
       parent = undefined;
     }
+    const earlier = this.requests.crewJob(request, member.id);
+    if (earlier && !opts.request) {
+      throw new ValidationError(
+        `${member.name} already has job ${earlier.id} (${earlier.title}) in the open request ${earlier.requestId}. ` +
+          `For the next round of that job, add --request ${earlier.requestId}. ` +
+          'For other work, make its request first: nakhoda request new "<title>"'
+      );
+    }
+    if (earlier) return this.addRound(earlier, member, opts, parent);
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
@@ -2428,6 +2558,38 @@ export class NakhodaHarness {
         if (!(err instanceof OverCapError) && !(err instanceof HierarchyError)) throw err;
       }
     }
+    return job;
+  }
+
+  /** `job add` for a crew member that already has a job in the request: the work becomes that job's next round. */
+  private async addRound(
+    job: CrewJob,
+    member: CrewMember,
+    opts: { title: string; instructions: string; cwd?: string; autoStart?: boolean; worktree?: boolean },
+    parent: Workspace | undefined
+  ): Promise<CrewJob> {
+    const where = `${member.name} already has job ${job.id} in request ${job.requestId}`;
+    if (job.status === "in_progress") {
+      throw new ValidationError(`${where}, still running; wait for it, or use another crew member or request to work in parallel`);
+    }
+    if (!job.rounds?.length) throw new ValidationError(`${where}, which has not run yet; start it first: ${startHint(job)}`);
+    if (opts.autoStart === false) throw new ValidationError(`${where}; its next round starts at once and cannot be queued`);
+    const feedback = [opts.title, opts.instructions].filter((t) => t.trim()).join("\n\n");
+    const other = 'for work elsewhere, make another request: nakhoda request new "<title>"';
+    if (opts.worktree) {
+      throw new ValidationError(`${where}; a later round stays in ${job.worktreeInfo?.path ?? job.cwd}, so --worktree cannot apply. Drop it, or ${other}`);
+    }
+    const [asked, own] = await Promise.all([repoOf(opts.cwd), repoOf(job.worktreeInfo?.repoRoot ?? job.cwd)]);
+    if (asked && asked !== own) {
+      throw new ValidationError(`${where}, which works in ${own ?? job.cwd}, not in ${asked}. Run the command from there, or ${other}`);
+    }
+    // The session stays in its folder, so a caller elsewhere has to say so.
+    const folder = opts.cwd && opts.cwd !== job.cwd ? `\n\nAsked from folder: ${opts.cwd}` : "";
+    const round = {
+      feedback: feedback + folder,
+      prompt: `Next round of your job in this request: ${feedback}${folder}\n\nReply only for this round.`,
+    };
+    await this.nextRound(job, round, parent);
     return job;
   }
 
@@ -2465,11 +2627,38 @@ export class NakhodaHarness {
   async startJob(jobId: string): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
-    const member = this.store.getState().crew.find((c) => c.id === job.crewId);
-    if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
     if (job.status === "in_progress") {
       throw new ValidationError(`Job ${job.id} is already in progress`);
     }
+    const last = job.pendingRound ?? job.rounds?.at(-1);
+    if (!last || !this.requests.ownerOf(job)) return this.launchJob(job);
+    // The round keeps at most 16 KiB of its text; the job has all of it.
+    const feedback = last.feedback === undefined ? undefined : (job.pendingRound?.feedback ?? job.feedback ?? last.feedback);
+    await this.nextRound(job, {
+      kind: last.kind,
+      feedback,
+      retry: true,
+      prompt: `The last round did not finish or has to run again. Do it now:\n${feedback ?? jobTask(job)}`,
+    });
+    return job;
+  }
+
+  /** `job start`: runs what is waiting or failed; a finished job takes a send-back instead. */
+  async startWaitingJob(jobId: string): Promise<CrewJob> {
+    const job = this.store.getState().jobs.find((j) => j.id === jobId);
+    if (job && (job.status === "review" || job.status === "done") && !job.pendingRound) {
+      throw new ValidationError(`Job ${job.id} is ${job.status} and has nothing waiting; use nakhoda job send-back for more work`);
+    }
+    return this.startJob(jobId);
+  }
+
+  /**
+   * Runs the job in a new workspace; a follow-up resumes the job's session there when it can.
+   * `leaveSession` is why it must not.
+   */
+  private async launchJob(job: CrewJob, followUp?: FollowUp, leaveSession?: string): Promise<CrewJob> {
+    const member = this.store.getState().crew.find((c) => c.id === job.crewId);
+    if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
     const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId };
     job.status = "in_progress";
@@ -2480,13 +2669,16 @@ export class NakhodaHarness {
     job.workspaceId = undefined;
     job.updatedAt = Date.now();
     let engine: AgentEngine;
+    let resume: Awaited<ReturnType<NakhodaHarness["resumableSession"]>> | undefined;
     let parent = job.parentId;
     let space: Space | null = null;
+    // A plain rerun leaves the earlier workspace open, so there it still counts.
+    const replaces = followUp && prev.workspaceId;
     try {
       if (parent) {
         // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
         try {
-          const found = this.hierarchy.resolveParent(parent);
+          const found = this.hierarchy.resolveParent(parent, replaces);
           if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
           space = this.workspaceSpace(found, undefined);
         } catch (err) {
@@ -2495,7 +2687,9 @@ export class NakhodaHarness {
           parent = undefined;
         }
       }
-      engine = await this.pickEngineFor(member, space);
+      resume = followUp && (await this.resumableSession(job, prev.workspaceId, leaveSession));
+      // A session lives in one account, so resuming it leaves no choice of engine.
+      engine = resume && "id" in resume ? resume.engine : await this.pickEngineFor(member, space);
     } catch (err) {
       this.releaseJobClaim(job, prev, err);
       throw err;
@@ -2504,23 +2698,33 @@ export class NakhodaHarness {
     job.archivedAt = undefined;
     this.emitJobs();
     let ws: Workspace;
+    const session = resume && "id" in resume ? resume : undefined;
+    const freshReason = resume && "freshReason" in resume ? resume.freshReason : undefined;
+    if (freshReason) logEvent("warn", "harness", "job_session_not_resumed", { jobId: job.id, reason: freshReason });
+    const fresh = freshReason ? takeoverPrompt(job, jobTask(job), freshReason, followUp?.feedback) : jobTask(job);
     const create = (p: string | undefined) =>
       this.createWorkspace({
         name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
         backend: this.childBackend(engine),
-        cwd: job.cwd,
+        cwd: session?.cwd ?? job.cwd,
         crewId: member.id,
         jobId: job.id,
+        resumeSessionId: session?.id,
+        replaces,
         source: job.source,
-        // A retry repeats the round that failed.
-        roundKind: job.rounds?.at(-1)?.kind ?? firstRoundKind(member.templateSlug),
+        round: {
+          // A plain retry repeats the round that failed.
+          kind: followUp ? (followUp.kind ?? this.followUpKind(job)) : (job.rounds?.at(-1)?.kind ?? firstRoundKind(member.templateSlug)),
+          feedback: followUp?.feedback,
+          ...(freshReason ? { freshReason } : {}),
+        },
         // The orchestrator being killed must not take a running implementer with it.
         ...(p ? { parent: p, outliveParent: true } : {}),
         worktree: job.worktree === true,
         reuseWorktree: job.worktreeInfo,
         checkpointLabel: `job start: ${job.title}`,
-        prompt: `Job: ${job.title}\n\nInstructions:\n${job.instructions}`,
+        prompt: session && followUp ? followUp.prompt : fresh,
       });
     try {
       ws = await create(parent);
@@ -2529,7 +2733,7 @@ export class NakhodaHarness {
         // The parent died during the engine pick: run unparented once, on the engine the global account allows.
         logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
         try {
-          engine = await this.pickEngineFor(member, null);
+          if (!session) engine = await this.pickEngineFor(member, null);
           ws = await create(undefined);
         } catch (retryErr) {
           this.failJobStart(job, prev, retryErr);
@@ -2547,40 +2751,158 @@ export class NakhodaHarness {
     return job;
   }
 
+  private followUpKind(job: CrewJob): JobRoundKind {
+    const template = this.store.getState().crew.find((c) => c.id === job.crewId)?.templateSlug;
+    return followUpKind(job, firstRoundKind(template));
+  }
+
+  /** Runs a follow-up in the job's open workspace; false when it was interrupted before it started. */
+  private async sendRound(job: CrewJob, ws: Workspace, round: FollowUp): Promise<boolean> {
+    // Refused like a busy chat: typed into a working terminal it queues, and its Enter could answer a permission prompt.
+    if (ws.backend === "tmux" && (ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+    const freshReason = ws.backend === "chat" && !isClaudeEngine(ws.engine) ? `${ws.engine} keeps no session between turns` : undefined;
+    // Status moves only once the turn is actually running, so a failed send leaves it in review.
+    await this.sendMessage(ws.id, freshReason ? takeoverPrompt(job, jobTask(job), freshReason, round.feedback) : round.prompt);
+    // Interrupted while the text was being pasted: nothing runs, so the job keeps its status.
+    const running = ws.backend === "chat" || ws.status === "working" || ws.status === "blocked";
+    if (running) {
+      job.status = "in_progress";
+      openRound(job, { kind: round.kind ?? this.followUpKind(job), workspaceId: ws.id, feedback: round.feedback, ...(freshReason ? { freshReason } : {}) });
+      job.pendingRound = undefined;
+    }
+    job.archivedAt = undefined;
+    job.feedback = round.feedback;
+    job.updatedAt = Date.now();
+    this.store.scheduleSave();
+    this.emitJobs();
+    return running;
+  }
+
+  /**
+   * Next round of a request's job, in the crew member's one session there: its open workspace, else a new workspace
+   * that resumes the session, else a new session with the reason recorded on the round.
+   */
+  private async nextRound(job: CrewJob, asked: FollowUp, asker?: Workspace): Promise<void> {
+    return serialized(`job:${job.id}`, async () => {
+      if (!job.rounds?.length) throw new ValidationError(`Job ${job.id} has not run yet; start it: ${startHint(job)}`);
+      const round = this.withPending(job, asked);
+      const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+      const leaveSession = round.retry ? await this.engineBlocked(job, ws) : undefined;
+      if (ws && !leaveSession && !(await this.agentGone(ws))) {
+        if (!(await this.sendRound(job, ws, round))) throw new ValidationError(`The round was interrupted before it started; job ${job.id} is unchanged`);
+        if (asker) {
+          job.parentId = asker.id;
+          this.adopt(ws, asker);
+        }
+        return;
+      }
+      if (job.status === "in_progress") throw new ValidationError(`Job ${job.id} is already in progress`);
+      // Leaving a session must not cut off a turn the user started in it.
+      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      if (asker) job.parentId = asker.id;
+      // Kept before the launch, which can fail: a retry then runs this round and not the one before it.
+      job.pendingRound = { kind: round.kind ?? this.followUpKind(job), ...(round.feedback === undefined ? {} : { feedback: round.feedback }) };
+      job.feedback = round.feedback;
+      try {
+        await this.launchJob(job, round, leaveSession);
+      } catch (err) {
+        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
+        throw err;
+      }
+      const next = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+      if (ws && next && next !== ws) await this.replaceWorkspace(ws, next);
+    });
+  }
+
+  /** A new round also carries the one that never started, unless it is the same text sent again. */
+  private withPending(job: CrewJob, round: FollowUp): FollowUp {
+    const waiting = job.pendingRound?.feedback;
+    if (round.retry || !waiting || waiting === round.feedback) return round;
+    return {
+      ...round,
+      feedback: `${waiting}\n\n${round.feedback ?? ""}`,
+      prompt: `An earlier round never started; do it too:\n${waiting}\n\n${round.prompt}`,
+    };
+  }
+
+  /** Why the crew member may not run on the session's engine any more, if so. */
+  private async engineBlocked(job: CrewJob, ws: Workspace | undefined): Promise<string | undefined> {
+    const engine = ws?.engine ?? job.session?.engine;
+    const member = this.store.getState().crew.find((c) => c.id === job.crewId);
+    if (!engine || !member) return undefined;
+    const spaceId = ws ? ws.spaceId : this.findWorkspace(job.parentId ?? "")?.spaceId;
+    const settings = settingsForSpace(this.store.getState().settings, spaceId ? (this.spaces.find(spaceId) ?? null) : null);
+    const own = crewEngines(member);
+    const allowed = [...own, ...(await Promise.all(own.map((e) => resolveDefaultEngine(e, settings))))];
+    // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
+    if (!allowed.includes(engine) && !(own.includes("claude") && isClaudeEngine(engine))) return `${member.name} no longer runs on ${engine}`;
+    const guard = await this.ops.readAccountGuard(settings.defaultClaudeAccount ?? null);
+    try {
+      pickCrewEngine({ engine }, guard);
+      return undefined;
+    } catch (err) {
+      if (!(err instanceof OverCapError)) throw err;
+      return `${engine} is over its cap`;
+    }
+  }
+
+  private async agentGone(ws: Workspace): Promise<boolean> {
+    if (ws.backend !== "tmux") return false;
+    return Boolean(this.paneMarkers.read(ws.id)) || !ws.externalRef || (await this.tmux.sessionGone(ws.externalRef));
+  }
+
+  /** The session a job's next workspace can resume, or why there is none. */
+  private async resumableSession(
+    job: CrewJob,
+    workspaceId: string | undefined,
+    leaveSession: string | undefined
+  ): Promise<{ engine: AgentEngine; id: string; cwd: string } | { freshReason: string }> {
+    const ws = workspaceId ? this.findWorkspace(workspaceId) : undefined;
+    const session = ws ? await this.sessionOf(ws) : job.session;
+    // Before any early return: a new session also needs the branch with the earlier rounds' commits.
+    const wt = job.worktreeInfo;
+    const was = session?.checkout ?? (wt && { branch: wt.branch, commit: wt.baseCommit });
+    const lost =
+      wt && was && !(await reopenWorktree(wt, was))
+        ? `its worktree could not be restored; the earlier commits are on ${was.branch ? `branch ${was.branch}` : "a detached HEAD"} (${was.commit.slice(0, 12)})`
+        : undefined;
+    const fresh = (reason: string) => ({ freshReason: lost ? `${reason}; ${lost}` : reason });
+    if (leaveSession) return fresh(leaveSession);
+    if (!session) return fresh("no session was recorded for the closed workspace");
+    const { engine, id, cwd } = session;
+    if (!isClaudeEngine(engine)) return fresh(`${engine} sessions cannot be resumed`);
+    if (!isResumableSessionId(id)) return fresh("the agent never reported a session id");
+    if (lost) return { freshReason: lost };
+    if ((await existingDirOrHome(cwd)) !== cwd) return fresh(`its folder is gone: ${cwd}`);
+    if (!(await hasClaudeTranscript(engine, id))) return fresh("its Claude transcript is gone");
+    return { engine, id, cwd };
+  }
+
   async reviewJob(
     jobId: string,
     decision: "approve" | "send_back",
-    feedback?: string
+    feedback?: string,
+    fromWorkspace?: string
   ): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (decision === "approve") {
       job.status = "done";
+      job.pendingRound = undefined;
       closeRound(job);
       job.updatedAt = Date.now();
     } else {
       const text = feedback?.trim();
       if (!text) throw new ValidationError("feedback is required to send a job back");
+      const round = { feedback: text, prompt: `Review feedback — please address and re-verify:\n${text}` };
+      if (this.requests.ownerOf(job)) {
+        const caller = fromWorkspace ? this.findWorkspace(fromWorkspace) : undefined;
+        await this.nextRound(job, round, caller && caller.id !== job.workspaceId && acceptsNotes(caller) ? caller : undefined);
+        return job;
+      }
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
-      if (!ws) {
-        throw new ValidationError("Job has no workspace to send feedback to; start it again instead");
-      }
-      // Refused like a busy chat: typed into a working terminal it queues, and its Enter could answer a permission prompt.
-      if (ws.backend === "tmux" && (ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
-      // Status moves only once the turn is actually running, so a failed send leaves it in review.
-      await this.sendMessage(
-        ws.id,
-        `Review feedback — please address and re-verify:\n${text}`
-      );
-      // Interrupted while the feedback was being pasted: nothing runs, so it stays in review.
-      if (ws.backend === "chat" || ws.status === "working" || ws.status === "blocked") {
-        job.status = "in_progress";
-        const template = this.store.getState().crew.find((c) => c.id === job.crewId)?.templateSlug;
-        openRound(job, { kind: followUpKind(job, firstRoundKind(template)), workspaceId: ws.id, feedback: text });
-      }
-      job.archivedAt = undefined;
-      job.feedback = text;
-      job.updatedAt = Date.now();
+      if (!ws) throw new ValidationError(NO_WORKSPACE);
+      await this.sendRound(job, ws, round);
     }
     this.store.scheduleSave();
     this.emitJobs();

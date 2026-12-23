@@ -177,7 +177,12 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
 
     const noFeedback = await sock("job.send_back", { jobId: (job.data as CrewJob).id, feedback: " " });
     expect(noFeedback.error).toMatch(/feedback is required/);
+    expect((await sock("job.start", { jobId: (job.data as CrewJob).id })).error).toMatch(/already in progress/);
+    expect((await sock("job.start", { jobId: "job-missing" })).error).toMatch(/Job not found/);
     expect((await sock("job.send_back", { jobId: "job-missing", feedback: "x" })).error).toMatch(/Job not found/);
+    const review = vi.spyOn(server.harness, "reviewJob");
+    await sock("job.send_back", { jobId: "job-missing", feedback: "x", fromWorkspace: "ws-lead" });
+    expect(review).toHaveBeenCalledWith("job-missing", "send_back", "x", "ws-lead");
   });
 
   it("archives finished jobs over HTTP and the control socket", async () => {
