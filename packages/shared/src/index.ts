@@ -612,10 +612,14 @@ export type ServerEvent =
 
 // ---- Agent status sources, explain and permission approvals ----
 
-/** Where a workspace status came from: a Claude Code hook, a screen rule (engines without hooks) or the runtime. */
+/**
+ * Where a workspace status came from: a Claude Code hook, a screen rule (engines without hooks), the state `claude agents`
+ * lists for a session without hooks ("unknown" while Claude cannot say), or the runtime.
+ */
 export type StatusSource =
   | { kind: "hook"; event: string; detail?: string; at: number }
   | { kind: "screen"; rule: string; detail?: string; at: number }
+  | { kind: "listing"; state: string; detail?: string; at: number }
   | { kind: "runtime"; detail: string; at: number };
 
 /** One AskUserQuestion question; every string comes from the agent, so render it as text only. */

@@ -395,6 +395,11 @@ A workspace is `working`, `blocked` (needs you), `done`, `idle` or `error`. Wher
   Claude sessions) and puts that dir first on agents' `PATH`, so agents can run `nakhoda …` without a
   separate install; with none of these, or with `NAKHODA_CLAUDE_HOOKS=0`,
   Claude falls back to screen rules.
+- **Attached Claude background sessions** — Nakhoda did not start them, so they have no hooks. Their status is
+  the `state` in `claude agents --json --all`: `working`, `blocked`, `done`, `failed` → `error`. The daemon asks every
+  10 s, with one call per account, and only while an attached session has a live terminal. When Claude does not
+  answer (15 s limit), or no longer lists the session, the last status stays and is shown as "Status unknown";
+  until it answers again, only screen rules that recognise something count, never the quiet-screen guess.
 - **Everything else (`agy`, `shell`)** — screen rules (`packages/daemon/src/agentStatus/screenRules.ts`).
   Every 3 s the daemon checks tmux panes; once one has been quiet for 2 s after new output, the bottom
   15 lines of the visible screen and the foreground process are matched against a per-engine rule

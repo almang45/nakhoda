@@ -18,7 +18,6 @@ vi.mock("../src/ops/index.js", async () => ({
 const listAccountAgents = vi.fn();
 vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
-  listAccountAgents: (...args: unknown[]) => listAccountAgents(...args),
   listAccountSessions: async (...args: unknown[]) => {
     const agents = (await listAccountAgents(...args)) as Array<{ running?: boolean; sessionId?: string }>;
     return { agents, running: new Set(agents.filter((a) => a.running).map((a) => a.sessionId)) };
@@ -171,6 +170,152 @@ describe("Claude background sessions", () => {
       listAccountAgents.mockReset().mockResolvedValueOnce([]).mockRejectedValue(new Error("claude not found"));
       await harness.ensureTerminalSession(ws, "resume");
       expect(commands()).toEqual([`--resume=${first}`]);
+    });
+  });
+
+  describe("status of attached sessions", () => {
+    type Internals = { pollListings(): Promise<void>; pollAgentStatus(): Promise<void>; syncExternalTerminals(): Promise<unknown> };
+    const poll = () => (server.harness as unknown as Internals).pollListings();
+    const pollScreen = () => (server.harness as unknown as Internals).pollAgentStatus();
+    const tmux = () => server.harness.tmux as unknown as MockTmux;
+    const listed = (state: string, id = "ef9e1f4f") => listAccountAgents.mockResolvedValue([{ ...row("work", id), state, running: true }]);
+    const attach = async (id = "ef9e1f4f") => {
+      listed("done", id);
+      const ws = await server.harness.attachBackgroundAgent("work", id);
+      // Set by the launch itself; a listing right after it would be ignored.
+      ws.statusSource = undefined;
+      return ws;
+    };
+    let activity = 1;
+    /** The panes are live, and drew something new that has been quiet since. */
+    const live = (...list: Array<{ externalRef?: string }>) =>
+      tmux().listSessions.mockResolvedValue(list.map((w) => ({ name: w.externalRef ?? "", currentCommand: "claude", activity: activity++ })));
+
+    beforeEach(() => ops().discoverAccounts.mockResolvedValue(["work", "home"]));
+
+    it("follows Claude's own listing, not the quiet screen", async () => {
+      const ws = await attach();
+      live(ws);
+      listed("blocked");
+      await poll();
+      expect(ws).toMatchObject({ status: "blocked", needsAttention: true, statusSource: { kind: "listing", state: "blocked" } });
+      live(ws);
+      await pollScreen();
+      expect(ws.status).toBe("blocked");
+      listed("working");
+      await poll();
+      expect(ws).toMatchObject({ status: "working", needsAttention: false });
+      await (server.harness as unknown as Internals).syncExternalTerminals();
+      expect(ws.activity).toBe("Working");
+      listed("done");
+      await poll();
+      expect(ws).toMatchObject({ status: "done", unread: 1 });
+      listed("failed");
+      await poll();
+      expect(ws.status).toBe("error");
+    });
+
+    it("lights the andon lamp red for a blocked session and yellow for a working one", async () => {
+      const ws = await attach();
+      live(ws);
+      const andon = () => server.harness.ops.andonState(server.harness.store.getState());
+      listed("blocked");
+      await poll();
+      expect(andon()).toMatchObject({ lamp: "red", needsYou: [ws.id] });
+      listed("working");
+      await poll();
+      expect(andon()).toMatchObject({ lamp: "yellow", blockedCount: 0 });
+    });
+
+    it("keeps the last known status, marked unknown, while Claude cannot say, and never guesses from a quiet screen", async () => {
+      const ws = await attach();
+      live(ws);
+      listed("working");
+      await poll();
+      for (const fail of [() => listAccountAgents.mockRejectedValue(new Error("timeout")), () => listed("some-new-state"), () => listAccountAgents.mockResolvedValue([])]) {
+        fail();
+        await poll();
+        live(ws);
+        await pollScreen();
+        expect(ws).toMatchObject({ status: "working", activity: "Status unknown (last known: working)", unread: 0 });
+      }
+      // What a rule recognises still counts, until Claude answers again.
+      tmux().captureScreen.mockResolvedValue("Do you want to proceed?");
+      live(ws);
+      await pollScreen();
+      await poll();
+      expect(ws).toMatchObject({ status: "blocked", statusSource: { kind: "screen" } });
+      listed("idle");
+      ws.statusSource!.at -= 5000;
+      await poll();
+      expect(ws).toMatchObject({ status: "idle", activity: "Waiting for input" });
+    });
+
+    it("does not go back to a listing taken before a newer status", async () => {
+      const ws = await attach();
+      live(ws);
+      server.harness.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
+      await poll();
+      expect(ws).toMatchObject({ status: "working", unread: 0 });
+    });
+
+    it("does not count an error again that was already seen", async () => {
+      const ws = await attach();
+      live(ws);
+      listed("failed");
+      await poll();
+      server.harness.markRead(ws.id);
+      listAccountAgents.mockRejectedValue(new Error("timeout"));
+      await poll();
+      listed("failed");
+      await poll();
+      expect(server.harness.ops.andonState(server.harness.store.getState()).needsYou).toEqual([]);
+    });
+
+    it("asks once per account, never twice at a time, and not at all when nothing is on screen", async () => {
+      const [a, b] = [await attach("aaaa1111"), await attach("bbbb2222")];
+      live(a, b);
+      listAccountAgents.mockClear();
+      let answer: (rows: unknown[]) => void = () => undefined;
+      listAccountAgents.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+      const polls = [poll(), poll()];
+      await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answer([{ ...row("work", "aaaa1111"), state: "blocked" }, { ...row("work", "bbbb2222"), state: "working" }]);
+      await Promise.all(polls);
+      expect(listAccountAgents.mock.calls.map(([account]) => account as string)).toEqual(["work"]);
+      expect([a.status, b.status]).toEqual(["blocked", "working"]);
+
+      live();
+      await poll();
+      expect(listAccountAgents).toHaveBeenCalledTimes(1);
+    });
+
+    it("is not held up by a hanging CLI, and checks a resume with a call of its own", async () => {
+      const ws = await attach();
+      live(ws);
+      let fail: (err: Error) => void = () => undefined;
+      listAccountAgents.mockClear();
+      listAccountAgents.mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)));
+      const hanging = poll();
+      await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalledTimes(1));
+      await pollScreen();
+      const info = server.harness.resumeInfo(ws.id);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(listAccountAgents).toHaveBeenCalledTimes(1);
+      fail(new Error("timeout"));
+      await hanging;
+      expect(await info).toMatchObject({ reason: expect.stringMatching(/still running/) });
+      expect(listAccountAgents).toHaveBeenCalledTimes(2);
+    });
+
+    it("records the session an attached agent moved to, without anyone asking to resume", async () => {
+      const ws = await attach();
+      live(ws);
+      const sessionId = "ef9e1f4f-58fa-4ac8-aaea-000000000002";
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId, running: true }]);
+      await poll();
+      expect(ws.claudeBg?.sessionId).toBe(sessionId);
     });
   });
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./legacyEnv.js";
 import path from "node:path";
-import type { ScheduledPrompt, Space, StatusExplanation, Workspace, WorkspaceRemovalResult } from "@nakhoda/shared";
+import type { ScheduledPrompt, Space, StatusExplanation, StatusSource, Workspace, WorkspaceRemovalResult } from "@nakhoda/shared";
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
@@ -110,6 +110,12 @@ async function scheduleCommand(sub: string | undefined, target: string | undefin
   const sched = (await callSocket(`schedule.${sub}`, { target })) as ScheduledPrompt;
   const verb = { pause: "Paused", resume: "Resumed", run: "Started run of" }[sub];
   console.log(`${verb} ${sched.id} (${sched.name})`);
+}
+
+function sourceLabel(src: StatusSource): string {
+  if (src.kind === "hook") return `hook ${src.event}`;
+  if (src.kind === "screen") return `screen rule ${src.rule}`;
+  return src.kind === "listing" ? `claude agents: ${src.state}` : "runtime";
 }
 
 async function main(): Promise<void> {
@@ -255,12 +261,11 @@ async function main(): Promise<void> {
     if (!src) {
       console.log("source:   none recorded yet");
     } else {
-      const what =
-        src.kind === "hook" ? `hook ${src.event}` : src.kind === "screen" ? `screen rule ${src.rule}` : "runtime";
-      console.log(`source:   ${what}${src.detail ? ` (${src.detail})` : ""}`);
+      console.log(`source:   ${sourceLabel(src)}${src.detail ? ` (${src.detail})` : ""}`);
       console.log(`since:    ${new Date(src.at).toISOString()}`);
     }
-    console.log(`tracking: ${info.hooksEnabled ? "Claude Code hooks" : "screen rules"}`);
+    const listing = src?.kind === "listing" ? "claude agents, then screen rules" : "screen rules";
+    console.log(`tracking: ${info.hooksEnabled ? "Claude Code hooks" : listing}`);
     for (const ap of info.pendingApprovals) {
       console.log(`pending:  ${ap.toolName}: ${ap.inputSummary} (expires ${new Date(ap.expiresAt).toISOString()})`);
     }

@@ -82,7 +82,7 @@ import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscri
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
-import { listAccountAgents, listAccountSessions, parseBackgroundId, type AccountSessions } from "./claudeBackground.js";
+import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./claudeBackground.js";
 import { describeSessions, findClaudeSessions } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertWorkdirsExist, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
@@ -129,6 +129,8 @@ const ANDON_SYNC_MS = 250;
 const ANDON_EVENTS: ReadonlySet<ServerEvent["type"]> = new Set(["workspace_updated", "workspace_removed", "jobs_updated", "spaces_updated"]);
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
+// One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
+const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
 const REMOTE_CONNECT_MS = 30_000;
 
@@ -283,6 +285,7 @@ export class NakhodaHarness {
   private opsTimer: NodeJS.Timeout | null = null;
   private statusTimer: NodeJS.Timeout | null = null;
   private andonTimer: NodeJS.Timeout | null = null;
+  private listingTimer: NodeJS.Timeout | null = null;
   private andonKey = "";
   private stopped = false;
   private serverUrl: string;
@@ -298,6 +301,10 @@ export class NakhodaHarness {
   readonly keymap: KeymapStore;
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
+  /** Running `claude agents` calls, by account and config dir. */
+  private readonly sessionLists = new Map<string, Promise<AccountSessions>>();
+  /** Accounts whose last status listing failed. */
+  private readonly unlistedAccounts = new Set<string>();
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
   private readonly keptAfterExit = new Set<string>();
   /** tmux jobs whose finished turn is being read from the transcript, by workspace id. */
@@ -447,6 +454,7 @@ export class NakhodaHarness {
     this.scheduler.start();
     this.scheduleOpsPoll();
     this.scheduleStatusPoll();
+    this.scheduleListingPoll();
   }
 
   private scheduleStatusPoll(): void {
@@ -665,6 +673,7 @@ export class NakhodaHarness {
     if (this.opsTimer) clearTimeout(this.opsTimer);
     if (this.statusTimer) clearTimeout(this.statusTimer);
     if (this.andonTimer) clearTimeout(this.andonTimer);
+    if (this.listingTimer) clearTimeout(this.listingTimer);
     this.agentStatus.stop();
     this.watches.dispose();
     this.keymap.stop();
@@ -832,8 +841,8 @@ export class NakhodaHarness {
         if (live) {
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
-          // Hook activity ("Using Bash…") and a blocked reason are more useful than the foreground command.
-          if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.status !== "blocked") {
+          // Hook and listing activity ("Using Bash…") and a blocked reason are more useful than the foreground command.
+          if (w.activity !== nextActivity && w.statusSource?.kind !== "hook" && w.statusSource?.kind !== "listing" && w.status !== "blocked") {
             w.activity = nextActivity;
             touched.add(w);
           }
@@ -976,26 +985,90 @@ export class NakhodaHarness {
 
   /**
    * The background agents and open sessions of the workspace's account; undefined when Claude could not say.
-   * Attached agents that moved to another session (/clear) since the last look get that session recorded.
+   * Asked anew: an answer already on its way may predate a session opened since.
    */
   private async accountSessions(ws: Workspace): Promise<AccountSessions | undefined> {
     const account = ws.account ?? DEFAULT_BG_ACCOUNT;
     try {
-      const env = this.backgroundListEnv(account);
-      const otherDir = otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath);
-      const listed = await listAccountSessions(account, otherDir ? { ...env, CLAUDE_CONFIG_DIR: otherDir } : env);
-      for (const w of this.store.getState().workspaces) {
-        if (!w.claudeBg || (w.account ?? DEFAULT_BG_ACCOUNT) !== account) continue;
-        const { id } = w.claudeBg;
-        const sessionId = listed.agents.find((a) => a.id === id)?.sessionId;
-        if (!sessionId || sessionId === w.claudeBg.sessionId) continue;
-        w.claudeBg = { id, sessionId };
-        this.store.scheduleSave();
-      }
-      return listed;
+      return await this.listSessions(account, { configDir: otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath), fresh: true });
     } catch (err) {
       logEvent("warn", "claude_bg", "list_failed", { account, error: errorMessage(err) });
       return undefined;
+    }
+  }
+
+  /**
+   * One `claude agents` call per account at a time, shared by everyone who asks while it runs; with `fresh`, the next one.
+   * Attached agents that moved to another session (/clear) since the last look get that session recorded.
+   */
+  private async listSessions(account: string, opts: { configDir?: string; fresh?: boolean } = {}): Promise<AccountSessions> {
+    const key = `${account}:${opts.configDir ?? ""}`;
+    const running = this.sessionLists.get(key);
+    if (running && !opts.fresh) return running;
+    await running?.catch(() => undefined);
+    // Started by someone else after this request, so new enough.
+    const next = this.sessionLists.get(key);
+    if (next) return next;
+    const env = this.backgroundListEnv(account);
+    const list = listAccountSessions(account, opts.configDir ? { ...env, CLAUDE_CONFIG_DIR: opts.configDir } : env)
+      .then((listed) => {
+        this.recordAttachedSessions(account, listed);
+        return listed;
+      })
+      .finally(() => this.sessionLists.delete(key));
+    this.sessionLists.set(key, list);
+    return list;
+  }
+
+  private recordAttachedSessions(account: string, listed: AccountSessions): void {
+    for (const w of this.store.getState().workspaces) {
+      if (!w.claudeBg || (w.account ?? DEFAULT_BG_ACCOUNT) !== account) continue;
+      const { id } = w.claudeBg;
+      const sessionId = listed.agents.find((a) => a.id === id)?.sessionId;
+      if (!sessionId || sessionId === w.claudeBg.sessionId) continue;
+      w.claudeBg = { id, sessionId };
+      this.store.scheduleSave();
+    }
+  }
+
+  // Its own loop, so that a slow or hanging CLI holds up neither the status poll nor the next account.
+  private scheduleListingPoll(): void {
+    if (this.stopped) return;
+    this.listingTimer = setTimeout(() => {
+      void this.pollListings().finally(() => this.scheduleListingPoll());
+    }, LISTING_POLL_MS);
+  }
+
+  /** Status of attached background sessions, which have no hooks. Runs Claude only for accounts with one on screen. */
+  private async pollListings(): Promise<void> {
+    try {
+      const attached = this.store.getState().workspaces.filter((w) => w.claudeBg && w.externalRef);
+      if (attached.length === 0) return;
+      const live = new Set((await this.tmux.listSessions()).map((s) => s.name));
+      const shown = attached.filter((w) => live.has(w.externalRef ?? ""));
+      const accounts = new Set(shown.map((w) => w.account ?? DEFAULT_BG_ACCOUNT));
+      await Promise.all([...accounts].map((a) => this.syncAttached(a, shown.filter((w) => (w.account ?? DEFAULT_BG_ACCOUNT) === a))));
+    } catch (err) {
+      logEvent("error", "harness", "listing_poll_failed", { error: errorMessage(err) });
+    }
+  }
+
+  private async syncAttached(account: string, attached: Workspace[]): Promise<void> {
+    const startedAt = Date.now();
+    let listed: AccountSessions | undefined;
+    try {
+      listed = await this.listSessions(account);
+      this.unlistedAccounts.delete(account);
+    } catch (err) {
+      // Once per run of failures, not on every poll.
+      if (!this.unlistedAccounts.has(account)) logEvent("warn", "claude_bg", "list_failed", { account, error: errorMessage(err) });
+      this.unlistedAccounts.add(account);
+    }
+    for (const ws of attached) {
+      // Closed, or resumed as a session of its own, while Claude was answering.
+      if (this.stopped || !ws.claudeBg || this.findWorkspace(ws.id) !== ws) continue;
+      const { id } = ws.claudeBg;
+      this.agentStatus.applyListed(ws, listed?.agents.find((a) => a.id === id)?.state, startedAt);
     }
   }
 
@@ -1042,7 +1115,7 @@ export class NakhodaHarness {
     const accounts = await this.backgroundAccounts();
     // async so a bad account name rejects its own entry instead of throwing out of map().
     const lists = await Promise.allSettled(
-      accounts.map(async (account) => listAccountAgents(account, this.backgroundListEnv(account)))
+      accounts.map(async (account) => (await this.listSessions(account)).agents)
     );
     for (const [i, settled] of lists.entries()) {
       if (settled.status === "fulfilled") {
@@ -1102,7 +1175,7 @@ export class NakhodaHarness {
     if (this.backgroundAttaches.has(key)) throw new ValidationError(`Background session ${id} is already being attached`);
     this.backgroundAttaches.add(key);
     try {
-      const agent = (await listAccountAgents(account, this.backgroundListEnv(account))).find((a) => a.id === id);
+      const agent = (await this.listSessions(account)).agents.find((a) => a.id === id);
       if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
       const resumed = this.resumedAs(agent);
       if (resumed) throw new ValidationError(`Background session ${id} continues in "${workspaceLabel(resumed)}"`);
