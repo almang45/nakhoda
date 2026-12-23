@@ -61,25 +61,36 @@ function relaunchNote(workspace: Workspace, ended: boolean, connection: number |
   return resume?.reason && workspace.engine !== "shell" ? `${what} ${resume.reason}.` : what;
 }
 
-/** What the daemon can resume, asked again after every reconnect; undefined while hidden, unanswered or disconnected. */
+const RESUME_RETRY_MS = 5_000;
+const RESUME_RECHECK_MS = 30_000;
+
+/**
+ * What the daemon can resume; undefined while hidden, unanswered or disconnected. Asked again after every reconnect and
+ * agent exit, and from time to time while it says no: closing another workspace can free the session.
+ */
 function useResumeInfo(workspace: Workspace, show: boolean, key: string, connection: number | null): ResumeInfo | undefined {
   const [answer, setAnswer] = useState<{ key: string; info: ResumeInfo } | null>(null);
-  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}`;
+  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}:${Boolean(workspace.agentExited)}`;
   const ask = show && connection !== null;
   useEffect(() => {
     if (!ask) return;
     let stale = false;
-    api.getResumeInfo(workspace.id).then(
-      (info) => {
-        if (!stale) setAnswer({ key: askKey, info });
-      },
-      (err: unknown) => {
-        const reason = err instanceof Error ? err.message : String(err);
-        if (!stale) setAnswer({ key: askKey, info: { live: false, resumable: false, reason } });
-      }
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answered = (info: ResumeInfo, againMs: number) => {
+      if (stale) return;
+      setAnswer({ key: askKey, info });
+      if (!info.live && !info.resumable) timer = setTimeout(send, againMs);
+    };
+    const send = () => {
+      api.getResumeInfo(workspace.id).then(
+        (info) => answered(info, RESUME_RECHECK_MS),
+        (err: unknown) => answered({ live: false, resumable: false, reason: err instanceof Error ? err.message : String(err) }, RESUME_RETRY_MS)
+      );
+    };
+    send();
     return () => {
       stale = true;
+      clearTimeout(timer);
     };
   }, [ask, askKey, workspace.id]);
   return ask && answer?.key === askKey ? answer.info : undefined;
@@ -418,8 +429,13 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
       {showRelaunch && pickingKey === attachKey && resume?.candidates && (
         <div className="max-h-48 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-[11px]">
           <p className="mb-1 text-slate-400">
-            Started in this folder on this account after the workspace was created, perhaps not by it. Pick the one to continue:
+            Used in this folder on this account since the workspace was created, perhaps not by it. Last used first; pick the one to continue:
           </p>
+          {resume.candidatesUnchecked && (
+            <p role="alert" className="mb-1 text-amber-300">
+              Could not check which of these are still open. Resuming one that runs elsewhere splits its conversation; close it there first.
+            </p>
+          )}
           {resume.candidates.map((c) => (
             <button
               key={c.id}
@@ -427,8 +443,11 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
               title={`claude --resume ${c.id}`}
               className="block w-full truncate rounded px-2 py-1 text-left text-slate-200 hover:bg-slate-700"
             >
-              {c.prompt ? `“${c.prompt}”` : "First prompt not shown"}
-              <span className="text-slate-400"> · started {new Date(c.startedAt).toLocaleString()}</span>
+              {c.title ?? (c.prompt ? `“${c.prompt}”` : "First prompt not shown")}
+              <span className="text-slate-400">
+                {" "}
+                · last used {new Date(c.updatedAt).toLocaleString()} · started {new Date(c.startedAt).toLocaleString()}
+              </span>
             </button>
           ))}
         </div>

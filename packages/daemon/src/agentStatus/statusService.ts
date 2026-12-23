@@ -170,7 +170,9 @@ export class AgentStatusService {
       ws.backend === "tmux" &&
       evt.event !== "SessionEnd" &&
       isResumableSessionId(evt.sessionId) &&
-      ws.sessionId !== evt.sessionId;
+      ws.sessionId !== evt.sessionId &&
+      // A session nobody spoke in yet must not replace the conversation before it: Claude keeps no transcript of it.
+      !(ws.sessionId && (evt.event === "Notification" || (evt.event === "SessionStart" && (evt.trigger === "startup" || evt.trigger === "clear"))));
     if (sessionChanged) ws.sessionId = evt.sessionId;
     if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
     if (sessionChanged) this.deps.onSessionChange?.(ws);

@@ -355,10 +355,11 @@ schedule stays, with **Restart**/**New session** and **Close**. A killed session
 **Resume** shows only when the running daemon can resume the session (`GET /api/workspaces/:id/resume`); otherwise the
 pane says why not. After a daemon restart the page reloads all workspaces first, and a terminal that kept running
 offers **Reattach**. A new session id is written to disk at once, so a killed daemon does not lose the conversation.
-When no resumable session is recorded, **Resume…** lists the Claude sessions started in the same folder, on the same
-account, since the workspace was created; one is resumed only when you pick it. A workspace attached to a background
-agent offers **Resume** once that agent's process is gone, and then runs the session itself (workspaces attached
-before this version did not record the full session id and can only be reattached).
+When no resumable session is recorded, **Resume…** lists the Claude sessions used in the same folder, on the same
+account, since the workspace was created: the ten used last, with title and dates, without those that belong to another
+workspace or are open in another process; one is resumed only when you pick it. If Claude cannot say which sessions are
+open, the list says so. A workspace attached to a background agent offers **Resume** once that agent's process is gone,
+and then runs the session itself (a workspace attached before this version can do so while Claude still lists the agent).
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.
 
