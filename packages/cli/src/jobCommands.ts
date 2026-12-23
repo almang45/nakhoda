@@ -21,7 +21,7 @@ const PRUNE_USAGE = "Usage: nakhoda job prune [--older-than 30d] [--dry-run]\n  
 /** Handles `nakhoda job add|start|send-back|rm|prune ...`; returns false for any other command. */
 export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string, fromWorkspace = process.env.NAKHODA_WORKSPACE): Promise<boolean> {
   if (argv[0] !== "job") return false;
-  if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io);
+  if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io, fromWorkspace);
   if (argv[1] === "start") return startJob(argv.slice(2), call, io);
   if (argv[1] === "rm") return archiveJobs(argv.slice(2), call, io);
   if (argv[1] === "prune") return pruneJobs(argv.slice(2), call, io);
@@ -75,7 +75,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
 }
 
 // Follow-up work goes to the job's existing workspace, so the crew member keeps its context.
-async function sendBack(args: string[], call: SocketCall, io: CommandIo): Promise<boolean> {
+async function sendBack(args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<boolean> {
   if (args.length === 1 && (args[0] === "-h" || args[0] === "--help")) {
     io.log(SEND_BACK_USAGE);
     return true;
@@ -84,7 +84,7 @@ async function sendBack(args: string[], call: SocketCall, io: CommandIo): Promis
   if (!jobId?.trim() || jobId.startsWith("-")) throw new Error(`Missing <job-id> for job send-back\n${SEND_BACK_USAGE}`);
   const feedback = rest.join(" ").trim();
   if (!feedback) throw new Error(`Missing <feedback> for job send-back\n${SEND_BACK_USAGE}`);
-  const job = await call("job.send_back", { jobId, feedback });
+  const job = await call("job.send_back", { jobId, feedback, ...(fromWorkspace ? { fromWorkspace } : {}) });
   io.log(JSON.stringify(job, null, 2));
   return true;
 }

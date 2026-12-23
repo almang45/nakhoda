@@ -249,8 +249,8 @@ export class AgentHierarchy {
 
   // ---- Tree validation ----
 
-  /** Resolves and validates the parent for a workspace about to be created. */
-  resolveParent(ref: string): Workspace {
+  /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given. */
+  resolveParent(ref: string, replaces?: string): Workspace {
     const list = this.host.workspaces();
     const parent = this.host.findWorkspace(ref);
     if (!parent) throw new ParentGoneError(`Parent workspace not found: ${ref}`);
@@ -263,7 +263,7 @@ export class AgentHierarchy {
       );
     }
     const maxChildren = maxChildrenPerParent();
-    if (childrenOf(parent.id, list).length >= maxChildren) {
+    if (childrenOf(parent.id, list).filter((c) => c.id !== replaces).length >= maxChildren) {
       throw new HierarchyError(`${parent.name} already has ${maxChildren} children (max, NAKHODA_MAX_CHILDREN)`);
     }
     return parent;

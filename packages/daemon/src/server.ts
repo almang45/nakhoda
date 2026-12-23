@@ -1265,7 +1265,7 @@ async function handleSocketCommand(
         source: parseSource(args),
       }));
     case "job.send_back":
-      return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || "")));
+      return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));
     case "job.start":
       return withoutRounds(await harness.startWaitingJob(String(args.jobId || "")));
     case "job_archive":

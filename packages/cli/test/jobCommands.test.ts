@@ -126,6 +126,12 @@ describe("runJobCommand", () => {
     expect(lines[0]).toContain("job-1");
   });
 
+  it("says which workspace sent the feedback, so the result goes there", async () => {
+    const { call, done } = run(["job", "send-back", "job-1", "fix"], "ws-lead");
+    await done;
+    expect(call).toHaveBeenCalledWith("job.send_back", { jobId: "job-1", feedback: "fix", fromWorkspace: "ws-lead" });
+  });
+
   it.each([
     [["job", "send-back"], /Missing <job-id>/],
     [["job", "send-back", "--feedback"], /Missing <job-id>/],

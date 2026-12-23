@@ -90,7 +90,7 @@ import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
-import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
+import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
 import { MemoryStore } from "./memory.js";
@@ -1111,6 +1111,8 @@ export class NakhodaHarness {
     round?: RoundStart;
     /** Claude session to continue; the caller checked that it exists for this engine and cwd. */
     resumeSessionId?: string;
+    /** Workspace this one takes the place of; it does not count against the parent's child limit. */
+    replaces?: string;
   }): Promise<Workspace> {
     // Per-await durations, logged once per launch, failed ones too: a slow Launch must be attributable (#134).
     const started = Date.now();
@@ -1146,7 +1148,7 @@ export class NakhodaHarness {
   ): Promise<Workspace> {
     const templateSlug = opts.templateSlug;
     const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
-    const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
+    const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts.replaces) : null;
     const space = this.workspaceSpace(parent, opts.space);
     const request = this.workspaceRequest(opts, parent);
     // A request without a source is work of its own: the parent's ticket is not its ticket.
@@ -1260,7 +1262,7 @@ export class NakhodaHarness {
     if (parent) {
       // Re-check after the await: a concurrent create may have used the last child slot or killed the parent.
       try {
-        this.hierarchy.resolveParent(parent.id);
+        this.hierarchy.resolveParent(parent.id, opts.replaces);
       } catch (err) {
         if (ws.externalRef) await this.tmux.killSession(ws.externalRef);
         throw err;
@@ -1881,18 +1883,48 @@ export class NakhodaHarness {
     return { engine: ws.engine, ...(ws.sessionId ? { id: ws.sessionId } : {}), cwd: ws.cwd, ...(checkout ? { checkout } : {}) };
   }
 
-  /** The new workspace of a session takes the old one's place, so that no session is listed twice. */
+  /** The new workspace takes the old one's place, so that no session is listed twice. */
   private async replaceWorkspace(old: Workspace, ws: Workspace): Promise<void> {
-    for (const child of this.store.getState().workspaces) {
-      if (child.parentId !== old.id || child.id === ws.id) continue;
-      child.parentId = (child.spaceId ?? null) === (ws.spaceId ?? null) ? ws.id : null;
-      this.emit({ type: "workspace_updated", workspace: child });
-    }
+    this.moveReferences(old, ws);
     try {
-      await this.removeSingleWorkspace(old);
+      // Same lock as a relaunch, so the terminal cannot come back between the check and the removal.
+      await serialized(`terminal:${old.id}`, async () => {
+        const live =
+          old.backend === "tmux" && old.externalRef && this.paneMarkers.read(old.id) !== "closed" && !(await this.tmux.sessionGone(old.externalRef));
+        if (live) {
+          // The user may be working in that terminal. It is no longer the job's, so it leaves the parent's child limit.
+          if (old.sessionId === ws.sessionId) old.sessionId = undefined;
+          old.parentId = null;
+          this.store.scheduleSave();
+          this.emit({ type: "workspace_updated", workspace: old });
+          logEvent("info", "harness", "replaced_workspace_kept", { workspaceId: old.id, replacedBy: ws.id });
+          return;
+        }
+        // Before the removal, which deletes what is left under the old id; a failed move keeps the workspace.
+        const repo = old.worktree?.repoRoot ?? old.cwd;
+        if (await gitTopLevel(repo)) await moveCheckpoints(repo, old.id, ws.id);
+        await this.removeSingleWorkspace(old);
+      });
     } catch (err) {
       logEvent("error", "harness", "replaced_workspace_not_removed", { workspaceId: old.id, replacedBy: ws.id, error: errorMessage(err) });
     }
+  }
+
+  /** Points everything that names the old workspace at the new one, in one step so nothing is routed to neither. */
+  private moveReferences(old: Workspace, ws: Workspace): void {
+    const { workspaces, requests, schedules, jobs } = this.store.getState();
+    // A child that asked for the round is now the new workspace's parent; it cannot be its child too.
+    const above = ancestorIds(ws, workspaces);
+    for (const child of workspaces) {
+      if (child.parentId !== old.id || child.id === ws.id) continue;
+      child.parentId = !above.includes(child.id) && (child.spaceId ?? null) === (ws.spaceId ?? null) ? ws.id : null;
+      this.emit({ type: "workspace_updated", workspace: child });
+    }
+    for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
+    for (const j of jobs) if (j.parentId === old.id) j.parentId = ws.id;
+    for (const s of schedules) if (s.targetWorkspaceId && this.findWorkspace(s.targetWorkspaceId)?.id === old.id) s.targetWorkspaceId = ws.id;
+    this.emitJobs();
+    this.emitSchedules();
   }
 
   /** Moves a workspace under whoever asked for its next round, so their notes and `wait --children` see it. */
@@ -2606,7 +2638,7 @@ export class NakhodaHarness {
       kind: last.kind,
       feedback,
       retry: true,
-      prompt: `The last round did not finish or has to run again. Do it now:\n${feedback ?? job.instructions}`,
+      prompt: `The last round did not finish or has to run again. Do it now:\n${feedback ?? jobTask(job)}`,
     });
     return job;
   }
@@ -2640,11 +2672,13 @@ export class NakhodaHarness {
     let resume: Awaited<ReturnType<NakhodaHarness["resumableSession"]>> | undefined;
     let parent = job.parentId;
     let space: Space | null = null;
+    // A plain rerun leaves the earlier workspace open, so there it still counts.
+    const replaces = followUp && prev.workspaceId;
     try {
       if (parent) {
         // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
         try {
-          const found = this.hierarchy.resolveParent(parent);
+          const found = this.hierarchy.resolveParent(parent, replaces);
           if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
           space = this.workspaceSpace(found, undefined);
         } catch (err) {
@@ -2673,11 +2707,11 @@ export class NakhodaHarness {
         name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
         backend: this.childBackend(engine),
-        // A worktree's agent folder is derived from the job's own folder.
-        cwd: session && !job.worktreeInfo ? session.cwd : job.cwd,
+        cwd: session?.cwd ?? job.cwd,
         crewId: member.id,
         jobId: job.id,
         resumeSessionId: session?.id,
+        replaces,
         source: job.source,
         round: {
           // A plain retry repeats the round that failed.
@@ -2800,7 +2834,8 @@ export class NakhodaHarness {
     const settings = settingsForSpace(this.store.getState().settings, spaceId ? (this.spaces.find(spaceId) ?? null) : null);
     const own = crewEngines(member);
     const allowed = [...own, ...(await Promise.all(own.map((e) => resolveDefaultEngine(e, settings))))];
-    if (!allowed.includes(engine)) return `${member.name} no longer runs on ${engine}`;
+    // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
+    if (!allowed.includes(engine) && !(own.includes("claude") && isClaudeEngine(engine))) return `${member.name} no longer runs on ${engine}`;
     const guard = await this.ops.readAccountGuard(settings.defaultClaudeAccount ?? null);
     try {
       pickCrewEngine({ engine }, guard);
@@ -2846,7 +2881,8 @@ export class NakhodaHarness {
   async reviewJob(
     jobId: string,
     decision: "approve" | "send_back",
-    feedback?: string
+    feedback?: string,
+    fromWorkspace?: string
   ): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
@@ -2860,7 +2896,8 @@ export class NakhodaHarness {
       if (!text) throw new ValidationError("feedback is required to send a job back");
       const round = { feedback: text, prompt: `Review feedback — please address and re-verify:\n${text}` };
       if (this.requests.ownerOf(job)) {
-        await this.nextRound(job, round);
+        const caller = fromWorkspace ? this.findWorkspace(fromWorkspace) : undefined;
+        await this.nextRound(job, round, caller && caller.id !== job.workspaceId && acceptsNotes(caller) ? caller : undefined);
         return job;
       }
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;

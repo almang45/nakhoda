@@ -17,6 +17,8 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { createCheckpoint, listCheckpoints } = await import("../src/git/checkpoints.js");
+const { withWorktreeLock } = await import("../src/git/worktree.js");
 
 describe.each(["chat", "tmux"] as const)("one session per crew member per request on %s", (backend) => {
   let rt: JobRuntime;
@@ -28,6 +30,15 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
   const finish = async (j: CrewJob, text: string) => {
     await rt.finish(wsOf(j), text);
     await vi.waitFor(() => expect(j.status).toBe("review"));
+  };
+  const fail = async (j: CrewJob) => {
+    const ws = wsOf(j);
+    if (backend === "chat") rt.turnsOf(ws).at(-1)?.cb.onError("limit");
+    else {
+      await rt.say(ws, "limit");
+      await rt.hook(ws, "StopFailure", { error: "rate_limit", last_assistant_message: "limit" });
+    }
+    await vi.waitFor(() => expect(j.status).toBe("failed"));
   };
   /** Claude's own record of the session, which --resume needs. */
   const keepTranscript = async (ws: Workspace) => {
@@ -332,12 +343,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
   it.each(["engine removed", "over cap"])("retries a failed round in a new session when its account is unusable (%s)", async (how) => {
     const j = await add();
     const old = wsOf(j);
-    if (backend === "chat") rt.turnsOf(old).at(-1)?.cb.onError("limit");
-    else {
-      await rt.say(old, "limit");
-      await rt.hook(old, "StopFailure", { error: "rate_limit", last_assistant_message: "limit" });
-    }
-    await vi.waitFor(() => expect(j.status).toBe("failed"));
+    await fail(j);
     const member = rt.harness.store.getState().crew.find((c) => c.id === j.crewId)!;
     if (how === "over cap") {
       old.engine = "claude:one";
@@ -347,7 +353,90 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     await rt.harness.startJob(j.id);
     expect(wsOf(j).engine).toBe("claude:two");
     expect(j.rounds?.[1].freshReason).toMatch(how === "over cap" ? /claude:one is over its cap/ : /no longer runs on claude/);
-    expect(rt.harness.findWorkspace(old.id)).toBeUndefined();
+    // A terminal that is still open is the user's to close.
+    expect(Boolean(rt.harness.findWorkspace(old.id))).toBe(backend === "tmux");
+  });
+
+  it("hands the checkpoints of a session it leaves to the new workspace", async () => {
+    const repo = await repoAt("repo");
+    const j = await add({ cwd: repo });
+    const old = wsOf(j);
+    await createCheckpoint(repo, old.id, "by hand");
+    await fail(j);
+    rt.harness.store.getState().crew.find((c) => c.id === j.crewId)!.engines = ["claude:two"];
+    vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(true);
+    await rt.harness.startJob(j.id);
+    expect(wsOf(j).id).not.toBe(old.id);
+    expect((await listCheckpoints(repo, wsOf(j).id)).map((c) => c.label)).toEqual(["job start: Build", "by hand", "job start: Build"]);
+  });
+
+  it("retries in the same session when only the default account changed", async () => {
+    const j = await add();
+    const old = wsOf(j);
+    old.engine = "claude:one";
+    await fail(j);
+    await rt.harness.startJob(j.id);
+    expect(j.workspaceId).toBe(old.id);
+    expect(j.rounds?.[1].freshReason).toBeUndefined();
+  });
+
+  it("repeats the task of a job that has only a title", async () => {
+    const j = await add({ title: "Fix the login bug", instructions: "" });
+    await fail(j);
+    await rt.harness.startJob(j.id);
+    expect(await rt.lastPrompt(wsOf(j))).toMatch(/has to run again[^]*Fix the login bug/);
+  });
+
+  it("reports a send-back to the workspace that sent it, but never to the job's own", async () => {
+    const j = await add();
+    const ws = wsOf(j);
+    await finish(j, "built");
+    await rt.harness.reviewJob(j.id, "send_back", "mine", ws.id);
+    expect([j.parentId, ws.parentId]).toEqual([boss.id, boss.id]);
+    await finish(j, "again");
+    const lead = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "lead", cwd: rt.dir });
+    await rt.harness.reviewJob(j.id, "send_back", "fix", lead.id);
+    expect([j.parentId, ws.parentId]).toEqual([lead.id, lead.id]);
+    await finish(j, "fixed for lead");
+    await vi.waitFor(() => expect(rt.turnsOf(lead).at(-1)?.prompt).toContain("fixed for lead"));
+  });
+
+  it("resumes in the session's own folder when the job's folder is gone", async () => {
+    const repo = await repoAt("repo");
+    await fs.mkdir(path.join(repo, "packages/api"), { recursive: true });
+    await commitWork(path.join(repo, "packages/api"));
+    const linked = path.join(rt.dir, "linked");
+    git(repo, "worktree", "add", "-q", "-b", "linked", linked);
+    const j = await add({ cwd: path.join(linked, "packages/api"), worktree: true });
+    const old = wsOf(j);
+    expect(old.cwd).toMatch(/packages\/api$/);
+    await finish(j, "built");
+    await keepTranscript(old);
+    await rt.harness.removeWorkspace(old.id);
+    git(repo, "worktree", "remove", linked);
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    expectResumed(wsOf(j), sessionOf(old));
+    expect(wsOf(j).cwd).toBe(old.cwd);
+  });
+
+  it("closing a workspace leaves a worktree whose next round has no workspace yet", async () => {
+    const repo = await repoAt("repo");
+    await fs.appendFile(path.join(repo, ".git/info/exclude"), "cache\n");
+    const j = await add({ cwd: repo, worktree: true });
+    const old = wsOf(j);
+    // Ignored files do not make a worktree dirty, and restoring it from its branch would not bring them back.
+    await fs.writeFile(path.join(old.cwd, "cache"), "c");
+    await finish(j, "built");
+    await keepTranscript(old);
+    let open = (): void => undefined;
+    const held = withWorktreeLock(old.worktree!.repoRoot, () => new Promise<void>((resolve) => (open = resolve)));
+    const closing = rt.harness.removeWorkspace(old.id);
+    await vi.waitFor(() => expect(rt.harness.findWorkspace(old.id)).toBeUndefined());
+    const round = rt.harness.reviewJob(j.id, "send_back", "fix");
+    await vi.waitFor(() => expect(j).toMatchObject({ status: "in_progress", workspaceId: undefined }));
+    open();
+    await Promise.all([held, closing, round]);
+    expect(await fs.readFile(path.join(wsOf(j).cwd, "cache"), "utf8")).toBe("c");
   });
 
   it("keeps the session's account when the default account changed", async () => {
@@ -396,12 +485,76 @@ describe("on tmux", () => {
 
   beforeEach(async () => {
     rt = await JobRuntime.start(NakhodaHarness, "tmux");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(rt.dir, "claude"));
     boss = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: rt.dir });
     const req = rt.harness.requests.create({ title: "r", fromWorkspace: boss.id });
     base = { title: "Build", instructions: "Do it", crewId: "crew-concierge", parent: boss.id, cwd: rt.dir, request: req.id };
   });
 
-  afterEach(() => rt.close());
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rt.close();
+  });
+
+  /** A finished job whose agent has exited; its session can be resumed. */
+  const exited = async (phase: "shell" | "closed" | "gone") => {
+    const j = await rt.harness.addJob(base);
+    const old = wsOf(j);
+    await rt.finish(old, "built");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    const dir = path.join(rt.dir, "claude", "projects", "p");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${sessionOf(old)}.jsonl`), "{}\n");
+    if (phase === "gone") vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(true);
+    else await fs.writeFile(path.join(rt.dir, "panes", old.id), phase);
+    return { j, old, session: sessionOf(old) };
+  };
+
+  it.each(["shell", "closed", "gone"] as const)("resumes an exited agent's session once, and closes its old terminal only when nothing runs there (%s)", async (phase) => {
+    const { j, old, session } = await exited(phase);
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    expect(wsOf(j).id).not.toBe(old.id);
+    expect(rt.harness.store.getState().workspaces.filter((w) => w.sessionId === session)).toEqual([wsOf(j)]);
+    const kept = phase === "shell";
+    expect(rt.harness.findWorkspace(old.id)).toBe(kept ? old : undefined);
+    expect(vi.mocked(rt.harness.tmux.killSession).mock.calls.some(([name]) => name === old.externalRef)).toBe(!kept);
+    if (kept) expect(old.parentId).toBeNull();
+  });
+
+  it("does not count the workspace it replaces against the parent's child limit", async () => {
+    const { j } = await exited("gone");
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    expect(wsOf(j).parentId).toBe(boss.id);
+  });
+
+  it("counts the earlier workspace of a job without a request, which stays open", async () => {
+    rt.harness.requests.close(base.request ?? "", "done");
+    const j = await rt.harness.addJob({ ...base, request: undefined });
+    const old = wsOf(j);
+    await rt.finish(old, "built");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+    await rt.harness.startJob(j.id);
+    expect([old.parentId, wsOf(j).parentId]).toEqual([boss.id, null]);
+  });
+
+  it("makes no loop when a child of the replaced workspace asked for the round", async () => {
+    const { j, old } = await exited("gone");
+    const helper = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "helper", cwd: rt.dir, parent: old.id });
+    await rt.harness.reviewJob(j.id, "send_back", "fix", helper.id);
+    expect([wsOf(j).parentId, helper.parentId]).toEqual([helper.id, null]);
+  });
+
+  it("points requests, schedules and jobs of the replaced workspace at the new one", async () => {
+    const { j, old } = await exited("gone");
+    const sub = rt.harness.requests.create({ title: "sub", fromWorkspace: old.id });
+    const subJob = await rt.harness.addJob({ ...base, request: sub.id, parent: old.id });
+    const sched = rt.harness.addSchedule({ name: "nightly", cron: "0 0 * * *", prompt: "x", targetWorkspaceId: old.id });
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    const { id } = wsOf(j);
+    expect([sub.orchestratorWorkspaceId, subJob.parentId, wsOf(subJob).parentId, sched.targetWorkspaceId]).toEqual([id, id, id, id]);
+  });
 
   it("starts a job whose first launch failed, with its own text", async () => {
     failLaunch();
