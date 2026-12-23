@@ -23,6 +23,7 @@ export class MockTmuxBackend {
     command: string[];
     sessionEnv?: Record<string, string>;
   }): Promise<boolean> => false);
+  ensureSupported = vi.fn(async (): Promise<string> => "tmux");
   hasSession = vi.fn(async (_name: string): Promise<boolean> => false);
   sessionGone = vi.fn(async (_name: string): Promise<boolean> => false);
   sendText = vi.fn(async (_name: string, _text: string, _enter?: boolean): Promise<void> => undefined);

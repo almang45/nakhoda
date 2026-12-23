@@ -66,9 +66,14 @@ export async function listAccountAgents(
   return parseAgentsJson(await run(env), account);
 }
 
-/** Full ids of the sessions a process has open on the account, interactive ones included. */
-export async function listRunningSessions(env: Record<string, string>, run: AgentsRunner = defaultRunner): Promise<Set<string>> {
-  return new Set(
-    parseRows(await run(env)).flatMap((r) => (typeof r.pid === "number" && typeof r.sessionId === "string" ? [r.sessionId] : []))
-  );
+export interface AccountSessions {
+  agents: Omit<BackgroundAgent, "importedAs">[];
+  /** Full ids of the sessions a process has open, interactive ones included. */
+  running: Set<string>;
+}
+
+export async function listAccountSessions(account: string, env: Record<string, string>, run: AgentsRunner = defaultRunner): Promise<AccountSessions> {
+  const stdout = await run(env);
+  const open = parseRows(stdout).filter((r) => typeof r.pid === "number");
+  return { agents: parseAgentsJson(stdout, account), running: new Set(open.map((r) => r.sessionId).filter((id) => typeof id === "string")) };
 }

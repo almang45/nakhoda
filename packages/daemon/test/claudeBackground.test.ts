@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listAccountAgents, listRunningSessions, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
+import { listAccountAgents, listAccountSessions, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
 
 describe("parseAgentsJson", () => {
   it("keeps background sessions and drops interactive or malformed rows", () => {
@@ -22,7 +22,9 @@ describe("parseAgentsJson", () => {
 
   it("names every session with a process, interactive ones too", async () => {
     const rows = [{ kind: "interactive", pid: 1, sessionId: "a" }, { kind: "background", id: "b", pid: 2, sessionId: "b" }, { kind: "background", sessionId: "gone" }, { pid: 3 }, null];
-    expect(await listRunningSessions({}, async () => JSON.stringify(rows))).toEqual(new Set(["a", "b"]));
+    const listed = await listAccountSessions("work", {}, async () => JSON.stringify(rows));
+    expect(listed.running).toEqual(new Set(["a", "b"]));
+    expect(listed.agents.map((a) => a.id)).toEqual(["b"]);
   });
 
   it("passes the account env to the runner", async () => {
