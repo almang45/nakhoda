@@ -50,6 +50,8 @@ nakhoda/
 │   │       ├── agentContext.ts  # Context assembly + tmux context files
 │   │       ├── transcripts.ts   # Transcript snapshots (ANSI strip, caps) and ranked search
 │   │       ├── knowledgeRoutes.ts # REST + socket handlers for templates, memory, search
+│   │       ├── requests.ts      # Requests (RequestService), source/link validation, job rounds (capped texts, tokens per round), migrateRequests (every start, idempotent)
+│   │       ├── requestRoutes.ts # REST + socket handlers for requests
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move
 │   │       ├── spaceRoutes.ts   # REST + socket handlers for spaces
 │   │       └── store.ts         # Persistent JSON state & memory files (data dir, see README)
@@ -97,6 +99,8 @@ nakhoda job add "Fix auth bug" "Verify token refresh flow" --crew crew-concierge
 nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # follow-up in the job's own workspace
 nakhoda job rm job-1a2b3c4d                # archives done/failed jobs (`CrewJob.archivedAt`); never deletes them, usage labels need the title
 nakhoda job prune --older-than 30d --dry-run   # `nakhoda crew --all` lists archived jobs; retry or send-back un-archives
+nakhoda request new "jobs-PROJ-123" --source jira:PROJ-123   # jobs and children started here join it (or --request <id>)
+nakhoda request ls | show <id> [--json] | link <id> pr:acme/app#7 | done|cancel <id> [summary]
 nakhoda ops
 nakhoda new --name fixer --worktree        # own git worktree at <repo>/.nakhoda/worktrees/fixer, branch nakhoda/fixer
 nakhoda checkpoint "$NAKHODA_WORKSPACE" "before risky change"

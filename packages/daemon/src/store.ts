@@ -10,6 +10,7 @@ import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
 import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, normalizeSettings } from "./settings.js";
+import { migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
 import type {
   CrewJob,
@@ -18,6 +19,7 @@ import type {
   ScheduledPrompt,
   Space,
   WatchInfo,
+  WorkRequest,
   Workspace,
 } from "@nakhoda/shared";
 
@@ -29,6 +31,7 @@ export interface PersistedState {
   schedules: ScheduledPrompt[];
   settings: NakhodaSettings;
   watches: WatchInfo[];
+  requests: WorkRequest[];
 }
 
 export class DataStore {
@@ -48,6 +51,7 @@ export class DataStore {
     schedules: [],
     settings: defaultSettings(),
     watches: [],
+    requests: [],
   };
   private token = "";
   private saveTimer: NodeJS.Timeout | null = null;
@@ -78,10 +82,11 @@ export class DataStore {
       if (moved && moved.rewritten > 0) this.state = moved.value;
       // Persist right away so the migration (and its warning) runs once, not on every start.
       const legacyChanged = migrationChanged(migrateLegacyState(this.state));
+      const requestsChanged = requestsMigrated(migrateRequests(this.state));
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
       const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces);
-      if (legacyChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      if (legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";
@@ -180,6 +185,7 @@ export class DataStore {
       settings: normalizeSettings(state.settings),
       // Entries are validated when the harness resumes them.
       watches: Array.isArray(state.watches) ? state.watches : [],
+      requests: Array.isArray(state.requests) ? state.requests : [],
     };
   }
 

@@ -1099,7 +1099,7 @@ describe("NakhodaHarness", () => {
 
       await harness.reviewJob(job.id, "approve");
       expect(job.status).toBe("done");
-      expect(eventsOf("jobs_updated").at(-1)?.jobs).toContain(job);
+      expect(eventsOf("jobs_updated").at(-1)?.jobs).toContainEqual({ ...job, rounds: undefined });
     });
 
     it("wakes a chat once from a watch whose output changes on the 3rd check and logs 2 avoided turns", async () => {
