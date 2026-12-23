@@ -189,7 +189,7 @@ export function recordRoundUsage(job: CrewJob, ws: Workspace): void {
 }
 
 /** Lists, events and command replies go to every client and into agents' context, so they leave the round texts out. */
-export function withoutRounds({ rounds: _rounds, ...job }: CrewJob): CrewJob {
+export function withoutRounds({ rounds: _rounds, pendingRound: _pending, ...job }: CrewJob): CrewJob {
   return job;
 }
 
@@ -218,10 +218,22 @@ function seedRound(job: CrewJob, kind: JobRoundKind): JobRound {
   };
 }
 
+/** An older daemon finished the job without ending its round. */
+function endStaleRound(job: CrewJob): boolean {
+  const round = job.rounds?.at(-1);
+  if (!round || round.endedAt !== undefined || job.status === "in_progress") return false;
+  round.usage ??= combineUsage(job.usage, totalUsage((job.rounds ?? []).slice(0, -1)), -1);
+  closeRound(job, { text: job.resultSummary, failed: job.status === "failed" });
+  round.endedAt = job.updatedAt;
+  return true;
+}
+
 export interface RequestMigrationReport {
   created: number;
   attached: number;
   seeded: number;
+  /** Rounds an older daemon left open. */
+  ended: number;
   settled: number;
 }
 
@@ -256,16 +268,18 @@ export function migrateRequests(state: {
   workspaces: Workspace[];
   crew: CrewMember[];
 }): RequestMigrationReport {
-  const report: RequestMigrationReport = { created: 0, attached: 0, seeded: 0, settled: 0 };
+  const report: RequestMigrationReport = { created: 0, attached: 0, seeded: 0, ended: 0, settled: 0 };
   const known = new Set(state.requests.map((r) => r.id));
   const made = new Map<string, WorkRequest>(state.requests.filter((r) => r.synthetic).map((r) => [r.id, r]));
   const names = new Map(state.workspaces.map((w) => [w.id, w.name]));
   const templates = new Map(state.crew.map((c) => [c.id, c.templateSlug]));
   for (const job of state.jobs) {
-    if (job.rounds === undefined && job.status !== "todo") {
+    // An empty list with a workspace: the job ran under an older daemon that keeps no rounds.
+    if (job.status !== "todo" && (job.rounds === undefined || (job.rounds.length === 0 && job.workspaceId))) {
       job.rounds = [seedRound(job, firstRoundKind(templates.get(job.crewId)))];
       report.seeded++;
     }
+    if (endStaleRound(job)) report.ended++;
     if (job.requestId !== undefined && known.has(job.requestId)) continue;
     if (job.requestId === undefined) report.attached++;
     job.requestId ??= syntheticId(job.parentId);

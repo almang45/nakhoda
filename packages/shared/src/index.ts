@@ -237,6 +237,14 @@ export interface JobSession {
   /** Absent when the agent never reported one. */
   id?: string;
   cwd: string;
+  /** What the job's worktree had checked out; agents switch branches, so WorkspaceWorktree.branch does not say. */
+  checkout?: WorktreeCheckout;
+}
+
+export interface WorktreeCheckout {
+  /** Absent for a detached HEAD. */
+  branch?: string;
+  commit: string;
 }
 
 export interface CrewJob {
@@ -263,6 +271,8 @@ export interface CrewJob {
   worktreeInfo?: WorkspaceWorktree;
   /** Set when the job's workspace is closed, cleared when the job runs in a new one. */
   session?: JobSession;
+  /** A follow-up whose workspace could not start; kept until it runs. `nakhoda job start` runs it. */
+  pendingRound?: Pick<JobRound, "kind" | "feedback">;
   requestId?: string;
   source?: WorkSource;
   /** Every run of the job with its full result. Left out of job lists and events; read it with `nakhoda request show`. */

@@ -1,7 +1,7 @@
 import { type Checkpoint, type Workspace, type WorkspaceWorktree, workspaceLabel } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { createCheckpoint, deleteAllCheckpoints } from "./checkpoints.js";
-import { agentCwdIn, createNakhodaWorktree, gitTopLevel, isRegisteredWorktree, removeNakhodaWorktree } from "./worktree.js";
+import { agentCwdIn, createNakhodaWorktree, gitTopLevel, isRegisteredWorktree, removeNakhodaWorktree, withWorktreeLock } from "./worktree.js";
 
 export type AutoCheckpointResult =
   | { kind: "created"; checkpoint: Checkpoint }
@@ -43,19 +43,17 @@ export async function prepareWorktree(opts: {
  * Release a removed workspace's git resources. A dirty worktree, or one another workspace still runs
  * in, is kept along with what it needs; the returned warning tells the user what was left behind.
  */
-export async function releaseWorkspaceGit(ws: Workspace, opts: { worktreeInUse?: boolean } = {}): Promise<string | undefined> {
+export async function releaseWorkspaceGit(ws: Workspace, opts: { worktreeInUse?: () => boolean } = {}): Promise<string | undefined> {
   try {
-    if (ws.worktree) {
-      if (opts.worktreeInUse) {
-        await deleteAllCheckpoints(ws.worktree.repoRoot, ws.id);
-        return undefined;
-      }
-      const res = await removeNakhodaWorktree(ws.worktree);
-      if (!res.removed) {
-        logEvent("warn", "git", "worktree_kept", { workspaceId: ws.id, path: ws.worktree.path, reason: res.warning });
+    const { worktree } = ws;
+    if (worktree) {
+      // Asked under the lock: a round that wants the worktree back either is seen here or restores it afterwards.
+      const res = await withWorktreeLock(worktree.repoRoot, async () => (opts.worktreeInUse?.() ? null : removeNakhodaWorktree(worktree)));
+      if (res && !res.removed) {
+        logEvent("warn", "git", "worktree_kept", { workspaceId: ws.id, path: worktree.path, reason: res.warning });
         return res.warning;
       }
-      await deleteAllCheckpoints(ws.worktree.repoRoot, ws.id);
+      await deleteAllCheckpoints(worktree.repoRoot, ws.id);
       return undefined;
     }
     if (await gitTopLevel(ws.cwd)) await deleteAllCheckpoints(ws.cwd, ws.id);

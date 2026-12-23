@@ -1266,6 +1266,8 @@ async function handleSocketCommand(
       }));
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || "")));
+    case "job.start":
+      return withoutRounds(await harness.startWaitingJob(String(args.jobId || "")));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
       return harness.archiveJobs(args.jobIds.map(String));

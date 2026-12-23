@@ -137,6 +137,21 @@ describe("runJobCommand", () => {
     expect(call).not.toHaveBeenCalled();
   });
 
+  it("starts a waiting job, and wants exactly one id", async () => {
+    const { call, lines, done } = run(["job", "start", "job-1"]);
+    await expect(done).resolves.toBe(true);
+    expect(call).toHaveBeenCalledWith("job.start", { jobId: "job-1" });
+    expect(lines[0]).toContain("job-1");
+    for (const argv of [["job", "start"], ["job", "start", "--now"], ["job", "start", "a", "b"]]) {
+      const bad = run(argv);
+      await expect(bad.done).rejects.toThrow(/needs one <job-id>/);
+      expect(bad.call).not.toHaveBeenCalled();
+    }
+    const help = run(["job", "start", "--help"]);
+    await help.done;
+    expect(help.lines[0]).toMatch(/^Usage: nakhoda job start/);
+  });
+
   it("prints send-back usage", async () => {
     const { call, lines, done } = run(["job", "send-back", "--help"]);
     await expect(done).resolves.toBe(true);

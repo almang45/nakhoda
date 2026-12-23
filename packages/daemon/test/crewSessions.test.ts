@@ -35,6 +35,28 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, `${sessionOf(ws)}.jsonl`), "{}\n");
   };
+  const repoAt = async (name: string): Promise<string> => {
+    const repo = path.join(rt.dir, name);
+    await fs.mkdir(repo);
+    initRepo(repo, { branch: "main" });
+    await fs.writeFile(path.join(repo, "a.txt"), "a");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", "init");
+    return repo;
+  };
+  const commitWork = async (cwd: string) => {
+    await fs.writeFile(path.join(cwd, "work.txt"), "w");
+    git(cwd, "add", "-A");
+    git(cwd, "commit", "-q", "-m", "work");
+  };
+  const guard = (over: string[]) =>
+    vi.mocked(rt.harness.ops.readAccountGuard).mockResolvedValue({
+      accounts: Object.fromEntries(over.map((a) => [a, { h5: 99, d7: 99, cap: 90, h5Reset: null, d7Reset: null, updated: Date.now() / 1000 }])),
+      activeAccount: "",
+      availableAccounts: [],
+      migrationAvailable: false,
+      defaultAccount: null,
+    });
   const commandOf = (ws: Workspace): string[] =>
     vi.mocked(rt.harness.tmux.createSession).mock.calls.find(([o]) => o.sessionName === ws.externalRef)?.[0].command ?? [];
   const expectResumed = (ws: Workspace, session: string) => {
@@ -60,8 +82,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     const ws = wsOf(j);
     expect(req.crewSessions).toEqual({ "crew-concierge": ws.id });
     await finish(j, "built");
-    // The request is found through the parent too.
-    const again = await add({ request: undefined, title: "Fix", instructions: "the bug" });
+    const again = await add({ title: "Fix", instructions: "the bug" });
     expect(again).toBe(j);
     expect(await rt.lastPrompt(ws)).toMatch(/Fix\n\nthe bug[^]*only for this round/);
     await finish(j, "fixed");
@@ -97,7 +118,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(second).toMatchObject({ status: "rejected", reason: { message: expect.stringMatching(/still running/) } });
     const other = rt.harness.requests.create({ title: "queued" });
     const queued = await add({ request: other.id, autoStart: false });
-    await expect(add({ request: other.id })).rejects.toThrow(/still waiting to start/);
+    await expect(add({ request: other.id })).rejects.toThrow(`nakhoda job start ${queued.id}`);
     expect(queued).toMatchObject({ status: "todo", rounds: [] });
     expect(rt.harness.store.getState().jobs).toHaveLength(2);
   });
@@ -106,7 +127,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     const j = await add();
     await finish(j, "built");
     const results = await Promise.allSettled([add({ title: "A" }), add({ title: "B" })]);
-    expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect(j.rounds).toHaveLength(2);
   });
 
@@ -187,25 +208,22 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     const j = await add();
     await finish(j, "built");
     const lead = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "lead", cwd: rt.dir });
+    // Its first note must be in before the count, or it would pass for the second one.
+    const note = (t: { prompt: string }): boolean => t.prompt.includes(`(${j.id})`);
+    await vi.waitFor(() => expect(rt.turnsOf(boss).some(note)).toBe(true));
     await add({ parent: lead.id, title: "Fix" });
+    expect(wsOf(j).parentId).toBe(lead.id);
     const before = rt.turnsOf(boss).length;
     await finish(j, "fixed for lead");
     await vi.waitFor(() => expect(rt.turnsOf(lead).at(-1)?.prompt).toContain("fixed for lead"));
-    expect(rt.turnsOf(boss).slice(before).some((t) => t.prompt.includes(`(${j.id})`))).toBe(false);
+    expect(rt.turnsOf(boss).slice(before).some(note)).toBe(false);
   });
 
   it("checks a removed worktree out again, with its commits, before it resumes", async () => {
-    const repo = path.join(rt.dir, "repo");
-    await fs.mkdir(repo);
-    initRepo(repo, { branch: "main" });
-    await fs.writeFile(path.join(repo, "a.txt"), "a");
-    git(repo, "add", "-A");
-    git(repo, "commit", "-q", "-m", "init");
+    const repo = await repoAt("repo");
     const j = await add({ cwd: repo, worktree: true });
     const old = wsOf(j);
-    await fs.writeFile(path.join(old.cwd, "work.txt"), "w");
-    git(old.cwd, "add", "-A");
-    git(old.cwd, "commit", "-q", "-m", "work");
+    await commitWork(old.cwd);
     await finish(j, "built");
     await keepTranscript(old);
     await rt.harness.removeWorkspace(old.id);
@@ -218,6 +236,147 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(await fs.readFile(path.join(ws.cwd, "work.txt"), "utf8")).toBe("w");
   });
 
+  it.each([["feat/x", ["switch", "-q", "-c", "feat/x"]], ["", ["switch", "-q", "--detach"]]])("restores what the agent had checked out (%j), not the branch the worktree began on", async (branch, command) => {
+    const repo = await repoAt("repo");
+    const j = await add({ cwd: repo, worktree: true });
+    const old = wsOf(j);
+    git(old.cwd, ...command);
+    await commitWork(old.cwd);
+    const head = git(old.cwd, "rev-parse", "HEAD").trim();
+    await finish(j, "built");
+    await keepTranscript(old);
+    await rt.harness.removeWorkspace(old.id);
+    await add({ cwd: repo, title: "Fix" });
+    const ws = wsOf(j);
+    expectResumed(ws, sessionOf(old));
+    expect(git(ws.cwd, "branch", "--show-current").trim()).toBe(branch);
+    expect(git(ws.cwd, "rev-parse", "HEAD").trim()).toBe(head);
+  });
+
+  it("names the branch with the earlier commits when it cannot be restored", async () => {
+    const repo = await repoAt("repo");
+    const j = await add({ cwd: repo, worktree: true });
+    const old = wsOf(j);
+    git(old.cwd, "switch", "-q", "-c", "feat/x");
+    await commitWork(old.cwd);
+    await finish(j, "built");
+    await keepTranscript(old);
+    await rt.harness.removeWorkspace(old.id);
+    git(repo, "worktree", "add", "-q", path.join(rt.dir, "elsewhere"), "feat/x");
+    await add({ cwd: repo, title: "Fix" });
+    const ws = wsOf(j);
+    expect(ws.sessionId).toBeUndefined();
+    expect(j.rounds?.[1].freshReason).toContain("branch feat/x");
+    expect(await rt.lastPrompt(ws)).toContain("branch feat/x");
+  });
+
+  it("does not resume on a branch that lost the agent's commits", async () => {
+    const repo = await repoAt("repo");
+    const j = await add({ cwd: repo, worktree: true });
+    const old = wsOf(j);
+    git(old.cwd, "switch", "-q", "-c", "feat/x");
+    await commitWork(old.cwd);
+    await finish(j, "built");
+    await keepTranscript(old);
+    await rt.harness.removeWorkspace(old.id);
+    git(repo, "branch", "-f", "feat/x", "main");
+    await add({ cwd: repo, title: "Fix" });
+    expect(wsOf(j).sessionId).toBeUndefined();
+    expect(j.rounds?.[1].freshReason).toMatch(/feat\/x \([0-9a-f]{12}\)/);
+  });
+
+  it("refuses more work without --request, and names both ways out", async () => {
+    const j = await add({ request: undefined });
+    expect(j.requestId).toBe(req.id);
+    await finish(j, "built");
+    const refused = add({ request: undefined, title: "Issue B" });
+    await expect(refused).rejects.toThrow(`--request ${req.id}`);
+    await expect(refused).rejects.toThrow("nakhoda request new");
+    expect(j.rounds).toHaveLength(1);
+  });
+
+  it("refuses a later round with --worktree or from another repository, but not from a worktree of its own", async () => {
+    const [a, b] = [await repoAt("repoA"), await repoAt("repoB")];
+    const j = await add({ cwd: a, worktree: true });
+    await finish(j, "built");
+    await expect(add({ cwd: a, worktree: true })).rejects.toThrow(/--worktree cannot apply/);
+    await expect(add({ cwd: b })).rejects.toThrow(/repoA, not in .*repoB/);
+    expect(j.rounds).toHaveLength(1);
+    await add({ cwd: wsOf(j).cwd });
+    expect(j.rounds).toHaveLength(2);
+  });
+
+  it("starts a queued job, and refuses to start one with nothing waiting", async () => {
+    const j = await add({ autoStart: false });
+    await expect(rt.harness.reviewJob(j.id, "send_back", "x")).rejects.toThrow(`nakhoda job start ${j.id}`);
+    await rt.harness.startWaitingJob(j.id);
+    expect(await rt.lastPrompt(wsOf(j))).toContain("Do it");
+    await finish(j, "built");
+    await expect(rt.harness.startWaitingJob(j.id)).rejects.toThrow(/nothing waiting/);
+  });
+
+  it("closing a workspace leaves a worktree that a new round already claimed", async () => {
+    const repo = await repoAt("repo");
+    const j = await add({ cwd: repo, worktree: true });
+    const old = wsOf(j);
+    await commitWork(old.cwd);
+    await finish(j, "built");
+    await keepTranscript(old);
+    const closing = rt.harness.removeWorkspace(old.id);
+    await vi.waitFor(() => expect(rt.harness.findWorkspace(old.id)).toBeUndefined(), { interval: 1 });
+    await add({ cwd: repo, title: "Fix" });
+    await closing;
+    expect(await fs.readFile(path.join(wsOf(j).cwd, "work.txt"), "utf8")).toBe("w");
+  });
+
+  it.each(["engine removed", "over cap"])("retries a failed round in a new session when its account is unusable (%s)", async (how) => {
+    const j = await add();
+    const old = wsOf(j);
+    if (backend === "chat") rt.turnsOf(old).at(-1)?.cb.onError("limit");
+    else {
+      await rt.say(old, "limit");
+      await rt.hook(old, "StopFailure", { error: "rate_limit", last_assistant_message: "limit" });
+    }
+    await vi.waitFor(() => expect(j.status).toBe("failed"));
+    const member = rt.harness.store.getState().crew.find((c) => c.id === j.crewId)!;
+    if (how === "over cap") {
+      old.engine = "claude:one";
+      member.engines = ["claude:one", "claude:two"];
+      guard(["one"]);
+    } else member.engines = ["claude:two"];
+    await rt.harness.startJob(j.id);
+    expect(wsOf(j).engine).toBe("claude:two");
+    expect(j.rounds?.[1].freshReason).toMatch(how === "over cap" ? /claude:one is over its cap/ : /no longer runs on claude/);
+    expect(rt.harness.findWorkspace(old.id)).toBeUndefined();
+  });
+
+  it("keeps the session's account when the default account changed", async () => {
+    const j = await add();
+    const old = wsOf(j);
+    await finish(j, "built");
+    await keepTranscript(old);
+    await rt.harness.removeWorkspace(old.id);
+    vi.stubEnv("HOME", rt.dir);
+    await fs.mkdir(path.join(rt.dir, ".claude-other"));
+    rt.harness.store.getState().settings.defaultClaudeAccount = "other";
+    await add({ title: "Fix" });
+    expectResumed(wsOf(j), sessionOf(old));
+    expect(wsOf(j).engine).toBe("claude");
+  });
+
+  it("two askers at once: the workspace and the result belong to the one whose round runs", async () => {
+    const j = await add();
+    await finish(j, "built");
+    await keepTranscript(wsOf(j));
+    await rt.harness.removeWorkspace(wsOf(j).id);
+    const lead = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "lead", cwd: rt.dir });
+    const results = await Promise.allSettled([add({ title: "A" }), add({ title: "B", parent: lead.id })]);
+    // Either may come first; the other is refused.
+    expect(results.map((x) => x.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const winner = results[0].status === "fulfilled" ? boss.id : lead.id;
+    expect([wsOf(j).parentId, j.parentId]).toEqual([winner, winner]);
+  });
+
   it("still needs an open workspace to send back a job without a request", async () => {
     rt.harness.requests.close(req.id, "done");
     const j = await add({ request: undefined });
@@ -226,6 +385,110 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     await expect(rt.harness.reviewJob(j.id, "send_back", "x")).rejects.toThrow(/no workspace to send feedback to/);
     expect(j.status).toBe("review");
   });
+});
+
+describe("on tmux", () => {
+  let rt: JobRuntime;
+  let boss: Workspace;
+  let base: Parameters<InstanceType<typeof NakhodaHarness>["addJob"]>[0];
+  const wsOf = (j: CrewJob): Workspace => rt.harness.findWorkspace(j.workspaceId ?? "")!;
+  const failLaunch = () => vi.mocked(rt.harness.tmux.createSession).mockRejectedValueOnce(new Error("tmux boom"));
+
+  beforeEach(async () => {
+    rt = await JobRuntime.start(NakhodaHarness, "tmux");
+    boss = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: rt.dir });
+    const req = rt.harness.requests.create({ title: "r", fromWorkspace: boss.id });
+    base = { title: "Build", instructions: "Do it", crewId: "crew-concierge", parent: boss.id, cwd: rt.dir, request: req.id };
+  });
+
+  afterEach(() => rt.close());
+
+  it("starts a job whose first launch failed, with its own text", async () => {
+    failLaunch();
+    await expect(rt.harness.addJob(base)).rejects.toThrow("tmux boom");
+    const [j] = rt.harness.store.getState().jobs;
+    await expect(rt.harness.addJob({ ...base, title: "again" })).rejects.toThrow(`nakhoda job start ${j.id}`);
+    await rt.harness.startWaitingJob(j.id);
+    expect(await rt.lastPrompt(wsOf(j))).toContain("Do it");
+    expect(j.rounds).toHaveLength(1);
+  });
+
+  it("keeps a follow-up whose launch failed: a start runs it, and newer feedback joins it", async () => {
+    const j = await rt.harness.addJob(base);
+    for (const [again, expected] of [
+      [() => rt.harness.startWaitingJob(j.id), ["FIX-AUTH"]],
+      [() => rt.harness.reviewJob(j.id, "send_back", "AND-DOCS"), ["FIX-AUTH", "AND-DOCS"]],
+    ] as const) {
+      await rt.finish(wsOf(j), "built");
+      await vi.waitFor(() => expect(j.status).toBe("review"));
+      await rt.harness.removeWorkspace(wsOf(j).id);
+      failLaunch();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(`tmux boom. The round is kept; run it with: nakhoda job start ${j.id}`);
+      await again();
+      const prompt = await rt.lastPrompt(wsOf(j));
+      for (const text of expected) {
+        expect(prompt).toContain(text);
+        expect(j.rounds?.at(-1)?.feedback).toContain(text);
+      }
+      expect(j.rounds?.at(-1)?.kind).toBe("fix");
+      expect(j.pendingRound).toBeUndefined();
+    }
+  });
+});
+
+it("gives a chat engine without sessions the job's history with each round", async () => {
+  const rt = await JobRuntime.start(NakhodaHarness, "chat");
+  try {
+    rt.harness.store.getState().crew[0].engine = "agy";
+    const req = rt.harness.requests.create({ title: "r" });
+    const opts = { crewId: rt.harness.store.getState().crew[0].id, request: req.id, cwd: rt.dir };
+    const j = await rt.harness.addJob({ ...opts, title: "Parser", instructions: "ORIGINAL" });
+    const ws = rt.harness.findWorkspace(j.workspaceId ?? "")!;
+    await rt.finish(ws, "RESULT-ONE");
+    await rt.harness.addJob({ ...opts, title: "Fix", instructions: "EMPTY-CASE" });
+    const prompt = await rt.lastPrompt(ws);
+    for (const part of ["ORIGINAL", "RESULT-ONE", "EMPTY-CASE"]) expect(prompt).toContain(part);
+    expect(j.rounds?.[1].freshReason).toBe("agy keeps no session between turns");
+  } finally {
+    await rt.close();
+  }
+});
+
+it("restores a worktree whose folder was deleted by hand, and replaces the workspace whose agent exited", async () => {
+  const rt = await JobRuntime.start(NakhodaHarness, "tmux");
+  try {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(rt.dir, "claude"));
+    const repo = path.join(rt.dir, "repo");
+    await fs.mkdir(repo);
+    initRepo(repo, { branch: "main" });
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    const req = rt.harness.requests.create({ title: "r" });
+    const opts = { title: "Build", instructions: "x", crewId: "crew-concierge", cwd: repo, request: req.id };
+    const j = await rt.harness.addJob({ ...opts, worktree: true });
+    const old = rt.harness.findWorkspace(j.workspaceId ?? "")!;
+    git(old.cwd, "switch", "-q", "-c", "feat/x");
+    await fs.writeFile(path.join(old.cwd, "work.txt"), "w");
+    git(old.cwd, "add", "-A");
+    git(old.cwd, "commit", "-q", "-m", "work");
+    await rt.finish(old, "built");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    const child = await rt.harness.createWorkspace({ engine: "claude", cwd: rt.dir, parent: old.id });
+    const dir = path.join(rt.dir, "claude", "projects", "p");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${sessionOf(old)}.jsonl`), "{}\n");
+    await fs.rm(old.cwd, { recursive: true });
+    vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(true);
+    await rt.harness.addJob({ ...opts, title: "Fix" });
+    const ws = rt.harness.findWorkspace(j.workspaceId ?? "")!;
+    expect(ws).toMatchObject({ sessionId: sessionOf(old), cwd: old.cwd });
+    expect(git(ws.cwd, "branch", "--show-current").trim()).toBe("feat/x");
+    expect(await fs.readFile(path.join(ws.cwd, "work.txt"), "utf8")).toBe("w");
+    expect(rt.harness.findWorkspace(old.id)).toBeUndefined();
+    expect(child.parentId).toBe(ws.id);
+  } finally {
+    vi.unstubAllEnvs();
+    await rt.close();
+  }
 });
 
 it("resumes in a new workspace when the terminal's agent has exited", async () => {

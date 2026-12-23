@@ -29,6 +29,21 @@ describe("nakhoda request", () => {
     expect(lines).toEqual(["No requests."]);
   });
 
+  it("prints agent-written text without terminal controls or fake lines", async () => {
+    const evil = "\u001b[2J\u001b]0;x\u0007ok\r\u202e";
+    const rounds = [{ round: 1, kind: "fix", startedAt: 1, endedAt: 2, resultText: evil, freshReason: evil }];
+    const { lines, done } = run(["request", "show", "req-1"], {
+      ...REQ,
+      summary: `one${evil}\ntwo`,
+      jobs: [{ id: "job-1", title: `T${evil}\nreq-9  done`, status: "done", crewId: "c1", rounds }],
+    });
+    await done;
+    expect(lines.join("").replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toContain("req-9");
+    expect(lines[3]).toMatch(/^\none.*\ntwo$/);
+  });
+
   it("shows jobs with one line per round, or everything as JSON", async () => {
     const detail = {
       ...REQ,

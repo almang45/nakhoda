@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { WorkspaceWorktree } from "@nakhoda/shared";
+import type { WorkspaceWorktree, WorktreeCheckout } from "@nakhoda/shared";
 import { ValidationError } from "../runtime/engines.js";
 import { errorCode, errorMessage, logEvent } from "../log.js";
 import { GitCommandError, runGit, tryGit } from "./gitExec.js";
@@ -125,7 +125,7 @@ export async function createNakhodaWorktree(opts: {
   const repoRoot = await mainWorktreeOf(top);
 
   // Slug/branch selection is check-then-create: serialize it per repository within the daemon.
-  const worktree = await serialized(`worktree:${repoRoot}`, () => addWorktree(repoRoot, baseCommit, opts));
+  const worktree = await withWorktreeLock(repoRoot, () => addWorktree(repoRoot, baseCommit, opts));
   logEvent("info", "git", "worktree_created", { repo: repoRoot, from: top, path: worktree.path, branch: worktree.branch, baseCommit });
   return { worktree, agentCwd: await agentCwdIn(worktree, opts.cwd) };
 }
@@ -178,32 +178,59 @@ export async function agentCwdIn(wt: WorkspaceWorktree, cwd: string): Promise<st
 
 /** True when the worktree directory exists and git still lists it for its repo. */
 export async function isRegisteredWorktree(wt: WorkspaceWorktree): Promise<boolean> {
-  if (!(await pathExists(wt.repoRoot)) || !(await pathExists(wt.path))) return false;
-  const listing = await tryGit(["worktree", "list", "--porcelain"], { cwd: wt.repoRoot });
-  if (!listing) return false;
-  const target = await fs.realpath(wt.path);
-  for (const line of listing.split("\n")) {
-    if (!line.startsWith("worktree ")) continue;
-    const listed = line.slice("worktree ".length);
-    if (listed === wt.path || listed === target) return true;
-  }
-  return false;
+  return (await pathExists(wt.path)) && (await worktreeCheckout(wt)) !== null;
 }
 
-/** Brings a removed worktree back at its old path and branch; false when git cannot (path taken, branch in use). */
-export async function reopenWorktree(wt: WorkspaceWorktree): Promise<boolean> {
-  return serialized(`worktree:${wt.repoRoot}`, async () => {
-    if (await isRegisteredWorktree(wt)) return true;
-    if (!(await pathExists(wt.repoRoot)) || (await pathExists(wt.path))) return false;
-    // Cleanup deletes only a branch without commits, so its base is all there was.
-    const target = (await branchExists(wt.repoRoot, wt.branch)) ? ["--", wt.path, wt.branch] : ["-b", wt.branch, "--", wt.path, wt.baseCommit];
+/** What git lists as checked out in the worktree, also when its folder was deleted by hand; null when it is not listed. */
+export async function worktreeCheckout(wt: WorkspaceWorktree): Promise<WorktreeCheckout | null> {
+  if (!(await pathExists(wt.repoRoot))) return null;
+  const listing = await tryGit(["worktree", "list", "--porcelain"], { cwd: wt.repoRoot });
+  const target = (await pathExists(wt.path)) ? await fs.realpath(wt.path) : wt.path;
+  for (const block of (listing ?? "").split("\n\n")) {
+    const lines = block.split("\n");
+    const field = (key: string): string | undefined => lines.find((l) => l.startsWith(`${key} `))?.slice(key.length + 1);
+    const listed = field("worktree");
+    if (listed !== wt.path && listed !== target) continue;
+    const branch = field("branch")?.replace(/^refs\/heads\//, "");
+    return { commit: field("HEAD") ?? "", ...(branch ? { branch } : {}) };
+  }
+  return null;
+}
+
+async function contains(repo: string, tip: string, commit: string): Promise<boolean> {
+  return (await tryGit(["merge-base", "--is-ancestor", commit, tip], { cwd: repo })) !== null;
+}
+
+/** Shared by whoever removes or restores a worktree of the repo, so neither acts on a half-done change of the other. */
+export function withWorktreeLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
+  return serialized(`worktree:${repoRoot}`, fn);
+}
+
+/**
+ * Makes sure the worktree is there with what the agent had checked out, restoring a removed one at its old path.
+ * False when that is impossible: path taken, branch used elsewhere or rewritten, commit gone.
+ */
+export async function reopenWorktree(wt: WorkspaceWorktree, was: WorktreeCheckout): Promise<boolean> {
+  return withWorktreeLock(wt.repoRoot, async () => {
+    const now = await worktreeCheckout(wt);
+    const exists = await pathExists(wt.path);
+    if (now && exists) return now.branch === was.branch && (await contains(wt.repoRoot, now.commit, was.commit));
+    if (exists || !(await pathExists(wt.repoRoot))) return false;
+    let target = ["--detach", "--", wt.path, was.commit];
+    if (was.branch) {
+      const known = await branchExists(wt.repoRoot, was.branch);
+      if (known && !(await contains(wt.repoRoot, `refs/heads/${was.branch}`, was.commit))) return false;
+      target = known ? ["--", wt.path, was.branch] : ["-b", was.branch, "--", wt.path, was.commit];
+    }
     try {
+      // Its folder was deleted by hand: git refuses to add the path again while it still lists it.
+      if (now) await runGit(["worktree", "remove", "--", wt.path], { cwd: wt.repoRoot });
       await runGit(["worktree", "add", ...target], { cwd: wt.repoRoot, timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
     } catch (err) {
-      logEvent("warn", "git", "worktree_reopen_failed", { path: wt.path, branch: wt.branch, error: errorMessage(err) });
+      logEvent("warn", "git", "worktree_reopen_failed", { path: wt.path, ...was, error: errorMessage(err) });
       return false;
     }
-    logEvent("info", "git", "worktree_reopened", { path: wt.path, branch: wt.branch });
+    logEvent("info", "git", "worktree_reopened", { path: wt.path, ...was });
     return true;
   });
 }
