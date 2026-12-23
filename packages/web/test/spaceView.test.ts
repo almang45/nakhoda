@@ -156,6 +156,13 @@ describe("folding child agents", () => {
     expect(ids(["kid"])).toEqual(["root", "other"]);
   });
 
+  it("keeps every folded descendant on the visible ancestor", () => {
+    const hidden = (expanded: string[]) =>
+      foldWorkspaceTree(flattenWorkspaceTree(tree), new Set(expanded)).map((r) => [r.workspace.id, r.hidden.map((w) => w.id)]);
+    expect(hidden([])).toEqual([["root", ["kid", "grandkid", "kid2"]], ["other", []]]);
+    expect(hidden(["root"])).toEqual([["root", []], ["kid", ["grandkid"]], ["kid2", []], ["other", []]]);
+  });
+
   it("persists expanded parents", () => {
     saveExpandedTrees(new Set(["ws-1"]));
     expect(loadExpandedTrees()).toEqual(new Set(["ws-1"]));

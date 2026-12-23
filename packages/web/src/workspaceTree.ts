@@ -7,6 +7,8 @@ export interface WorkspaceTreeRow {
   depth: number;
   /** Direct children only; empty for leaves. */
   children: Workspace[];
+  /** Every descendant folded away under this row, so what needs the user still shows on it. */
+  hidden: Workspace[];
 }
 
 const SUMMARY_ORDER: WorkspaceStatus[] = ["blocked", "error", "working", "done", "idle"];
@@ -25,7 +27,7 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
     if (seen.has(w.id)) return;
     seen.add(w.id);
     const children = byParent.get(w.id) ?? [];
-    rows.push({ workspace: w, depth, children });
+    rows.push({ workspace: w, depth, children, hidden: [] });
     for (const c of children) visit(c, depth + 1);
   };
   for (const w of list) if (!w.parentId || !ids.has(w.parentId)) visit(w, 0);
@@ -44,9 +46,12 @@ export function foldWorkspaceTree(rows: WorkspaceTreeRow[], expanded: ReadonlySe
   const out: WorkspaceTreeRow[] = [];
   let foldDepth = Infinity;
   for (const row of rows) {
-    if (row.depth > foldDepth) continue;
+    if (row.depth > foldDepth) {
+      out[out.length - 1].hidden.push(row.workspace);
+      continue;
+    }
     foldDepth = expanded.has(row.workspace.id) ? Infinity : row.depth;
-    out.push(row);
+    out.push({ ...row, hidden: [] });
   }
   return out;
 }

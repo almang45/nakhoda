@@ -157,7 +157,9 @@ export class TmuxBackend {
     // tmux gives a new session's first process the client's PATH (the daemon's, minimal under launchd),
     // overriding -e PATH, so the agent PATH is set again on the command itself.
     const path = options.sessionEnv?.PATH;
-    args.push(...wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} }));
+    // tmux reads a trailing ";" of any argument as its command separator, e.g. in a session name ending in one.
+    const command = wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} });
+    args.push(...command.map((arg) => (arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg)));
     try {
       await this.run(args);
     } catch (err) {

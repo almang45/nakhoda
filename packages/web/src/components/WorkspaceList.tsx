@@ -57,10 +57,12 @@ function Row({
   onContextMenu?: (e: MouseEvent) => void;
 }>) {
   const Chevron = folded ? ChevronRight : ChevronDown;
-  const { workspace: w, depth, children } = row;
+  const { workspace: w, depth, children, hidden } = row;
+  const shown = [w, ...hidden];
+  const unread = shown.reduce((sum, s) => sum + s.unread, 0);
   const indent = Math.min(depth, 4) * 0.75;
   let tone = "border border-transparent hover:bg-slate-800/50";
-  if (w.needsAttention || w.status === "blocked") tone = "border border-orange-500/60 bg-orange-500/10";
+  if (shown.some((s) => s.needsAttention || s.status === "blocked")) tone = "border border-orange-500/60 bg-orange-500/10";
   else if (selected) tone = "bg-slate-800/90 border border-indigo-500/40";
   else if (secondary) tone = "bg-slate-800/50 border border-cyan-500/30";
   return (
@@ -84,8 +86,8 @@ function Row({
               <span className="truncate text-xs font-medium text-slate-100" title={w.title ? w.name : undefined}>
                 {workspaceLabel(w)}
               </span>
-              {w.unread > 0 && (
-                <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{w.unread}</span>
+              {unread > 0 && (
+                <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{unread}</span>
               )}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
@@ -117,9 +119,14 @@ function Row({
           </button>
         )}
       </div>
-      {(w.pendingApprovals ?? []).map((ap) => (
-        <ApprovalPrompt key={ap.id} workspaceId={w.id} approval={ap} />
-      ))}
+      {shown.flatMap((s) =>
+        (s.pendingApprovals ?? []).map((ap) => (
+          <div key={`${s.id}:${ap.id}`}>
+            {s !== w && <div className="truncate px-2.5 pt-1 text-[10px] text-slate-400">{workspaceLabel(s)} asks:</div>}
+            <ApprovalPrompt workspaceId={s.id} approval={ap} />
+          </div>
+        ))
+      )}
     </div>
   );
 }
@@ -236,7 +243,7 @@ export function WorkspaceList({
                   {section.space && <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: section.space.color }} />}
                   <span className="truncate">{name}</span>
                   {folded && <span className="font-normal normal-case tracking-normal">{section.rows.length}</span>}
-                  {folded && section.rows.some((r) => needsYou(r.workspace)) && (
+                  {folded && section.rows.some((r) => [r.workspace, ...r.hidden].some(needsYou)) && (
                     <span aria-label="needs you" className="h-1.5 w-1.5 shrink-0 rounded-full bg-orange-400" />
                   )}
                 </button>
