@@ -210,6 +210,12 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(await rt.lastPrompt(wsOf(j))).toContain("one\n\ntwo");
     });
 
+    it("names every engine of the member when none is allowed", async () => {
+      member.engines = [WORK, "claude:home"];
+      state().settings.engineSpaces = { [WORK]: [work.id], "claude:home": [other.id] };
+      expect((await job()).resultSummary).toMatch(/No engine of Ada is allowed there \(member engines: claude:work, claude:home\): claude:work may not run without a space/);
+    });
+
     it("leaves a finished job as it was when its next round finds no allowed engine", async () => {
       const j = await job({ request: rt.harness.requests.create({ title: "jobs-PROJ-1" }).id });
       await finish(j);

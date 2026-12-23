@@ -3001,7 +3001,10 @@ export class NakhodaHarness {
       else engines.push(e);
     }
     // An allowed engine that is over its cap waits; only a member without any is refused.
-    if (engines.length === 0) this.assertEngineAllowed(refused[0], { crewId: member.id });
+    if (engines.length === 0) {
+      const why = `No engine of ${member.name} is allowed there (member engines: ${crewEngines(member).join(", ")}): ${refused[0].message}`;
+      this.assertEngineAllowed(new EngineSpaceError(why), { crewId: member.id });
+    }
     const guard = await this.ops.readAccountGuard(defaultClaudeAccount ?? null);
     return pickCrewEngine({ engine: engines[0], engines }, guard);
   }
