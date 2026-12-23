@@ -429,8 +429,13 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
       {showRelaunch && pickingKey === attachKey && resume?.candidates && (
         <div className="max-h-48 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-[11px]">
           <p className="mb-1 text-slate-400">
-            Started in this folder on this account after the workspace was created, perhaps not by it. Pick the one to continue:
+            Used in this folder on this account since the workspace was created, perhaps not by it. Last used first; pick the one to continue:
           </p>
+          {resume.candidatesUnchecked && (
+            <p role="alert" className="mb-1 text-amber-300">
+              Could not check which of these are still open. Resuming one that runs elsewhere splits its conversation; close it there first.
+            </p>
+          )}
           {resume.candidates.map((c) => (
             <button
               key={c.id}
@@ -438,8 +443,11 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
               title={`claude --resume ${c.id}`}
               className="block w-full truncate rounded px-2 py-1 text-left text-slate-200 hover:bg-slate-700"
             >
-              {c.prompt ? `“${c.prompt}”` : "First prompt not shown"}
-              <span className="text-slate-400"> · started {new Date(c.startedAt).toLocaleString()}</span>
+              {c.title ?? (c.prompt ? `“${c.prompt}”` : "First prompt not shown")}
+              <span className="text-slate-400">
+                {" "}
+                · last used {new Date(c.updatedAt).toLocaleString()} · started {new Date(c.startedAt).toLocaleString()}
+              </span>
             </button>
           ))}
         </div>

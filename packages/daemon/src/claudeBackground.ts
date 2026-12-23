@@ -33,13 +33,15 @@ export function parseBackgroundId(value: unknown): string {
 const label = (value: unknown): string | null =>
   typeof value === "string" ? (cleanPaneTitle(value, new Set())?.slice(0, MAX_LABEL_CHARS) ?? null) : null;
 
-/** Background sessions from `claude agents --json --all`; interactive sessions and malformed rows are skipped. */
-export function parseAgentsJson(stdout: string, account: string): Omit<BackgroundAgent, "importedAs">[] {
+function parseRows(stdout: string): Record<string, unknown>[] {
   const rows: unknown = JSON.parse(stdout);
   if (!Array.isArray(rows)) throw new Error("claude agents --json did not return an array");
-  return rows.flatMap((row) => {
-    if (typeof row !== "object" || row === null) return [];
-    const r = row as Record<string, unknown>;
+  return rows.filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null);
+}
+
+/** Background sessions from `claude agents --json --all`; interactive sessions and malformed rows are skipped. */
+export function parseAgentsJson(stdout: string, account: string): Omit<BackgroundAgent, "importedAs">[] {
+  return parseRows(stdout).flatMap((r) => {
     if (r.kind !== "background" || typeof r.id !== "string" || !ID_PATTERN.test(r.id)) return [];
     return [
       {
@@ -62,4 +64,11 @@ export async function listAccountAgents(
   run: AgentsRunner = defaultRunner
 ): Promise<Omit<BackgroundAgent, "importedAs">[]> {
   return parseAgentsJson(await run(env), account);
+}
+
+/** Full ids of the sessions a process has open on the account, interactive ones included. */
+export async function listRunningSessions(env: Record<string, string>, run: AgentsRunner = defaultRunner): Promise<Set<string>> {
+  return new Set(
+    parseRows(await run(env)).flatMap((r) => (typeof r.pid === "number" && typeof r.sessionId === "string" ? [r.sessionId] : []))
+  );
 }

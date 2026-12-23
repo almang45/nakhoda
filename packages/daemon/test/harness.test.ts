@@ -20,6 +20,11 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+const listRunningSessions = vi.fn(async (): Promise<Set<string>> => new Set());
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listRunningSessions: () => listRunningSessions(),
+}));
 vi.mock("../src/ops/index.js", async () => ({
   OpsManager: (await import("./runtimeMocks.js")).MockOpsManager,
 }));
@@ -972,7 +977,7 @@ describe("NakhodaHarness", () => {
     });
 
     describe("without a recorded session", () => {
-      const session = (n: number): string => `77daff52-58fa-4ac8-aaea-00000000000${n}`;
+      const session = (n: number): string => `77daff52-58fa-4ac8-aaea-${String(n).padStart(12, "0")}`;
       const said = async (n: number): Promise<void> => {
         await keepTranscript(session(n));
         const entry = { type: "user", cwd: dir, timestamp: new Date(Date.now() + 1000).toISOString(), message: { content: `prompt ${n}` } };
@@ -1011,6 +1016,48 @@ describe("NakhodaHarness", () => {
           await expect(harness.ensureTerminalSession(ws, "resume", id)).rejects.toBeInstanceOf(ValidationError);
         }
         expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
+      });
+
+      it("leaves out sessions open in another process, and warns when it cannot know", async () => {
+        await said(1);
+        await said(2);
+        listRunningSessions.mockResolvedValueOnce(new Set([session(1)]));
+        const info = await harness.resumeInfo(ws.id);
+        expect(info.candidates?.map((c) => c.id)).toEqual([session(2)]);
+        expect(info.candidatesUnchecked).toBeUndefined();
+        listRunningSessions.mockResolvedValueOnce(new Set([session(1)]));
+        await expect(harness.ensureTerminalSession(ws, "resume", session(1))).rejects.toThrow(/not one this workspace/);
+        listRunningSessions.mockRejectedValueOnce(new Error("claude not found"));
+        const unchecked = await harness.resumeInfo(ws.id);
+        expect(unchecked.candidates).toHaveLength(2);
+        expect(unchecked.candidatesUnchecked).toBe(true);
+      });
+
+      it("finds the lost session behind more than ten of other workspaces", async () => {
+        await said(1);
+        const old = new Date(ws.createdAt + 1);
+        await fs.utimes(path.join(dir, "claude", "projects", "-some-slug", `${session(1)}.jsonl`), old, old);
+        const { workspaces } = harness.store.getState();
+        for (let n = 10; n < 21; n++) {
+          await said(n);
+          workspaces.push({ ...ws, id: `ws-${n}`, sessionId: session(n) });
+        }
+        expect((await harness.resumeInfo(ws.id)).candidates?.map((c) => c.id)).toEqual([session(1)]);
+      });
+
+      it("lets only one of two workspaces resume the same session", async () => {
+        await said(1);
+        const other = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+        const results = await Promise.allSettled([ws, other].map((w) => harness.ensureTerminalSession(w, "resume", session(1))));
+        expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+        expect(harness.tmux.ensureSession).toHaveBeenCalledOnce();
+      });
+
+      it("releases the session when its launch fails", async () => {
+        await said(1);
+        vi.mocked(harness.tmux.ensureSession).mockRejectedValueOnce(new Error("tmux died"));
+        await expect(harness.ensureTerminalSession(ws, "resume", session(1))).rejects.toThrow("tmux died");
+        await expect(harness.ensureTerminalSession(ws, "resume", session(1))).resolves.toMatchObject({ created: true });
       });
 
       it("offers nothing in place of a session that can be resumed", async () => {
