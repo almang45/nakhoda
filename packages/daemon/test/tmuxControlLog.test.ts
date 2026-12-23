@@ -25,7 +25,7 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-it("logs why a snapshot failed without the captured screen", async () => {
+it("reports Enter, and logs why a snapshot failed without the captured screen", async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-ctl-"));
   const tmuxBin = path.join(dir, "tmux");
   await fs.writeFile(tmuxBin, FAKE_TMUX, { mode: 0o755 });
@@ -33,8 +33,13 @@ it("logs why a snapshot failed without the captured screen", async () => {
   const logged = (): string => stderr.mock.calls.map(([l]) => String(l)).join("");
   const ws = Object.assign(new EventEmitter(), { OPEN: 1, CONNECTING: 0, readyState: 1, bufferedAmount: 0, send: vi.fn(), close: vi.fn() });
 
-  const bridge = attachTmuxControl(ws as unknown as WebSocket, { tmuxBin, socketName: "none", sessionName: "s", env: process.env });
+  const onEnter = vi.fn();
+  const bridge = attachTmuxControl(ws as unknown as WebSocket, { tmuxBin, socketName: "none", sessionName: "s", env: process.env, onEnter });
   try {
+    ws.emit("message", JSON.stringify({ type: "input", data: "retry" }));
+    expect(onEnter).not.toHaveBeenCalled();
+    ws.emit("message", JSON.stringify({ type: "input", data: "\r" }));
+    expect(onEnter).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(logged()).toContain("snapshot_failed"), 3000);
     expect(logged()).toContain("no such pane");
     expect(logged()).not.toContain("my prompt");

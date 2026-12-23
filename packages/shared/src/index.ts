@@ -72,7 +72,7 @@ export interface Workspace {
   activity: string;
   unread: number;
   needsAttention: boolean;
-  /** When the user last opened the workspace while it was in `error`: that error no longer lights the andon lamp. */
+  /** When its error was last dealt with (workspace opened, job decided, first start after the upgrade): that error no longer lights the andon lamp. */
   errorSeenAt?: number;
   pinned?: boolean;
   crewId?: string;

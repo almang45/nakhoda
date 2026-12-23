@@ -58,8 +58,9 @@ export function TopOpsBar({
   const [busy, setBusy] = useState(false);
   const [needsOpen, setNeedsOpen] = useState(false);
   const waiting = (ops?.andon.needsYou ?? []).flatMap((id) => workspaces.find((w) => w.id === id) ?? []);
-  // Closes by itself once nothing is left to show.
   const showNeeds = needsOpen && waiting.length > 0;
+  // Closed for good once nothing is left to show, so that the next question does not open it.
+  if (needsOpen && !showNeeds) setNeedsOpen(false);
   useEscape(showNeeds, () => setNeedsOpen(false));
   useEscape(acctOpen, () => setAcctOpen(false));
   useEscape(infraOpen, () => setInfraOpen(false));

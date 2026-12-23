@@ -220,7 +220,7 @@ describe("Claude background sessions", () => {
     it("lights the andon lamp red for a blocked session and yellow for a working one", async () => {
       const ws = await attach();
       live(ws);
-      const andon = () => server.harness.ops.andonState(server.harness.store.getState());
+      const andon = () => server.harness.ops.andonState(server.harness.store.getState().workspaces);
       listed("blocked");
       await poll();
       expect(andon()).toMatchObject({ lamp: "red", needsYou: [ws.id] });
@@ -271,7 +271,7 @@ describe("Claude background sessions", () => {
       await poll();
       listed("failed");
       await poll();
-      expect(server.harness.ops.andonState(server.harness.store.getState()).needsYou).toEqual([]);
+      expect(server.harness.ops.andonState(server.harness.store.getState().workspaces).needsYou).toEqual([]);
     });
 
     it("asks once per account, never twice at a time, and not at all when nothing is on screen", async () => {
