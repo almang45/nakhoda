@@ -1825,6 +1825,8 @@ export class NakhodaHarness {
       const asShell = launch === "shell" && ws.engine !== "shell";
       await this.paneMarkers.reset(ws.id, asShell ? "shell" : null);
       ws.agentExited = asShell || undefined;
+      // Set before its first hook arrives: a round sent meanwhile must not go into it.
+      ws.sessionUnused = (launch === "agent" && isClaudeEngine(ws.engine) && Boolean(ws.sessionId)) || undefined;
       this.keptAfterExit.delete(ws.id);
       created = await this.tmux.ensureSession({
         sessionName,
@@ -2796,7 +2798,9 @@ export class NakhodaHarness {
   private async sendRound(job: CrewJob, ws: Workspace, round: FollowUp): Promise<boolean> {
     // Refused like a busy chat: typed into a working terminal it queues, and its Enter could answer a permission prompt.
     if (ws.backend === "tmux" && (ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
-    const freshReason = ws.backend === "chat" && !isClaudeEngine(ws.engine) ? `${ws.engine} keeps no session between turns` : undefined;
+    let freshReason = ws.backend === "chat" && !isClaudeEngine(ws.engine) ? `${ws.engine} keeps no session between turns` : undefined;
+    // Only a job without a request gets here with one: it has no other workspace to run in.
+    if (ws.sessionUnused) freshReason = "its terminal runs a new session";
     // Status moves only once the turn is actually running, so a failed send leaves it in review.
     await this.sendMessage(ws.id, freshReason ? takeoverPrompt(job, jobTask(job), freshReason, round.feedback) : round.prompt);
     // Interrupted while the text was being pasted: nothing runs, so the job keeps its status.
@@ -2825,7 +2829,9 @@ export class NakhodaHarness {
       this.relinkSession(job);
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
       const leaveSession = round.retry ? await this.engineBlocked(job, ws) : undefined;
-      if (ws && !leaveSession && !(await this.agentGone(ws))) {
+      // A follow-up means nothing to a session that was just started or cleared: the job's own is resumed elsewhere.
+      const unused = ws?.sessionUnused === true;
+      if (ws && !leaveSession && !unused && !(await this.agentGone(ws))) {
         if (!(await this.sendRound(job, ws, round))) throw new ValidationError(`The round was interrupted before it started; job ${job.id} is unchanged`);
         if (asker) {
           job.parentId = asker.id;
@@ -2833,7 +2839,7 @@ export class NakhodaHarness {
         }
         return;
       }
-      if (job.status === "in_progress") throw new ValidationError(`Job ${job.id} is already in progress`);
+      if (job.status === "in_progress" && !unused) throw new ValidationError(`Job ${job.id} is already in progress`);
       // Leaving a session must not cut off a turn the user started in it.
       if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
       if (asker) job.parentId = asker.id;

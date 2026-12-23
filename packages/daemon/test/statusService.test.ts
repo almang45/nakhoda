@@ -94,6 +94,24 @@ describe("AgentStatusService", () => {
       expect(ws.sessionId).toBe(current);
     });
 
+    it("keeps the recorded session through one nobody spoke in, and marks the terminal until someone does", async () => {
+      const spoken = "11111111-1111-4111-8111-111111111111";
+      const empty = "22222222-2222-4222-8222-222222222222";
+      const other = "33333333-3333-4333-8333-333333333333";
+      await hook("UserPromptSubmit", { session_id: spoken });
+      for (const [event, payload] of [["SessionStart", { source: "clear" }], ["Notification", { notification_type: "idle_prompt" }]] as const) {
+        await hook(event, { ...payload, session_id: empty });
+        expect(ws).toMatchObject({ sessionId: spoken, sessionUnused: true });
+      }
+      await hook("UserPromptSubmit", { session_id: empty });
+      expect(ws.sessionId).toBe(empty);
+      expect(ws.sessionUnused).toBeUndefined();
+      await hook("Notification", { notification_type: "idle_prompt", session_id: other });
+      expect(ws).toMatchObject({ sessionId: empty, sessionUnused: true });
+      await hook("SessionStart", { source: "resume", session_id: empty });
+      expect(ws.sessionUnused).toBeUndefined();
+    });
+
     it("leaves a chat workspace's session id to the chat runner", async () => {
       ws.backend = "chat";
       await hook("Notification", { notification_type: "auth_success", session_id: "77daff52-58fa-4ac8-aaea-16e6c46071b3" });
