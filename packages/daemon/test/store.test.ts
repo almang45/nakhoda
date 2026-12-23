@@ -124,11 +124,12 @@ describe("DataStore", () => {
   });
 
   it("takes the errors of an older version as seen, once", async () => {
-    const failed = { id: "w1", name: "k", engine: "shell", backend: "tmux", messages: [], status: "error" };
+    const failed = { id: "w1", name: "k", engine: "shell", backend: "tmux", messages: [], status: "error", needsAttention: true };
     await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ workspaces: [failed, { ...failed, id: "w2", status: "blocked" }] }), "utf8");
     await new DataStore(dir).init();
     const persisted = await readState();
     expect(persisted.workspaces.map((w) => typeof w.errorSeenAt)).toEqual(["number", "undefined"]);
+    expect(persisted.workspaces.map((w) => w.needsAttention)).toEqual([false, true]);
 
     delete persisted.workspaces[0].errorSeenAt;
     await fs.writeFile(path.join(dir, "state.json"), JSON.stringify(persisted), "utf8");
