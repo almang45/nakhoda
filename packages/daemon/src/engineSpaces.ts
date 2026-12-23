@@ -27,5 +27,6 @@ export function engineLimit(
   const dir = isClaudeEngine(engine) ? realDir(configDir ?? claudeConfigDir(engine)) : undefined;
   const limits = all.filter(([key]) => key === engine || (dir !== undefined && isClaudeEngine(key) && realDir(claudeConfigDir(key)) === dir));
   if (limits.length === 0) return undefined;
-  return { name: limits[0][0], spaceIds: limits.map(([, ids]) => ids).reduce((a, b) => a.filter((id) => b.includes(id))) };
+  const [name, spaceIds] = limits[0];
+  return { name, spaceIds: spaceIds.filter((id) => limits.every(([, ids]) => ids.includes(id))) };
 }
