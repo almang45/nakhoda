@@ -2192,8 +2192,8 @@ export class NakhodaHarness {
       sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
     });
     if (!created) return false;
-    // What Claude lists for the attached session says nothing about what runs here now.
-    if (ws.statusSource?.kind === "listing" && (asShell || sessionId)) {
+    // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
+    if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
     }
     if (sessionId && (ws.claudeBg || hand || ws.handSession || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId, hand);
@@ -2454,6 +2454,7 @@ export class NakhodaHarness {
     for (const ws of this.store.getState().workspaces) {
       if (ws === except || ws.jobId !== job.id || ws.status !== "error") continue;
       ws.errorSeenAt = Date.now();
+      ws.needsAttention = false;
       this.emit({ type: "workspace_updated", workspace: ws });
     }
   }

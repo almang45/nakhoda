@@ -365,6 +365,17 @@ describe("AgentStatusService", () => {
       expect(ws.statusSource?.at).toBe(start + 20_000);
       await poll(start + 30_000);
       expect(ws.statusSource?.at).toBe(start + 20_000);
+      // A retry that succeeds leaves a quiet screen: no new error, however often.
+      capture.mockResolvedValue("All good");
+      for (const later of [40_000, 50_000]) {
+        service.noteEnter(ws.id);
+        await poll(start + later);
+        expect(ws.statusSource?.at).toBe(start + 20_000);
+      }
+      capture.mockResolvedValue("API Error: overloaded");
+      service.noteEnter(ws.id);
+      await poll(start + 60_000);
+      expect(ws.statusSource?.at).toBe(start + 60_000);
       clock.mockRestore();
     });
 

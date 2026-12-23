@@ -312,6 +312,20 @@ describe("Claude background sessions", () => {
       expect(listAccountAgents).not.toHaveBeenCalled();
     });
 
+    it("does not keep a question read from the attached session's screen for the shell that replaces it", async () => {
+      const ws = await attach();
+      live(ws);
+      listAccountAgents.mockRejectedValue(new Error("timeout"));
+      await poll();
+      tmux().captureScreen.mockResolvedValue("Do you want to proceed?");
+      live(ws);
+      await pollScreen();
+      expect(ws).toMatchObject({ status: "blocked", statusSource: { kind: "screen" } });
+      tmux().ensureSession.mockResolvedValue(true);
+      await server.harness.ensureTerminalSession(ws, "shell");
+      expect(ws).toMatchObject({ status: "idle", needsAttention: false });
+    });
+
     it("lets the screen speak again once the session is resumed as its own", async () => {
       const sessionId = "ef9e1f4f-58fa-4ac8-aaea-000000000002";
       const project = path.join(home, ".claude-work", "projects", "-slug");

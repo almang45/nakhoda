@@ -460,7 +460,7 @@ export class AgentStatusService {
         if (!this.isHookStale(ws, live.activity, now)) continue;
       }
       // New output alone is no new error: opening the terminal redraws the old one. Enter means the user tried again.
-      const retried = status === "error" && (this.enteredAt.get(ws.id) ?? 0) > (ws.statusSource?.at ?? 0);
+      const retried = match.status === "error" && (this.enteredAt.get(ws.id) ?? 0) > (ws.statusSource?.at ?? 0);
       if (status === ws.status && !retried && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;
