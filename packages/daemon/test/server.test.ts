@@ -84,6 +84,16 @@ describe("server error mapping", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("passes the picked session and the accepted risk of a resume to the harness", async () => {
+    const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
+    const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockResolvedValue({ sessionName: "s", created: false, ended: true });
+    for (const query of ["launch=resume&session=id-1&unchecked=1", "launch=resume"]) {
+      const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/ws/terminal/${ws.id}?${query}`, ["nakhoda.v1", `token.${server.harness.store.getToken()}`]);
+      await new Promise((resolve) => socket.addEventListener("close", resolve));
+    }
+    expect(ensure.mock.calls.map((c) => c.slice(1))).toEqual([["resume", "id-1", true], ["resume", undefined, false]]);
+  });
+
   it("CORS preflight from an allowed origin permits PUT (memory and template saves)", async () => {
     const res = await fetch(`${baseUrl}/api/memory/MEMORY`, {
       method: "OPTIONS",

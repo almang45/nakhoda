@@ -57,6 +57,9 @@ function relaunchNote(workspace: Workspace, ended: boolean, connection: number |
   if (connection === null) return "Disconnected from the daemon; reconnecting…";
   if (resume?.live) return "Disconnected; the terminal is still running.";
   const what = ended ? "Session ended." : "Agent exited; this is a shell.";
+  if (resume?.resumable && resume.unchecked) {
+    return `${what} Could not check whether the session is open elsewhere; if it is, close it there first, or its conversation splits.`;
+  }
   // A raw shell never had a session, so there is nothing to explain.
   return resume?.reason && workspace.engine !== "shell" ? `${what} ${resume.reason}.` : what;
 }
@@ -66,7 +69,7 @@ const RESUME_RECHECK_MS = 30_000;
 
 /**
  * What the daemon can resume; undefined while hidden, unanswered or disconnected. Asked again after every reconnect and
- * agent exit, and from time to time while it says no: closing another workspace can free the session.
+ * agent exit, and from time to time while it says no or could not check: closing another workspace can free the session.
  */
 function useResumeInfo(workspace: Workspace, show: boolean, key: string, connection: number | null): ResumeInfo | undefined {
   const [answer, setAnswer] = useState<{ key: string; info: ResumeInfo } | null>(null);
@@ -79,7 +82,7 @@ function useResumeInfo(workspace: Workspace, show: boolean, key: string, connect
     const answered = (info: ResumeInfo, againMs: number) => {
       if (stale) return;
       setAnswer({ key: askKey, info });
-      if (!info.live && !info.resumable) timer = setTimeout(send, againMs);
+      if (!info.live && (!info.resumable || info.unchecked)) timer = setTimeout(send, againMs);
     };
     const send = () => {
       api.getResumeInfo(workspace.id).then(
@@ -111,7 +114,10 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
   // Attaching again (pane reused, effect re-run) must not repeat a relaunch: that would kill the shell now running.
   const spentRelaunch = useRef(0);
   const attached = workspace.herdr || workspace.claudeBg;
-  const relaunch = (next: TerminalLaunch) => setRelaunchReq((r) => nextRelaunch(r, workspace.id, next));
+  const relaunch = (next: TerminalLaunch, session?: string, unchecked?: boolean) =>
+    setRelaunchReq((r) => nextRelaunch(r, workspace.id, next, session, unchecked));
+  // The attach whose list of found sessions is open, so a new attach starts with it closed.
+  const [pickingKey, setPickingKey] = useState<string | null>(null);
   const showRelaunch = (ended || Boolean(workspace.agentExited)) && workspace.backend === "tmux";
   const resume = useResumeInfo(workspace, showRelaunch, attachKey, connection);
   // Not while disconnected: the click would reach a daemon whose state this page has not seen yet.
@@ -244,7 +250,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
 
     const ws = new WebSocket(
       // Allowlisted before encoding: encodeURIComponent alone keeps "..", which would resolve to another /ws path.
-      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id.replaceAll(/[^\w-]/g, ""))}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch)}`,
+      `${getWsBase()}/ws/terminal/${encodeURIComponent(workspace.id.replaceAll(/[^\w-]/g, ""))}${terminalQuery(spentRelaunch.current === relaunchReq.n ? "auto" : launch, relaunchReq.session, relaunchReq.unchecked)}`,
       wsProtocols()
     );
 
@@ -309,7 +315,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
       unregister();
       term.dispose();
     };
-  }, [workspace.id, launch, relaunchReq.n, attachKey, openLink, cancelHide, scheduleHide]);
+  }, [workspace.id, launch, relaunchReq.n, relaunchReq.session, relaunchReq.unchecked, attachKey, openLink, cancelHide, scheduleHide]);
 
   // A ref, so that releasing the hold does not run the request again.
   const heldFocus = useRef(holdFocus);
@@ -424,6 +430,32 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
           </div>
         )}
       </div>
+      {showRelaunch && pickingKey === attachKey && resume?.candidates && (
+        <div className="max-h-48 shrink-0 overflow-y-auto border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-[11px]">
+          <p className="mb-1 text-slate-400">
+            Used in this folder on this account since the workspace was created, perhaps not by it. Last used first; pick the one to continue:
+          </p>
+          {resume.unchecked && (
+            <p role="alert" className="mb-1 text-amber-300">
+              Could not check which of these are still open. Resuming one that runs elsewhere splits its conversation; close it there first.
+            </p>
+          )}
+          {resume.candidates.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => relaunch("resume", c.id, resume.unchecked)}
+              title={`claude --resume ${c.id}`}
+              className="block w-full truncate rounded px-2 py-1 text-left text-slate-200 hover:bg-slate-700"
+            >
+              {c.title ?? (c.prompt ? `“${c.prompt}”` : "First prompt not shown")}
+              <span className="text-slate-400">
+                {" "}
+                · last used {new Date(c.updatedAt).toLocaleString()} · started {new Date(c.startedAt).toLocaleString()}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {showRelaunch && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-xs">
           <span className="mr-1 text-slate-400">{relaunchNote(workspace, ended, connection, resume)}</span>
@@ -438,11 +470,21 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
           )}
           {resume?.resumable && (
             <button
-              onClick={() => relaunch("resume")}
+              onClick={() => relaunch("resume", undefined, resume.unchecked)}
               title={`claude --resume ${workspace.sessionId}`}
               className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
             >
-              <History className="h-3 w-3" /> Resume
+              <History className="h-3 w-3" /> {resume.unchecked ? "Resume anyway" : "Resume"}
+            </button>
+          )}
+          {resume?.candidates && (
+            <button
+              onClick={() => setPickingKey((k) => (k === attachKey ? null : attachKey))}
+              aria-expanded={pickingKey === attachKey}
+              title="Claude sessions found in this folder"
+              className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
+            >
+              <History className="h-3 w-3" /> Resume…
             </button>
           )}
           {canStart && (

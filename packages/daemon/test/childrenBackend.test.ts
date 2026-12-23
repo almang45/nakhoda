@@ -15,6 +15,10 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountSessions: async () => ({ agents: [], running: new Set() }),
+}));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");

@@ -123,6 +123,42 @@ describe("TerminalPane after an exit", () => {
     expect(screen.getByText("New session")).toBeTruthy();
   });
 
+  it("resumes a found session only after the user picked it from the list", async () => {
+    const at = { startedAt: 1, updatedAt: 2 };
+    getResumeInfo.mockResolvedValue({
+      live: false, resumable: false, reason: "No session",
+      candidates: [{ id: "id-1", prompt: "Fix the bug", ...at }, { id: "id-2", prompt: null, ...at }, { id: "id-3", title: "Old work", prompt: "x", ...at }],
+    });
+    render(<TerminalPane workspace={{ ...base, sessionId: undefined }} connection={1} />);
+    act(() => sockets[0].onclose?.());
+    fireEvent.click(await screen.findByText("Resume…"));
+    expect(sockets).toHaveLength(1);
+    expect(screen.getByText(/First prompt not shown/)).toBeTruthy();
+    expect(screen.getByText(/Old work/).textContent).toContain(`last used ${new Date(2).toLocaleString()}`);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByText(/Fix the bug/));
+    expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&session=id-1$/);
+  });
+
+  it("warns when the found sessions may still be open elsewhere", async () => {
+    getResumeInfo.mockResolvedValue({
+      live: false, resumable: false, unchecked: true, candidates: [{ id: "id-1", prompt: "Fix", startedAt: 1, updatedAt: 2 }],
+    });
+    render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    fireEvent.click(await screen.findByText("Resume…"));
+    expect(screen.getByRole("alert").textContent).toMatch(/still open/);
+    fireEvent.click(screen.getByText(/Fix/));
+    expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&session=id-1&unchecked=1$/);
+  });
+
+  it("asks before it resumes a session that could not be checked", async () => {
+    getResumeInfo.mockResolvedValue({ live: false, resumable: true, unchecked: true });
+    render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    fireEvent.click(await screen.findByText("Resume anyway"));
+    expect(screen.queryByText("Resume")).toBeNull();
+    expect(sockets.at(-1)!.url).toMatch(/\?launch=resume&unchecked=1$/);
+  });
+
   it("brings Resume back after a failed request and once the session is free again", async () => {
     vi.useFakeTimers();
     try {

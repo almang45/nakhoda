@@ -19,6 +19,10 @@ const listAccountAgents = vi.fn();
 vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
   listAccountAgents: (...args: unknown[]) => listAccountAgents(...args),
+  listAccountSessions: async (...args: unknown[]) => {
+    const agents = (await listAccountAgents(...args)) as Array<{ running?: boolean; sessionId?: string }>;
+    return { agents, running: new Set(agents.filter((a) => a.running).map((a) => a.sessionId)) };
+  },
 }));
 
 const { startServer } = await import("../src/server.js");
@@ -70,6 +74,104 @@ describe("Claude background sessions", () => {
     const tmux = server.harness.tmux as unknown as MockTmux;
     expect(tmux.createSession.mock.calls[0][0].command).toEqual(["claude", "attach", "ef9e1f4f"]);
     expect((await server.harness.listBackgroundAgents()).agents[0].importedAs).toBe(ws.id);
+  });
+
+  it("resumes the full session once the background agent is gone, and only then", async () => {
+    const sessionId = "ef9e1f4f-58fa-4ac8-aaea-16e6c46071b3";
+    ops().discoverAccounts.mockResolvedValue(["work"]);
+    listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId, running: true }]);
+    const { harness } = server;
+    const tmux = harness.tmux as unknown as MockTmux;
+    const ws = await harness.attachBackgroundAgent("work", "ef9e1f4f");
+    expect(ws.claudeBg).toEqual({ id: "ef9e1f4f", sessionId });
+    const project = path.join(home, ".claude-work", "projects", "-slug");
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, `${sessionId}.jsonl`), "{}\n");
+
+    expect(await harness.resumeInfo(ws.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(/still running/) });
+    listAccountAgents.mockRejectedValue(new Error("claude not found"));
+    await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toThrow(/Could not check/);
+    expect(tmux.ensureSession).not.toHaveBeenCalled();
+
+    listAccountAgents.mockResolvedValue([]);
+    expect(await harness.resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+    tmux.ensureSession.mockResolvedValue(true);
+    await harness.ensureTerminalSession(ws, "resume");
+    expect(tmux.ensureSession.mock.calls[0][0].command.at(-1)).toBe(`--resume=${sessionId}`);
+    // From here on it is a session of its own; the next relaunch must not attach to the dead agent.
+    expect(ws).toMatchObject({ sessionId, claudeBg: undefined, engine: "claude:work" });
+  });
+
+  describe("after its agent is gone", () => {
+    const first = "ef9e1f4f-58fa-4ac8-aaea-000000000001";
+    const moved = "ef9e1f4f-58fa-4ac8-aaea-000000000002";
+    const project = () => path.join(home, ".claude-work", "projects", "-slug");
+    const commands = () => (server.harness.tmux as unknown as MockTmux).ensureSession.mock.calls.map(([o]) => o.command.at(-1));
+    beforeEach(async () => {
+      ops().discoverAccounts.mockResolvedValue(["work"]);
+      (server.harness.tmux as unknown as MockTmux).ensureSession.mockResolvedValue(true);
+      await fs.mkdir(project(), { recursive: true });
+      for (const id of [first, moved]) await fs.writeFile(path.join(project(), `${id}.jsonl`), "{}\n");
+    });
+
+    it.each([first, undefined])("resumes the session Claude lists now, not the one noted on attach (%s)", async (sessionId) => {
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId, running: true }]);
+      const ws = await server.harness.attachBackgroundAgent("work", "ef9e1f4f");
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: moved, running: false }]);
+      await server.harness.ensureTerminalSession(ws, "resume");
+      expect(commands()).toEqual([`--resume=${moved}`]);
+      expect(ws.sessionId).toBe(moved);
+    });
+
+    it("cannot be attached again once a workspace runs its session, unless the agent runs", async () => {
+      const agent = { ...row("work"), sessionId: first, running: false };
+      listAccountAgents.mockResolvedValue([agent]);
+      const ws = await server.harness.attachBackgroundAgent("work", "ef9e1f4f");
+      await server.harness.ensureTerminalSession(ws, "resume");
+      expect((await server.harness.listBackgroundAgents()).agents[0].importedAs).toBe(ws.id);
+      await expect(server.harness.attachBackgroundAgent("work", "ef9e1f4f")).rejects.toThrow(/continues in/);
+      // Sent to the background from that workspace's terminal: the same session, now run by the agent.
+      listAccountAgents.mockResolvedValue([{ ...agent, running: true }]);
+      const again = await server.harness.attachBackgroundAgent("work", "ef9e1f4f");
+      // The newer attachment holds the conversation, so the older workspace may not run it as well.
+      again.createdAt = ws.createdAt + 1;
+      expect(await server.harness.resumeInfo(ws.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(/continues in/) });
+    });
+
+    it("goes by the session its agent moved to, in every other workspace too", async () => {
+      const { harness } = server;
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: first, running: true }]);
+      const attached = await harness.attachBackgroundAgent("work", "ef9e1f4f");
+      const other = await harness.createWorkspace({ engine: "claude:work", backend: "tmux", cwd: dir });
+      const said = { type: "user", cwd: dir, timestamp: new Date().toISOString(), message: { content: "hi" } };
+      for (const id of [first, moved]) await fs.writeFile(path.join(project(), `${id}.jsonl`), JSON.stringify(said));
+      const later = new Date(Date.now() + 5000);
+      for (const id of [first, moved]) await fs.utimes(path.join(project(), `${id}.jsonl`), later, later);
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: moved, running: false }]);
+      // The session it left is free, the one it is in belongs to the attached workspace.
+      expect((await harness.resumeInfo(other.id)).candidates?.map((c) => c.id)).toEqual([first]);
+      expect(attached.claudeBg?.sessionId).toBe(moved);
+      attached.claudeBg = { id: "ef9e1f4f", sessionId: first };
+      attached.createdAt = other.createdAt + 1;
+      other.sessionId = first;
+      expect(await harness.resumeInfo(other.id)).toEqual({ live: false, resumable: true });
+    });
+
+    it("checks a resume once, before it stops the shell", async () => {
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: first, running: false }]);
+      const { harness } = server;
+      const tmux = harness.tmux as unknown as MockTmux;
+      const ws = await harness.attachBackgroundAgent("work", "ef9e1f4f");
+      await fs.mkdir(path.join(dir, "panes"), { recursive: true });
+      await fs.writeFile(path.join(dir, "panes", ws.id), "shell");
+      let alive = true;
+      tmux.hasSession.mockImplementation(async () => alive);
+      tmux.killSession.mockImplementation(async () => void (alive = false));
+      // A second check could fail with the shell already gone.
+      listAccountAgents.mockReset().mockResolvedValueOnce([]).mockRejectedValue(new Error("claude not found"));
+      await harness.ensureTerminalSession(ws, "resume");
+      expect(commands()).toEqual([`--resume=${first}`]);
+    });
   });
 
   it("serves the list and attach over HTTP and rejects bad input", async () => {

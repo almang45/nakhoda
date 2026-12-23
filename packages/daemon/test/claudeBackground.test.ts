@@ -1,23 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { listAccountAgents, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
+import { listAccountAgents, listAccountSessions, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
 
 describe("parseAgentsJson", () => {
   it("keeps background sessions and drops interactive or malformed rows", () => {
     const out = JSON.stringify([
-      { id: "ef9e1f4f", cwd: "/work", kind: "background", startedAt: 1, name: "✳ JCA build", state: "stopped" },
+      { id: "ef9e1f4f", cwd: "/work", kind: "background", startedAt: 1, name: "✳ JCA build", state: "stopped", pid: 7, sessionId: "ef9e1f4f-58fa-4ac8-aaea-16e6c46071b3" },
       { id: "aaaa1111", cwd: "/work", kind: "interactive", name: "tui" },
       { id: "bad id; rm -rf /", kind: "background" },
-      { id: "bbbb2222", kind: "background", cwd: "relative", name: 7 },
+      { id: "bbbb2222", kind: "background", cwd: "relative", name: 7, sessionId: "--help" },
       null,
     ]);
     expect(parseAgentsJson(out, "gdn")).toEqual([
-      { id: "ef9e1f4f", name: "JCA build", cwd: "/work", state: "stopped", startedAt: 1, account: "gdn" },
-      { id: "bbbb2222", name: null, cwd: null, state: "unknown", startedAt: null, account: "gdn" },
+      { id: "ef9e1f4f", name: "JCA build", cwd: "/work", state: "stopped", startedAt: 1, sessionId: "ef9e1f4f-58fa-4ac8-aaea-16e6c46071b3", running: true, account: "gdn" },
+      { id: "bbbb2222", name: null, cwd: null, state: "unknown", startedAt: null, running: false, account: "gdn" },
     ]);
   });
 
   it("rejects output that is not an array", () => {
     expect(() => parseAgentsJson("{}", "gdn")).toThrow(/array/);
+  });
+
+  it("names every session with a process, interactive ones too", async () => {
+    const rows = [{ kind: "interactive", pid: 1, sessionId: "a" }, { kind: "background", id: "b", pid: 2, sessionId: "b" }, { kind: "background", sessionId: "gone" }, { pid: 3 }, null];
+    const listed = await listAccountSessions("work", {}, async () => JSON.stringify(rows));
+    expect(listed.running).toEqual(new Set(["a", "b"]));
+    expect(listed.agents.map((a) => a.id)).toEqual(["b"]);
   });
 
   it("passes the account env to the runner", async () => {
