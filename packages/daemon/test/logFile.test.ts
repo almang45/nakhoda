@@ -106,9 +106,9 @@ describe("errorMessage", () => {
   });
 
   it("gives stack frames without the message", () => {
-    const frames = errorFrames(new Error("my prompt\n    at home"));
+    const frames = errorFrames(new Error("my prompt\n    at kitchen-table"));
     expect(frames[0]).toContain("logFile.test");
-    expect(frames.join()).not.toContain("home");
+    expect(frames.join()).not.toContain("kitchen-table");
   });
 });
 
