@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, CrewMember } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
-  api: { listTemplates: vi.fn(async () => []), archiveJob: vi.fn(async () => ({})) },
+  api: { listTemplates: vi.fn(async () => []), archiveJob: vi.fn(async () => ({})), startJob: vi.fn(async () => ({})) },
 }));
 
 const { api } = await import("../src/api");
@@ -46,6 +46,23 @@ describe("CrewBoard job cards", () => {
     expect(onOpen).toHaveBeenCalledWith("ws-live");
     expect(screen.getByText("Chat closed")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /Send Back/ })).toHaveLength(1);
+  });
+
+  it("retries a failed job in its own session or in a new one", () => {
+    render(
+      <CrewBoard
+        crew={[member]}
+        jobs={[{ ...job("a", "ws-live"), status: "failed" }]}
+        onOpenWorkspace={vi.fn()}
+        workspaceIds={new Set(["ws-live"])}
+        accounts={[]}
+        defaultAccount={null}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(api.startJob).toHaveBeenLastCalledWith("a");
+    fireEvent.click(screen.getByRole("button", { name: "New session" }));
+    expect(api.startJob).toHaveBeenLastCalledWith("a", true);
   });
 
   it("archives finished cards only and hides archived ones until asked", () => {

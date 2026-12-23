@@ -54,7 +54,7 @@ Usage:
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
   nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
              [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: created but not running: over cap, or refused for its space)
-  nakhoda job start <job-id>
+  nakhoda job start <job-id> [--fresh]
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
   nakhoda job rm <job-id>... | job prune [--older-than 30d] [--dry-run]

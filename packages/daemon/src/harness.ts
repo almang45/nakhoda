@@ -243,11 +243,13 @@ interface FollowUp {
   prompt: string;
   /** A round run again may leave an account that is over its cap; a new one stays with its session. */
   retry?: true;
+  /** The user asked to leave the job's session for a new one. */
+  fresh?: true;
 }
 
 const jobTask = (job: CrewJob): string => `Job: ${job.title}\n\nInstructions:\n${job.instructions}`;
 
-const startHint = (job: CrewJob): string => `nakhoda job start ${job.id}`;
+const startHint = (job: CrewJob, fresh = false): string => `nakhoda job start ${job.id}${fresh ? " --fresh" : ""}`;
 
 /** Maps to 409: the job still needs a decision, so it cannot be archived. */
 export class JobOpenError extends ValidationError {
@@ -2401,15 +2403,15 @@ export class NakhodaHarness {
     return { engine: ws.engine, ...(ws.sessionId ? { id: ws.sessionId } : {}), cwd: ws.cwd, ...(checkout ? { checkout } : {}) };
   }
 
-  /** The new workspace takes the old one's place, so that no session is listed twice. */
-  private async replaceWorkspace(old: Workspace, ws: Workspace): Promise<void> {
+  /** The new workspace takes the old one's place, so that no session is listed twice; `keep` leaves the old one open with its own session. */
+  private async replaceWorkspace(old: Workspace, ws: Workspace, keep = false): Promise<void> {
     this.moveReferences(old, ws);
     try {
       // Same lock as a relaunch, so the terminal cannot come back between the check and the removal.
       await serialized(`terminal:${old.id}`, async () => {
         const live =
           old.backend === "tmux" && old.externalRef && this.paneMarkers.read(old.id) !== "closed" && !(await this.tmux.sessionGone(old.externalRef));
-        if (live) {
+        if (live || keep) {
           // The user may be working in that terminal. It is no longer the job's, so it leaves the parent's child limit.
           if (old.sessionId === ws.sessionId) {
             old.sessionId = undefined;
@@ -3177,32 +3179,34 @@ export class NakhodaHarness {
     this.emitJobs();
   }
 
-  async startJob(jobId: string): Promise<CrewJob> {
+  /** `fresh` leaves the job's session, for example one that is too long to go on, and starts a new one in the same request. */
+  async startJob(jobId: string, fresh = false): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (job.status === "in_progress") {
       throw new ValidationError(`Job ${job.id} is already in progress`);
     }
     const last = job.pendingRound ?? job.rounds?.at(-1);
-    if (!last || !(this.requests.ownerOf(job) || job.pendingRound)) return this.launchJob(job);
+    if (!last || !(this.requests.ownerOf(job) || job.pendingRound || fresh)) return this.launchJob(job);
     // The round keeps at most 16 KiB of its text; the job has all of it.
     const feedback = last.feedback === undefined ? undefined : (job.pendingRound?.feedback ?? job.feedback ?? last.feedback);
     await this.nextRound(job, {
       kind: last.kind,
       feedback,
       retry: true,
+      ...(fresh ? { fresh } : {}),
       prompt: `The last round did not finish or has to run again. Do it now:\n${feedback ?? jobTask(job)}`,
     });
     return job;
   }
 
   /** `job start`: runs what is waiting or failed; a finished job takes a send-back instead. */
-  async startWaitingJob(jobId: string): Promise<CrewJob> {
+  async startWaitingJob(jobId: string, fresh = false): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (job && (job.status === "review" || job.status === "done") && !job.pendingRound) {
       throw new ValidationError(`Job ${job.id} is ${job.status} and has nothing waiting; use nakhoda job send-back for more work`);
     }
-    return this.startJob(jobId);
+    return this.startJob(jobId, fresh);
   }
 
   /**
@@ -3361,7 +3365,8 @@ export class NakhodaHarness {
         if (asker) job.parentId = asker.id;
         this.refuseRound(job, round, refused);
       }
-      const leaveSession = round.retry ? await this.engineBlocked(job, ws) : undefined;
+      const blocked = round.retry && !round.fresh ? await this.engineBlocked(job, ws) : undefined;
+      const leaveSession = round.fresh ? "a new session was asked for" : blocked;
       // A follow-up means nothing to a session that was just started or cleared: the job's own is resumed elsewhere.
       const unused = ws?.sessionUnused === true;
       if (ws && !leaveSession && !unused && !(await this.agentGone(ws))) {
@@ -3381,11 +3386,11 @@ export class NakhodaHarness {
       try {
         await this.launchJob(job, round, leaveSession);
       } catch (err) {
-        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
+        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job, round.fresh)}`;
         throw err;
       }
       const next = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
-      if (ws && next && next !== ws) await this.replaceWorkspace(ws, next);
+      if (ws && next && next !== ws) await this.replaceWorkspace(ws, next, round.fresh);
     });
   }
 
@@ -3400,7 +3405,7 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emitJobs();
     logEvent("warn", "spaces", "engine_refused", { jobId: job.id, error: refused.message });
-    throw new EngineSpaceError(`${refused.message}. The round is kept; run it with: ${startHint(job)}`);
+    throw new EngineSpaceError(`${refused.message}. The round is kept; run it with: ${startHint(job, round.fresh)}`);
   }
 
   /** A launch the daemon died in leaves the job unlinked from the workspace of its session, which the user may have resumed since. */
@@ -3463,7 +3468,8 @@ export class NakhodaHarness {
         ? `its worktree could not be restored; the earlier commits are on ${was.branch ? `branch ${was.branch}` : "a detached HEAD"} (${was.commit.slice(0, 12)})`
         : undefined;
     const fresh = (reason: string) => ({ freshReason: lost ? `${reason}; ${lost}` : reason });
-    if (leaveSession) return fresh(leaveSession);
+    // Its workspace may be closed, so the round is where the session can still be found.
+    if (leaveSession) return fresh(session?.id ? `${leaveSession}; the earlier one is ${session.id} on ${session.engine}, in ${session.cwd}` : leaveSession);
     if (!session) return fresh("no session was recorded for the closed workspace");
     const { engine, id, cwd } = session;
     if (!isClaudeEngine(engine)) return fresh(`${engine} sessions cannot be resumed`);

@@ -164,7 +164,10 @@ describe("runJobCommand", () => {
     await expect(done).resolves.toBe(true);
     expect(call).toHaveBeenCalledWith("job.start", { jobId: "job-1" });
     expect(lines[0]).toContain("job-1");
-    for (const argv of [["job", "start"], ["job", "start", "--now"], ["job", "start", "a", "b"]]) {
+    const fresh = run(["job", "start", "job-1", "--fresh"]);
+    await fresh.done;
+    expect(fresh.call).toHaveBeenCalledWith("job.start", { jobId: "job-1", fresh: true });
+    for (const argv of [["job", "start"], ["job", "start", "--fresh"], ["job", "start", "--now"], ["job", "start", "a", "b"]]) {
       const bad = run(argv);
       await expect(bad.done).rejects.toThrow(/needs one <job-id>/);
       expect(bad.call).not.toHaveBeenCalled();

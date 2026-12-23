@@ -14,7 +14,7 @@ export const EXIT_JOB_QUEUED = 75;
 
 const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent] [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  --request ID where the crew member already has a job: the work becomes that job's next round, in the same session, folder and worktree\n  without --request that is refused; for other work run `nakhoda request new` first\n  exit 75: job created but not running (all profiles over cap, or no engine allowed in its space); run it later with `nakhoda job start <job-id>`";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
-const START_USAGE = "Usage: nakhoda job start <job-id>\n  runs a queued or failed job, or a follow-up that could not start";
+const START_USAGE = "Usage: nakhoda job start <job-id> [--fresh]\n  runs a queued or failed job, or a follow-up that could not start\n  --fresh: in a new session with the task, the last result and the pending feedback, for a session that cannot go on (e.g. \"prompt is too long\")";
 const RM_USAGE = "Usage: nakhoda job rm <job-id>...\n  archives done or failed jobs; their workspaces are left alone";
 const PRUNE_USAGE = "Usage: nakhoda job prune [--older-than 30d] [--dry-run]\n  archives done or failed jobs last updated before the cutoff (hours or days: 12h, 30d)";
 
@@ -101,9 +101,11 @@ async function startJob(args: string[], call: SocketCall, io: CommandIo): Promis
     io.log(START_USAGE);
     return true;
   }
-  const [jobId] = args;
-  if (args.length !== 1 || !jobId.trim() || jobId.startsWith("-")) throw new Error(`job start needs one <job-id>\n${START_USAGE}`);
-  io.log(JSON.stringify(await call("job.start", { jobId }), null, 2));
+  const fresh = args.includes("--fresh");
+  const ids = args.filter((a) => a !== "--fresh");
+  const [jobId] = ids;
+  if (ids.length !== 1 || !jobId.trim() || jobId.startsWith("-")) throw new Error(`job start needs one <job-id>\n${START_USAGE}`);
+  io.log(JSON.stringify(await call("job.start", { jobId, ...(fresh ? { fresh } : {}) }), null, 2));
   return true;
 }
 
