@@ -282,15 +282,13 @@ export class NakhodaHarness {
     this.agentStatus = new AgentStatusService({
       findWorkspace: (id) => this.store.getState().workspaces.find((w) => w.id === id),
       publish: (ws) => {
+        // Busy again: a turn end still being read is not the end after all.
+        if (ws.status === "working" || ws.status === "blocked") this.turnEnds.delete(ws.id);
         this.emit({ type: "workspace_updated", workspace: ws });
         this.store.scheduleSave();
       },
       notify: (title, body, level, workspaceId) => this.notify(title, body, level, workspaceId, true),
-      onTmuxTurnEnd: (ws, end) => {
-        this.finishTmuxTurn(ws, end).catch((err: unknown) =>
-          logEvent("error", "harness", "tmux_turn_end_failed", { workspaceId: ws.id, error: errorMessage(err) })
-        );
-      },
+      onTmuxTurnEnd: (ws, end) => this.tmuxTurnEnded(ws, end),
     });
     this.skills = new SkillManager(this.store.dataDir);
     this.templates = new TemplateStore(path.join(this.store.dataDir, "templates"));
@@ -389,6 +387,7 @@ export class NakhodaHarness {
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
     this.reconcileAfterRestart();
     this.hierarchy.baseline();
+    this.settleEndedTmuxJobs();
     await this.syncExternalTerminals();
     this.opsCache = await this.opsSnapshot();
     this.watches.resume();
@@ -440,7 +439,7 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.hierarchy.agentExited(ws);
-    if (!this.turnEnds.has(ws.id)) this.failJob(ws, "The agent exited before completing the job.");
+    await this.cutTmuxTurn(ws, "The agent exited before completing the job.");
     // The next throttled snapshot may come too late if the shell is exited right away.
     await this.saveTranscript(ws);
   }
@@ -548,6 +547,11 @@ export class NakhodaHarness {
         ws.activity = "Interrupted (daemon restarted)";
         changed = true;
       }
+      // Launched by a version that counted no tmux tokens: start now, not with one turn holding its whole history.
+      if (ws.backend === "tmux" && isClaudeEngine(ws.engine) && !ws.transcriptPath && ws.usageAt === undefined) {
+        ws.usageAt = Date.now();
+        changed = true;
+      }
     }
     for (const job of state.jobs) {
       if (job.status !== "in_progress") continue;
@@ -561,6 +565,15 @@ export class NakhodaHarness {
     }
     if (reconcileInterruptedRuns(state.schedules)) changed = true;
     if (changed) this.store.scheduleSave();
+  }
+
+  /** A turn end is settled from memory, so one that landed just before the old daemon stopped is settled here. */
+  private settleEndedTmuxJobs(): void {
+    for (const ws of this.store.getState().workspaces) {
+      if (ws.backend !== "tmux" || !this.runningJob(ws) || ws.status === "working" || ws.status === "blocked") continue;
+      const status = ws.status === "error" ? "error" : "done";
+      this.tmuxTurnEnded(ws, { status, fromHook: ws.status === "done" && ws.statusSource?.kind === "hook" });
+    }
   }
 
   stop(): void {
@@ -726,6 +739,7 @@ export class NakhodaHarness {
     const tmuxSessions = await this.tmux.listSessions();
     const tmuxByName = new Map(tmuxSessions.map((s) => [s.name, s]));
     const touched = new Set<Workspace>();
+    const lost: Workspace[] = [];
     for (const w of state.workspaces) {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
@@ -739,6 +753,7 @@ export class NakhodaHarness {
           }
         } else if (w.status !== "idle") {
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, "tmux session not found");
+          lost.push(w);
           touched.add(w);
         }
       }
@@ -747,6 +762,7 @@ export class NakhodaHarness {
     for (const w of touched) {
       this.emit({ type: "workspace_updated", workspace: w });
     }
+    for (const w of lost) await this.countTmuxTurn(w);
     await this.failLostJobs(tmuxByName);
     if (touched.size > 0) {
       this.store.scheduleSave();
@@ -759,9 +775,7 @@ export class NakhodaHarness {
   private async failLostJobs(live: ReadonlyMap<string, TmuxSessionInfo>): Promise<void> {
     for (const w of this.store.getState().workspaces) {
       if (w.backend !== "tmux" || !w.externalRef || live.has(w.externalRef) || !this.runningJob(w)) continue;
-      if ((await this.tmux.sessionGone(w.externalRef)) && !this.turnEnds.has(w.id)) {
-        this.failJob(w, "The terminal session ended before the job completed.");
-      }
+      if (await this.tmux.sessionGone(w.externalRef)) await this.cutTmuxTurn(w, "The terminal session ended before the job completed.");
     }
   }
 
@@ -1164,6 +1178,9 @@ export class NakhodaHarness {
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Started on its prompt" }, "launched with a prompt");
     }
     this.store.getState().workspaces.unshift(ws);
+    // Linked in the same step that lists it: a hook that arrives right away must find its job.
+    const job = ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId) : undefined;
+    if (job) job.workspaceId = ws.id;
     if (ws.externalRef) {
       this.hierarchy.markSessionStarted(ws.id);
       this.rememberSessionBrief(ws, read.brief);
@@ -1412,28 +1429,55 @@ export class NakhodaHarness {
     return tmux && isClaudeEngine(engine) && this.agentStatus.claudeSettingsPath !== null ? "tmux" : "chat";
   }
 
+  /** The job this workspace is running now; a retried job's earlier workspace keeps its jobId but no longer counts. */
   private runningJob(ws: Workspace): CrewJob | undefined {
-    return ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId && j.status === "in_progress") : undefined;
+    if (!ws.jobId) return undefined;
+    return this.store.getState().jobs.find((j) => j.id === ws.jobId && j.workspaceId === ws.id && j.status === "in_progress");
+  }
+
+  private tmuxTurnEnded(ws: Workspace, end: TurnEnd): void {
+    this.finishTmuxTurn(ws, end).catch((err: unknown) =>
+      logEvent("error", "harness", "tmux_turn_end_failed", { workspaceId: ws.id, error: errorMessage(err) })
+    );
   }
 
   /**
-   * Ends a tmux job's turn the way a chat turn ends: usage first, then the job's result or failure.
+   * Ends a tmux Claude turn the way a chat turn ends: usage first, then the job's result or failure, if it has one.
    * shortcut: a Stop that another hook blocks still completes the job unless new activity shows while the transcript
    * is read; upgrade when Claude tells hooks the turn really ended.
    */
   private async finishTmuxTurn(ws: Workspace, end: TurnEnd): Promise<void> {
-    if (!this.runningJob(ws)) return;
+    if (!isClaudeEngine(ws.engine)) return;
     this.turnEnds.set(ws.id, end);
     try {
-      const turn = await readFlushedTurn(ws.transcriptPath, ws.usageAt ?? ws.createdAt, end.reply);
+      const since = ws.usageAt ?? ws.createdAt;
+      const turn = await readFlushedTurn(ws.transcriptPath, since, end.reply);
       // Superseded by a later end, removed, or already busy again: that turn's own end settles the job.
       if (this.turnEnds.get(ws.id) !== end || this.findWorkspace(ws.id) !== ws) return;
       if (ws.status === "working" || ws.status === "blocked") return;
-      if (turn) await this.addTmuxUsage(ws, turn);
+      this.addTmuxUsage(ws, turn, since);
       this.settleTmuxJob(ws, end, turn);
     } finally {
       if (this.turnEnds.get(ws.id) === end) this.turnEnds.delete(ws.id);
     }
+  }
+
+  /** Ends a turn that gets no Stop hook any more: its tokens count, and an end already in hand still settles the job. */
+  private async cutTmuxTurn(ws: Workspace, reason: string): Promise<void> {
+    const end = this.turnEnds.get(ws.id);
+    this.turnEnds.delete(ws.id);
+    const turn = await this.countTmuxTurn(ws);
+    if (end) this.settleTmuxJob(ws, end, turn);
+    this.failJob(ws, reason);
+  }
+
+  /** Counts what the transcript holds right now, without waiting for a final reply. */
+  private async countTmuxTurn(ws: Workspace): Promise<TranscriptTurn | null> {
+    if (!isClaudeEngine(ws.engine)) return null;
+    const since = ws.usageAt ?? ws.createdAt;
+    const turn = await readFlushedTurn(ws.transcriptPath, since, undefined, 0);
+    this.addTmuxUsage(ws, turn, since);
+    return turn;
   }
 
   private settleTmuxJob(ws: Workspace, end: TurnEnd, turn: TranscriptTurn | null): void {
@@ -1441,15 +1485,17 @@ export class NakhodaHarness {
       this.failJob(ws, end.reply ? `Error: ${end.reply}` : ws.activity);
     } else if (end.reply === undefined && turn?.interrupted) {
       this.failJob(ws, "Interrupted before completion.");
-    } else if (end.fromHook || turn?.text !== undefined) {
+    } else if (end.fromHook || turn?.ended) {
       this.checkJobCompletion(ws, end.reply ?? turn?.text ?? "");
     } else {
-      // A quiet screen alone (Claude still starting, a dialog) is no proof that the turn ended.
+      // A quiet or idle screen alone (Claude still starting, a dialog, an open question) is no proof that the turn ended.
       logEvent("warn", "harness", "tmux_turn_without_reply", { workspaceId: ws.id, jobId: ws.jobId });
     }
   }
 
-  private async addTmuxUsage(ws: Workspace, turn: TranscriptTurn): Promise<void> {
+  /** Adds the calls made after `since`; skipped when another read counted them meanwhile. */
+  private addTmuxUsage(ws: Workspace, turn: TranscriptTurn | null, since: number): void {
+    if (!turn || turn.at <= since || (ws.usageAt ?? ws.createdAt) !== since) return;
     const { usage: u, at } = turn;
     ws.usageAt = at;
     ws.usage = {
@@ -1461,9 +1507,10 @@ export class NakhodaHarness {
     };
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
+    const mapTools = this.mapMcpConfigPath() !== null;
     // The file is written at launch only, so it still shows what this session's system prompt holds.
-    const context = await fs.readFile(this.contextFiles.pathFor(ws.id), "utf8").catch(() => "");
-    void this.recordTurnUsage(ws, u, { mapTools: this.mapMcpConfigPath() !== null, mapBrief: /^<project-brief>\n/m.test(context) });
+    const context = fs.readFile(this.contextFiles.pathFor(ws.id), "utf8").catch(() => "");
+    this.trackUsage(context.then((text) => this.recordTurnUsage(ws, u, { mapTools, mapBrief: /^<project-brief>\n/m.test(text) })));
   }
 
   private checkJobCompletion(ws: Workspace, summary: string): void {
@@ -1569,7 +1616,7 @@ export class NakhodaHarness {
     }
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
     // A chat turn reports its own interruption when its process ends.
-    if (ws.backend === "tmux") this.failJob(ws, "Interrupted before completion.");
+    if (ws.backend === "tmux") await this.cutTmuxTurn(ws, "Interrupted before completion.");
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
@@ -1665,7 +1712,7 @@ export class NakhodaHarness {
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     if (ws.backend === "tmux" && ws.externalRef) {
-      this.failJob(ws, "Interrupted before completion.");
+      await this.cutTmuxTurn(ws, "Interrupted before completion.");
       await this.tmux.killSession(ws.externalRef);
     } else {
       this.chat.interrupt(ws.id);
@@ -2299,7 +2346,7 @@ export class NakhodaHarness {
    * Over cap is a wait, not a failure: a todo job stays todo, visibly, and can be started again (no auto-retry).
    * startJob's pre-check already unparents on HierarchyError, so only a child/depth cap race at createWorkspace reaches that branch.
    */
-  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
+  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
     Object.assign(job, prev);
     if (err instanceof OverCapError && prev.status === "todo") {
       job.resultSummary = err.message.slice(0, 800);
@@ -2314,9 +2361,10 @@ export class NakhodaHarness {
     this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
   }
 
-  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil">, err: unknown): void {
+  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
     if (err instanceof HierarchyError || err instanceof OverCapError) return this.releaseJobClaim(job, prev, err);
     job.status = "failed";
+    job.workspaceId ??= prev.workspaceId;
     job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
     job.updatedAt = Date.now();
     this.store.scheduleSave();
@@ -2332,11 +2380,13 @@ export class NakhodaHarness {
       throw new ValidationError(`Job ${job.id} is already in progress`);
     }
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
-    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil };
+    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId };
     job.status = "in_progress";
     job.resultSummary = undefined;
     job.waitingReason = undefined;
     job.blockedUntil = undefined;
+    // The previous run's workspace must not finish or fail this one.
+    job.workspaceId = undefined;
     job.updatedAt = Date.now();
     let engine: AgentEngine;
     let parent = job.parentId;
@@ -2396,7 +2446,6 @@ export class NakhodaHarness {
         throw err;
       }
     }
-    job.workspaceId = ws.id;
     job.engine = ws.engine;
     if (ws.worktree) job.worktreeInfo = ws.worktree;
     this.store.scheduleSave();
@@ -2428,7 +2477,8 @@ export class NakhodaHarness {
         ws.id,
         `Review feedback — please address and re-verify:\n${text}`
       );
-      job.status = "in_progress";
+      // Interrupted while the feedback was being pasted: nothing runs, so it stays in review.
+      if (ws.backend === "chat" || ws.status === "working" || ws.status === "blocked") job.status = "in_progress";
       job.archivedAt = undefined;
       job.feedback = text;
       job.updatedAt = Date.now();

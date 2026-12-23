@@ -34,7 +34,7 @@ export function isResumableSessionId(id: string | undefined): id is string {
 /** A tmux agent's turn is over: `done`, or `error` after an API failure. */
 export interface TurnEnd {
   status: "done" | "error";
-  /** Claude's final reply, or the error text; absent when a screen rule noticed the end. */
+  /** Claude's final reply, or the error text; absent when the end was noticed without a Stop hook. */
   reply?: string;
   fromHook: boolean;
 }
@@ -101,10 +101,15 @@ export class AgentStatusService {
   }
 
   transition(ws: Workspace, change: StatusChange, source: StatusSource, reply?: string): void {
+    const wasBusy = ws.status === "working" || ws.status === "blocked";
     this.apply(ws, change, source);
     this.deps.publish(ws);
-    if (ws.backend === "tmux" && (change.status === "done" || change.status === "error")) {
+    if (ws.backend !== "tmux") return;
+    if (change.status === "done" || change.status === "error") {
       this.deps.onTmuxTurnEnd?.(ws, { status: change.status, reply, fromHook: source.kind === "hook" });
+    } else if (wasBusy && change.status === "idle" && source.kind === "hook" && source.event === "Notification") {
+      // Claude waits at its prompt, but its Stop never came (lost, or the user pressed Esc): the transcript decides.
+      this.deps.onTmuxTurnEnd?.(ws, { status: "done", fromHook: false });
     }
   }
 
@@ -376,7 +381,9 @@ export class AgentStatusService {
       if (!quiet && status !== "working") continue;
       this.screenJudgedAt.set(ws.id, live.activity);
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
-      if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
+      // With hooks, an answered prompt reports itself, so a quiet "blocked" pane still shows a question no rule knows.
+      const canEnd = ws.status === "working" || (ws.status === "blocked" && !hookDriven);
+      if (status === "done" && !canEnd) status = ws.status;
       if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;

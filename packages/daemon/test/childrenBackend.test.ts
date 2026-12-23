@@ -227,14 +227,202 @@ describe("children on tmux", () => {
     });
   });
 
+  const internals = () =>
+    harness as unknown as { syncExternalTerminals(): Promise<unknown>; settleEndedTmuxJobs(): void; reconcileAfterRestart(): void };
+  const quiet = (ws: Workspace) =>
+    harness.agentStatus.transition(ws, { status: "done", activity: "tmux" }, { kind: "screen", rule: "claude:quiet", at: Date.now() });
+  /** Appends a tool call Claude still waits on, e.g. an open question. */
+  const ask = (text: string) => {
+    clock += 1000;
+    const content = [{ type: "text", text }, { type: "tool_use", id: "t1", name: "AskUserQuestion", input: {} }];
+    const usage = { input_tokens: 10, output_tokens: 5 };
+    return fs.appendFile(
+      transcript,
+      `${JSON.stringify({ type: "assistant", timestamp: new Date(clock).toISOString(), message: { id: `m${clock}`, model: MODEL, usage, content } })}\n`
+    );
+  };
+  /** Long enough for a transcript read, so "nothing happened" means something. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+  describe("a retried job", () => {
+    it("is not failed by the dead session of its earlier run", async () => {
+      const { job, ws: old } = await start();
+      tmux().sessionGone.mockImplementation(async (name) => name === old.externalRef);
+      await internals().syncExternalTerminals();
+      expect(job.status).toBe("failed");
+      await harness.startJob(job.id);
+      expect(job.workspaceId).not.toBe(old.id);
+      await internals().syncExternalTerminals();
+      expect(job.status).toBe("in_progress");
+    });
+
+    it("is not finished by its earlier terminal, also while the new one launches", async () => {
+      const { job, ws: old } = await start();
+      await harness.interruptWorkspace(old.id);
+      let launch!: () => void;
+      tmux().createSession.mockImplementationOnce(() => new Promise<void>((resolve) => (launch = resolve)));
+      const retry = harness.startJob(job.id);
+      await vi.waitFor(() => expect(launch).toBeDefined());
+      await stop(old, "late text");
+      await settle();
+      expect(job).toMatchObject({ status: "in_progress", workspaceId: undefined });
+      launch();
+      await retry;
+      await stop(old, "later text");
+      await settle();
+      expect(job.status).toBe("in_progress");
+      await stop(harness.findWorkspace(job.workspaceId!)!, "new result");
+      await vi.waitFor(() => expect(job.status).toBe("review"));
+      expect(job.resultSummary).toBe("new result");
+    });
+
+    it("keeps its earlier workspace when the new one cannot start", async () => {
+      const { job, ws: old } = await start();
+      await harness.interruptWorkspace(old.id);
+      tmux().createSession.mockRejectedValueOnce(new Error("no tmux"));
+      await expect(harness.startJob(job.id)).rejects.toThrow("no tmux");
+      expect(job).toMatchObject({ status: "failed", workspaceId: old.id });
+    });
+  });
+
+  describe("a turn whose Stop was missed", () => {
+    it("ends when Claude reports that it waits at its prompt", async () => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("finished anyway");
+      await hook(ws, "Notification", { notification_type: "idle_prompt" });
+      expect(ws.status).toBe("idle");
+      await vi.waitFor(() => expect(job.status).toBe("review"));
+      expect(job.resultSummary).toBe("finished anyway");
+    });
+
+    it("stays open while a question waits for its answer", async () => {
+      const { job, ws } = await start();
+      await hook(ws, "PermissionRequest", { tool_name: "AskUserQuestion", tool_input: {} });
+      await ask("Let me check which option you want");
+      const later = Date.now() + 10 * 60_000;
+      const session = { name: ws.externalRef!, windows: 1, attached: false, activity: 1, cwd: dir, currentCommand: "claude" };
+      await harness.agentStatus.pollScreens([ws], [session], async () => "1. Red  2. Blue", later);
+      expect(ws).toMatchObject({ status: "blocked", needsAttention: true });
+      // Nor does an end reported by the screen or by idle_prompt count while the tool call is open.
+      quiet(ws);
+      await settle();
+      expect(job.status).toBe("in_progress");
+    });
+
+    it.each([
+      ["done, with its Stop recorded", { status: "done", statusSource: { kind: "hook", event: "Stop", at: 1 } }, "review"],
+      ["idle", { status: "idle" }, "review"],
+      ["error", { status: "error", activity: "Error: overloaded" }, "failed"],
+    ])("is settled after a daemon restart: %s", async (_name, state, expected) => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("just before the restart");
+      Object.assign(ws, state);
+      internals().settleEndedTmuxJobs();
+      await vi.waitFor(() => expect(job.status).toBe(expected));
+      expect(job.resultSummary).toBe(expected === "review" ? "just before the restart" : "Error: overloaded");
+    });
+
+    it("leaves a job that still works alone after a daemon restart", async () => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("on it");
+      internals().settleEndedTmuxJobs();
+      await settle();
+      expect(job.status).toBe("in_progress");
+    });
+
+    it("runs that check when the daemon starts", async () => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("just before the restart");
+      Object.assign(ws, { status: "done", statusSource: { kind: "hook", event: "Stop", at: 1 } });
+      await harness.store.flush();
+      await harness.init();
+      // init() reads the state back from disk.
+      await vi.waitFor(() => expect(harness.store.getState().jobs.find((j) => j.id === job.id)?.status).toBe("review"));
+    });
+  });
+
+  describe("tokens", () => {
+    const spent = { inputTokens: 10, outputTokens: 5 };
+
+    it("counts a child without a job at the end of its turn", async () => {
+      const parent = await boss();
+      const child = await harness.createWorkspace({ engine: "claude", cwd: dir, parent: parent.id, prompt: "go" });
+      await stop(child, "hi");
+      await vi.waitFor(() => expect(child.usage).toMatchObject(spent));
+      await vi.waitFor(async () => expect(await harness.usage.read(0, Date.now() + 1)).toHaveLength(1));
+    });
+
+    it("counts a turn that is interrupted, once", async () => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("half way");
+      await harness.interruptWorkspace(ws.id);
+      expect(job).toMatchObject({ status: "failed", usage: spent });
+      await stop(ws, "resumed by hand");
+      await vi.waitFor(() => expect(ws.usage).toMatchObject({ inputTokens: 20, outputTokens: 10 }));
+    });
+
+    it("counts a turn cut off by removal or by the death of its session", async () => {
+      const removed = await start();
+      await hook(removed.ws, "UserPromptSubmit");
+      await say("half way");
+      await harness.removeWorkspace(removed.ws.id);
+      expect(removed.job).toMatchObject({ status: "failed", usage: spent });
+
+      await fs.rm(transcript);
+      const lost = await start();
+      await hook(lost.ws, "UserPromptSubmit");
+      await say("half way");
+      tmux().sessionGone.mockResolvedValue(true);
+      await internals().syncExternalTerminals();
+      expect(lost.job).toMatchObject({ status: "failed", usage: spent });
+    });
+
+    it("does not bill the history of a terminal started before tokens were counted", async () => {
+      const old = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      const running = (await start()).ws;
+      await hook(running, "UserPromptSubmit");
+      internals().reconcileAfterRestart();
+      expect(old.usageAt).toBeGreaterThan(0);
+      expect(running.usageAt).toBeUndefined();
+    });
+  });
+
+  it("keeps a result that is still being read when its workspace is removed", async () => {
+    const { job, ws } = await start();
+    // Not on disk yet, so the read waits for it.
+    await hook(ws, "Stop", { last_assistant_message: "the result" });
+    await harness.removeWorkspace(ws.id);
+    expect(job).toMatchObject({ status: "review", resultSummary: "the result" });
+  });
+
+  it("leaves a job in review when it is interrupted while the feedback is pasted", async () => {
+    const { job, ws } = await start();
+    await stop(ws, "first");
+    await vi.waitFor(() => expect(job.status).toBe("review"));
+    let pasted!: (sent: boolean) => void;
+    tmux().sendText.mockImplementationOnce(() => new Promise<boolean>((resolve) => (pasted = resolve)));
+    const sendBack = harness.reviewJob(job.id, "send_back", "redo");
+    await vi.waitFor(() => expect(pasted).toBeDefined());
+    await harness.interruptWorkspace(ws.id);
+    pasted(true);
+    await sendBack;
+    expect(job.status).toBe("review");
+    await harness.reviewJob(job.id, "send_back", "redo");
+    expect(job.status).toBe("in_progress");
+  });
+
   it("takes the result from the transcript when the Stop hook was missed, and never from a quiet screen alone", async () => {
     const { job, ws } = await start();
-    const quiet = () => harness.agentStatus.transition(ws, { status: "done", activity: "tmux" }, { kind: "screen", rule: "claude:quiet", at: Date.now() });
-    quiet();
+    quiet(ws);
     expect(job.status).toBe("in_progress");
     await hook(ws, "UserPromptSubmit");
     await say("from the file");
-    quiet();
+    quiet(ws);
     await vi.waitFor(() => expect(job.status).toBe("review"));
     expect(job).toMatchObject({ resultSummary: "from the file", usage: { inputTokens: 10 } });
   });

@@ -13,6 +13,8 @@ export interface TranscriptTurn {
   text?: string;
   /** The user stopped the turn and has not sent anything since. */
   interrupted: boolean;
+  /** The last entry is Claude's own text and calls no tool, so nothing is left running or waiting for an answer. */
+  ended: boolean;
   /** Time of the last counted main-chain call: where the next read starts. */
   at: number;
 }
@@ -71,6 +73,10 @@ function textOf(content: unknown): string | undefined {
     .pop();
 }
 
+function callsTool(content: unknown): boolean {
+  return Array.isArray(content) && (content as Array<{ type?: string } | null>).some((b) => b?.type === "tool_use");
+}
+
 /** One API call spans several lines (one per content block) that repeat its usage, so calls are keyed by message id. */
 function recordCall(calls: Map<string, Call>, entry: Entry): void {
   const { id, model, usage } = entry.message ?? {};
@@ -114,12 +120,14 @@ export async function readTranscriptTurn(file: string, since: number): Promise<T
   const main = new Map<string, Call>();
   let text: string | undefined;
   let interrupted = false;
+  let ended = false;
   let at = since;
   let seen = false;
   for await (const entry of entriesAfter(file, since)) {
     if (entry.isSidechain || (entry.type !== "assistant" && entry.type !== "user")) continue;
     seen = true;
     const said = textOf(entry.message?.content);
+    ended = entry.type === "assistant" && said !== undefined && !callsTool(entry.message?.content);
     interrupted = entry.type === "user" && Boolean(said?.startsWith(INTERRUPTED));
     if (entry.type === "user") continue;
     recordCall(main, entry);
@@ -127,7 +135,7 @@ export async function readTranscriptTurn(file: string, since: number): Promise<T
     at = entry.at;
   }
   if (!seen) return null;
-  return { usage: sumCalls([...main.values()], [...(await subagentCalls(file, since)).values()]), text, interrupted, at };
+  return { usage: sumCalls([...main.values()], [...(await subagentCalls(file, since)).values()]), text, interrupted, ended, at };
 }
 
 function sumCalls(main: Call[], subagents: Call[]): TurnUsage {
@@ -150,8 +158,13 @@ function sumCalls(main: Call[], subagents: Call[]): TurnUsage {
   return usage;
 }
 
-/** Reads the turn once its final reply is on disk; after ~2 s it settles for what is there. */
-export async function readFlushedTurn(file: string | undefined, since: number, reply?: string): Promise<TranscriptTurn | null> {
+/** Reads the turn once its final reply is on disk; after `retries` (~2 s) it settles for what is there. */
+export async function readFlushedTurn(
+  file: string | undefined,
+  since: number,
+  reply?: string,
+  retries = FLUSH_RETRIES
+): Promise<TranscriptTurn | null> {
   if (!file) return null;
   const norm = (s: string) => sanitizeText(s, MATCH_CHARS + 1).trim().slice(0, MATCH_CHARS - 1);
   for (let attempt = 0; ; attempt++) {
@@ -163,7 +176,7 @@ export async function readFlushedTurn(file: string | undefined, since: number, r
       return null;
     }
     const flushed = turn?.interrupted || (turn?.text !== undefined && (!reply || reply.includes(norm(turn.text))));
-    if (flushed || attempt >= FLUSH_RETRIES) return turn;
+    if (flushed || attempt >= retries) return turn;
     await new Promise((resolve) => setTimeout(resolve, FLUSH_RETRY_MS));
   }
 }
