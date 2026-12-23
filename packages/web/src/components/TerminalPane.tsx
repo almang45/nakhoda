@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
-import type { TerminalLaunch, Workspace } from "@nakhoda/shared";
+import type { ResumeInfo, TerminalLaunch, Workspace } from "@nakhoda/shared";
 import { Columns2, ExternalLink, FolderOpen, History, Play, Rows2, Search, Square, Terminal as TerminalIcon, Trash2 } from "lucide-react";
 import { api, getWsBase } from "../api";
 import { wsProtocols } from "../auth";
@@ -43,6 +43,8 @@ interface LinkMenu {
 interface Props {
   workspace: Workspace;
   onDelete?: () => void;
+  /** Counts the daemon's snapshots; null while disconnected, when `workspace` may be out of date. */
+  connection?: number | null;
   /** Non-null: take the cursor, again whenever it changes, so Tab reaches the agent's autocomplete. */
   focusRequest?: number | null;
   /** A focus request that arrives while this is set (the palette is open) is dropped, not replayed later. */
@@ -51,7 +53,39 @@ interface Props {
   findHint?: string | null;
 }
 
-export function TerminalPane({ workspace, onDelete, focusRequest = null, holdFocus = false, findHint = null }: Props) {
+function relaunchNote(workspace: Workspace, ended: boolean, connection: number | null, resume: ResumeInfo | undefined): string {
+  if (connection === null) return "Disconnected from the daemon; reconnecting…";
+  if (resume?.live) return "Disconnected; the terminal is still running.";
+  const what = ended ? "Session ended." : "Agent exited; this is a shell.";
+  // A raw shell never had a session, so there is nothing to explain.
+  return resume?.reason && workspace.engine !== "shell" ? `${what} ${resume.reason}.` : what;
+}
+
+/** What the daemon can resume, asked again after every reconnect; undefined while hidden, unanswered or disconnected. */
+function useResumeInfo(workspace: Workspace, show: boolean, key: string, connection: number | null): ResumeInfo | undefined {
+  const [answer, setAnswer] = useState<{ key: string; info: ResumeInfo } | null>(null);
+  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}`;
+  const ask = show && connection !== null;
+  useEffect(() => {
+    if (!ask) return;
+    let stale = false;
+    api.getResumeInfo(workspace.id).then(
+      (info) => {
+        if (!stale) setAnswer({ key: askKey, info });
+      },
+      (err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (!stale) setAnswer({ key: askKey, info: { live: false, resumable: false, reason } });
+      }
+    );
+    return () => {
+      stale = true;
+    };
+  }, [ask, askKey, workspace.id]);
+  return ask && answer?.key === askKey ? answer.info : undefined;
+}
+
+export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest = null, holdFocus = false, findHint = null }: Props) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -67,6 +101,10 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null, holdFoc
   const spentRelaunch = useRef(0);
   const attached = workspace.herdr || workspace.claudeBg;
   const relaunch = (next: TerminalLaunch) => setRelaunchReq((r) => nextRelaunch(r, workspace.id, next));
+  const showRelaunch = (ended || Boolean(workspace.agentExited)) && workspace.backend === "tmux";
+  const resume = useResumeInfo(workspace, showRelaunch, attachKey, connection);
+  // Not while disconnected: the click would reach a daemon whose state this page has not seen yet.
+  const canStart = connection !== null && !resume?.live;
   const [linkMenu, setLinkMenu] = useState<LinkMenu | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // While the pointer rests on the menu nothing hides it; leaving starts the timer.
@@ -375,10 +413,19 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null, holdFoc
           </div>
         )}
       </div>
-      {(ended || workspace.agentExited) && workspace.backend === "tmux" && (
+      {showRelaunch && (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-[#0e121a] px-3 py-2 text-xs">
-          <span className="mr-1 text-slate-400">{ended ? "Session ended." : "Agent exited; this is a shell."}</span>
-          {workspace.sessionId && !attached && (
+          <span className="mr-1 text-slate-400">{relaunchNote(workspace, ended, connection, resume)}</span>
+          {resume?.live && (
+            <button
+              onClick={() => relaunch("auto")}
+              title="Attach to the running terminal again"
+              className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
+            >
+              <Play className="h-3 w-3" /> Reattach
+            </button>
+          )}
+          {resume?.resumable && (
             <button
               onClick={() => relaunch("resume")}
               title={`claude --resume ${workspace.sessionId}`}
@@ -387,14 +434,16 @@ export function TerminalPane({ workspace, onDelete, focusRequest = null, holdFoc
               <History className="h-3 w-3" /> Resume
             </button>
           )}
-          <button
-            onClick={() => relaunch("agent")}
-            title={attached ? "Attach to the running terminal again" : `Start a new ${workspace.engine} session`}
-            className="flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-          >
-            <Play className="h-3 w-3" /> {attached ? "Reattach" : workspace.engine === "shell" ? "Restart" : "New session"}
-          </button>
-          {ended && workspace.engine !== "shell" && (
+          {canStart && (
+            <button
+              onClick={() => relaunch("agent")}
+              title={attached ? "Attach to the running terminal again" : `Start a new ${workspace.engine} session`}
+              className="flex items-center gap-1 rounded border border-slate-700/80 bg-slate-800/70 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+            >
+              <Play className="h-3 w-3" /> {attached ? "Reattach" : workspace.engine === "shell" ? "Restart" : "New session"}
+            </button>
+          )}
+          {canStart && ended && workspace.engine !== "shell" && (
             <button
               onClick={() => relaunch("shell")}
               title="Open a login shell in the workspace folder (no status hooks)"

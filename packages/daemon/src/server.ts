@@ -427,6 +427,10 @@ export async function startServer(options: {
           sendJson(res, 200, await harness.readWorkspace(id, { screen, lastN }));
           return;
         }
+        if (action === "resume" && req.method === "GET") {
+          sendJson(res, 200, await harness.resumeInfo(id));
+          return;
+        }
         if (action === "explain" && req.method === "GET") {
           sendJson(res, 200, harness.explainWorkspace(id));
           return;

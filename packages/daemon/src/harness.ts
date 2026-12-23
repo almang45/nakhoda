@@ -47,6 +47,7 @@ import {
   type WorkSource,
   type JobRoundKind,
   type JobSession,
+  type ResumeInfo,
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
@@ -323,6 +324,7 @@ export class NakhodaHarness {
         this.emit({ type: "workspace_updated", workspace: ws });
         this.store.scheduleSave();
       },
+      onSessionChange: () => this.store.saveNow(),
       notify: (title, body, level, workspaceId) => this.notify(title, body, level, workspaceId, true),
       onTmuxTurnEnd: (ws, end) => this.tmuxTurnEnded(ws, end),
     });
@@ -879,10 +881,30 @@ export class NakhodaHarness {
     if (launch === "shell") return this.paneCommand(ws.id);
     if (launch !== "resume" || ws.herdr) return this.sessionCommand(ws, contextFile);
     // Re-checked here: persisted state is not trusted to have come through the hook validation.
-    if (!isClaudeEngine(ws.engine) || !isResumableSessionId(ws.sessionId)) {
-      throw new ValidationError("This workspace has no Claude session to resume");
-    }
+    const blocked = await this.resumeBlocked(ws);
+    if (blocked) throw new ValidationError(blocked);
     return this.paneCommand(ws.id, this.agentCommand(ws, contextFile, [`--resume=${ws.sessionId}`]));
+  }
+
+  /** Why `--resume` cannot continue this workspace's session; undefined when it can. */
+  private async resumeBlocked(ws: Workspace): Promise<string | undefined> {
+    if (ws.herdr || ws.claudeBg) return "This terminal is attached to a session that runs elsewhere";
+    if (!isClaudeEngine(ws.engine)) return `${ws.engine} sessions cannot be resumed`;
+    const id = ws.sessionId;
+    if (!isResumableSessionId(id)) return "This workspace has no Claude session to resume";
+    // A job's next round continues the session in a newer workspace; two agents must not write one conversation.
+    const newer = this.store.getState().workspaces.find((w) => w.id !== ws.id && w.sessionId === id && w.createdAt > ws.createdAt);
+    if (newer) return `The Claude session continues in "${workspaceLabel(newer)}"`;
+    return (await hasClaudeTranscript(ws.engine, id)) ? undefined : "The Claude session has no transcript to resume";
+  }
+
+  /** Asked when a terminal has ended, so that no client offers a session this daemon cannot resume. */
+  async resumeInfo(idOrName: string): Promise<ResumeInfo> {
+    const ws = this.requireWorkspace(idOrName);
+    if (ws.backend !== "tmux") throw new ValidationError("Chat workspaces have no terminal to resume");
+    const live = Boolean(ws.externalRef) && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef ?? ""));
+    const reason = await this.resumeBlocked(ws);
+    return { live, resumable: !live && !reason, ...(reason ? { reason } : {}) };
   }
 
   /** Live Herdr terminals, each marked with the workspace already attached to it. */
@@ -1430,7 +1452,9 @@ export class NakhodaHarness {
           },
           onUpdateWorkspace: (patch) => {
             const { status, activity, ...rest } = patch;
+            const sessionChanged = rest.sessionId !== undefined && rest.sessionId !== ws.sessionId;
             Object.assign(ws, rest);
+            if (sessionChanged) this.store.saveNow();
             if (status) {
               const change = { status, activity: activity ?? ws.activity };
               this.agentStatus.runtimeTransition(ws, change, `chat turn: ${activity ?? status}`);
@@ -2665,6 +2689,9 @@ export class NakhodaHarness {
     job.resultSummary = undefined;
     job.waitingReason = undefined;
     job.blockedUntil = undefined;
+    // Recorded before the link is cut: a daemon stopped during this launch must find the session on its next start.
+    const old = followUp && job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+    if (old) job.session = { engine: old.engine, ...(old.sessionId ? { id: old.sessionId } : {}), cwd: old.cwd };
     // The previous run's workspace must not finish or fail this one.
     job.workspaceId = undefined;
     job.updatedAt = Date.now();
@@ -2859,6 +2886,7 @@ export class NakhodaHarness {
   ): Promise<{ engine: AgentEngine; id: string; cwd: string } | { freshReason: string }> {
     const ws = workspaceId ? this.findWorkspace(workspaceId) : undefined;
     const session = ws ? await this.sessionOf(ws) : job.session;
+    if (ws) job.session = session;
     // Before any early return: a new session also needs the branch with the earlier rounds' commits.
     const wt = job.worktreeInfo;
     const was = session?.checkout ?? (wt && { branch: wt.branch, commit: wt.baseCommit });

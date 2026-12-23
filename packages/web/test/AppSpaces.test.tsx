@@ -37,9 +37,9 @@ vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: (
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
 vi.mock("../src/components/TerminalPane", () => ({
-  TerminalPane: ({ workspace, focusRequest }: { workspace: Workspace; focusRequest?: number | null }) => (
+  TerminalPane: ({ workspace, focusRequest, connection }: { workspace: Workspace; focusRequest?: number | null; connection?: number | null }) => (
     <div>
-      <div data-testid="pane" data-focus={String(focusRequest)}>
+      <div data-testid="pane" data-connection={String(connection)} data-focus={String(focusRequest)}>
         {workspace.name}
       </div>
       <textarea aria-label={`${workspace.name} input`} className="xterm-helper-textarea" />
@@ -104,6 +104,27 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("App after a daemon restart", () => {
+  it("marks its workspaces as out of date, then replaces them all with the new daemon's", async () => {
+    vi.useFakeTimers();
+    try {
+      render(<App />);
+      const first = FakeSocket.last;
+      first?.emit(snapshot([ws("a"), ws("gone")], []));
+      expect(screen.getByTestId("pane").dataset.connection).toBe("1");
+      act(() => first?.onclose?.());
+      expect(screen.getByTestId("pane").dataset.connection).toBe("null");
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(FakeSocket.last).not.toBe(first);
+      FakeSocket.last?.emit(snapshot([ws("a")], []));
+      expect(screen.getByTestId("pane").dataset.connection).toBe("2");
+      expect(screen.queryByText("gone")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("App spaces", () => {

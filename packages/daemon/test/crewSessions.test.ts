@@ -199,6 +199,39 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     }
   });
 
+  it.runIf(backend === "tmux")("resumes the session after the daemon died while resuming it", async () => {
+    const j = await add();
+    const old = wsOf(j);
+    await finish(j, "built");
+    await keepTranscript(old);
+    await fs.mkdir(path.join(rt.dir, "panes"), { recursive: true });
+    await fs.writeFile(path.join(rt.dir, "panes", old.id), "shell");
+    let die = (_err: Error): void => undefined;
+    vi.mocked(rt.harness.tmux.createSession).mockImplementationOnce(() => new Promise((_, reject) => (die = reject)));
+    const launch = rt.harness.reviewJob(j.id, "send_back", "Fix it");
+    await vi.waitFor(() => expect(rt.harness.tmux.createSession).toHaveBeenCalledTimes(2));
+    await rt.harness.store.flush();
+    // What the killed daemon left on disk; ending its launch here only frees the in-process job lock.
+    const dataDir = path.join(rt.dir, "after-kill");
+    await fs.mkdir(dataDir);
+    await fs.cp(path.join(rt.dir, "state.json"), path.join(dataDir, "state.json"));
+    die(new Error("killed"));
+    await expect(launch).rejects.toThrow("killed");
+
+    const next = new NakhodaHarness({ dataDir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    try {
+      const job = next.store.getState().jobs[0];
+      expect(job).toMatchObject({ status: "failed", session: { engine: old.engine, id: sessionOf(old), cwd: old.cwd } });
+      await next.startJob(job.id);
+      expect(next.findWorkspace(job.workspaceId ?? "")?.sessionId).toBe(sessionOf(old));
+      expect(job.rounds?.at(-1)?.freshReason).toBeUndefined();
+    } finally {
+      next.stop();
+      await next.store.flush();
+    }
+  });
+
   it("retries a failed round in the same session", async () => {
     const j = await add();
     const ws = wsOf(j);

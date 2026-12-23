@@ -17,6 +17,16 @@ export type WorkspaceStatus = "idle" | "working" | "blocked" | "done" | "error";
 export const TERMINAL_LAUNCHES = ["auto", "agent", "resume", "shell"] as const;
 export type TerminalLaunch = (typeof TERMINAL_LAUNCHES)[number];
 
+/** What a tmux workspace whose terminal ended can be relaunched with, judged by the running daemon. */
+export interface ResumeInfo {
+  /** The agent's terminal still runs: attach again, there is nothing to resume. */
+  live: boolean;
+  /** `--resume` can continue the recorded Claude session. */
+  resumable: boolean;
+  /** Why not, when not resumable. */
+  reason?: string;
+}
+
 export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;

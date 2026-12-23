@@ -346,6 +346,9 @@ jobs, schedules, notes) are refused, because the shell would run them as command
 that shell has no status hooks and still receives no prompts; use the buttons instead. **Exiting the shell** closes the
 workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a
 schedule stays, with **Restart**/**New session** and **Close**. A killed session or tmux server never closes workspaces.
+**Resume** shows only when the running daemon can resume the session (`GET /api/workspaces/:id/resume`); otherwise the
+pane says why not. After a daemon restart the page reloads all workspaces first, and a terminal that kept running
+offers **Reattach**. A new session id is written to disk at once, so a killed daemon does not lose the conversation.
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.
 

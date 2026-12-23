@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { resolveLegacyDataDir, resolveLegacySocketPath, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { adoptLegacyDataDir, rewriteLegacyPaths } from "./legacyDataDir.js";
 import { assertValidToken } from "./auth.js";
-import { logEvent } from "./log.js";
+import { errorMessage, logEvent } from "./log.js";
 import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
 import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
@@ -22,6 +22,9 @@ import type {
   WorkRequest,
   Workspace,
 } from "@nakhoda/shared";
+
+const SAVE_DEBOUNCE_MS = 250;
+const SAVE_RETRY_MS = 5000;
 
 export interface PersistedState {
   workspaces: Workspace[];
@@ -197,14 +200,20 @@ export class DataStore {
     return this.state;
   }
 
-  scheduleSave(): void {
+  scheduleSave(delayMs = SAVE_DEBOUNCE_MS): void {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.flush().catch((err) => {
-        console.error("[store] failed to save state:", err);
-      });
-    }, 250);
+      this.saveNow();
+    }, delayMs);
+  }
+
+  /** For changes a kill within the debounce must not lose. A failed save is retried: nothing else may change for hours. */
+  saveNow(): void {
+    this.flush().catch((err: unknown) => {
+      logEvent("error", "store", "state_save_failed", { error: errorMessage(err) });
+      this.scheduleSave(SAVE_RETRY_MS);
+    });
   }
 
   /**

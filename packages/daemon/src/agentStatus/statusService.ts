@@ -44,6 +44,8 @@ export interface AgentStatusDeps {
   findWorkspace: (id: string) => Workspace | undefined;
   /** Broadcast the workspace and schedule a state save. */
   publish: (ws: Workspace) => void;
+  /** The workspace runs another Claude session now; losing its id would lose the way back to the conversation. */
+  onSessionChange?: (ws: Workspace) => void;
   notify: (title: string, body: string, level: NotificationToast["level"], workspaceId: string) => void;
   onTmuxTurnEnd?: (ws: Workspace, end: TurnEnd) => void;
 }
@@ -171,6 +173,7 @@ export class AgentStatusService {
       ws.sessionId !== evt.sessionId;
     if (sessionChanged) ws.sessionId = evt.sessionId;
     if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
+    if (sessionChanged) this.deps.onSessionChange?.(ws);
 
     const change = mapHookEvent(evt, ws.status);
     const source: StatusSource = {
