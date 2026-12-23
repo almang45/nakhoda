@@ -199,7 +199,10 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     }
   });
 
-  it.runIf(backend === "tmux")("resumes the session after the daemon died while resuming it", async () => {
+  it.runIf(backend === "tmux").each([
+    { name: "resumes the session once after the daemon died while resuming it", userResumed: false },
+    { name: "sends the round to the terminal the user resumed after the daemon died while resuming it", userResumed: true },
+  ])("$name", async ({ userResumed }) => {
     const j = await add();
     const old = wsOf(j);
     await finish(j, "built");
@@ -215,6 +218,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     const dataDir = path.join(rt.dir, "after-kill");
     await fs.mkdir(dataDir);
     await fs.cp(path.join(rt.dir, "state.json"), path.join(dataDir, "state.json"));
+    await fs.cp(path.join(rt.dir, "panes"), path.join(dataDir, "panes"), { recursive: true });
     die(new Error("killed"));
     await expect(launch).rejects.toThrow("killed");
 
@@ -223,9 +227,15 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     try {
       const job = next.store.getState().jobs[0];
       expect(job).toMatchObject({ status: "failed", session: { engine: old.engine, id: sessionOf(old), cwd: old.cwd } });
+      vi.mocked(next.tmux.ensureSession).mockResolvedValue(true);
+      if (userResumed) await next.ensureTerminalSession(next.findWorkspace(old.id)!, "resume");
       await next.startJob(job.id);
       expect(next.findWorkspace(job.workspaceId ?? "")?.sessionId).toBe(sessionOf(old));
       expect(job.rounds?.at(-1)?.freshReason).toBeUndefined();
+      const launches = [...vi.mocked(next.tmux.ensureSession).mock.calls, ...vi.mocked(next.tmux.createSession).mock.calls];
+      expect(launches.filter(([o]) => o.command.join(" ").includes(`--resume=${sessionOf(old)}`))).toHaveLength(1);
+      expect(next.store.getState().workspaces.filter((w) => w.sessionId === sessionOf(old))).toHaveLength(1);
+      expect(job.workspaceId === old.id).toBe(userResumed);
     } finally {
       next.stop();
       await next.store.flush();

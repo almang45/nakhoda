@@ -61,25 +61,36 @@ function relaunchNote(workspace: Workspace, ended: boolean, connection: number |
   return resume?.reason && workspace.engine !== "shell" ? `${what} ${resume.reason}.` : what;
 }
 
-/** What the daemon can resume, asked again after every reconnect; undefined while hidden, unanswered or disconnected. */
+const RESUME_RETRY_MS = 5_000;
+const RESUME_RECHECK_MS = 30_000;
+
+/**
+ * What the daemon can resume; undefined while hidden, unanswered or disconnected. Asked again after every reconnect and
+ * agent exit, and from time to time while it says no: closing another workspace can free the session.
+ */
 function useResumeInfo(workspace: Workspace, show: boolean, key: string, connection: number | null): ResumeInfo | undefined {
   const [answer, setAnswer] = useState<{ key: string; info: ResumeInfo } | null>(null);
-  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}`;
+  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}:${Boolean(workspace.agentExited)}`;
   const ask = show && connection !== null;
   useEffect(() => {
     if (!ask) return;
     let stale = false;
-    api.getResumeInfo(workspace.id).then(
-      (info) => {
-        if (!stale) setAnswer({ key: askKey, info });
-      },
-      (err: unknown) => {
-        const reason = err instanceof Error ? err.message : String(err);
-        if (!stale) setAnswer({ key: askKey, info: { live: false, resumable: false, reason } });
-      }
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answered = (info: ResumeInfo, againMs: number) => {
+      if (stale) return;
+      setAnswer({ key: askKey, info });
+      if (!info.live && !info.resumable) timer = setTimeout(send, againMs);
+    };
+    const send = () => {
+      api.getResumeInfo(workspace.id).then(
+        (info) => answered(info, RESUME_RECHECK_MS),
+        (err: unknown) => answered({ live: false, resumable: false, reason: err instanceof Error ? err.message : String(err) }, RESUME_RETRY_MS)
+      );
+    };
+    send();
     return () => {
       stale = true;
+      clearTimeout(timer);
     };
   }, [ask, askKey, workspace.id]);
   return ask && answer?.key === askKey ? answer.info : undefined;

@@ -58,6 +58,7 @@ export class DataStore {
   };
   private token = "";
   private saveTimer: NodeJS.Timeout | null = null;
+  private saveDue = 0;
   private flushChain: Promise<void> = Promise.resolve();
 
   constructor(dataDir?: string) {
@@ -201,7 +202,11 @@ export class DataStore {
   }
 
   scheduleSave(delayMs = SAVE_DEBOUNCE_MS): void {
-    if (this.saveTimer) return;
+    const due = Date.now() + delayMs;
+    // An earlier save covers this one; a pending retry of a failed save must not hold it back.
+    if (this.saveTimer && this.saveDue <= due) return;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveDue = due;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.saveNow();
