@@ -179,6 +179,15 @@ describe("TerminalPane after an exit", () => {
     expect(button.previousElementSibling?.textContent).toMatch(/into a Claude one for good/);
   });
 
+  it.each([false, true])("says why Resume continues an older session (unchecked: %s)", async (unchecked) => {
+    const reason = "The Claude session belongs to account home, which this workspace's space does not use";
+    getResumeInfo.mockResolvedValue({ live: false, resumable: true, reason, ...(unchecked ? { unchecked } : {}) });
+    render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    const button = (await screen.findByText(unchecked ? "Resume anyway" : "Resume")).closest("button")!;
+    expect(button.title).toBe("Continue this workspace's own Claude session");
+    expect(screen.getByText(/belongs to account home/).textContent).toMatch(/Resume continues this workspace's own, older session/);
+  });
+
   it("brings Resume back after a failed request and once the session is free again", async () => {
     vi.useFakeTimers();
     try {

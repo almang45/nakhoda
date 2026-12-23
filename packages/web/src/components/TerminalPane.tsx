@@ -57,11 +57,13 @@ function relaunchNote(workspace: Workspace, ended: boolean, connection: number |
   if (connection === null) return "Disconnected from the daemon; reconnecting…";
   if (resume?.live) return "Disconnected; the terminal is still running.";
   const what = ended ? "Session ended." : "Agent exited; this is a shell.";
-  if (resume?.resumable && resume.unchecked) {
-    return `${what} Could not check whether the session is open elsewhere; if it is, close it there first, or its conversation splits.`;
-  }
   // A raw shell never had a session, so there is nothing to explain.
-  return resume?.reason && (workspace.engine !== "shell" || workspace.handSession) ? `${what} ${resume.reason}.` : what;
+  const why = resume?.reason && (workspace.engine !== "shell" || workspace.handSession) ? ` ${resume.reason}.` : "";
+  const own = why && resume?.resumable ? " Resume continues this workspace's own, older session." : "";
+  if (resume?.resumable && resume.unchecked) {
+    return `${what}${why}${own} Could not check whether the session is open elsewhere; if it is, close it there first, or its conversation splits.`;
+  }
+  return `${what}${why}${own}`;
 }
 
 const RESUME_RETRY_MS = 5_000;
@@ -474,7 +476,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
           {resume?.resumable && (
             <button
               onClick={() => relaunch("resume", undefined, resume.unchecked)}
-              title="Continue the last Claude session"
+              title={resume.reason ? "Continue this workspace's own Claude session" : "Continue the last Claude session"}
               className="flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
             >
               <History className="h-3 w-3" /> {resume.unchecked ? "Resume anyway" : "Resume"}

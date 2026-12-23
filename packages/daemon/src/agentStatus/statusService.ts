@@ -190,8 +190,8 @@ export class AgentStatusService {
       (evt.event === "Notification" || (evt.event === "SessionStart" && (evt.trigger === "startup" || evt.trigger === "clear")));
     const sessionChanged = differs && !unused;
     if (sessionChanged) ws.sessionId = evt.sessionId;
-    // The agent runs a session of its own again, so that is the one to continue.
-    const leavesHand = namesSession && !unused && ws.handSession !== undefined;
+    // The user speaks to a session of the agent's own again, so that is the one to continue; starting it is not enough.
+    const leavesHand = namesSession && evt.event !== "SessionStart" && evt.event !== "Notification" && ws.handSession !== undefined;
     if (leavesHand) ws.handSession = undefined;
     const unusedChanged = namesSession && Boolean(ws.sessionUnused) !== unused;
     if (unusedChanged) ws.sessionUnused = unused || undefined;

@@ -356,7 +356,8 @@ conversation, follows `/clear`, and is what **Resume** continues after you left 
 it in a raw shell turns that workspace into a Claude one for good. Not saved, status only: a session in a job's
 workspace, one that another workspace or job continues, another account in a crew member's workspace, and an account
 that only other spaces pin (a pin does not keep other accounts out of its own space). When a saved session's account is
-no longer allowed or its transcript is gone, **Resume** continues the workspace's own session. A job is not sent back
+no longer allowed or its transcript is gone, **Resume** continues the workspace's own session. If only the account is not
+allowed, the pane says so and the saved session is kept until you speak to the own one. A job is not sent back
 into its session while that session is open elsewhere or Claude cannot say; the feedback is kept, and
 `nakhoda job start <id>` sends it later. **Exiting the shell** closes the
 workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a

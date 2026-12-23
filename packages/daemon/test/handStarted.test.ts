@@ -381,6 +381,16 @@ describe("Claude started by hand", () => {
     expect(ws.handSession).toBeUndefined();
   });
 
+  it("saves a session of the default account although a named one never answers, while no space pins an account", async () => {
+    await fs.mkdir(path.join(home, ".claude"));
+    await transcript("default", S1);
+    const ws = await shell();
+    foreground(ws, "claude");
+    lists({ default: [session(CLAUDE, S1, "done")], work: new Error("broken") });
+    await poll();
+    expect(ws.handSession).toEqual({ id: S1, account: "default" });
+  });
+
   it("follows a session that was moved to another account", async () => {
     const ws = await shell();
     foreground(ws, "claude");
@@ -401,11 +411,42 @@ describe("Claude started by hand", () => {
       addSpace("Home", "home");
       await transcript("home", S1);
     }
-    expect(await harness().resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+    const refused = why === "refused here";
+    expect(await harness().resumeInfo(ws.id)).toEqual({
+      live: false,
+      resumable: true,
+      ...(refused ? { reason: expect.stringMatching(/belongs to account home/) as string } : {}),
+    });
     tmux().hasSession.mockResolvedValueOnce(true).mockResolvedValue(false);
     await harness().ensureTerminalSession(ws, "resume");
     expect(tmux().ensureSession.mock.calls.at(-1)![0].command.at(-1)).toBe(`--resume=${S3}`);
     expect(ws).toMatchObject({ engine: "claude:work", account: "work", sessionId: S3 });
+    expect(ws.handSession).toEqual(refused ? { id: S1, account: "home" } : undefined);
+  });
+
+  it("keeps a session refused for its account until the user speaks to the workspace's own one", async () => {
+    const ws = await exited();
+    ws.handSession = { id: S1, account: "home" };
+    await transcript("home", S1);
+    addSpace("Home", "home");
+    tmux().hasSession.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await harness().ensureTerminalSession(ws, "resume");
+    // It runs its own session now, so no other workspace may take that one.
+    const other = await harness().createWorkspace({ engine: "claude:work", backend: "tmux", cwd: dir });
+    other.sessionId = S3;
+    other.createdAt = ws.createdAt - 1;
+    expect(await harness().resumeInfo(other.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(/continues in/) as string });
+
+    const hook = (event: string, extra: object = {}) =>
+      harness().handleHook({ workspace: ws.id, event, payload: { hook_event_name: event, session_id: S3, ...extra } });
+    await hook("SessionStart", { source: "resume" });
+    await hook("Notification", { notification_type: "idle_prompt" });
+    expect(ws.handSession).toEqual({ id: S1, account: "home" });
+    // Allowed again: it is the one to resume.
+    state().spaces.length = 0;
+    expect(await harness().resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+    await hook("UserPromptSubmit");
+    expect(ws.handSession).toBeUndefined();
   });
 
   it("does not count the turns run by hand once their session is resumed", async () => {

@@ -23,7 +23,7 @@ export interface ResumeInfo {
   live: boolean;
   /** `--resume` can continue the recorded Claude session. */
   resumable: boolean;
-  /** Why not, when not resumable. */
+  /** Why not, when not resumable; else why it is not the last session used here. */
   reason?: string;
   /** Sessions found in the workspace's folder instead; a guess, so one is resumed only when the user picks it. */
   candidates?: SessionCandidate[];
