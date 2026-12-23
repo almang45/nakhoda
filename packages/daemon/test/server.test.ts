@@ -84,6 +84,14 @@ describe("server error mapping", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("answers an unexpected failure without the command line it ran", async () => {
+    const err = Object.assign(new Error("Command failed: tmux -e KEY=abc123\nno server"), { cmd: "tmux -e KEY=abc123", code: 1 });
+    vi.spyOn(server.harness, "listBackgroundAgents").mockRejectedValueOnce(err);
+    const res = await api("/api/claude-bg");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "tmux failed (exit 1): no server" });
+  });
+
   it("passes the picked session and the accepted risk of a resume to the harness", async () => {
     const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
     const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockResolvedValue({ sessionName: "s", created: false, ended: true });

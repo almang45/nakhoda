@@ -99,7 +99,18 @@ describe("runCheck", () => {
     expect(await runCheck([process.execPath, "-e", "console.log('hi')"], { cwd: os.tmpdir(), env })).toBe("hi\n");
     const big = await runCheck([process.execPath, "-e", `process.stdout.write("x".repeat(${WATCH_MAX_OUTPUT_BYTES * 2}))`], { cwd: os.tmpdir(), env });
     expect(big.length).toBeLessThanOrEqual(WATCH_MAX_OUTPUT_BYTES);
-    await expect(runCheck([process.execPath, "-e", "console.error('boom'); process.exit(3)"], { cwd: os.tmpdir(), env })).rejects.toThrow(/boom/);
+    await expect(runCheck([process.execPath, "-e", "console.error('boom'); process.exit(3)"], { cwd: os.tmpdir(), env })).rejects.toThrow(/^\S+ failed \(exit 3\): boom$/);
+  });
+
+  it("keeps both ends of a long error and no part of a credential at the cut", async () => {
+    // A login cut before its @ would no longer be recognized.
+    for (let pad = 100; pad < 250; pad += 25) {
+      const script = `console.error("start " + "x".repeat(${pad}) + " db://u:" + "s3cr3t".repeat(20) + "@h " + "y".repeat(3000) + " HTTP 401"); process.exit(1)`;
+      const err = await runCheck([process.execPath, "-e", script], { cwd: os.tmpdir(), env }).catch((e: unknown) => e as Error);
+      expect((err as Error).message).toMatch(/^\S+ failed \(exit 1\): start .*HTTP 401$/s);
+      expect((err as Error).message).not.toContain("s3cr");
+      expect((err as Error).message.length).toBeLessThan(510);
+    }
   });
 });
 

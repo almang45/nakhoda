@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { parsePullRequestUrl, type WatchInfo } from "@nakhoda/shared";
 import { ValidationError, whichBin } from "./runtime/engines.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
-import { errorMessage, logEvent } from "./log.js";
+import { errorMessage, logEvent, shortErrorMessage } from "./log.js";
 
 export const WATCH_CHECK_TIMEOUT_MS = 30_000;
 export const WATCH_MAX_OUTPUT_BYTES = 256 * 1024;
@@ -177,6 +177,8 @@ export function parseWatchRequest(args: Record<string, unknown>): WatchRequest {
 
 export type RunCheck = (command: string[], opts: { cwd: string; env: Record<string, string>; signal?: AbortSignal }) => Promise<string>;
 
+const MAX_ERROR_CHARS = 500;
+
 /** execFile of the resolved absolute path without a shell, a per-check timeout, and stdout capped (the cap truncates, it does not fail). */
 export const runCheck: RunCheck = async (command, opts) => {
   const bin = await whichBin(command[0]);
@@ -187,13 +189,12 @@ export const runCheck: RunCheck = async (command, opts) => {
       command.slice(1),
       // The signal kills the child on shutdown (gh only, not its children: its git calls are short-lived).
       { cwd: opts.cwd, env: opts.env, timeout: WATCH_CHECK_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: WATCH_MAX_OUTPUT_BYTES, signal: opts.signal },
-      (err, stdout, stderr) => {
+      (err, stdout) => {
         if (!err) return resolve(stdout);
         if (err.name === "AbortError") return reject(new Error("aborted"));
         if ((err as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(stdout);
         if (err.killed) return reject(new Error(`timed out after ${WATCH_CHECK_TIMEOUT_MS / 1000}s`));
-        const detail = String(stderr).trim().slice(-500);
-        reject(new Error(detail ? `${err.message}: ${detail}` : err.message));
+        reject(new Error(shortErrorMessage(err, MAX_ERROR_CHARS)));
       }
     );
   });

@@ -340,7 +340,7 @@ export class AgentHierarchy {
       return;
     }
     this.deliverTo(parentId, { text, fromName: child.name }).then(
-      (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, text, queued }),
+      (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
         logEvent("warn", "hierarchy", "parent_note_failed", { childId: child.id, parentId, error: errorMessage(err) })
     );

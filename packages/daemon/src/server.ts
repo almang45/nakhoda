@@ -897,18 +897,8 @@ export async function startServer(options: {
         return;
       }
       // Never echo a non-Error throwable: String() of an arbitrary value may carry a stack trace.
-      const message = err instanceof Error ? err.message : "Internal server error";
-      process.stderr.write(
-        `${JSON.stringify({
-          ts: new Date().toISOString(),
-          level: "error",
-          component: "http",
-          event: "request_failed",
-          method: req.method,
-          path: pathname,
-          error: errorMessage(err),
-        })}\n`
-      );
+      const message = err instanceof Error ? errorMessage(err) : "Internal server error";
+      logEvent("error", "http", "request_failed", { method: req.method, path: pathname, error: errorMessage(err) });
       if (!res.headersSent) sendJson(res, 500, { error: message });
       else res.end();
     }
@@ -1148,18 +1138,11 @@ export async function startServer(options: {
   });
 
   if (!isLoopbackHost(options.host)) {
-    process.stderr.write(
-      `${JSON.stringify({
-        ts: new Date().toISOString(),
-        level: "warn",
-        component: "http",
-        event: "non_loopback_bind",
-        host: options.host,
-        port: options.port,
-        message:
-          "API is reachable from the network; every request requires the bearer token. Keep the login URL secret.",
-      })}\n`
-    );
+    logEvent("warn", "http", "non_loopback_bind", {
+      host: options.host,
+      port: options.port,
+      message: "API is reachable from the network; every request requires the bearer token. Keep the login URL secret.",
+    });
   }
 
   const close = async (): Promise<void> => {

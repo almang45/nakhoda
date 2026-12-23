@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import { resolveLegacyDataDir, resolveLegacySocketPath, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { adoptLegacyDataDir, rewriteLegacyPaths } from "./legacyDataDir.js";
 import { assertValidToken } from "./auth.js";
-import { errorMessage, logEvent } from "./log.js";
+import { addLogSecret, errorMessage, logEvent, openLogFile } from "./log.js";
 import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
 import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
@@ -74,9 +74,11 @@ export class DataStore {
   async init(): Promise<void> {
     const movedFrom = await adoptLegacyDataDir(this.legacyDataDir, this.dataDir);
     await fs.mkdir(this.dataDir, { recursive: true });
+    openLogFile(this.dataDir);
     await fs.mkdir(this.memoryDir, { recursive: true });
 
     this.token = await this.loadToken();
+    addLogSecret(this.token);
 
     const stateFile = path.join(this.dataDir, "state.json");
     const loaded = await this.loadState(stateFile);
