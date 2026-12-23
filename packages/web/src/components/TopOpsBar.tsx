@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useEscape } from "../escape";
-import type { OpsSnapshot, Workspace } from "@nakhoda/shared";
+import { workspaceLabel, type OpsSnapshot, type Space, type Workspace } from "@nakhoda/shared";
 import {
   Activity,
   Cloud,
@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { ago } from "./BackgroundAgentsDialog";
 
 interface Props {
   ops: OpsSnapshot | null;
@@ -24,6 +25,10 @@ interface Props {
   onOpenSettings: () => void;
   /** Claude profiles in use on screen (both panes in split mode); empty when unknown. */
   activeAccounts?: string[];
+  /** For the list behind "needs you". */
+  workspaces: Workspace[];
+  spaces: Space[];
+  onOpenWorkspace: (id: string) => void;
 }
 
 /** The Claude profile a workspace runs on, read from its engine since older saved workspaces lack `account`. */
@@ -44,10 +49,18 @@ export function TopOpsBar({
   onOpsUpdated,
   onOpenSettings,
   activeAccounts = [],
+  workspaces,
+  spaces,
+  onOpenWorkspace,
 }: Props) {
   const [infraOpen, setInfraOpen] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [needsOpen, setNeedsOpen] = useState(false);
+  const waiting = (ops?.andon.needsYou ?? []).flatMap((id) => workspaces.find((w) => w.id === id) ?? []);
+  // Closes by itself once nothing is left to show.
+  const showNeeds = needsOpen && waiting.length > 0;
+  useEscape(showNeeds, () => setNeedsOpen(false));
   useEscape(acctOpen, () => setAcctOpen(false));
   useEscape(infraOpen, () => setInfraOpen(false));
 
@@ -97,9 +110,17 @@ export function TopOpsBar({
       {/* Left: Andon Lamp + Tool badges */}
       <div className="flex items-center gap-2.5 shrink-0">
         {!off.has("andon") && (
-          <div
+          <button
+            type="button"
+            disabled={lamp !== "red"}
+            aria-expanded={lamp === "red" ? showNeeds : undefined}
+            onClick={() => {
+              setNeedsOpen(!showNeeds);
+              setAcctOpen(false);
+              setInfraOpen(false);
+            }}
             title={`Andon Bridge (${ops?.andon.workingCount ?? 0} working, ${ops?.andon.blockedCount ?? 0} blocked)`}
-            className="flex items-center gap-2 whitespace-nowrap rounded-full border border-slate-800 bg-slate-900/90 px-2.5 py-1"
+            className="flex items-center gap-2 whitespace-nowrap rounded-full border border-slate-800 bg-slate-900/90 px-2.5 py-1 enabled:hover:bg-slate-800"
           >
             <span className={`h-2.5 w-2.5 rounded-full ${lampCls}`} />
             <span className="font-medium text-slate-200">
@@ -109,7 +130,7 @@ export function TopOpsBar({
                   ? `${ops?.andon.workingCount ?? 0} working`
                   : "All clear"}
             </span>
-          </div>
+          </button>
         )}
 
         {ops && (
@@ -143,6 +164,7 @@ export function TopOpsBar({
           onClick={() => {
             setAcctOpen((v) => !v);
             setInfraOpen(false);
+            setNeedsOpen(false);
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 hover:bg-slate-800"
         >
@@ -181,6 +203,7 @@ export function TopOpsBar({
             onClick={() => {
               setInfraOpen((v) => !v);
               setAcctOpen(false);
+              setNeedsOpen(false);
             }}
             className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
               infra?.isProd
@@ -243,6 +266,30 @@ export function TopOpsBar({
       </div>
 
       {/* Account Guard Popup */}
+      {showNeeds && (
+        <section
+          aria-label="Needs you"
+          className="absolute left-3 top-12 z-50 max-h-96 w-80 overflow-y-auto rounded-xl border border-slate-700 bg-[#111622] p-1.5 shadow-2xl"
+        >
+          {waiting.map((w) => (
+            <button
+              key={w.id}
+              type="button"
+              onClick={() => {
+                setNeedsOpen(false);
+                onOpenWorkspace(w.id);
+              }}
+              className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-800"
+            >
+              <span className="block truncate font-medium text-slate-100">{workspaceLabel(w)}</span>
+              <span className="block truncate text-[11px] text-slate-400">
+                {spaces.find((s) => s.id === w.spaceId)?.name ?? "No space"} · {w.activity} · {ago(w.statusSource?.at ?? w.updatedAt)}
+              </span>
+            </button>
+          ))}
+        </section>
+      )}
+
       {acctOpen && (
         <div className="absolute right-3 top-12 z-50 w-80 rounded-xl border border-slate-700 bg-[#111622] p-3.5 shadow-2xl">
           <div className="flex items-center justify-between mb-2.5">

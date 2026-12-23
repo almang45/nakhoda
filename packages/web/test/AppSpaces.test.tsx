@@ -415,3 +415,15 @@ describe("App spaces", () => {
     expect(screen.getByRole("dialog", { name: "New space" })).toBeTruthy();
   });
 });
+
+describe("App errors", () => {
+  it("lists a failed crew job while the lamp counts it, and acknowledges its error when opened", () => {
+    render(<App />);
+    const jobs = [ws("counted", { jobId: "j1", status: "error" }), ws("seen", { jobId: "j2", status: "error" })];
+    const event = snapshot([ws("a"), ...jobs], []);
+    FakeSocket.last?.emit({ ...event, ops: { andon: { needsYou: ["counted"] }, accountGuard: { availableAccounts: [] } } } as unknown as ServerEvent);
+    expect(within(sidebar()).queryByText("seen")).toBeNull();
+    fireEvent.click(within(sidebar()).getByText("counted"));
+    expect(api.markRead).toHaveBeenCalledWith("counted");
+  });
+});

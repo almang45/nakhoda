@@ -12,7 +12,6 @@ import type {
   InfraState,
   LaunchdBotItem,
   OpsSnapshot,
-  Workspace,
   WorktreeItem,
   WorktreeRepo,
 } from "@nakhoda/shared";
@@ -21,7 +20,7 @@ import { botSourceForPlatform, type BotSource } from "./bots.js";
 import { errorCode, errorMessage, logEvent } from "../log.js";
 import { nakhodaWorktreeRepos } from "../git/workspaceGit.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
-import { andonLamp, andonState } from "./andon.js";
+import { andonLamp, andonState, type AndonInput } from "./andon.js";
 
 export function emptyInfra(): InfraState {
   return {
@@ -302,31 +301,31 @@ export class OpsManager {
   }
 
   /** The lamp as of now; cheap and synchronous, so callers can stamp it after slow reads. */
-  andonState(workspaces: Workspace[]): AndonState {
-    return andonState(workspaces, this.andonDir);
+  andonState(input: AndonInput): AndonState {
+    return andonState(input, this.andonDir);
   }
 
   /** With mirror off (the andon mod disabled) the lamp is still computed, but our bridge files are removed. */
-  async syncAndonBridge(workspaces: Workspace[], mirror = true): Promise<AndonState> {
+  async syncAndonBridge(input: AndonInput, mirror = true): Promise<AndonState> {
     // One write at a time: overlapping runs share tmp paths and unlink each other's files.
-    const run = this.andonWrite.then(() => this.writeAndonFiles(workspaces, mirror));
+    const run = this.andonWrite.then(() => this.writeAndonFiles(input, mirror));
     this.andonWrite = run;
     await run;
-    return this.andonState(workspaces);
+    return this.andonState(input);
   }
 
-  private async writeAndonFiles(workspaces: Workspace[], mirror: boolean): Promise<void> {
+  private async writeAndonFiles(input: AndonInput, mirror: boolean): Promise<void> {
     // Mirror status to ~/.cache/claude-andon/sessions/nakhoda-<id>.json (atomic write)
     try {
       if (mirror) await fs.mkdir(this.andonDir, { recursive: true });
       const keepFiles = new Set<string>();
       const nowS = Math.floor(Date.now() / 1000);
 
-      for (const w of mirror ? workspaces : []) {
+      for (const w of mirror ? input.workspaces : []) {
         const safeId = w.id.replace(/[^A-Za-z0-9._-]/g, "_");
         const filename = `nakhoda-${safeId}.json`;
         keepFiles.add(filename);
-        const state = andonLamp(w);
+        const state = andonLamp(w, input);
         const body = JSON.stringify({
           id: `nakhoda-${w.id}`,
           state,
@@ -604,7 +603,7 @@ export class OpsManager {
   }
 
   async snapshot(
-    workspaces: Workspace[],
+    input: AndonInput,
     opts: { defaultAccount?: string | null; disabledMods?: BuiltinModId[] } = {}
   ): Promise<OpsSnapshot> {
     const disabledMods = opts.disabledMods ?? [];
@@ -614,10 +613,10 @@ export class OpsManager {
       await Promise.all([
         this.readAccountGuard(opts.defaultAccount ?? null),
         on("infra") ? this.readInfra() : Promise.resolve(emptyInfra()),
-        this.syncAndonBridge(workspaces, on("andon")),
+        this.syncAndonBridge(input, on("andon")),
         on("bgJobs") ? this.readBgJobs() : Promise.resolve([]),
         on("bots") ? this.readBots() : Promise.resolve({ bots: [], unavailableReason: null }),
-        on("worktrees") ? this.readWorktrees(false, nakhodaWorktreeRepos(workspaces)) : Promise.resolve([]),
+        on("worktrees") ? this.readWorktrees(false, nakhodaWorktreeRepos(input.workspaces)) : Promise.resolve([]),
         detectTools(),
       ]);
 

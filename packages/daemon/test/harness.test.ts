@@ -339,6 +339,32 @@ describe("NakhodaHarness", () => {
       expect(eventsOf("ops_updated")).toHaveLength(1);
     });
 
+    it("stops counting an error when the workspace is opened or its job is removed, without waiting for the ops poll", async () => {
+      await harness.init();
+      const andon = () => eventsOf("ops_updated").at(-1)?.ops.andon;
+      const fail = async (ws: Workspace) => {
+        harness.agentStatus.transition(ws, { status: "error", activity: "Error: API" }, { kind: "runtime", detail: "x", at: Date.now() });
+        await vi.advanceTimersByTimeAsync(300);
+      };
+      const opened = await harness.createWorkspace({ engine: "shell", name: "opened" });
+      await fail(opened);
+      expect(andon()?.needsYou).toEqual([opened.id]);
+      harness.markRead(opened.id);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(andon()?.needsYou).toEqual([]);
+
+      const ofJob = await harness.createWorkspace({ engine: "shell", name: "job" });
+      const state = harness.store.getState();
+      ofJob.jobId = "j";
+      state.jobs = [{ id: "j", title: "t", status: "failed", workspaceId: ofJob.id } as CrewJob];
+      await fail(ofJob);
+      expect(andon()?.needsYou).toEqual([ofJob.id]);
+      state.jobs = [];
+      harness.emit({ type: "jobs_updated", jobs: [] });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(andon()?.needsYou).toEqual([]);
+    });
+
     it("still syncs a lamp change that arrived before the first ops snapshot", async () => {
       const ws = await harness.createWorkspace({ engine: "shell", name: "term" });
       ws.status = "working";

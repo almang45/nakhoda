@@ -125,6 +125,8 @@ export type EventListener = (event: ServerEvent) => void;
 const OPS_POLL_MS = 15_000;
 // Coalesces a burst of status changes (hook events arrive in clusters) into one lamp update.
 const ANDON_SYNC_MS = 250;
+/** What can change which workspaces the lamp counts. */
+const ANDON_EVENTS: ReadonlySet<ServerEvent["type"]> = new Set(["workspace_updated", "workspace_removed", "jobs_updated", "spaces_updated"]);
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
@@ -394,11 +396,12 @@ export class NakhodaHarness {
     this.subscribe((event) => this.hierarchy.onEvent(event));
     // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
     this.subscribe((event) => {
-      if (event.type !== "workspace_updated" && event.type !== "workspace_removed") return;
+      if (!ANDON_EVENTS.has(event.type)) return;
       // Before the first snapshot nothing can be synced; recording the key then would skip the change for good.
       if (!this.opsCache) return;
       // Streamed chat messages and title changes also emit workspace_updated; only lamp changes need a sync.
-      const key = this.store.getState().workspaces.map((w) => `${w.id}:${andonLamp(w)}`).join();
+      const state = this.store.getState();
+      const key = state.workspaces.map((w) => `${w.id}:${andonLamp(w, state)}`).join();
       if (key === this.andonKey) return;
       this.andonKey = key;
       this.scheduleAndonSync();
@@ -579,15 +582,15 @@ export class NakhodaHarness {
   private async syncAndon(): Promise<void> {
     try {
       const state = this.store.getState();
-      await this.ops.syncAndonBridge(state.workspaces, !state.settings.disabledMods.includes("andon"));
+      await this.ops.syncAndonBridge(state, !state.settings.disabledMods.includes("andon"));
       if (!this.opsCache || this.stopped) return;
       const prev = this.opsCache.andon;
-      const andon = this.ops.andonState(this.store.getState().workspaces);
+      const andon = this.ops.andonState(this.store.getState());
       this.opsCache = { ...this.opsCache, andon };
       const changed =
         !prev ||
         prev.lamp !== andon.lamp ||
-        prev.blockedCount !== andon.blockedCount ||
+        prev.needsYou?.join() !== andon.needsYou?.join() ||
         prev.workingCount !== andon.workingCount ||
         prev.totalCount !== andon.totalCount;
       if (changed) this.emit({ type: "ops_updated", ops: this.opsCache });
@@ -761,12 +764,12 @@ export class NakhodaHarness {
 
   private async opsSnapshot(): Promise<OpsSnapshot> {
     const state = this.store.getState();
-    const snap = await this.ops.snapshot(state.workspaces, {
+    const snap = await this.ops.snapshot(state, {
       defaultAccount: state.settings.defaultClaudeAccount,
       disabledMods: state.settings.disabledMods,
     });
     // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
-    return { ...snap, andon: this.ops.andonState(this.store.getState().workspaces) };
+    return { ...snap, andon: this.ops.andonState(this.store.getState()) };
   }
 
   getSettings(): NakhodaSettings {
@@ -2200,6 +2203,7 @@ export class NakhodaHarness {
     if (!ws) return;
     ws.unread = 0;
     ws.needsAttention = false;
+    if (ws.status === "error") ws.errorSeenAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
   }

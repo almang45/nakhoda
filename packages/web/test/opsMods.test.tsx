@@ -30,7 +30,7 @@ const snapshot = (disabledMods: BuiltinModId[]): OpsSnapshot =>
 
 const bar = (ops: OpsSnapshot) =>
   render(
-    <TopOpsBar ops={ops} splitMode={false} onToggleSplit={vi.fn()} opsDrawerOpen={false} onToggleOpsDrawer={vi.fn()} onOpsUpdated={vi.fn()} onOpenSettings={vi.fn()} />
+    <TopOpsBar ops={ops} splitMode={false} onToggleSplit={vi.fn()} opsDrawerOpen={false} onToggleOpsDrawer={vi.fn()} onOpsUpdated={vi.fn()} onOpenSettings={vi.fn()} workspaces={[]} spaces={[]} onOpenWorkspace={vi.fn()} />
   );
 
 describe("mods switched off", () => {

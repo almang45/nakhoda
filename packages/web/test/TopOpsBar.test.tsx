@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpsSnapshot, Workspace } from "@nakhoda/shared";
 
@@ -35,6 +35,9 @@ const openAccounts = (snapshot: OpsSnapshot, onOpenSettings = vi.fn()) => {
       onToggleOpsDrawer={vi.fn()}
       onOpsUpdated={vi.fn()}
       onOpenSettings={onOpenSettings}
+      workspaces={[]}
+      spaces={[]}
+      onOpenWorkspace={vi.fn()}
     />
   );
   fireEvent.click(screen.getByText(/^(personal|accounts)$/, { selector: "button *" }).closest<HTMLButtonElement>("button")!);
@@ -78,6 +81,9 @@ describe("Account Guard chip", () => {
         onOpsUpdated={vi.fn()}
         onOpenSettings={vi.fn()}
         activeAccounts={activeAccounts}
+        workspaces={[]}
+        spaces={[]}
+        onOpenWorkspace={vi.fn()}
       />
     );
   const dimmed = (acc: string) => screen.getByText(acc).parentElement?.className?.includes("opacity-50") ?? false;
@@ -120,5 +126,47 @@ describe("workspaceAccount", () => {
 
   it("is null for other engines", () => {
     expect(workspaceAccount(ws("agy"), "personal")).toBeNull();
+  });
+});
+
+describe("needs you", () => {
+  it("opens a list of exactly the counted workspaces, each one a link", () => {
+    const now = Date.now();
+    const row = (id: string, over: Partial<Workspace>) => ({ id, name: id, updatedAt: now, spaceId: null, ...over }) as Workspace;
+    const workspaces = [
+      row("asks", { status: "blocked", activity: "Needs approval: Bash", spaceId: "sp-1", statusSource: { kind: "runtime", detail: "x", at: now - 5 * 60_000 } }),
+      row("old-error", { status: "error", activity: "Error: old" }),
+      row("broken", { status: "error", activity: "Error: API", updatedAt: now - 3 * 3_600_000 }),
+    ];
+    const base = ops(null);
+    const onOpenWorkspace = vi.fn();
+    render(
+      <TopOpsBar
+        ops={{ ...base, andon: { ...base.andon, lamp: "red", blockedCount: 2, needsYou: ["asks", "broken"] } }}
+        splitMode={false}
+        onToggleSplit={vi.fn()}
+        opsDrawerOpen={false}
+        onToggleOpsDrawer={vi.fn()}
+        onOpsUpdated={vi.fn()}
+        onOpenSettings={vi.fn()}
+        workspaces={workspaces}
+        spaces={[{ id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 }]}
+        onOpenWorkspace={onOpenWorkspace}
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "2 needs you" }));
+    const links = within(screen.getByRole("region", { name: "Needs you" })).getAllByRole("button");
+    expect(links.map((l) => l.textContent)).toEqual([
+      "asksWork · Needs approval: Bash · 5m ago",
+      "brokenNo space · Error: API · 3h ago",
+    ]);
+    fireEvent.click(links[1]);
+    expect(onOpenWorkspace).toHaveBeenCalledWith("broken");
+    expect(screen.queryByRole("region", { name: "Needs you" })).toBeNull();
+  });
+
+  it("is not a link while nothing waits", () => {
+    openAccounts(ops(null));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "All clear" }).disabled).toBe(true);
   });
 });
