@@ -49,7 +49,7 @@ async function readCandidate(file: string, cwds: ReadonlySet<string>, since: num
   const prompt = entries.map(promptOf).find(Boolean) ?? null;
   // Read to its end without a prompt: nothing was said, so there is no conversation to resume.
   if (prompt === null && head.size <= HEAD_BYTES) return null;
-  return { id: path.basename(file, ".jsonl"), startedAt, updatedAt: head.mtimeMs, prompt };
+  return { id: path.basename(file, ".jsonl"), startedAt, updatedAt: Math.round(head.mtimeMs), prompt };
 }
 
 /** Transcript files of one account. Links are not followed: they can lead into another account's config dir. */
