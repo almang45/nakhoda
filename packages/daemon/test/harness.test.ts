@@ -371,8 +371,11 @@ describe("NakhodaHarness", () => {
       for (const decide of [() => harness.reviewJob("j", "approve"), () => harness.archiveJobs(["j"]), () => harness.pruneJobs(-1000)]) {
         state.jobs = [{ id: "j", title: "t", status: "failed", updatedAt: 0, workspaceId: ofJob.id } as CrewJob];
         await fail(ofJob);
+        // As a failed chat turn does.
+        ofJob.needsAttention = true;
         expect(andon()?.needsYou).toEqual([ofJob.id]);
         await decide();
+        expect(ofJob.needsAttention).toBe(false);
         await vi.advanceTimersByTimeAsync(300);
         expect(andon()?.needsYou).toEqual([]);
       }

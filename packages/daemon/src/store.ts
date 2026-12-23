@@ -44,7 +44,10 @@ function settleOldErrors(state: PersistedState): boolean {
   if (state.errorsTracked) return false;
   state.errorsTracked = true;
   const old = state.workspaces.filter((w) => w.status === "error");
-  for (const ws of old) ws.errorSeenAt = Date.now();
+  for (const ws of old) {
+    ws.errorSeenAt = Date.now();
+    ws.needsAttention = false;
+  }
   if (old.length > 0) logEvent("info", "store", "old_errors_settled", { count: old.length });
   return true;
 }

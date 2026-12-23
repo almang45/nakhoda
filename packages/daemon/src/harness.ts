@@ -2292,6 +2292,7 @@ export class NakhodaHarness {
     for (const ws of this.store.getState().workspaces) {
       if (ws === except || ws.jobId !== job.id || ws.status !== "error") continue;
       ws.errorSeenAt = Date.now();
+      ws.needsAttention = false;
       this.emit({ type: "workspace_updated", workspace: ws });
     }
   }
