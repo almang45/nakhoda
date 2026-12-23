@@ -1,5 +1,5 @@
 import path from "node:path";
-import { LogFile, scrubLogFields } from "./logFile.js";
+import { LogFile, scrubLogFields, scrubString } from "./logFile.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -74,6 +74,11 @@ export function errorMessage(err: unknown): string {
   const outcome = killed ? "timed out" : code === null || code === undefined ? `signal ${String(signal)}` : `exit ${String(code)}`;
   const stderr = err.message.slice(prefix.length).trim();
   return `${path.basename(cmd.split(" ")[0])} failed (${outcome})${stderr ? `: ${stderr}` : ""}`;
+}
+
+/** An error for the user, without credentials and with both ends of a long one. */
+export function shortErrorMessage(err: unknown, maxChars: number): string {
+  return scrubString(errorMessage(err), secrets, maxChars);
 }
 
 /** Where an error was thrown, without its message, which may quote input. */

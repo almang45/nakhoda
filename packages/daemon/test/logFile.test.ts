@@ -52,6 +52,16 @@ describe("LogFile", () => {
     expect(() => new LogFile(dir).append("a\n")).toThrow();
     expect(await fs.readFile(target, "utf8")).toBe("");
   });
+
+  it("writes into a symlinked folder without changing the mode of its target", async () => {
+    const target = path.join(dir, "elsewhere");
+    await fs.mkdir(target);
+    await fs.chmod(target, 0o755);
+    await fs.symlink(target, path.join(dir, "logs"));
+    new LogFile(path.join(dir, "logs")).append("a\n");
+    expect(await mode(target)).toBe(0o755);
+    expect(await mode(path.join(target, "daemon.log"))).toBe(0o600);
+  });
 });
 
 describe("what a log line may carry", () => {
@@ -79,6 +89,31 @@ describe("what a log line may carry", () => {
     expect(out).toContain("https://[removed]@example.com/repo.git/");
   });
 
+  it.each([
+    ["postgres://user:abc@db/x", "postgres://[removed]@db/x"],
+    ["password: abc", "password: [removed]"],
+    ['{"token":"abc","id":"ws-1"}', '{"token":[removed],"id":"ws-1"}'],
+    ['{"api_key": "a\\"bc abc"}', '{"api_key": [removed]}'],
+    ["Authorization: Basic YWJjOmFiYw==", "Authorization: Basic [removed]"],
+    ["token: Bearer abc", "token: [removed] [removed]"],
+    ["SECRET='abc abc' next", "SECRET=[removed] next"],
+  ])("drops the credential in %s", (input, output) => {
+    expect(scrubLogFields({ a: input }, new Set()).a).toBe(output);
+  });
+
+  it.each(["unknown key: engine", "basic authentication failed", "listen on http://127.0.0.1:3210/", "token expired: log in again", "git@example.com: denied"])(
+    "keeps %s",
+    (message) => {
+      expect(scrubLogFields({ a: message }, new Set()).a).toBe(message);
+    }
+  );
+
+  it("scrubs long hostile input quickly", () => {
+    const started = Date.now();
+    for (const part of ["token", "token ", "://a", 'key="\\', "Basic ", "basic a", "a_key\t"]) scrubLogFields({ a: part.repeat(40_000) }, new Set());
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
   it("drops the input JSON.parse quotes", () => {
     for (const input of ["my prompt", '{"a": my prompt}', "my prompt that is long enough to be cut in the middle of it"]) {
       let error = "";
@@ -92,7 +127,8 @@ describe("what a log line may carry", () => {
     }
   });
 
-  it("caps long strings", () => {
+  it("caps long strings and keeps both ends", () => {
+    expect(scrub({ a: `start ${"x".repeat(5000)} end` })).toMatch(/start .* end/);
     expect(scrub({ a: "x".repeat(5000) }).length).toBeLessThan(1100);
   });
 });

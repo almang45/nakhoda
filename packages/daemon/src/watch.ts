@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { parsePullRequestUrl, type WatchInfo } from "@nakhoda/shared";
 import { ValidationError, whichBin } from "./runtime/engines.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
-import { errorMessage, logEvent } from "./log.js";
+import { errorMessage, logEvent, shortErrorMessage } from "./log.js";
 
 export const WATCH_CHECK_TIMEOUT_MS = 30_000;
 export const WATCH_MAX_OUTPUT_BYTES = 256 * 1024;
@@ -194,7 +194,7 @@ export const runCheck: RunCheck = async (command, opts) => {
         if (err.name === "AbortError") return reject(new Error("aborted"));
         if ((err as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(stdout);
         if (err.killed) return reject(new Error(`timed out after ${WATCH_CHECK_TIMEOUT_MS / 1000}s`));
-        reject(new Error(errorMessage(err).slice(0, MAX_ERROR_CHARS)));
+        reject(new Error(shortErrorMessage(err, MAX_ERROR_CHARS)));
       }
     );
   });
