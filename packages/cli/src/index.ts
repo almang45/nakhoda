@@ -5,6 +5,7 @@ import type { ScheduledPrompt, Space, StatusExplanation, Workspace, WorkspaceRem
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
+import { runRequestCommand, takeWorkFlag } from "./requestCommands.js";
 import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
@@ -27,7 +28,8 @@ function usage(): void {
 Usage:
   nakhoda list
   nakhoda new [--name NAME] [--template SLUG] [--engine claude|claude:<profile>|agy|shell] [--backend tmux|chat] [--cwd DIR] [--worktree]
-             [--space SPACE] [--parent TARGET | --no-parent] [--no-notify] [--outlive-parent] [prompt]
+             [--space SPACE] [--parent TARGET | --no-parent] [--no-notify] [--outlive-parent]
+             [--request ID] [--source jira:PROJ-1] [--source-url URL] [prompt]
                             inside a workspace the new agent is its child (and joins its space) unless --no-parent
   nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [--name N] [--color #hex] [--account NAME|none]
   nakhoda space rm <space> | move <workspace> <space|none>
@@ -50,11 +52,17 @@ Usage:
   nakhoda kill <target>
   nakhoda notify <message>
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
-  nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]  (exit 75: queued, all profiles over cap)
+  nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
+             [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: queued, all profiles over cap)
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
   nakhoda job rm <job-id>... | job prune [--older-than 30d] [--dry-run]
                             archive done or failed jobs (hidden, not deleted); workspaces are left alone
+  nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL]
+                            track one piece of work; jobs and agents started from this workspace join its newest
+                            open request unless --request names another
+  nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
+                            show lists every round of every job (--json: with the full results)
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)
@@ -136,6 +144,7 @@ async function main(): Promise<void> {
     let outliveParent = false;
     let worktree = false;
     let space: string | undefined;
+    const work: Record<string, unknown> = {};
     const rest: string[] = [];
 
     for (let i = 1; i < argv.length; i++) {
@@ -152,6 +161,7 @@ async function main(): Promise<void> {
       else if (a === "--outlive-parent") outliveParent = true;
       else if (a === "--worktree") worktree = true;
       else if (a === "--space" && argv[i + 1]) space = argv[++i];
+      else if (argv[i + 1] && takeWorkFlag(argv, i, work, "See nakhoda --help")) i++;
       // Help after other flags (new --name x --help) must not become the prompt; once prompt words start it is text.
       else if ((a === "-h" || a === "--help") && rest.length === 0) {
         usage();
@@ -177,6 +187,7 @@ async function main(): Promise<void> {
       worktree,
       templateSlug,
       space,
+      ...work,
     })) as Workspace;
     const parentNote = ws.parentId ? ` child of ${ws.parentId}` : "";
     console.log(`Created ${ws.id} (${ws.name}) [${ws.engine} / ${ws.backend}]${parentNote}`);
@@ -316,6 +327,7 @@ async function main(): Promise<void> {
   }
 
   if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
+  if (await runRequestCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "map" || cmd === "mcp") {
     // Lazy: @nakhoda/map needs node:sqlite, which must not take down hooks and every other command when it can't load.
     const { runMapCommand, runMcpCommand } = await import("./mapCommands.js");

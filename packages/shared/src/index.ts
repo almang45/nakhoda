@@ -82,6 +82,10 @@ export interface Workspace {
   worktree?: WorkspaceWorktree;
   /** Role template the workspace was launched from (see RoleTemplate). */
   templateSlug?: string;
+  /** Request this workspace works for (see WorkRequest). */
+  requestId?: string;
+  /** Where its work came from; inherited from the request or the parent unless set explicitly. */
+  source?: WorkSource;
   /** Space the workspace is grouped under; null (or absent) for "No space". Children share their root's space. */
   spaceId?: string | null;
   createdAt: number;
@@ -154,6 +158,75 @@ export interface CrewMember {
 
 export type JobStatus = "todo" | "in_progress" | "review" | "done" | "failed";
 
+export const SOURCE_KINDS = ["jira", "slack", "teams", "github", "chat"] as const;
+export type SourceKind = (typeof SOURCE_KINDS)[number];
+
+/** Where work came from. */
+export interface WorkSource {
+  kind: SourceKind;
+  /** "PROJ-123", "acme/app#147", a Slack channel/ts */
+  ref: string;
+  /** Deep link, http(s) only (validated on input). */
+  url?: string;
+  /** Ticket or thread title at hand-off time, for display only. */
+  title?: string;
+}
+
+export const REQUEST_STATUSES = ["active", "needs_decision", "done", "failed", "cancelled"] as const;
+export type RequestStatus = (typeof REQUEST_STATUSES)[number];
+
+export const REQUEST_LINK_KINDS = ["pr", "branch", "issue", "url"] as const;
+export interface RequestLink {
+  kind: (typeof REQUEST_LINK_KINDS)[number];
+  ref: string;
+  url?: string;
+}
+
+/** One piece of work handed to an orchestrator; its crew jobs and workspaces carry its id. */
+export interface WorkRequest {
+  id: string;
+  title: string;
+  /** Workspace that routes it; absent when it was created outside one. */
+  orchestratorWorkspaceId?: string;
+  status: RequestStatus;
+  /** Never truncated; an oversized one is refused. */
+  summary?: string;
+  links: RequestLink[];
+  source?: WorkSource;
+  /** Made by the state migration for jobs that had no request; new work never joins it by default. */
+  synthetic?: true;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type JobRoundKind = "implement" | "review" | "fix" | "re-review" | "research";
+
+/** UTF-8 bytes kept of each text (result, feedback) in a job round; a cut text ends in "[truncated]". */
+export const MAX_ROUND_TEXT_BYTES = 16 * 1024;
+
+/** One run of a job: its start, or one follow-up. Appended, never overwritten. */
+export interface JobRound {
+  /** 1-based. */
+  round: number;
+  kind: JobRoundKind;
+  startedAt: number;
+  /** Absent while the round runs. */
+  endedAt?: number;
+  /** Workspace the round ran in. */
+  workspaceId?: string;
+  /** What the round was asked to do; absent for a plain start, which runs the job's instructions. */
+  feedback?: string;
+  resultText?: string;
+  failed?: true;
+  /** Tokens spent in this round only. */
+  usage?: TokenUsage;
+}
+
+/** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
+export interface RequestDetail extends WorkRequest {
+  jobs: CrewJob[];
+}
+
 export interface CrewJob {
   id: string;
   title: string;
@@ -176,6 +249,10 @@ export interface CrewJob {
   worktree?: boolean;
   /** The worktree the job last ran in; a retry reuses it while it still exists. */
   worktreeInfo?: WorkspaceWorktree;
+  requestId?: string;
+  source?: WorkSource;
+  /** Every run of the job with its full result. Left out of job lists and events; read it with `nakhoda request show`. */
+  rounds?: JobRound[];
   /** Epoch ms a finished job was archived: hidden from the board and `nakhoda crew`, kept so usage rows keep its title. */
   archivedAt?: number;
   createdAt: number;

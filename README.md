@@ -110,6 +110,8 @@ node packages/cli/dist/index.js job add "Fix auth bug" "Check token refresh" --c
 node packages/cli/dist/index.js job send-back job-1a2b3c4d "Re-review at the new head"   # same workspace, keeps context
 node packages/cli/dist/index.js job rm job-1a2b3c4d      # archive finished jobs: hidden, not deleted (crew --all lists them)
 node packages/cli/dist/index.js job prune --older-than 30d --dry-run   # finished jobs older than the cutoff
+node packages/cli/dist/index.js request new "jobs-PROJ-123" --source jira:PROJ-123 --source-url https://jira.example.com/browse/PROJ-123
+node packages/cli/dist/index.js request show req-1a2b3c4d   # its jobs and every round (--json: full results)
 node packages/cli/dist/index.js ops
 node packages/cli/dist/index.js new --name fixer --worktree --cwd ~/repo   # isolated git worktree
 node packages/cli/dist/index.js checkpoint fixer "before refactor"
@@ -129,6 +131,23 @@ node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 - A crew member can hold an ordered `engines` allowlist (order = preference; `engine` stays `engines[0]`). When a workspace starts for the member, the first profile under its Account Guard cap wins; null or stale (>15 min) usage ranks after fresh profiles. With every profile over cap a job stays `todo` with `waitingReason`/`blockedUntil`, and `job add` exits 75 after printing `queued: ...`.
 - **Old clients:** a `PATCH /api/crew/:id` that sets only `engine` replaces the allowlist with `[engine]`, dropping any fallbacks. Clients that know `engines` should send it instead.
 - `job add` reports back to the calling workspace (`NAKHODA_WORKSPACE`) unless `--no-parent`; `--parent TARGET` must exist, a defaulted parent that is gone is dropped.
+
+### Requests and job rounds
+
+A **request** (`req-…`) groups the jobs and workspaces of one piece of work and records where it came from.
+
+```bash
+nakhoda request new "jobs-PROJ-123" --source jira:PROJ-123 --source-url https://jira.example.com/browse/PROJ-123
+nakhoda request ls [--status active] | show <id> [--json] | link <id> pr:acme/app#7 | done|cancel <id> ["summary"]
+nakhoda job add "Fix it" "…" --crew <id> --request <id>     # also: nakhoda new … --request <id>
+```
+
+- Without `--request`, a job or child agent joins the newest open request of its parent workspace, or the request that workspace works for. With none, it has no request until the next daemon start files it (see migration).
+- `--source` takes `PROJ-123` (jira), `owner/repo#N` (github) or `<kind>:<ref>` with kind `jira`, `slack`, `teams`, `github` or `chat`; URLs must be http(s). Jobs and workspaces inherit the source of their request or parent; `job add` and `new` take `--source` too.
+- `done` and `cancel` only record the outcome: running jobs, workspaces and worktrees are left alone.
+- Each run of a job is a **round** (`implement`, `review`, `fix`, `re-review`, `research`) with its feedback, full result and tokens. Rounds are appended, so a send-back no longer overwrites the last result. Each text is kept up to 16 KiB (`MAX_ROUND_TEXT_BYTES`), so a round adds at most about 32 KiB of text to `state.json`, before JSON escaping. Job lists, events and command output leave rounds out; read them with `request show`.
+- **Migration:** on start, jobs without a request go into one `synthetic` request per parent, or into "Unassigned". New work never joins those by default. Old jobs get their last known result as round 1 (about 1 KB per job). An older daemon ignores the new fields, and drops the `requests` list when it saves; upgrading again regroups the jobs under the same ids, but titles, links and summaries of dropped requests are gone.
+- REST: `GET`/`POST /api/requests`, `GET /api/requests/<id>`, `POST /api/requests/<id>/done|cancel {summary?}`, `POST /api/requests/<id>/links {link}`; `POST /api/jobs` and `POST /api/workspaces` take `request`, `source`, `sourceUrl` and `sourceTitle`.
 
 ### Crew launch settings
 

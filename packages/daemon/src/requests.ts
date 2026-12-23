@@ -1,0 +1,385 @@
+import crypto from "node:crypto";
+import {
+  MAX_ROUND_TEXT_BYTES,
+  REQUEST_LINK_KINDS,
+  REQUEST_STATUSES,
+  SOURCE_KINDS,
+  type CrewJob,
+  type CrewMember,
+  type JobRound,
+  type JobRoundKind,
+  type RequestDetail,
+  type RequestLink,
+  type RequestStatus,
+  type TokenUsage,
+  type WorkRequest,
+  type WorkSource,
+  type Workspace,
+} from "@nakhoda/shared";
+import { NotFoundError } from "./knowledgeRoutes.js";
+import { logEvent } from "./log.js";
+import { truncateUtf8 } from "./memory.js";
+import { ValidationError } from "./runtime/engines.js";
+
+const MAX_TITLE_CHARS = 200;
+const MAX_REF_CHARS = 200;
+const MAX_URL_CHARS = 2048;
+const MAX_LINKS = 50;
+const MAX_SUMMARY_BYTES = 64 * 1024;
+const TRUNCATED_MARK = "\n[truncated]";
+// Control and bidi-override characters would let a value spoof the CLI listing or the UI.
+const UNSAFE_CHARS = /[\p{Cc}\p{Bidi_Control}]/u;
+const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,31}-\d{1,10}$/;
+const GITHUB_REF = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,10})$/;
+
+// ---- Input validation ----
+
+function parseLine(value: unknown, field: string, max: number): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) throw new ValidationError(`${field} is required`);
+  if (text.length > max) throw new ValidationError(`${field} exceeds ${max} characters`);
+  if (UNSAFE_CHARS.test(text)) throw new ValidationError(`${field} must be one line without control characters`);
+  return text;
+}
+
+function parseHttpUrl(value: unknown, field: string): string {
+  const text = parseLine(value, field, MAX_URL_CHARS);
+  const url = URL.canParse(text) ? new URL(text) : null;
+  if (url?.protocol !== "https:" && url?.protocol !== "http:") throw new ValidationError(`${field} must be an http(s) URL`);
+  return url.href;
+}
+
+/** "kind:rest" when the prefix is one of `kinds`. */
+function splitKind<K extends string>(text: string, kinds: readonly K[]): [K, string] | null {
+  const at = text.indexOf(":");
+  const kind = kinds.find((k) => k === text.slice(0, at));
+  return kind ? [kind, text.slice(at + 1).trim()] : null;
+}
+
+function parseSourceRef(value: unknown): Pick<WorkSource, "kind" | "ref"> {
+  const text = parseLine(value, "source", MAX_REF_CHARS);
+  if (JIRA_KEY.test(text)) return { kind: "jira", ref: text };
+  if (GITHUB_REF.test(text)) return { kind: "github", ref: text };
+  const [kind, ref] = splitKind(text, SOURCE_KINDS) ?? [];
+  if (!kind || !ref) {
+    throw new ValidationError(`source must be PROJ-123, owner/repo#N or <kind>:<ref> with kind ${SOURCE_KINDS.join(", ")}`);
+  }
+  return { kind, ref };
+}
+
+/** `source` ("jira:PROJ-1", "PROJ-1", "owner/repo#2") with its optional `sourceUrl` and `sourceTitle`. */
+export function parseSource(args: Record<string, unknown>): WorkSource | undefined {
+  const given = (key: string): boolean => args[key] !== undefined && args[key] !== null;
+  if (!given("source")) {
+    if (given("sourceUrl") || given("sourceTitle")) throw new ValidationError("a source URL or title needs a source");
+    return undefined;
+  }
+  return {
+    ...parseSourceRef(args.source),
+    ...(given("sourceUrl") ? { url: parseHttpUrl(args.sourceUrl, "source URL") } : {}),
+    ...(given("sourceTitle") ? { title: parseLine(args.sourceTitle, "source title", MAX_TITLE_CHARS) } : {}),
+  };
+}
+
+/** "pr:owner/repo#N", "issue:<ref>", "branch:<name>" or "url:https://…". */
+export function parseLink(value: unknown): RequestLink {
+  const [kind, ref] = splitKind(parseLine(value, "link", MAX_URL_CHARS), REQUEST_LINK_KINDS) ?? [];
+  if (!kind || !ref) throw new ValidationError("link must be pr:owner/repo#N, issue:<ref>, branch:<name> or url:<http(s) URL>");
+  if (kind === "url") {
+    const url = parseHttpUrl(ref, "link");
+    return { kind, ref: url, url };
+  }
+  if (ref.length > MAX_REF_CHARS) throw new ValidationError(`link exceeds ${MAX_REF_CHARS} characters`);
+  const gh = GITHUB_REF.exec(ref);
+  if (kind === "pr" && !gh) throw new ValidationError("a pr link must be pr:owner/repo#N");
+  if (!gh || kind === "branch") return { kind, ref };
+  return { kind, ref, url: `https://github.com/${gh[1]}/${kind === "pr" ? "pull" : "issues"}/${gh[2]}` };
+}
+
+export function parseRequestStatus(value: unknown): RequestStatus | undefined {
+  if (value === undefined || value === null) return undefined;
+  const status = REQUEST_STATUSES.find((s) => s === value);
+  if (!status) throw new ValidationError(`status must be one of ${REQUEST_STATUSES.join(", ")}`);
+  return status;
+}
+
+// ---- Job rounds ----
+
+function capText(text: string): string {
+  if (Buffer.byteLength(text, "utf8") <= MAX_ROUND_TEXT_BYTES) return text;
+  return truncateUtf8(text, MAX_ROUND_TEXT_BYTES - TRUNCATED_MARK.length) + TRUNCATED_MARK;
+}
+
+function combineUsage(a: TokenUsage, b: TokenUsage, sign: 1 | -1): TokenUsage {
+  const sum = (x = 0, y = 0): number => Math.max(0, x + sign * y);
+  const cached = (key: "cacheReadTokens" | "cacheWriteTokens"): Partial<TokenUsage> =>
+    a[key] === undefined && b[key] === undefined ? {} : { [key]: sum(a[key], b[key]) };
+  return {
+    inputTokens: sum(a.inputTokens, b.inputTokens),
+    outputTokens: sum(a.outputTokens, b.outputTokens),
+    ...cached("cacheReadTokens"),
+    ...cached("cacheWriteTokens"),
+    costUsd: sum(a.costUsd, b.costUsd),
+  };
+}
+
+function totalUsage(rounds: JobRound[]): TokenUsage {
+  return rounds.reduce((total, r) => (r.usage ? combineUsage(total, r.usage, 1) : total), {
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+  } as TokenUsage);
+}
+
+export function firstRoundKind(templateSlug: string | undefined): JobRoundKind {
+  if (templateSlug?.includes("review")) return "review";
+  return templateSlug?.includes("research") ? "research" : "implement";
+}
+
+/** What a follow-up on this job is: a review is reviewed again, anything built is fixed. */
+export function followUpKind(job: CrewJob, first: JobRoundKind): JobRoundKind {
+  const last = job.rounds?.at(-1)?.kind ?? first;
+  if (last === "review" || last === "re-review") return "re-review";
+  return last === "research" ? "research" : "fix";
+}
+
+export function openRound(job: CrewJob, round: Pick<JobRound, "kind" | "workspaceId" | "feedback">): void {
+  closeRound(job);
+  const rounds = (job.rounds ??= []);
+  rounds.push({
+    round: rounds.length + 1,
+    ...round,
+    ...(round.feedback === undefined ? {} : { feedback: capText(round.feedback) }),
+    startedAt: Date.now(),
+  });
+}
+
+/** Ends the running round, if there is one. */
+export function closeRound(job: CrewJob, end: { text?: string; failed?: boolean } = {}): void {
+  const round = job.rounds?.at(-1);
+  if (!round || round.endedAt !== undefined) return;
+  round.endedAt = Date.now();
+  if (end.text !== undefined) round.resultText = capText(end.text);
+  if (end.failed) round.failed = true;
+}
+
+/** Splits a workspace's running total over the job's rounds: the last one gets what the earlier ones in it did not. */
+export function recordRoundUsage(job: CrewJob, ws: Workspace): void {
+  const round = job.rounds?.at(-1);
+  if (round?.workspaceId !== ws.id) {
+    job.usage = { ...ws.usage };
+    return;
+  }
+  const rounds = job.rounds ?? [];
+  round.usage = combineUsage(ws.usage, totalUsage(rounds.slice(0, -1).filter((r) => r.workspaceId === ws.id)), -1);
+  job.usage = totalUsage(rounds);
+}
+
+/** Lists, events and command replies go to every client and into agents' context, so they leave the round texts out. */
+export function withoutRounds({ rounds: _rounds, ...job }: CrewJob): CrewJob {
+  return job;
+}
+
+// ---- Migration ----
+
+const UNASSIGNED_TITLE = "Unassigned";
+
+/** Stable per parent, so a repeated migration (also after a downgrade that dropped the requests) finds its own request. */
+function syntheticId(parentId: string | undefined): string {
+  return `req-${crypto.createHash("sha256").update(parentId ?? "").digest("hex").slice(0, 8)}`;
+}
+
+const isOpen = (job: CrewJob): boolean => job.status !== "done" && job.status !== "failed";
+
+function seedRound(job: CrewJob, kind: JobRoundKind): JobRound {
+  const running = job.status === "in_progress";
+  return {
+    round: 1,
+    kind,
+    startedAt: job.createdAt,
+    ...(running ? {} : { endedAt: job.updatedAt, usage: { ...job.usage } }),
+    ...(job.workspaceId ? { workspaceId: job.workspaceId } : {}),
+    ...(job.feedback === undefined ? {} : { feedback: capText(job.feedback) }),
+    ...(job.resultSummary === undefined || running ? {} : { resultText: capText(job.resultSummary) }),
+    ...(job.status === "failed" ? { failed: true as const } : {}),
+  };
+}
+
+export interface RequestMigrationReport {
+  created: number;
+  attached: number;
+  seeded: number;
+  settled: number;
+}
+
+function syntheticRequest(id: string, job: CrewJob, parentName: string | undefined): WorkRequest {
+  return {
+    id,
+    title: job.parentId ? `Jobs from ${parentName ?? job.parentId}` : UNASSIGNED_TITLE,
+    ...(job.parentId ? { orchestratorWorkspaceId: job.parentId } : {}),
+    status: "done",
+    links: [],
+    synthetic: true,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
+/** Widens a synthetic request to a job that just joined it. */
+function absorb(request: WorkRequest, job: CrewJob): void {
+  if (!request.synthetic) return;
+  if (isOpen(job)) request.status = "active";
+  request.createdAt = Math.min(request.createdAt, job.createdAt);
+  request.updatedAt = Math.max(request.updatedAt, job.updatedAt);
+}
+
+/**
+ * Gives every job a request (one synthetic request per parent, "Unassigned" without one) and jobs from before rounds
+ * their first round. Runs on every start: an unchanged state is left alone, a downgrade's leftovers are repaired.
+ */
+export function migrateRequests(state: {
+  requests: WorkRequest[];
+  jobs: CrewJob[];
+  workspaces: Workspace[];
+  crew: CrewMember[];
+}): RequestMigrationReport {
+  const report: RequestMigrationReport = { created: 0, attached: 0, seeded: 0, settled: 0 };
+  const known = new Set(state.requests.map((r) => r.id));
+  const made = new Map<string, WorkRequest>(state.requests.filter((r) => r.synthetic).map((r) => [r.id, r]));
+  const names = new Map(state.workspaces.map((w) => [w.id, w.name]));
+  const templates = new Map(state.crew.map((c) => [c.id, c.templateSlug]));
+  for (const job of state.jobs) {
+    if (job.rounds === undefined && job.status !== "todo") {
+      job.rounds = [seedRound(job, firstRoundKind(templates.get(job.crewId)))];
+      report.seeded++;
+    }
+    if (job.requestId !== undefined && known.has(job.requestId)) continue;
+    if (job.requestId === undefined) report.attached++;
+    job.requestId ??= syntheticId(job.parentId);
+    let request = made.get(job.requestId);
+    if (!request) {
+      request = syntheticRequest(job.requestId, job, names.get(job.parentId ?? ""));
+      made.set(request.id, request);
+      state.requests.push(request);
+      report.created++;
+    }
+    absorb(request, job);
+  }
+  report.settled = settleSynthetic(state);
+  if (requestsMigrated(report)) logEvent("info", "store", "requests_migrated", { ...report });
+  return report;
+}
+
+/** Nobody closes a synthetic request by hand, so it ends with its last job. */
+function settleSynthetic(state: { requests: WorkRequest[]; jobs: CrewJob[] }): number {
+  const busy = new Set(state.jobs.filter(isOpen).map((j) => j.requestId));
+  const over = state.requests.filter((r) => r.synthetic && r.status === "active" && !busy.has(r.id));
+  for (const r of over) r.status = "done";
+  return over.length;
+}
+
+export function requestsMigrated(report: RequestMigrationReport): boolean {
+  return Object.values(report).some((n) => n > 0);
+}
+
+// ---- Service ----
+
+export interface RequestHost {
+  state(): { requests: WorkRequest[]; jobs: CrewJob[] };
+  save(): void;
+  findWorkspace(ref: string): Workspace | undefined;
+}
+
+const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
+
+export class RequestService {
+  constructor(private readonly host: RequestHost) {}
+
+  list(status?: RequestStatus): WorkRequest[] {
+    const { requests } = this.host.state();
+    return status ? requests.filter((r) => r.status === status) : requests;
+  }
+
+  find(id: string | undefined): WorkRequest | undefined {
+    return id === undefined ? undefined : this.host.state().requests.find((r) => r.id === id);
+  }
+
+  require(id: string): WorkRequest {
+    const request = this.find(id);
+    if (!request) throw new NotFoundError(`Request not found: ${id}`);
+    return request;
+  }
+
+  /** The request new work joins: only an open one takes more. */
+  requireOpen(id: string): WorkRequest {
+    const request = this.require(id);
+    if (!isOpenRequest(request)) throw new ValidationError(`Request ${id} is ${request.status}; create a new one`);
+    return request;
+  }
+
+  /** The newest open request this workspace routes, else the one it works for itself. */
+  activeFor(ws: Workspace | undefined): WorkRequest | undefined {
+    if (!ws) return undefined;
+    const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r));
+    if (own) return own;
+    const joined = this.find(ws.requestId);
+    return joined && !joined.synthetic && isOpenRequest(joined) ? joined : undefined;
+  }
+
+  detail(id: string): RequestDetail {
+    const request = this.require(id);
+    // Jobs are kept newest first.
+    const jobs = this.host.state().jobs.filter((j) => j.requestId === id).reverse();
+    return { ...request, jobs };
+  }
+
+  create(opts: { title: unknown; source?: WorkSource; fromWorkspace?: string }): WorkRequest {
+    const title = parseLine(opts.title, "title", MAX_TITLE_CHARS);
+    const orchestrator = opts.fromWorkspace ? this.host.findWorkspace(opts.fromWorkspace) : undefined;
+    if (opts.fromWorkspace && !orchestrator) logEvent("warn", "requests", "orchestrator_gone", { workspaceId: opts.fromWorkspace });
+    const now = Date.now();
+    const request: WorkRequest = {
+      id: `req-${crypto.randomBytes(4).toString("hex")}`,
+      title,
+      ...(orchestrator ? { orchestratorWorkspaceId: orchestrator.id } : {}),
+      status: "active",
+      links: [],
+      ...(opts.source ? { source: opts.source } : {}),
+      createdAt: now,
+      updatedAt: now,
+    };
+    // Newest first, like jobs; activeFor relies on it.
+    this.host.state().requests.unshift(request);
+    this.host.save();
+    logEvent("info", "requests", "created", { requestId: request.id, orchestratorId: orchestrator?.id });
+    return request;
+  }
+
+  /** Records the outcome only: running jobs and workspaces are left alone. */
+  close(id: string, status: "done" | "cancelled", summary?: unknown): WorkRequest {
+    const request = this.require(id);
+    if (summary !== undefined && typeof summary !== "string") throw new ValidationError("summary must be a string");
+    const text = summary?.trim();
+    if (text && Buffer.byteLength(text, "utf8") > MAX_SUMMARY_BYTES) {
+      throw new ValidationError(`summary exceeds ${MAX_SUMMARY_BYTES} bytes`);
+    }
+    if (text) request.summary = text;
+    request.status = status;
+    return this.touch(request);
+  }
+
+  link(id: string, value: unknown): WorkRequest {
+    const request = this.require(id);
+    const link = parseLink(value);
+    if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
+    if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);
+    request.links.push(link);
+    return this.touch(request);
+  }
+
+  private touch(request: WorkRequest): WorkRequest {
+    request.updatedAt = Date.now();
+    this.host.save();
+    return request;
+  }
+}

@@ -42,6 +42,9 @@ import {
   type HerdrLink,
   type HerdrTerminalList,
   type BackgroundAgentList,
+  type WorkRequest,
+  type WorkSource,
+  type JobRoundKind,
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
@@ -108,6 +111,7 @@ import {
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
+import { RequestService, closeRound, firstRoundKind, followUpKind, openRound, recordRoundUsage, withoutRounds } from "./requests.js";
 import { KeymapStore } from "./keymap.js";
 
 export type EventListener = (event: ServerEvent) => void;
@@ -234,6 +238,7 @@ export class NakhodaHarness {
   readonly agentStatus: AgentStatusService;
   readonly hierarchy: AgentHierarchy;
   readonly spaces: SpaceService;
+  readonly requests: RequestService;
   private scheduler: PromptScheduler;
   readonly delivery: ScheduleDelivery;
   private readonly scheduleRuns: ScheduleRunTracker;
@@ -369,6 +374,11 @@ export class NakhodaHarness {
       accounts: () => this.ops.discoverAccounts(),
       emitSpaces: (spaces) => this.emit({ type: "spaces_updated", spaces }),
       emitWorkspace: (ws) => this.emit({ type: "workspace_updated", workspace: ws }),
+    });
+    this.requests = new RequestService({
+      state: () => this.store.getState(),
+      save: () => this.store.scheduleSave(),
+      findWorkspace: (ref) => this.findWorkspace(ref),
     });
     this.delivery = new ScheduleDelivery(new ChannelRegistry(this.store.dataDir));
     this.scheduleRuns = new ScheduleRunTracker({
@@ -590,6 +600,7 @@ export class NakhodaHarness {
       if (!ws || ws.backend === "chat") {
         job.status = "failed";
         job.resultSummary = "Interrupted: the daemon restarted while this job was running.";
+        closeRound(job, { text: job.resultSummary, failed: true });
         job.updatedAt = Date.now();
         changed = true;
       }
@@ -670,6 +681,10 @@ export class NakhodaHarness {
     }
   }
 
+  private emitJobs(): void {
+    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs.map(withoutRounds) });
+  }
+
   notify(
     title: string,
     body: string,
@@ -701,7 +716,7 @@ export class NakhodaHarness {
       workspaces: s.workspaces,
       spaces: s.spaces,
       crew: s.crew,
-      jobs: s.jobs,
+      jobs: s.jobs.map(withoutRounds),
       schedules: s.schedules,
       ops: this.opsCache,
       keymap: this.keymap.current(),
@@ -1059,6 +1074,12 @@ export class NakhodaHarness {
     claudeBg?: { id: string };
     /** Workspace that asked for this one (socket caller); its crew launch settings carry over like a parent's. */
     creator?: string;
+    /** Open request to join; by default the parent's active one. A job's workspace follows its job. */
+    request?: string;
+    /** Defaults to the request's source, then the parent's. */
+    source?: WorkSource;
+    /** Kind of the round a job's workspace starts. */
+    roundKind?: JobRoundKind;
   }): Promise<Workspace> {
     // Per-await durations, logged once per launch, failed ones too: a slow Launch must be attributable (#134).
     const started = Date.now();
@@ -1082,6 +1103,11 @@ export class NakhodaHarness {
     }
   }
 
+  private workspaceRequest(opts: { jobId?: string; request?: string }, parent: Workspace | null): WorkRequest | undefined {
+    if (opts.jobId) return this.requests.find(this.store.getState().jobs.find((j) => j.id === opts.jobId)?.requestId);
+    return opts.request ? this.requests.requireOpen(opts.request) : this.requests.activeFor(parent ?? undefined);
+  }
+
   private async launchWorkspace(
     opts: Parameters<NakhodaHarness["createWorkspace"]>[0],
     timed: Timed,
@@ -1091,6 +1117,8 @@ export class NakhodaHarness {
     const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent) : null;
     const space = this.workspaceSpace(parent, opts.space);
+    const request = this.workspaceRequest(opts, parent);
+    const source = opts.source ?? request?.source ?? parent?.source;
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
     if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space)) };
     // An attach must keep the config dir that holds the session, so the default-account pin is skipped.
@@ -1138,6 +1166,8 @@ export class NakhodaHarness {
       crewId: opts.crewId,
       ...(launchCrewId && !opts.crewId ? { launchCrewId } : {}),
       jobId: opts.jobId,
+      ...(request ? { requestId: request.id } : {}),
+      ...(source ? { source } : {}),
       parentId: parent?.id ?? null,
       ...(parent && opts.notifyParent === false ? { notifyParent: false } : {}),
       ...(parent && opts.outliveParent ? { outliveParent: true } : {}),
@@ -1214,7 +1244,10 @@ export class NakhodaHarness {
     this.store.getState().workspaces.unshift(ws);
     // Linked in the same step that lists it: a hook that arrives right away must find its job.
     const job = ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId) : undefined;
-    if (job) job.workspaceId = ws.id;
+    if (job) {
+      job.workspaceId = ws.id;
+      openRound(job, { kind: opts.roundKind ?? "implement", workspaceId: ws.id });
+    }
     if (ws.externalRef) {
       this.hierarchy.markSessionStarted(ws.id);
       this.rememberSessionBrief(ws, read.brief);
@@ -1559,10 +1592,11 @@ export class NakhodaHarness {
     if (!job) return;
     job.status = "review";
     job.resultSummary = summary.slice(0, 800);
-    job.usage = { ...ws.usage };
+    closeRound(job, { text: summary });
+    recordRoundUsage(job, ws);
     job.updatedAt = Date.now();
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
     this.notify(
       `Job ready for review: ${job.title}`,
       "Open Crew Board to Approve or Send Back with feedback.",
@@ -1588,10 +1622,11 @@ export class NakhodaHarness {
     if (!job) return;
     job.status = "failed";
     job.resultSummary = reason.slice(0, 800);
-    job.usage = { ...ws.usage };
+    closeRound(job, { text: reason, failed: true });
+    recordRoundUsage(job, ws);
     job.updatedAt = Date.now();
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
     this.notify(`Job failed: ${job.title}`, "Open Crew Board to retry it.", "error", ws.id);
     this.reportJobToParent(ws, `Job failed: ${job.title} (${job.id})\n\n${job.resultSummary}`);
   }
@@ -2343,6 +2378,10 @@ export class NakhodaHarness {
     parent?: string;
     /** The parent was defaulted by the client (CLI: NAKHODA_WORKSPACE); a stale one is dropped, not an error. */
     parentImplicit?: boolean;
+    /** Open request the job belongs to; by default the parent's active one. */
+    request?: string;
+    /** Defaults to the request's source, then the parent's. */
+    source?: WorkSource;
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
@@ -2353,6 +2392,8 @@ export class NakhodaHarness {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
       logEvent("warn", "harness", "job_implicit_parent_gone", { parent: opts.parent });
     }
+    const request = opts.request ? this.requests.requireOpen(opts.request) : this.requests.activeFor(parent);
+    const source = opts.source ?? request?.source ?? parent?.source;
     if (parent && !acceptsNotes(parent)) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace cannot receive notes: ${parent.name}`);
       logEvent("warn", "harness", "job_parent_cannot_receive", { parentId: parent.id });
@@ -2368,13 +2409,16 @@ export class NakhodaHarness {
       status: "todo",
       ...(parent ? { parentId: parent.id } : {}),
       worktree: opts.worktree === true ? true : undefined,
+      ...(request ? { requestId: request.id } : {}),
+      ...(source ? { source } : {}),
+      rounds: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
       usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
     };
     this.store.getState().jobs.unshift(job);
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
 
     if (opts.autoStart !== false) {
       try {
@@ -2403,7 +2447,7 @@ export class NakhodaHarness {
       job.updatedAt = Date.now();
     }
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
   }
 
   private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
@@ -2411,9 +2455,11 @@ export class NakhodaHarness {
     job.status = "failed";
     job.workspaceId ??= prev.workspaceId;
     job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
+    // Open only when the workspace came up and its first prompt failed.
+    closeRound(job, { text: job.resultSummary, failed: true });
     job.updatedAt = Date.now();
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
   }
 
   async startJob(jobId: string): Promise<CrewJob> {
@@ -2456,7 +2502,7 @@ export class NakhodaHarness {
     }
     // Running again, so it must be visible again.
     job.archivedAt = undefined;
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
     let ws: Workspace;
     const create = (p: string | undefined) =>
       this.createWorkspace({
@@ -2466,6 +2512,9 @@ export class NakhodaHarness {
         cwd: job.cwd,
         crewId: member.id,
         jobId: job.id,
+        source: job.source,
+        // A retry repeats the round that failed.
+        roundKind: job.rounds?.at(-1)?.kind ?? firstRoundKind(member.templateSlug),
         // The orchestrator being killed must not take a running implementer with it.
         ...(p ? { parent: p, outliveParent: true } : {}),
         worktree: job.worktree === true,
@@ -2494,7 +2543,7 @@ export class NakhodaHarness {
     job.engine = ws.engine;
     if (ws.worktree) job.worktreeInfo = ws.worktree;
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
     return job;
   }
 
@@ -2507,6 +2556,7 @@ export class NakhodaHarness {
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (decision === "approve") {
       job.status = "done";
+      closeRound(job);
       job.updatedAt = Date.now();
     } else {
       const text = feedback?.trim();
@@ -2523,13 +2573,17 @@ export class NakhodaHarness {
         `Review feedback — please address and re-verify:\n${text}`
       );
       // Interrupted while the feedback was being pasted: nothing runs, so it stays in review.
-      if (ws.backend === "chat" || ws.status === "working" || ws.status === "blocked") job.status = "in_progress";
+      if (ws.backend === "chat" || ws.status === "working" || ws.status === "blocked") {
+        job.status = "in_progress";
+        const template = this.store.getState().crew.find((c) => c.id === job.crewId)?.templateSlug;
+        openRound(job, { kind: followUpKind(job, firstRoundKind(template)), workspaceId: ws.id, feedback: text });
+      }
       job.archivedAt = undefined;
       job.feedback = text;
       job.updatedAt = Date.now();
     }
     this.store.scheduleSave();
-    this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+    this.emitJobs();
     return job;
   }
 
@@ -2557,7 +2611,7 @@ export class NakhodaHarness {
     if (fresh.length > 0) {
       for (const job of fresh) job.archivedAt = Date.now();
       this.store.scheduleSave();
-      this.emit({ type: "jobs_updated", jobs: this.store.getState().jobs });
+      this.emitJobs();
       logEvent("info", "crew", "jobs_archived", { jobIds: fresh.map((j) => j.id) });
     }
     return jobs.map((j) => this.archivedJob(j));

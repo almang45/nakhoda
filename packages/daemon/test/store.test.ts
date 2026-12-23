@@ -105,7 +105,7 @@ describe("DataStore", () => {
   it("loads existing state and defaults missing collections", async () => {
     await fs.writeFile(
       path.join(dir, "state.json"),
-      JSON.stringify({ jobs: [{ id: "job-1" }] }),
+      JSON.stringify({ jobs: [{ id: "job-1", requestId: "req-1", rounds: [] }], requests: [{ id: "req-1" }] }),
       "utf8"
     );
     const store = new DataStore(dir);
@@ -114,10 +114,11 @@ describe("DataStore", () => {
       workspaces: [],
       spaces: [],
       crew: [],
-      jobs: [{ id: "job-1" }],
+      jobs: [{ id: "job-1", requestId: "req-1", rounds: [] }],
       schedules: [],
       settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true },
       watches: [],
+      requests: [{ id: "req-1" }],
     });
   });
 

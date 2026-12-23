@@ -1,4 +1,5 @@
 import type { ArchivedJob } from "@nakhoda/shared";
+import { takeWorkFlag } from "./requestCommands.js";
 
 type SocketCall = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -11,7 +12,7 @@ interface CommandIo {
 /** `job add` created the job but it is queued (every profile over cap), so it is not running. */
 export const EXIT_JOB_QUEUED = 75;
 
-const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]\n  exit 75: job created but queued (all profiles over cap); it does not run until restarted";
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  exit 75: job created but queued (all profiles over cap); it does not run until restarted";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 const RM_USAGE = "Usage: nakhoda job rm <job-id>...\n  archives done or failed jobs; their workspaces are left alone";
 const PRUNE_USAGE = "Usage: nakhoda job prune [--older-than 30d] [--dry-run]\n  archives done or failed jobs last updated before the cutoff (hours or days: 12h, 30d)";
@@ -39,6 +40,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   let parent: string | undefined;
   let noParent = false;
   let parentImplicit = false;
+  const work: Record<string, unknown> = {};
   for (let i = hasInstructions ? 1 : 0; i < rest.length; i++) {
     if (rest[i] === "--crew") {
       crewId = rest[++i];
@@ -48,6 +50,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
       parent = rest[++i];
       if (!parent || parent.startsWith("-")) throw new Error(`--parent needs a workspace\n${JOB_USAGE}`);
     } else if (rest[i] === "--no-parent") noParent = true;
+    else if (takeWorkFlag(rest, i, work, JOB_USAGE)) i++;
     else throw new Error(`Unknown argument: ${rest[i]}\n${JOB_USAGE}`);
   }
   if (parent && noParent) throw new Error("--parent and --no-parent are mutually exclusive");
@@ -56,7 +59,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
     parent = fromWorkspace;
     parentImplicit = true;
   }
-  const job = (await call("job.add", { title, instructions, crewId, cwd, worktree, parent, parentImplicit })) as {
+  const job = (await call("job.add", { title, instructions, crewId, cwd, worktree, parent, parentImplicit, ...work })) as {
     waitingReason?: string;
   };
   io.log(JSON.stringify(job, null, 2));

@@ -1,0 +1,111 @@
+import { describe, expect, it, vi } from "vitest";
+import { runJobCommand } from "../src/jobCommands.js";
+import { runRequestCommand } from "../src/requestCommands.js";
+
+const REQ = { id: "req-1", title: "jobs-PROJ-1", status: "active", links: [], source: { kind: "jira", ref: "PROJ-1" } };
+
+function run(argv: string[], reply: unknown = REQ, from = "ws-me") {
+  const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => reply);
+  const lines: string[] = [];
+  return { call, lines, done: runRequestCommand(argv, call, { log: (l) => lines.push(l) }, from) };
+}
+
+describe("nakhoda request", () => {
+  it("ignores other commands", async () => {
+    await expect(run(["job", "add"]).done).resolves.toBe(false);
+  });
+
+  it("creates one from the calling workspace, with its source", async () => {
+    const { call, lines, done } = run(["request", "new", "jobs-PROJ-1", "--source", "jira:PROJ-1", "--source-url", "https://e.com/1"]);
+    await done;
+    expect(call).toHaveBeenCalledWith("request.new", { title: "jobs-PROJ-1", source: "jira:PROJ-1", sourceUrl: "https://e.com/1", fromWorkspace: "ws-me" });
+    expect(lines[0]).toMatch(/^req-1 {2}active .*jobs-PROJ-1 · jira:PROJ-1$/);
+  });
+
+  it("lists by status, also when empty", async () => {
+    const { call, lines, done } = run(["request", "ls", "--status", "done"], []);
+    await done;
+    expect(call).toHaveBeenCalledWith("request.list", { status: "done" });
+    expect(lines).toEqual(["No requests."]);
+  });
+
+  it("shows jobs with one line per round, or everything as JSON", async () => {
+    const detail = {
+      ...REQ,
+      summary: "All good",
+      source: { ...REQ.source, url: "https://e.com/1" },
+      links: [{ kind: "pr", ref: "acme/app#7", url: "https://github.com/acme/app/pull/7" }],
+      jobs: [
+        {
+          id: "job-1",
+          title: "Fix",
+          status: "in_progress",
+          crewId: "c1",
+          rounds: [
+            { round: 1, kind: "implement", startedAt: 1, endedAt: 2, resultText: "Built it\nmore" },
+            { round: 2, kind: "fix", startedAt: 3, endedAt: 4, failed: true },
+            { round: 3, kind: "fix", startedAt: 5 },
+          ],
+        },
+      ],
+    };
+    const text = run(["request", "show", "req-1"], detail);
+    await text.done;
+    expect(text.lines.join("\n")).toContain("pr: acme/app#7 https://github.com/acme/app/pull/7");
+    expect(text.lines).toEqual(
+      expect.arrayContaining(["    1. implement (ended): Built it", "    2. fix (failed)", "    3. fix (running)", "\nAll good"])
+    );
+    const json = run(["request", "show", "req-1", "--json"], detail);
+    await json.done;
+    expect(JSON.parse(json.lines[0])).toEqual(detail);
+  });
+
+  it("closes with an optional summary, cancels and links", async () => {
+    const closed = run(["request", "done", "req-1", "Merged", "in #7"]);
+    await closed.done;
+    expect(closed.call).toHaveBeenCalledWith("request.done", { id: "req-1", summary: "Merged in #7" });
+    const cancelled = run(["request", "cancel", "req-1"]);
+    await cancelled.done;
+    expect(cancelled.call).toHaveBeenCalledWith("request.cancel", { id: "req-1", summary: undefined });
+    const linked = run(["request", "link", "req-1", "pr:acme/app#7"]);
+    await linked.done;
+    expect(linked.call).toHaveBeenCalledWith("request.link", { id: "req-1", link: "pr:acme/app#7" });
+  });
+
+  it.each([
+    [["request", "new"]],
+    [["request", "new", "--source", "x"]],
+    [["request", "new", "T", "--source"]],
+    [["request", "new", "T", "--request", "req-1"]],
+    [["request", "new", "T", "--bogus", "x"]],
+    [["request", "ls", "done"]],
+    [["request", "show"]],
+    [["request", "show", "req-1", "--yaml"]],
+    [["request", "done", "req-1", "--force"]],
+    [["request", "link", "req-1"]],
+    [["request", "drop", "req-1"]],
+  ])("refuses %j without calling the daemon", async (argv) => {
+    const { call, done } = run(argv);
+    await expect(done).rejects.toThrow(/Usage: nakhoda request/);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("prints usage", async () => {
+    const { call, lines, done } = run(["request", "show", "--help"]);
+    await done;
+    expect(lines[0]).toMatch(/^Usage: nakhoda request/);
+    expect(call).not.toHaveBeenCalled();
+  });
+});
+
+describe("nakhoda job add --request", () => {
+  it("passes the request and source on, and leaves them out by default", async () => {
+    const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => ({ id: "job-1" }));
+    const io = { log: () => undefined };
+    await runJobCommand(["job", "add", "T", "do", "--request", "req-1", "--source", "PROJ-1", "--crew", "c1"], call, io, "/repo", "");
+    expect(call).toHaveBeenLastCalledWith("job.add", expect.objectContaining({ request: "req-1", source: "PROJ-1", crewId: "c1" }));
+    await runJobCommand(["job", "add", "T"], call, io, "/repo", "");
+    expect(call.mock.lastCall?.[1]).not.toHaveProperty("request");
+    await expect(runJobCommand(["job", "add", "T", "--request"], call, io, "/repo", "")).rejects.toThrow("--request needs a value");
+  });
+});

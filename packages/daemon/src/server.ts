@@ -33,6 +33,8 @@ import { DeliveryError } from "./delivery/transport.js";
 import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
+import { handleRequestRoute, handleRequestSocketCommand, isRequestCommandHandled, optionalRequestId } from "./requestRoutes.js";
+import { parseSource, withoutRounds } from "./requests.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { parseWatchRequest } from "./watch.js";
 import { parseUsageRange } from "./usage.js";
@@ -352,6 +354,8 @@ export async function startServer(options: {
           worktree: parseOptionalBool(body.worktree, "worktree"),
           templateSlug: optionalTemplateSlug(body.templateSlug),
           space: optionalSpaceRef(body.space),
+          request: optionalRequestId(body.request),
+          source: parseSource(body),
         });
         sendJson(res, 201, ws);
         return;
@@ -542,7 +546,7 @@ export async function startServer(options: {
       }
 
       if (pathname === "/api/jobs" && req.method === "GET") {
-        sendJson(res, 200, harness.store.getState().jobs);
+        sendJson(res, 200, harness.store.getState().jobs.map(withoutRounds));
         return;
       }
 
@@ -557,8 +561,10 @@ export async function startServer(options: {
           worktree: parseOptionalBool(body.worktree, "worktree"),
           parent: optionalString(body.parent),
           parentImplicit: body.parentImplicit === true,
+          request: optionalRequestId(body.request),
+          source: parseSource(body),
         });
-        sendJson(res, 201, job);
+        sendJson(res, 201, withoutRounds(job));
         return;
       }
 
@@ -575,7 +581,7 @@ export async function startServer(options: {
         const jobId = decodeURIComponent(jobMatch[1]);
         const action = jobMatch[2];
         if (action === "start") {
-          sendJson(res, 200, await harness.startJob(jobId));
+          sendJson(res, 200, withoutRounds(await harness.startJob(jobId)));
           return;
         }
         if (action === "review") {
@@ -584,10 +590,8 @@ export async function startServer(options: {
           sendJson(
             res,
             200,
-            await harness.reviewJob(
-              jobId,
-              decision,
-              typeof body.feedback === "string" ? body.feedback : undefined
+            withoutRounds(
+              await harness.reviewJob(jobId, decision, typeof body.feedback === "string" ? body.feedback : undefined)
             )
           );
           return;
@@ -749,6 +753,12 @@ export async function startServer(options: {
       const spaceRoute = await handleSpaceRoute(harness, req.method ?? "GET", pathname, () => readBody(req));
       if (spaceRoute) {
         sendJson(res, spaceRoute.status, spaceRoute.data);
+        return;
+      }
+
+      const requestRoute = await handleRequestRoute(harness, req.method ?? "GET", url, () => readBody(req));
+      if (requestRoute) {
+        sendJson(res, requestRoute.status, requestRoute.data);
         return;
       }
 
@@ -1185,6 +1195,8 @@ async function handleSocketCommand(
         templateSlug: optionalTemplateSlug(args.templateSlug),
         space: optionalSpaceRef(args.space),
         creator: optionalString(args.fromWorkspace),
+        request: optionalRequestId(args.request),
+        source: parseSource(args),
       });
     case "report": {
       const from = optionalString(args.fromWorkspace);
@@ -1238,10 +1250,10 @@ async function handleSocketCommand(
     case "crew":
       return {
         crew: crewForSocket(harness.store.getState().crew),
-        jobs: harness.store.getState().jobs.filter((j) => args.all === true || j.archivedAt === undefined),
+        jobs: harness.store.getState().jobs.filter((j) => args.all === true || j.archivedAt === undefined).map(withoutRounds),
       };
     case "job.add":
-      return harness.addJob({
+      return withoutRounds(await harness.addJob({
         title: String(args.title || "Untitled Job"),
         instructions: String(args.instructions || ""),
         crewId: String(args.crewId || harness.store.getState().crew[0]?.id || ""),
@@ -1249,9 +1261,11 @@ async function handleSocketCommand(
         worktree: parseOptionalBool(args.worktree, "worktree"),
         parent: optionalString(args.parent),
         parentImplicit: args.parentImplicit === true,
-      });
+        request: optionalRequestId(args.request),
+        source: parseSource(args),
+      }));
     case "job.send_back":
-      return harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""));
+      return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || "")));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
       return harness.archiveJobs(args.jobIds.map(String));
@@ -1290,6 +1304,8 @@ async function handleSocketCommand(
       // The control socket is 0600-gated, so handing the login URL to the local user is safe.
       return { url: login };
     default: {
+      const requestResult = handleRequestSocketCommand(harness, cmd, args);
+      if (isRequestCommandHandled(requestResult)) return requestResult;
       const spaceResult = await handleSpaceSocketCommand(harness, cmd, args);
       if (isSpaceCommandHandled(spaceResult)) return spaceResult;
       const result = await handleKnowledgeSocketCommand(harness, cmd, args);
