@@ -9,7 +9,7 @@ const MAX_WORKDIRS = 50;
 const MAX_PATH_CHARS = 4096;
 
 export function defaultSettings(): NakhodaSettings {
-  return { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat" };
+  return { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true };
 }
 
 /** An absolute, normalized directory path (a leading ~ means home), or null when the value is unusable. */
@@ -64,7 +64,7 @@ export function normalizeSettings(raw: unknown): NakhodaSettings {
   } else if (disabled !== undefined) {
     logEvent("warn", "settings", "invalid_disabled_mods_dropped", { type: typeof disabled });
   }
-  for (const key of ["projectMap", "projectBrief"] as const) {
+  for (const key of ["projectMap", "projectBrief", "childrenRemoteControl"] as const) {
     const v = (raw as Record<string, unknown>)[key];
     if (typeof v === "boolean") settings[key] = v;
     else if (v !== undefined) logEvent("warn", "settings", "invalid_flag_dropped", { key, type: typeof v });
@@ -75,7 +75,7 @@ export function normalizeSettings(raw: unknown): NakhodaSettings {
   return settings;
 }
 
-const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend"]);
+const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl"]);
 
 /**
  * Validates a settings PATCH body. `defaultClaudeAccount` takes a discovered profile name, or
@@ -88,7 +88,7 @@ export function parseSettingsPatch(body: Record<string, unknown>, accounts: stri
   if ("defaultClaudeAccount" in body) patch.defaultClaudeAccount = parseDefaultAccount(body.defaultClaudeAccount, accounts);
   if ("workdirs" in body) patch.workdirs = parseWorkdirs(body.workdirs);
   if ("disabledMods" in body) patch.disabledMods = parseDisabledMods(body.disabledMods);
-  for (const key of ["projectMap", "projectBrief"] as const) {
+  for (const key of ["projectMap", "projectBrief", "childrenRemoteControl"] as const) {
     if (!(key in body)) continue;
     if (typeof body[key] !== "boolean") throw new ValidationError(`${key} must be true or false`);
     patch[key] = body[key];

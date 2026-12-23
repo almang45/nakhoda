@@ -25,6 +25,7 @@ const settings = (over: Partial<NakhodaSettings> = {}): NakhodaSettings => ({
   projectMap: true,
   projectBrief: true,
   childrenBackend: "chat",
+  childrenRemoteControl: true,
   ...over,
 });
 
@@ -68,6 +69,14 @@ describe("SettingsView", () => {
     fireEvent.change(select, { target: { value: "tmux" } });
     await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenBackend: "tmux" }));
     await waitFor(() => expect(select.value).toBe("tmux"));
+  });
+
+  it("switches Remote Control for child agents", async () => {
+    render(<SettingsView ops={null} />);
+    const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: /Remote Control/ });
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenRemoteControl: false }));
   });
 
   it("switches a mod off", async () => {

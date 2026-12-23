@@ -217,9 +217,11 @@ export function sessionLabel(name: string): string {
 }
 
 /** The name `claude agents` and /resume show; the `=` form keeps a label starting with "-" from being read as a flag. */
-export function claudeNameArgs(name: string | undefined): string[] {
+export function claudeNameArgs(name: string | undefined, remoteControl = false): string[] {
   const label = sessionLabel(name ?? "");
-  return label ? [`--name=${label}`] : [];
+  if (!label) return [];
+  // `claude agents` lists the first name, the Claude apps the second.
+  return [`--name=${label}`, ...(remoteControl ? [`--remote-control=${label}`] : [])];
 }
 
 /** A crew member's launch settings, already validated (crewEdit.ts parsers). */
@@ -239,7 +241,7 @@ export function claudeToolArgs(launch: CrewLaunch | undefined): string[] {
 
 export function engineCommand(
   engine: AgentEngine,
-  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; name?: string; crew?: Pick<CrewLaunch, "allowedTools" | "disallowedTools"> } = {}
+  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; name?: string; remoteControl?: boolean; crew?: Pick<CrewLaunch, "allowedTools" | "disallowedTools"> } = {}
 ): string[] {
   const home = os.homedir();
   const profile = claudeProfileFromEngine(engine);
@@ -247,7 +249,7 @@ export function engineCommand(
     ...claudeMcpArgs(opts.claudeMcpConfigPath),
     ...claudeSettingsArgs(opts.claudeSettingsPath),
     ...claudeToolArgs(opts.crew),
-    ...claudeNameArgs(opts.name),
+    ...claudeNameArgs(opts.name, opts.remoteControl),
   ];
   // Crew env never goes here: a command line shows in ps, pane_start_command and "Command failed" errors (tmux gets it via -e).
   if (profile) {

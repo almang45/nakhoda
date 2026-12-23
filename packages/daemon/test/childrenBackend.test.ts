@@ -31,6 +31,14 @@ describe("childrenBackend setting", () => {
     expect(parseSettingsPatch({ childrenBackend: "tmux" }, [])).toEqual({ childrenBackend: "tmux" });
     expect(() => parseSettingsPatch({ childrenBackend: "screen" }, [])).toThrow(/chat or tmux/);
   });
+
+  it("has Remote Control for children on unless it is switched off", () => {
+    expect(normalizeSettings({}).childrenRemoteControl).toBe(true);
+    expect(normalizeSettings({ childrenRemoteControl: false }).childrenRemoteControl).toBe(false);
+    expect(normalizeSettings({ childrenRemoteControl: "no" }).childrenRemoteControl).toBe(true);
+    expect(parseSettingsPatch({ childrenRemoteControl: false }, [])).toEqual({ childrenRemoteControl: false });
+    expect(() => parseSettingsPatch({ childrenRemoteControl: 1 }, [])).toThrow(/true or false/);
+  });
 });
 
 describe("children on tmux", () => {
@@ -389,6 +397,79 @@ describe("children on tmux", () => {
       internals().reconcileAfterRestart();
       expect(old.usageAt).toBeGreaterThan(0);
       expect(running.usageAt).toBeUndefined();
+    });
+  });
+
+  describe("Remote Control", () => {
+    const commands = () => tmux().createSession.mock.calls.map(([opts]) => opts.command);
+    const remote = (command: string[]) => command.filter((arg) => arg.startsWith("--remote-control"));
+
+    it("names a tmux child of an agent in the Claude apps like in `claude agents`, and nothing else", async () => {
+      const parent = await boss();
+      await start(parent.id);
+      expect(remote(commands()[0])).toEqual(["--remote-control=Rina: T"]);
+      expect(commands()[0]).toContain("--name=Rina: T");
+      await start();
+      await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await harness.createWorkspace({ engine: "agy", backend: "tmux", cwd: dir, parent: parent.id });
+      harness.store.getState().settings.childrenRemoteControl = false;
+      await start(parent.id);
+      expect(commands().slice(1).flatMap(remote)).toEqual([]);
+      expect(commands()).toHaveLength(5);
+    });
+
+    it("keeps it when the child's session is resumed", async () => {
+      const { ws } = await start((await boss()).id);
+      await hook(ws, "SessionStart");
+      await harness.ensureTerminalSession(ws, "resume");
+      expect(tmux().ensureSession.mock.calls[0][0].command).toEqual(expect.arrayContaining([`--resume=${SESSION}`, "--remote-control=Rina: T"]));
+    });
+
+    describe("when Claude did not connect it", () => {
+      const check = (at: number) => (harness as unknown as { checkRemoteControl(now: number): Promise<void> }).checkRemoteControl(at);
+      const record = async (name: string, fields: object) => {
+        await fs.mkdir(path.join(dir, "sessions"), { recursive: true });
+        await fs.writeFile(path.join(dir, "sessions", name), JSON.stringify({ sessionId: SESSION, updatedAt: 1, ...fields }));
+      };
+      /** A started child, past its time to connect. */
+      const launched = async () => {
+        await fs.mkdir(path.join(dir, "projects", "p"), { recursive: true });
+        transcript = path.join(dir, "projects", "p", `${SESSION}.jsonl`);
+        const { ws } = await start((await boss()).id);
+        const now = Date.now();
+        await check(now + 60_000);
+        await hook(ws, "UserPromptSubmit");
+        await check(now);
+        await check(now + 1000);
+        expect(ws.remoteControl).toBeUndefined();
+        return { ws, late: now + 60_000 };
+      };
+
+      it("warns and marks the workspace until its next launch", async () => {
+        await record("1.json", { bridgeSessionId: "old", updatedAt: 0 });
+        await record("2.json", { bridgeSessionId: null });
+        await fs.writeFile(path.join(dir, "sessions", "3.json"), "{half");
+        const { ws, late } = await launched();
+        const log = vi.mocked(process.stderr.write);
+        log.mockClear();
+        await check(late);
+        expect(ws).toMatchObject({ remoteControl: "off", status: "working" });
+        expect(log.mock.calls.filter(([line]) => String(line).includes("remote_control_off"))).toHaveLength(1);
+        tmux().ensureSession.mockResolvedValueOnce(true);
+        await harness.ensureTerminalSession(ws, "resume");
+        expect(ws.remoteControl).toBeUndefined();
+      });
+
+      it.each([
+        ["it is connected", { bridgeSessionId: "s1" }],
+        ["Claude has no record of the session", { sessionId: "other" }],
+        ["there are no records at all", null],
+      ])("says nothing when %s", async (_name, fields) => {
+        if (fields) await record("1.json", fields);
+        const { ws, late } = await launched();
+        await check(late);
+        expect(ws.remoteControl).toBeUndefined();
+      });
     });
   });
 

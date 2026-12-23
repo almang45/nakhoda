@@ -84,6 +84,7 @@ import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
 import { serialized } from "./git/repoLock.js";
+import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
@@ -116,6 +117,8 @@ const OPS_POLL_MS = 15_000;
 const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
+// Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
+const REMOTE_CONNECT_MS = 30_000;
 
 const DEFAULT_MAX_MESSAGES = 500;
 
@@ -258,6 +261,8 @@ export class NakhodaHarness {
   private readonly keptAfterExit = new Set<string>();
   /** tmux jobs whose finished turn is being read from the transcript, by workspace id. */
   private readonly turnEnds = new Map<string, TurnEnd>();
+  /** Sessions started with Remote Control whose link is still to be checked: when to look, null until Claude has started. */
+  private readonly remoteChecks = new Map<string, number | null>();
   private readonly transcriptSnapshotAt = new Map<string, number>();
   /**
    * Per Claude chat: the system prompt its session began with, the latest context it was told about, and
@@ -412,9 +417,35 @@ export class NakhodaHarness {
       await this.agentStatus.pollScreens(this.store.getState().workspaces, sessions, (name) =>
         this.tmux.captureScreen(name, 0)
       );
+      await this.checkRemoteControl();
     } catch (err) {
       logEvent("error", "harness", "status_poll_failed", { error: errorMessage(err) });
     }
+  }
+
+  /** Remote Control is per account and Claude starts without it when it is off, so say once that a child has none. */
+  private async checkRemoteControl(now = Date.now()): Promise<void> {
+    for (const [id, due] of this.remoteChecks) {
+      const ws = this.findWorkspace(id);
+      if (!ws || ws.agentExited) {
+        this.remoteChecks.delete(id);
+        continue;
+      }
+      if (!ws.transcriptPath || !ws.sessionId) continue;
+      if (due === null) this.remoteChecks.set(id, now + REMOTE_CONNECT_MS);
+      if (due === null || now < due) continue;
+      this.remoteChecks.delete(id);
+      if ((await remoteControlConnected(ws.transcriptPath, ws.sessionId)) !== false) continue;
+      ws.remoteControl = "off";
+      logEvent("warn", "harness", "remote_control_off", { workspaceId: id, account: ws.account });
+      this.emit({ type: "workspace_updated", workspace: ws });
+      this.store.scheduleSave();
+    }
+  }
+
+  /** Children only: their parent started them, so the user may be anywhere when they need an answer. */
+  private wantsRemoteControl(ws: Pick<Workspace, "engine" | "parentId" | "claudeBg">): boolean {
+    return this.store.getState().settings.childrenRemoteControl && Boolean(ws.parentId) && isClaudeEngine(ws.engine) && !ws.claudeBg;
   }
 
   /** Follows panes whose agent exited into a shell, and closes workspaces whose shell was exited. */
@@ -706,6 +737,7 @@ export class NakhodaHarness {
       ...(patch.projectMap === undefined ? {} : { projectMap: patch.projectMap }),
       ...(patch.projectBrief === undefined ? {} : { projectBrief: patch.projectBrief }),
       ...(patch.childrenBackend === undefined ? {} : { childrenBackend: patch.childrenBackend }),
+      ...(patch.childrenRemoteControl === undefined ? {} : { childrenRemoteControl: patch.childrenRemoteControl }),
     });
     await this.refreshOps();
     return this.getSettings();
@@ -781,7 +813,7 @@ export class NakhodaHarness {
 
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
   private async sessionCommand(
-    ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId">,
+    ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId" | "parentId">,
     contextFile: string,
     promptFile?: string
   ): Promise<string[]> {
@@ -936,12 +968,13 @@ export class NakhodaHarness {
   }
 
   /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
-  private agentCommand(ws: Pick<Workspace, "name" | "engine" | "crewId" | "jobId">, contextFile: string, extraArgs: string[] = [], promptFile?: string): string[] {
+  private agentCommand(ws: Pick<Workspace, "name" | "engine" | "crewId" | "jobId" | "parentId">, contextFile: string, extraArgs: string[] = [], promptFile?: string): string[] {
     const command = engineCommand(ws.engine, {
       claudeSettingsPath: this.agentStatus.claudeSettingsPath,
       claudeMcpConfigPath: this.mapMcpConfigPath(),
       crew: this.crewLaunchFor(ws),
       name: this.sessionNameFor(ws),
+      remoteControl: this.wantsRemoteControl(ws),
     });
     // The context wrapper appends its flag after these, so extra args reach the agent intact.
     // A changed brief is pointed to in this file, which lies outside the cwd.
@@ -1184,6 +1217,7 @@ export class NakhodaHarness {
     if (ws.externalRef) {
       this.hierarchy.markSessionStarted(ws.id);
       this.rememberSessionBrief(ws, read.brief);
+      if (this.wantsRemoteControl(ws)) this.remoteChecks.set(ws.id, null);
     }
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
@@ -1681,7 +1715,11 @@ export class NakhodaHarness {
         command,
         sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
       });
-      if (created) this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
+      if (created) {
+        this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
+        ws.remoteControl = undefined;
+        if (!asShell && this.wantsRemoteControl(ws)) this.remoteChecks.set(ws.id, null);
+      }
     }
     if (created || ws.externalRef !== sessionName) {
       logEvent("info", "harness", "terminal_session_created", { workspaceId: ws.id, session: sessionName });

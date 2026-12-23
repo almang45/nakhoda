@@ -124,6 +124,9 @@ describe("crew launch args", () => {
     expect(claudeNameArgs("x".repeat(79) + "😀😀")).toEqual([`--name=${"x".repeat(79)}…`]);
     expect(claudeNameArgs(`${"x".repeat(78)}😀yz`)).toEqual([`--name=${"x".repeat(78)}😀…`]);
     expect(claudeNameArgs(" \n ")).toEqual([]);
+    expect(claudeNameArgs(" \n ", true)).toEqual([]);
+    expect(engineCommand("claude", { name: "Kart: a\nb", remoteControl: true })).toEqual(["claude", "--name=Kart: a b", "--remote-control=Kart: a b"]);
+    expect(engineCommand("agy", { name: "x", remoteControl: true })).toEqual(["agy"]);
     expect(engineCommand("claude", { name: "-p; rm $HOME" })).toEqual(["claude", "--name=-p; rm $HOME"]);
     expect(engineCommand("agy", { name: "n" })).toEqual(["agy"]);
     expect(claudeChatArgs("hi", "sess-1", { sessionName: "boss" })).toEqual(expect.arrayContaining(["--resume", "--name=boss"]));

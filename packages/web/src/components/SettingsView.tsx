@@ -115,7 +115,12 @@ function AccountSection({
   );
 }
 
-function ChildrenBackendSection({ current, busy, save }: Readonly<{ current: RuntimeBackend; busy: boolean; save: Save }>) {
+function ChildrenBackendSection({
+  current,
+  remoteControl,
+  busy,
+  save,
+}: Readonly<{ current: RuntimeBackend; remoteControl: boolean; busy: boolean; save: Save }>) {
   return (
     <Section
       title="Crew jobs and child agents"
@@ -131,6 +136,20 @@ function ChildrenBackendSection({ current, busy, save }: Readonly<{ current: Run
         <option value="chat">Chat (one Claude process per turn)</option>
         <option value="tmux">tmux (a live Claude terminal you can attach to)</option>
       </select>
+      <label className="mt-3 flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-100">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-describedby="children-remote-control-hint"
+          checked={remoteControl}
+          disabled={busy}
+          onChange={(e) => void save({ childrenRemoteControl: e.target.checked })}
+        />
+        Remote Control for child agents on tmux
+      </label>
+      <p id="children-remote-control-hint" className="mt-0.5 text-[11px] text-slate-500">
+        Reach them from the Claude apps. While connected, Anthropic stores their transcript.
+      </p>
     </Section>
   );
 }
@@ -305,7 +324,12 @@ export function SettingsView({ ops, keyboard }: Readonly<Props>) {
               busy={busy}
               save={save}
             />
-            <ChildrenBackendSection current={settings.childrenBackend} busy={busy} save={save} />
+            <ChildrenBackendSection
+              current={settings.childrenBackend}
+              remoteControl={settings.childrenRemoteControl}
+              busy={busy}
+              save={save}
+            />
             <WorkdirsSection workdirs={settings.workdirs} busy={busy} save={save} />
             <ModsSection disabled={settings.disabledMods} busy={busy} save={save} />
           </>

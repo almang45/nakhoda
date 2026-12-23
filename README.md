@@ -379,6 +379,12 @@ Claude's own transcript and match the chat path. Differences from chat:
 - `nakhoda send --wait` returns no reply for a tmux child; use `nakhoda wait --children`.
 - Claude asks once whether to trust a new folder, and the job stays `blocked` until someone answers.
 
+`childrenRemoteControl` (default `true`, Settings page or `PATCH /api/settings`) starts the tmux Claude children of an
+agent with `--remote-control`, so the Claude desktop, mobile and web apps list them under the name `claude agents` shows.
+Workspaces without a parent, chat children and other engines never get it. While connected, Anthropic stores the session's
+transcript; switch it off if that is not allowed for your code. Remote Control is per account: when Claude does not connect
+it, the child runs on, its row shows `remote: off` and the daemon logs `remote_control_off`.
+
 ### Permission approvals
 
 For hook-driven Claude sessions, a `PermissionRequest` hook waits for a decision from the Web UI, which

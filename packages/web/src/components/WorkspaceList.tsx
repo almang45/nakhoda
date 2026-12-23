@@ -97,6 +97,11 @@ function Row({
                 <Terminal className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
               )}
               <span className="truncate">{w.activity}</span>
+              {w.remoteControl === "off" && (
+                <span className="shrink-0 text-slate-500" title="Claude did not connect Remote Control: it may be off for this account or organization">
+                  · remote: off
+                </span>
+              )}
             </div>
           </div>
         </button>
