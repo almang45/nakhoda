@@ -268,6 +268,22 @@ describe("DataStore", () => {
     expect(flush).toHaveBeenCalledTimes(2);
   });
 
+  it("does not hold a new change back until the retry of a failed save", async () => {
+    vi.useFakeTimers();
+    const store = new DataStore(dir);
+    await store.init();
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(flush).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(flush).toHaveBeenCalledTimes(2);
+  });
+
   describe("corrupt state.json", () => {
     const corrupt = '{"workspaces": [ {"id": "ws-1"'; // truncated write
 

@@ -123,6 +123,37 @@ describe("TerminalPane after an exit", () => {
     expect(screen.getByText("New session")).toBeTruthy();
   });
 
+  it("brings Resume back after a failed request and once the session is free again", async () => {
+    vi.useFakeTimers();
+    try {
+      getResumeInfo
+        .mockRejectedValueOnce(new Error("Failed to fetch"))
+        .mockResolvedValueOnce({ live: false, resumable: false, reason: 'The Claude session continues in "next round"' });
+      const { unmount } = render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText(/Failed to fetch/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(screen.getByText(/continues in "next round"/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(screen.getByText("Resume")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(getResumeInfo).toHaveBeenCalledTimes(3);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks again when the agent exits while the pane is disconnected", async () => {
+    getResumeInfo.mockResolvedValue({ live: true, resumable: false });
+    const { rerender } = render(<TerminalPane workspace={base} />);
+    act(() => sockets[0].onclose?.());
+    await screen.findByText("Reattach");
+    getResumeInfo.mockResolvedValue({ live: false, resumable: true });
+    rerender(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    expect(await screen.findByText("Resume")).toBeTruthy();
+  });
+
   it("offers only to reattach while the terminal is still running", async () => {
     getResumeInfo.mockResolvedValue({ live: true, resumable: false });
     render(<TerminalPane workspace={base} connection={1} />);

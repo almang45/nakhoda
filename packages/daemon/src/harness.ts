@@ -82,7 +82,7 @@ import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountAgents, parseBackgroundId } from "./claudeBackground.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
-import { assertWorkdirsExist, hasClaudeTranscript, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
+import { assertWorkdirsExist, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
@@ -893,8 +893,15 @@ export class NakhodaHarness {
     const id = ws.sessionId;
     if (!isResumableSessionId(id)) return "This workspace has no Claude session to resume";
     // A job's next round continues the session in a newer workspace; two agents must not write one conversation.
-    const newer = this.store.getState().workspaces.find((w) => w.id !== ws.id && w.sessionId === id && w.createdAt > ws.createdAt);
+    const others = this.store.getState().workspaces.filter((w) => w.id !== ws.id && w.sessionId === id);
+    const newer = others.find((w) => w.createdAt > ws.createdAt);
     if (newer) return `The Claude session continues in "${workspaceLabel(newer)}"`;
+    for (const w of others) {
+      if (!(await this.agentGone(w))) return `The Claude session is open in "${workspaceLabel(w)}"`;
+    }
+    // Claude looks a session up by its folder, so it would not find this one from the home dir the terminal falls back to.
+    if ((await existingDirOrHome(ws.cwd)) !== ws.cwd) return `The session's folder is gone: ${ws.cwd}`;
+    if (otherConfigDir(ws.engine, id, ws.transcriptPath)) return undefined;
     return (await hasClaudeTranscript(ws.engine, id)) ? undefined : "The Claude session has no transcript to resume";
   }
 
@@ -1787,6 +1794,8 @@ export class NakhodaHarness {
       serverUrl: this.serverUrl,
       cliBinDir: this.cliBinDir,
     });
+    const otherDir = launch === "resume" ? otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath) : undefined;
+    if (otherDir) agentEnv.CLAUDE_CONFIG_DIR = otherDir;
     const cwd = await existingDirOrHome(ws.cwd);
 
     const sessionName = ws.externalRef || tmuxSessionNameFor(ws.id);
@@ -2813,6 +2822,7 @@ export class NakhodaHarness {
     return serialized(`job:${job.id}`, async () => {
       if (!job.rounds?.length) throw new ValidationError(`Job ${job.id} has not run yet; start it: ${startHint(job)}`);
       const round = this.withPending(job, asked);
+      this.relinkSession(job);
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
       const leaveSession = round.retry ? await this.engineBlocked(job, ws) : undefined;
       if (ws && !leaveSession && !(await this.agentGone(ws))) {
@@ -2839,6 +2849,13 @@ export class NakhodaHarness {
       const next = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
       if (ws && next && next !== ws) await this.replaceWorkspace(ws, next);
     });
+  }
+
+  /** A launch the daemon died in leaves the job unlinked from the workspace of its session, which the user may have resumed since. */
+  private relinkSession(job: CrewJob): void {
+    const id = job.session?.id;
+    if (job.workspaceId || !id) return;
+    job.workspaceId = this.store.getState().workspaces.find((w) => w.jobId === job.id && w.sessionId === id)?.id;
   }
 
   /** A new round also carries the one that never started, unless it is the same text sent again. */
