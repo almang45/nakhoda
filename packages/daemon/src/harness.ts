@@ -470,7 +470,7 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.hierarchy.agentExited(ws);
-    await this.cutTmuxTurn(ws, "The agent exited before completing the job.");
+    await this.cutTmuxTurn(ws, "The agent exited before completing the job.", true);
     // The next throttled snapshot may come too late if the shell is exited right away.
     await this.saveTranscript(ws);
   }
@@ -794,7 +794,8 @@ export class NakhodaHarness {
     for (const w of touched) {
       this.emit({ type: "workspace_updated", workspace: w });
     }
-    for (const w of lost) await this.countTmuxTurn(w);
+    // A job's tokens are counted together with its result, below.
+    for (const w of lost) if (!this.runningJob(w)) await this.countTmuxTurn(w);
     await this.failLostJobs(tmuxByName);
     if (touched.size > 0) {
       this.store.scheduleSave();
@@ -807,7 +808,7 @@ export class NakhodaHarness {
   private async failLostJobs(live: ReadonlyMap<string, TmuxSessionInfo>): Promise<void> {
     for (const w of this.store.getState().workspaces) {
       if (w.backend !== "tmux" || !w.externalRef || live.has(w.externalRef) || !this.runningJob(w)) continue;
-      if (await this.tmux.sessionGone(w.externalRef)) await this.cutTmuxTurn(w, "The terminal session ended before the job completed.");
+      if (await this.tmux.sessionGone(w.externalRef)) await this.cutTmuxTurn(w, "The terminal session ended before the job completed.", true);
     }
   }
 
@@ -1496,12 +1497,16 @@ export class NakhodaHarness {
     }
   }
 
-  /** Ends a turn that gets no Stop hook any more: its tokens count, and an end already in hand still settles the job. */
-  private async cutTmuxTurn(ws: Workspace, reason: string): Promise<void> {
+  /**
+   * Ends a turn that gets no Stop hook any more: its tokens count, and an end already in hand still settles the job.
+   * With `agentGone`, so does a finished turn in the transcript, whose Stop was lost.
+   */
+  private async cutTmuxTurn(ws: Workspace, reason: string, agentGone = false): Promise<void> {
     const end = this.turnEnds.get(ws.id);
     this.turnEnds.delete(ws.id);
     const turn = await this.countTmuxTurn(ws);
     if (end) this.settleTmuxJob(ws, end, turn);
+    else if (agentGone && turn?.ended) this.settleTmuxJob(ws, { status: "done", fromHook: false }, turn);
     this.failJob(ws, reason);
   }
 
@@ -1517,6 +1522,8 @@ export class NakhodaHarness {
   private settleTmuxJob(ws: Workspace, end: TurnEnd, turn: TranscriptTurn | null): void {
     if (end.status === "error") {
       this.failJob(ws, end.reply ? `Error: ${end.reply}` : ws.activity);
+    } else if (end.reply === undefined && turn?.error !== undefined) {
+      this.failJob(ws, `Error: ${turn.error}`);
     } else if (end.reply === undefined && turn?.interrupted) {
       this.failJob(ws, "Interrupted before completion.");
     } else if (end.fromHook || turn?.ended) {

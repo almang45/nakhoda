@@ -11,17 +11,20 @@ export interface TranscriptTurn {
   usage: TurnUsage;
   /** Last text Claude wrote; absent when it wrote none. */
   text?: string;
+  /** The turn stopped on an API or usage-limit error, which Claude records like a reply of its own. */
+  error?: string;
   /** The user stopped the turn and has not sent anything since. */
   interrupted: boolean;
   /** The last entry is Claude's own text and calls no tool, so nothing is left running or waiting for an answer. */
   ended: boolean;
-  /** Time of the last counted main-chain call: where the next read starts. */
+  /** Time of the last counted call, sub-agents included, so that the next read starts after all of them. */
   at: number;
 }
 
 interface Entry {
   type?: string;
   isSidechain?: boolean;
+  isApiErrorMessage?: boolean;
   timestamp?: string;
   message?: { id?: string; model?: string; usage?: Record<string, unknown>; content?: unknown };
 }
@@ -31,6 +34,8 @@ interface Call {
   tokens: TokenCounts;
 }
 
+// The model Claude names on entries it wrote itself, without an API call.
+const SYNTHETIC = "<synthetic>";
 const INTERRUPTED = "[Request interrupted by user";
 const MATCH_CHARS = 500;
 // Claude writes the transcript asynchronously, so the final reply can land just after the Stop hook.
@@ -80,7 +85,7 @@ function callsTool(content: unknown): boolean {
 /** One API call spans several lines (one per content block) that repeat its usage, so calls are keyed by message id. */
 function recordCall(calls: Map<string, Call>, entry: Entry): void {
   const { id, model, usage } = entry.message ?? {};
-  if (!id || !usage) return;
+  if (!id || !usage || model === SYNTHETIC || entry.isApiErrorMessage) return;
   calls.set(id, {
     model,
     tokens: {
@@ -92,22 +97,25 @@ function recordCall(calls: Map<string, Call>, entry: Entry): void {
   });
 }
 
-async function subagentCalls(file: string, since: number): Promise<Map<string, Call>> {
+async function subagentCalls(file: string, since: number): Promise<{ calls: Map<string, Call>; at: number }> {
   const calls = new Map<string, Call>();
+  let at = since;
   const dir = path.join(file.slice(0, -".jsonl".length), "subagents");
   let names: string[];
   try {
     names = await fs.readdir(dir, { recursive: true });
   } catch (err) {
-    if (errorCode(err) === "ENOENT") return calls;
+    if (errorCode(err) === "ENOENT") return { calls, at };
     throw err;
   }
   for (const name of names.filter((n) => n.endsWith(".jsonl"))) {
     for await (const entry of entriesAfter(path.join(dir, name), since)) {
-      if (entry.type === "assistant") recordCall(calls, entry);
+      if (entry.type !== "assistant") continue;
+      recordCall(calls, entry);
+      at = Math.max(at, entry.at);
     }
   }
-  return calls;
+  return { calls, at };
 }
 
 /**
@@ -119,23 +127,29 @@ async function subagentCalls(file: string, since: number): Promise<Map<string, C
 export async function readTranscriptTurn(file: string, since: number): Promise<TranscriptTurn | null> {
   const main = new Map<string, Call>();
   let text: string | undefined;
+  let error: string | undefined;
   let interrupted = false;
   let ended = false;
   let at = since;
   let seen = false;
   for await (const entry of entriesAfter(file, since)) {
     if (entry.isSidechain || (entry.type !== "assistant" && entry.type !== "user")) continue;
+    // A filler such as "No response requested.", not a reply.
+    if (entry.message?.model === SYNTHETIC && !entry.isApiErrorMessage) continue;
     seen = true;
     const said = textOf(entry.message?.content);
-    ended = entry.type === "assistant" && said !== undefined && !callsTool(entry.message?.content);
+    error = entry.isApiErrorMessage ? (said ?? "API error") : undefined;
+    ended = entry.type === "assistant" && error === undefined && said !== undefined && !callsTool(entry.message?.content);
     interrupted = entry.type === "user" && Boolean(said?.startsWith(INTERRUPTED));
-    if (entry.type === "user") continue;
+    if (entry.type === "user" || error !== undefined) continue;
     recordCall(main, entry);
     text = said ?? text;
     at = entry.at;
   }
   if (!seen) return null;
-  return { usage: sumCalls([...main.values()], [...(await subagentCalls(file, since)).values()]), text, interrupted, ended, at };
+  const subagents = await subagentCalls(file, since);
+  const usage = sumCalls([...main.values()], [...subagents.calls.values()]);
+  return { usage, text, error, interrupted, ended, at: Math.max(at, subagents.at) };
 }
 
 function sumCalls(main: Call[], subagents: Call[]): TurnUsage {
@@ -175,7 +189,8 @@ export async function readFlushedTurn(
       logEvent("warn", "status", "transcript_read_failed", { error: errorMessage(err) });
       return null;
     }
-    const flushed = turn?.interrupted || (turn?.text !== undefined && (!reply || reply.includes(norm(turn.text))));
+    const last = turn?.error ?? turn?.text;
+    const flushed = turn?.interrupted || (last !== undefined && (!reply || reply.includes(norm(last))));
     if (flushed || attempt >= retries) return turn;
     await new Promise((resolve) => setTimeout(resolve, FLUSH_RETRY_MS));
   }

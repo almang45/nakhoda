@@ -343,8 +343,10 @@ A workspace is `working`, `blocked` (needs you), `done`, `idle` or `error`. Wher
   notifications → `blocked`, `Stop` → `done` (`working` while background sub-agents still run),
   `StopFailure` (an API error) → `error`, `SessionEnd` → `idle`. The hook always exits `0`, so a
   stopped daemon never blocks Claude. If a hook-driven pane sits in `working`/`blocked` with no hook
-  and no output for 5 minutes (a missed `Stop`, say) and no Web UI approval is pending, the screen
-  rules re-judge it once; hooks take over again with the next event.
+  and no output for 5 minutes (a missed `Stop`, or `Esc`, which sends none) and no Web UI approval is
+  pending, the screen rules re-judge it once; hooks take over again with the next event. A `blocked` pane
+  that matches no rule becomes `done` only if Claude's transcript shows the turn is over (interrupted,
+  failed or answered); while a question is still open it stays `blocked`.
   The hook command is `NAKHODA_HOOK_COMMAND` (absolute path to the `nakhoda` CLI) if set, else the
   desktop app's bundled `nakhoda-cli` sidecar (`NAKHODA_CLI_PATH`, set by the Tauri shell), else the CLI
   built next to the daemon, else `nakhoda` on `PATH`. In the desktop app the daemon (re)links
@@ -378,6 +380,8 @@ Claude's own transcript and match the chat path. Differences from chat:
 - A permission prompt waits in the terminal and marks the child `blocked`, instead of being denied at once.
 - `nakhoda send --wait` returns no reply for a tmux child; use `nakhoda wait --children`.
 - Claude asks once whether to trust a new folder, and the job stays `blocked` until someone answers.
+- `Esc` in the terminal, also at a permission prompt, fails the job as interrupted only when Claude reports that it is
+  idle or the pane has been quiet for 5 minutes. Type a new prompt before that and the job goes on.
 
 `childrenRemoteControl` (default `true`, Settings page or `PATCH /api/settings`) starts the tmux Claude children of an
 agent with `--remote-control`, so the Claude desktop, mobile and web apps list them under the name `claude agents` shows.

@@ -318,6 +318,91 @@ describe("children on tmux", () => {
       expect(job.status).toBe("in_progress");
     });
 
+    describe("at a permission prompt that no screen rule sees any more", () => {
+      const log = (entry: object) => {
+        clock += 1000;
+        return fs.appendFile(transcript, `${JSON.stringify({ timestamp: new Date(clock).toISOString(), ...entry })}\n`);
+      };
+      const poll = (ws: Workspace, onCapture?: () => Promise<unknown>) => {
+        const session = { name: ws.externalRef!, windows: 1, attached: false, activity: 1, cwd: dir, currentCommand: "claude" };
+        const capture = async () => {
+          await onCapture?.();
+          return "❯ ";
+        };
+        return harness.agentStatus.pollScreens([ws], [session], capture, Date.now() + 10 * 60_000);
+      };
+      const prompted = async () => {
+        const run = await start();
+        await hook(run.ws, "PermissionRequest", { tool_name: "Bash", tool_input: { command: "ls" } });
+        await ask("Let me look");
+        return run;
+      };
+      const esc = { type: "user", message: { content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } };
+
+      it("ends after Esc, and the job can be started again", async () => {
+        const { job, ws } = await prompted();
+        await log(esc);
+        await poll(ws);
+        expect(ws).toMatchObject({ status: "done", needsAttention: false });
+        await vi.waitFor(() => expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." }));
+        await harness.startJob(job.id);
+        expect(job.status).toBe("in_progress");
+      });
+
+      it("stays blocked while the tool call is open or the transcript is missing", async () => {
+        const { job, ws } = await prompted();
+        await poll(ws);
+        expect(ws.status).toBe("blocked");
+        await fs.rm(transcript);
+        harness.agentStatus.forget(ws.id);
+        await poll(ws);
+        expect(ws.status).toBe("blocked");
+        expect(job.status).toBe("in_progress");
+      });
+
+      it("lets a hook that arrives meanwhile win", async () => {
+        const { ws } = await prompted();
+        await log(esc);
+        // Newer than the poll's own clock.
+        const later = Date.now() + 20 * 60_000;
+        await poll(ws, async () => {
+          vi.spyOn(Date, "now").mockReturnValue(later);
+          await hook(ws, "PermissionRequest", { tool_name: "Bash", tool_input: { command: "pwd" } });
+        });
+        expect(ws.status).toBe("blocked");
+      });
+    });
+
+    it("fails on an API error in the transcript instead of taking it for the result", async () => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("looking");
+      const message = { id: "e", model: "<synthetic>", usage: {}, content: [{ type: "text", text: "You've hit your limit" }] };
+      const timestamp = new Date(clock + 1000).toISOString();
+      await fs.appendFile(transcript, `${JSON.stringify({ type: "assistant", isApiErrorMessage: true, timestamp, message })}\n`);
+      quiet(ws);
+      await vi.waitFor(() => expect(job).toMatchObject({ status: "failed", resultSummary: "Error: You've hit your limit" }));
+      expect(job.usage).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+    });
+
+    it("still completes the job when the agent then exits or its session is gone", async () => {
+      const exited = await start();
+      await hook(exited.ws, "UserPromptSubmit");
+      await say("finished first");
+      await fs.mkdir(path.join(dir, "panes"), { recursive: true });
+      await fs.writeFile(path.join(dir, "panes", exited.ws.id), "shell");
+      await (harness as unknown as { syncPaneExits(sessions: unknown[]): Promise<void> }).syncPaneExits([]);
+      expect(exited.job).toMatchObject({ status: "review", resultSummary: "finished first", usage: { inputTokens: 10 } });
+
+      await fs.rm(transcript);
+      const lost = await start();
+      await hook(lost.ws, "UserPromptSubmit");
+      await say("finished second");
+      tmux().sessionGone.mockResolvedValue(true);
+      await internals().syncExternalTerminals();
+      expect(lost.job).toMatchObject({ status: "review", resultSummary: "finished second", usage: { inputTokens: 10 } });
+    });
+
     it.each([
       ["done, with its Stop recorded", { status: "done", statusSource: { kind: "hook", event: "Stop", at: 1 } }, "review"],
       ["idle", { status: "idle" }, "review"],
@@ -384,7 +469,7 @@ describe("children on tmux", () => {
       await fs.rm(transcript);
       const lost = await start();
       await hook(lost.ws, "UserPromptSubmit");
-      await say("half way");
+      await ask("half way");
       tmux().sessionGone.mockResolvedValue(true);
       await internals().syncExternalTerminals();
       expect(lost.job).toMatchObject({ status: "failed", usage: spent });

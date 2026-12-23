@@ -18,6 +18,7 @@ import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
 import { mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { readFlushedTurn } from "./turnTranscript.js";
 
 /** What `nakhoda hook PermissionRequest` prints back to Claude; an empty object means "no decision". */
 export interface HookReply {
@@ -381,9 +382,13 @@ export class AgentStatusService {
       if (!quiet && status !== "working") continue;
       this.screenJudgedAt.set(ws.id, live.activity);
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
-      // With hooks, an answered prompt reports itself, so a quiet "blocked" pane still shows a question no rule knows.
-      const canEnd = ws.status === "working" || (ws.status === "blocked" && !hookDriven);
-      if (status === "done" && !canEnd) status = ws.status;
+      if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
+      if (status === "done" && ws.status === "blocked" && hookDriven) {
+        // Either a question no rule knows, or one the user left with Esc, which runs no Stop hook.
+        if (!(await turnIsOver(ws))) continue;
+        // A hook that arrived during the read knows better.
+        if (!this.isHookStale(ws, live.activity, now)) continue;
+      }
       if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;
@@ -434,6 +439,12 @@ export class AgentStatusService {
   stop(): void {
     this.approvals.cancelAll();
   }
+}
+
+/** What the whole transcript ends on: an interrupt, an error or Claude's own text ends the turn, an open tool call does not. */
+async function turnIsOver(ws: Workspace): Promise<boolean> {
+  const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
+  return turn !== null && (turn.interrupted || turn.ended || turn.error !== undefined);
 }
 
 const SCREEN_ACTIVITY: Record<Exclude<WorkspaceStatus, "blocked" | "error">, string> = {

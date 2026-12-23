@@ -64,6 +64,31 @@ describe("turn transcript", () => {
     expect(turn?.usage.costUsd).toBeCloseTo(cost(10, 5) + cost(1000, 1000), 10);
   });
 
+  it("counts sub-agent calls made after the last main call once", async () => {
+    const sub = path.join(dir, "s", "subagents", "agent-1.jsonl");
+    await fs.mkdir(path.dirname(sub), { recursive: true });
+    await write([said(1, "a", usage(10, 5)), user(4, "[Request interrupted by user]")]);
+    await write([said(2, "x", usage(1000, 1000), "sub"), said(3, "y", usage(1000, 1000), "sub")], sub);
+    const first = await readTranscriptTurn(file, 0);
+    expect(first).toMatchObject({ interrupted: true, at: 3000 });
+    await write([said(1, "a", usage(10, 5)), user(4, "[Request interrupted by user]"), user(5, "go on"), said(6, "b", usage(1, 1), "ok")]);
+    const cost = (i: number, o: number) => estimateCostUsd(MODEL, { inputTokens: i, outputTokens: o, cacheReadTokens: 0, cacheWriteTokens: 0 })!;
+    expect(first?.usage.costUsd).toBeCloseTo(cost(2010, 2005), 10);
+    expect((await readTranscriptTurn(file, first!.at))?.usage.costUsd).toBeCloseTo(cost(1, 1), 10);
+  });
+
+  it("reports an API error as an error, neither a reply nor a call, until Claude goes on", async () => {
+    const limit = said(2, "e", usage(0, 0), "You've hit your limit", { isApiErrorMessage: true });
+    limit.message.model = "<synthetic>";
+    await write([said(1, "a", usage(10, 5), "looking"), limit]);
+    const turn = await readFlushedTurn(file, 0, "You've hit your limit");
+    expect(turn).toMatchObject({ error: "You've hit your limit", text: "looking", ended: false, at: 1000 });
+    expect(turn?.usage).toMatchObject({ model: MODEL, contextTokens: 10 });
+    const filler = { ...limit, isApiErrorMessage: undefined, timestamp: at(5) };
+    await write([said(1, "a", usage(10, 5), "looking"), limit, user(3, "again"), said(4, "b", usage(1, 1), "ok"), filler]);
+    expect(await readTranscriptTurn(file, 0)).toMatchObject({ error: undefined, text: "ok", ended: true });
+  });
+
   it("sees an interrupt until the user sends something else", async () => {
     const stopped = [said(1, "a", usage(1, 1), "partial"), user(2, "[Request interrupted by user for tool use]")];
     await write(stopped);
