@@ -18,6 +18,8 @@ const defaultRunner: AgentsRunner = async (env) => {
   const { stdout } = await execFileAsync("claude", ["agents", "--json", "--all"], {
     env,
     timeout: AGENTS_TIMEOUT_MS,
+    // A hung CLI may ignore SIGTERM, and the call would then never settle.
+    killSignal: "SIGKILL",
     maxBuffer: AGENTS_MAX_BUFFER,
   });
   return stdout;
@@ -56,14 +58,6 @@ export function parseAgentsJson(stdout: string, account: string): Omit<Backgroun
       },
     ];
   });
-}
-
-export async function listAccountAgents(
-  account: string,
-  env: Record<string, string>,
-  run: AgentsRunner = defaultRunner
-): Promise<Omit<BackgroundAgent, "importedAs">[]> {
-  return parseAgentsJson(await run(env), account);
 }
 
 export interface AccountSessions {

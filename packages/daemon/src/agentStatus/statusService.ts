@@ -54,6 +54,19 @@ export interface AgentStatusDeps {
 export const SCREEN_QUIET_MS = 2000;
 // A hook-driven pane this quiet while working/blocked most likely missed its Stop hook; re-judge the screen.
 export const HOOK_STALE_MS = 5 * 60 * 1000;
+// A listing taken this soon after another source set the status may still show what was before it.
+const LISTING_SETTLE_MS = 2000;
+/** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
+const QUIET_GUESS = "claude:quiet";
+/** `state` values of `claude agents --json`. */
+const LISTED: ReadonlyMap<string, StatusChange> = new Map<string, StatusChange>([
+  ["working", { status: "working", activity: "Working" }],
+  ["blocked", { status: "blocked", activity: "Needs you: Claude waits for an answer" }],
+  ["done", { status: "done", activity: "Turn finished" }],
+  ["idle", { status: "idle", activity: "Waiting for input" }],
+  ["stopped", { status: "idle", activity: "Stopped" }],
+  ["failed", { status: "error", activity: "Error: the session failed" }],
+]);
 const DENY_MESSAGE = "Denied by the user from the Nakhoda web UI.";
 // How long a chat question or plan card waits for the user; a permission uses the approval timeout.
 const ANSWER_TIMEOUT_MS = 30 * 60 * 1000;
@@ -136,7 +149,7 @@ export class AgentStatusService {
         workspaceId: ws.id,
         from: previous,
         to: change.status,
-        source: source.kind === "hook" ? `hook:${source.event}` : source.kind === "screen" ? source.rule : "runtime",
+        source: sourceName(source),
       });
       this.onTransition(ws, previous, change);
     }
@@ -360,6 +373,39 @@ export class AgentStatusService {
   }
 
   /**
+   * The state `claude agents` lists for a session that has no hooks, read from a call started at `startedAt`.
+   * undefined means Claude could not say: the last known status stays, marked as unknown.
+   */
+  applyListed(ws: Workspace, state: string | undefined, startedAt: number): void {
+    if (this.usesHooks(ws)) return;
+    const from = ws.statusSource;
+    // Also when Claude could not say: a session that ended meanwhile is not "unknown".
+    if (from && from.kind !== "listing" && from.at + LISTING_SETTLE_MS > startedAt) return;
+    const listed = state === undefined ? undefined : LISTED.get(state);
+    if (!listed || state === undefined) {
+      // What a rule recognised on the screen meanwhile is better than nothing.
+      if (from?.kind !== "screen" || from.rule === QUIET_GUESS) this.markUnknown(ws);
+      return;
+    }
+    let { status, activity } = listed;
+    // "done" means a turn ended; a session that was not seen working stays as it was.
+    if (status === "done" && ws.status !== "working" && ws.status !== "blocked" && ws.status !== "done") {
+      status = "idle";
+      activity = "Waiting for input";
+    }
+    if (from?.kind === "listing" && status === ws.status && activity === ws.activity) return;
+    // The same status keeps its time: it is not a new error or question.
+    this.transition(ws, { status, activity }, { kind: "listing", state, at: status === ws.status && from ? from.at : Date.now() });
+  }
+
+  private markUnknown(ws: Workspace): void {
+    const from = ws.statusSource;
+    if (from?.kind === "listing" && from.state === "unknown") return;
+    const activity = ws.status === "idle" ? "Status unknown" : `Status unknown (last known: ${ws.status})`;
+    this.transition(ws, { status: ws.status, activity }, { kind: "listing", state: "unknown", at: from?.at ?? Date.now() });
+  }
+
+  /**
    * Screen-rule fallback for tmux panes without hooks: judge each pane once per burst of output,
    * after it has been quiet for SCREEN_QUIET_MS. Hook-driven panes are judged only when stale.
    */
@@ -373,6 +419,8 @@ export class AgentStatusService {
     for (const ws of workspaces) {
       // Screen rules describe the agent; they mean nothing for the shell it left behind.
       if (ws.backend !== "tmux" || !ws.externalRef || ws.agentExited) continue;
+      // Claude's own listing knows better, as long as it answers.
+      if (ws.statusSource?.kind === "listing" && ws.statusSource.state !== "unknown") continue;
       const live = byName.get(ws.externalRef);
       if (!live || live.activity <= 0) continue;
       // Claude Code started by hand in a raw shell has no hooks, so its screen is judged like a Claude workspace's.
@@ -395,6 +443,10 @@ export class AgentStatusService {
       // A running turn repaints constantly and is never quiet; a half-drawn frame can hide its hint, but not fake it.
       if (!quiet && status !== "working") continue;
       this.screenJudgedAt.set(ws.id, live.activity);
+      if (ws.claudeBg && match.rule === QUIET_GUESS) {
+        this.markUnknown(ws);
+        continue;
+      }
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
       if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
       if (status === "done" && ws.status === "blocked" && hookDriven) {
@@ -457,6 +509,12 @@ export class AgentStatusService {
   stop(): void {
     this.approvals.cancelAll();
   }
+}
+
+function sourceName(source: StatusSource): string {
+  if (source.kind === "hook") return `hook:${source.event}`;
+  if (source.kind === "screen") return source.rule;
+  return source.kind === "listing" ? `claude agents:${source.state}` : "runtime";
 }
 
 /** What the whole transcript ends on: an interrupt, an error or Claude's own text ends the turn, an open tool call does not. */

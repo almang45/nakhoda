@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listAccountAgents, listAccountSessions, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
+import { listAccountSessions, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
 
 describe("parseAgentsJson", () => {
   it("keeps background sessions and drops interactive or malformed rows", () => {
@@ -29,7 +29,7 @@ describe("parseAgentsJson", () => {
 
   it("passes the account env to the runner", async () => {
     let seen: Record<string, string> | undefined;
-    const agents = await listAccountAgents("alm", { CLAUDE_CONFIG_DIR: "/h/.claude-alm" }, async (env) => {
+    const { agents } = await listAccountSessions("alm", { CLAUDE_CONFIG_DIR: "/h/.claude-alm" }, async (env) => {
       seen = env;
       return "[]";
     });
