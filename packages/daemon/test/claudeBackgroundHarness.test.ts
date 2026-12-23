@@ -271,7 +271,117 @@ describe("Claude background sessions", () => {
       await poll();
       listed("failed");
       await poll();
-      expect(server.harness.ops.andonState(server.harness.store.getState().workspaces).needsYou).toEqual([]);
+      const needsYou = () => server.harness.ops.andonState(server.harness.store.getState().workspaces).needsYou;
+      expect(needsYou()).toEqual([]);
+
+      // The same error read from the screen while Claude cannot say.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      listAccountAgents.mockRejectedValue(new Error("timeout"));
+      await poll();
+      tmux().captureScreen.mockResolvedValue("API Error: 500");
+      live(ws);
+      await pollScreen();
+      expect(ws).toMatchObject({ status: "error", statusSource: { kind: "screen" } });
+      expect(needsYou()).toEqual([]);
+      server.harness.agentStatus.noteEnter(ws.id);
+      live(ws);
+      await pollScreen();
+      expect(needsYou()).toEqual([ws.id]);
+    });
+
+    it("says nothing about a shell opened in an attached workspace", async () => {
+      const ws = await attach();
+      live(ws);
+      listed("blocked");
+      await poll();
+      expect(ws.status).toBe("blocked");
+      let answer: (rows: unknown[]) => void = () => undefined;
+      listAccountAgents.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      const asked = poll();
+      await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalledTimes(3));
+      tmux().ensureSession.mockResolvedValue(true);
+      await server.harness.ensureTerminalSession(ws, "shell");
+      expect(ws).toMatchObject({ status: "idle", needsAttention: false });
+      ws.statusSource!.at -= 5000;
+      answer([{ ...row("work"), state: "blocked" }]);
+      await asked;
+      expect(ws.status).toBe("idle");
+      listAccountAgents.mockClear();
+      await poll();
+      expect(ws.status).toBe("idle");
+      expect(listAccountAgents).not.toHaveBeenCalled();
+    });
+
+    it("lets the screen speak again once the session is resumed as its own", async () => {
+      const sessionId = "ef9e1f4f-58fa-4ac8-aaea-000000000002";
+      const project = path.join(home, ".claude-work", "projects", "-slug");
+      await fs.mkdir(project, { recursive: true });
+      await fs.writeFile(path.join(project, `${sessionId}.jsonl`), "{}\n");
+      const ws = await attach();
+      live(ws);
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId, state: "working" }]);
+      await poll();
+      tmux().ensureSession.mockResolvedValue(true);
+      await server.harness.ensureTerminalSession(ws, "resume");
+      expect(ws).toMatchObject({ sessionId, claudeBg: undefined, status: "idle" });
+      tmux().captureScreen.mockResolvedValue("Do you want to proceed?");
+      live(ws);
+      await pollScreen();
+      expect(ws.status).toBe("blocked");
+    });
+
+    it("goes by when a shared call was made, not when the poll joined it", async () => {
+      ops().discoverAccounts.mockResolvedValue(["work"]);
+      const ws = await attach();
+      live(ws);
+      let answer: (rows: unknown[]) => void = () => undefined;
+      listAccountAgents.mockClear();
+      listAccountAgents.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      const start = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      const panel = server.harness.listBackgroundAgents();
+      await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalledTimes(1));
+      server.harness.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
+      clock.mockReturnValue(start + 5000);
+      const joined = poll();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answer([{ ...row("work"), state: "done" }]);
+      await Promise.all([panel, joined]);
+      expect(listAccountAgents).toHaveBeenCalledTimes(1);
+      expect(ws).toMatchObject({ status: "working", unread: 0 });
+    });
+
+    it("keeps \"Session ended\" when the call that was under way fails", async () => {
+      const ws = await attach();
+      live(ws);
+      listed("working");
+      await poll();
+      let fail: (err: Error) => void = () => undefined;
+      listAccountAgents.mockClear();
+      listAccountAgents.mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)));
+      const asked = poll();
+      await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalledTimes(1));
+      live();
+      await (server.harness as unknown as Internals).syncExternalTerminals();
+      fail(new Error("timeout"));
+      await asked;
+      expect(ws).toMatchObject({ status: "idle", activity: "Session ended" });
+    });
+
+    it("attaches a session newer than the call under way", async () => {
+      const ws = await attach();
+      live(ws);
+      let answer: (rows: unknown[]) => void = () => undefined;
+      listAccountAgents.mockClear();
+      listAccountAgents.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+      const asked = poll();
+      await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalledTimes(1));
+      listed("working", "cccc3333");
+      const attaching = server.harness.attachBackgroundAgent("work", "cccc3333");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answer([]);
+      await asked;
+      expect((await attaching).claudeBg?.id).toBe("cccc3333");
     });
 
     it("asks once per account, never twice at a time, and not at all when nothing is on screen", async () => {

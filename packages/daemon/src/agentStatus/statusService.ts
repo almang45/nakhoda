@@ -379,13 +379,14 @@ export class AgentStatusService {
   applyListed(ws: Workspace, state: string | undefined, startedAt: number): void {
     if (this.usesHooks(ws)) return;
     const from = ws.statusSource;
+    // Also when Claude could not say: a session that ended meanwhile is not "unknown".
+    if (from && from.kind !== "listing" && from.at + LISTING_SETTLE_MS > startedAt) return;
     const listed = state === undefined ? undefined : LISTED.get(state);
     if (!listed || state === undefined) {
       // What a rule recognised on the screen meanwhile is better than nothing.
       if (from?.kind !== "screen" || from.rule === QUIET_GUESS) this.markUnknown(ws);
       return;
     }
-    if (from && from.kind !== "listing" && from.at + LISTING_SETTLE_MS > startedAt) return;
     let { status, activity } = listed;
     // "done" means a turn ended; a session that was not seen working stays as it was.
     if (status === "done" && ws.status !== "working" && ws.status !== "blocked" && ws.status !== "done") {
@@ -466,7 +467,8 @@ export class AgentStatusService {
         kind: "screen",
         rule: match.rule,
         detail: match.detail,
-        at: now,
+        // The same error, now read from the screen, keeps its time.
+        at: status === "error" && ws.status === "error" && !retried ? (ws.statusSource?.at ?? now) : now,
       });
     }
   }

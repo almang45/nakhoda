@@ -258,6 +258,9 @@ export function parseOlderThan(raw: unknown): number {
   return Number(m[1]) * PRUNE_UNIT_MS[m[2] as keyof typeof PRUNE_UNIT_MS];
 }
 
+/** `startedAt`: when the call was made, which can be before the caller asked. */
+type ListedSessions = AccountSessions & { startedAt: number };
+
 export class NakhodaHarness {
   readonly store: DataStore;
   readonly tmux = new TmuxBackend();
@@ -300,7 +303,7 @@ export class NakhodaHarness {
   private readonly contextFiles: ContextFiles;
   private readonly paneMarkers: PaneMarkers;
   /** Running `claude agents` calls, by account and config dir. */
-  private readonly sessionLists = new Map<string, Promise<AccountSessions>>();
+  private readonly sessionLists = new Map<string, Promise<ListedSessions>>();
   /** Accounts whose last status listing failed. */
   private readonly unlistedAccounts = new Set<string>();
   /** Exited workspaces already judged not safe to auto-close, so git is not asked again on every poll. */
@@ -999,7 +1002,7 @@ export class NakhodaHarness {
    * One `claude agents` call per account at a time, shared by everyone who asks while it runs; with `fresh`, the next one.
    * Attached agents that moved to another session (/clear) since the last look get that session recorded.
    */
-  private async listSessions(account: string, opts: { configDir?: string; fresh?: boolean } = {}): Promise<AccountSessions> {
+  private async listSessions(account: string, opts: { configDir?: string; fresh?: boolean } = {}): Promise<ListedSessions> {
     const key = `${account}:${opts.configDir ?? ""}`;
     const running = this.sessionLists.get(key);
     if (running && !opts.fresh) return running;
@@ -1008,10 +1011,11 @@ export class NakhodaHarness {
     const next = this.sessionLists.get(key);
     if (next) return next;
     const env = this.backgroundListEnv(account);
+    const startedAt = Date.now();
     const list = listAccountSessions(account, opts.configDir ? { ...env, CLAUDE_CONFIG_DIR: opts.configDir } : env)
       .then((listed) => {
         this.recordAttachedSessions(account, listed);
-        return listed;
+        return { ...listed, startedAt };
       })
       .finally(() => this.sessionLists.delete(key));
     this.sessionLists.set(key, list);
@@ -1040,7 +1044,7 @@ export class NakhodaHarness {
   /** Status of attached background sessions, which have no hooks. Runs Claude only for accounts with one on screen. */
   private async pollListings(): Promise<void> {
     try {
-      const attached = this.store.getState().workspaces.filter((w) => w.claudeBg && w.externalRef);
+      const attached = this.store.getState().workspaces.filter((w) => w.claudeBg && w.externalRef && !w.agentExited);
       if (attached.length === 0) return;
       const live = new Set((await this.tmux.listSessions()).map((s) => s.name));
       const shown = attached.filter((w) => live.has(w.externalRef ?? ""));
@@ -1053,7 +1057,7 @@ export class NakhodaHarness {
 
   private async syncAttached(account: string, attached: Workspace[]): Promise<void> {
     const startedAt = Date.now();
-    let listed: AccountSessions | undefined;
+    let listed: ListedSessions | undefined;
     try {
       listed = await this.listSessions(account);
       this.unlistedAccounts.delete(account);
@@ -1063,10 +1067,10 @@ export class NakhodaHarness {
       this.unlistedAccounts.add(account);
     }
     for (const ws of attached) {
-      // Closed, or resumed as a session of its own, while Claude was answering.
-      if (this.stopped || !ws.claudeBg || this.findWorkspace(ws.id) !== ws) continue;
+      // Closed, left for a shell, or resumed as a session of its own, while Claude was answering.
+      if (this.stopped || !ws.claudeBg || ws.agentExited || this.findWorkspace(ws.id) !== ws) continue;
       const { id } = ws.claudeBg;
-      this.agentStatus.applyListed(ws, listed?.agents.find((a) => a.id === id)?.state, startedAt);
+      this.agentStatus.applyListed(ws, listed?.agents.find((a) => a.id === id)?.state, listed?.startedAt ?? startedAt);
     }
   }
 
@@ -1173,7 +1177,7 @@ export class NakhodaHarness {
     if (this.backgroundAttaches.has(key)) throw new ValidationError(`Background session ${id} is already being attached`);
     this.backgroundAttaches.add(key);
     try {
-      const agent = (await this.listSessions(account)).agents.find((a) => a.id === id);
+      const agent = (await this.listSessions(account, { fresh: true })).agents.find((a) => a.id === id);
       if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
       const resumed = this.resumedAs(agent);
       if (resumed) throw new ValidationError(`Background session ${id} continues in "${workspaceLabel(resumed)}"`);
@@ -2036,6 +2040,10 @@ export class NakhodaHarness {
       sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
     });
     if (!created) return false;
+    // What Claude lists for the attached session says nothing about what runs here now.
+    if (ws.statusSource?.kind === "listing" && (asShell || sessionId)) {
+      this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
+    }
     if (sessionId && (ws.claudeBg || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId);
     this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
     ws.remoteControl = undefined;
