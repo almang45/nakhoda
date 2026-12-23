@@ -716,6 +716,112 @@ describe("on tmux", () => {
     expect(await rt.lastPrompt(wsOf(j))).toContain("FIX-AUTH");
   });
 
+  describe("a Resume and a send-back at the same time", () => {
+    /** Holds the next call of a launch step open until released. */
+    const hold = <T>(mock: { mockImplementationOnce: (fn: () => Promise<T>) => unknown }, value: T) => {
+      let release = (): void => undefined;
+      let reached = (): void => undefined;
+      const started = new Promise<void>((resolve) => (reached = resolve));
+      mock.mockImplementationOnce(() => {
+        reached();
+        return new Promise<T>((resolve) => (release = () => resolve(value)));
+      });
+      return { started, release: () => release() };
+    };
+    const resumes = (session: string): number =>
+      [...vi.mocked(rt.harness.tmux.ensureSession).mock.calls, ...vi.mocked(rt.harness.tmux.createSession).mock.calls].filter(([o]) =>
+        o.command.join(" ").includes(`--resume=${session}`)
+      ).length;
+
+    it("refuses the send-back while the Resume starts, and keeps its feedback", async () => {
+      const { j, old, session } = await exited("gone");
+      const tmux = hold(vi.mocked(rt.harness.tmux.ensureSession), true);
+      const resume = rt.harness.ensureTerminalSession(old, "resume");
+      await tmux.started;
+      await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(/being resumed in a terminal.*The round is kept; run it with: nakhoda job start/);
+      expect(j).toMatchObject({ status: "review", workspaceId: old.id, pendingRound: { feedback: "FIX-AUTH" } });
+      tmux.release();
+      await resume;
+      expect(resumes(session)).toBe(1);
+      // The job goes on in the resumed terminal.
+      vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(false);
+      await rt.harness.startWaitingJob(j.id);
+      expect(j.workspaceId).toBe(old.id);
+      expect(await rt.lastPrompt(old)).toContain("FIX-AUTH");
+    });
+
+    it("refuses the send-back when the Resume finished during its checks", async () => {
+      const { j, old, session } = await exited("gone");
+      // The round had already seen the old agent gone, and Claude is not up yet for the listing.
+      listAccountSessions.mockImplementationOnce(async () => {
+        vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(false);
+        return { agents: [], running: new Set<string>() };
+      });
+      await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(/was just resumed in/);
+      expect(j).toMatchObject({ status: "review", workspaceId: old.id, pendingRound: { feedback: "FIX-AUTH" } });
+      expect(resumes(session)).toBe(0);
+      // Released: once that terminal is gone again, the round runs.
+      vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(true);
+      await rt.harness.startWaitingJob(j.id);
+      expect(resumes(session)).toBe(1);
+    });
+
+    it("refuses the Resume while the send-back starts", async () => {
+      const { j, old, session } = await exited("gone");
+      const tmux = hold(vi.mocked(rt.harness.tmux.createSession), undefined);
+      const round = rt.harness.reviewJob(j.id, "send_back", "fix");
+      await tmux.started;
+      await expect(rt.harness.ensureTerminalSession(old, "resume")).rejects.toThrow("Another workspace is resuming that Claude session");
+      tmux.release();
+      await round;
+      expect(resumes(session)).toBe(1);
+      expect(wsOf(j).sessionId).toBe(session);
+    });
+
+    it("refuses a Resume that was still checking when the send-back finished", async () => {
+      const { j, old, session } = await exited("shell");
+      const check = hold(vi.spyOn(rt.harness as unknown as { hasTranscript: () => Promise<boolean> }, "hasTranscript"), true);
+      const refused = expect(rt.harness.ensureTerminalSession(old, "resume")).rejects.toThrow("Another workspace is resuming that Claude session");
+      await check.started;
+      // Ends only after the Resume, which holds the old terminal.
+      const round = rt.harness.reviewJob(j.id, "send_back", "fix");
+      await vi.waitFor(() => expect(j.engine && j.workspaceId !== old.id && wsOf(j)).toBeTruthy());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      check.release();
+      await Promise.all([refused, round]);
+      expect(resumes(session)).toBe(1);
+    });
+
+    it("releases the session when the launch of the round fails", async () => {
+      const { j, old, session } = await exited("gone");
+      failLaunch();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "fix")).rejects.toThrow("tmux boom");
+      vi.mocked(rt.harness.tmux.ensureSession).mockResolvedValueOnce(true);
+      await rt.harness.ensureTerminalSession(old, "resume");
+      expect(resumes(session)).toBe(2);
+    });
+  });
+
+  it("counts a round's tokens once when the terminal left behind by /clear is closed", async () => {
+    const j = await rt.harness.addJob(base);
+    const old = wsOf(j);
+    const session = sessionOf(old);
+    await rt.finish(old, "built");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    const dir = path.join(rt.dir, "claude", "projects", "p");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${session}.jsonl`), "{}\n");
+    await rt.hook(old, "SessionStart", { source: "clear" }, "22222222-2222-4222-8222-222222222222");
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    const ws = wsOf(j);
+    expect(ws.id).not.toBe(old.id);
+    await rt.finish(ws, "fixed");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    const counted = old.usage.inputTokens;
+    await rt.harness.removeWorkspace(old.id);
+    expect([counted, old.usage.inputTokens]).toEqual([10, 10]);
+  });
+
   it("settles the error of the earlier workspace when the job is retried", async () => {
     rt.harness.requests.close(base.request ?? "", "done");
     const j = await rt.harness.addJob({ ...base, request: undefined });
