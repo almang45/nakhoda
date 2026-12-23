@@ -188,7 +188,7 @@ node packages/cli/dist/index.js space rm Job                  # its workspaces m
 node packages/cli/dist/index.js list                          # grouped by space
 ```
 
-Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces` takes `space`. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
+Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space; asked for from another space, it stays in its own, top-level, and still reports back. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
 
 ### Agent trees
 

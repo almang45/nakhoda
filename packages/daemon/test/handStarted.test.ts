@@ -391,6 +391,20 @@ describe("Claude started by hand", () => {
     expect(ws.handSession).toEqual({ id: S1, account: "default" });
   });
 
+  it("does not save its own account's session under the default one while its own listing is missing", async () => {
+    const ws = await exited();
+    await fs.mkdir(path.join(home, ".claude"));
+    for (const account of ["work", "default"]) await transcript(account, S1);
+    foreground(ws, "claude");
+    lists({ default: [session(CLAUDE, S1, "working")], work: new Error("timeout") });
+    await poll();
+    expect(ws).toMatchObject({ status: "working", byHand: {} });
+    expect(ws.handSession).toBeUndefined();
+    lists({ default: [session(CLAUDE, S1, "working")], work: [session(CLAUDE, S1, "working")] });
+    await poll();
+    expect(ws.handSession).toEqual({ id: S1, account: "work" });
+  });
+
   it("follows a session that was moved to another account", async () => {
     const ws = await shell();
     foreground(ws, "claude");

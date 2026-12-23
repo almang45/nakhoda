@@ -22,6 +22,7 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { ParentGoneError } = await import("../src/hierarchy.js");
 const { createCheckpoint, listCheckpoints } = await import("../src/git/checkpoints.js");
 const { withWorktreeLock } = await import("../src/git/worktree.js");
 
@@ -484,6 +485,70 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect([j.parentId, ws.parentId]).toEqual([lead.id, lead.id]);
     await finish(j, "fixed for lead");
     await vi.waitFor(() => expect(rt.turnsOf(lead).at(-1)?.prompt).toContain("fixed for lead"));
+  });
+
+  describe("in a space", () => {
+    const space = async (name: string) => rt.harness.spaces.create({ name });
+
+    it.each(["open", "closed"])("resumes in the space of the %s workspace when its parent is gone", async (old) => {
+      const work = await space("Work");
+      rt.harness.moveToSpace(boss.id, work.id);
+      const j = await add();
+      const first = wsOf(j);
+      await finish(j, "built");
+      await keepTranscript(first);
+      if (old === "closed") await rt.harness.removeWorkspace(first.id);
+      else first.sessionUnused = true;
+      await rt.harness.removeWorkspace(boss.id);
+      await rt.harness.reviewJob(j.id, "send_back", "fix");
+      expect(wsOf(j).id).not.toBe(first.id);
+      expect(wsOf(j)).toMatchObject({ spaceId: work.id, parentId: null });
+      expectResumed(wsOf(j), sessionOf(first));
+    });
+
+    it("stays in its space, and still reports, when the round is asked from another one", async () => {
+      const work = await space("Work");
+      const lead = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "lead", cwd: rt.dir });
+      const j = await add({ space: "work" });
+      const first = wsOf(j);
+      expect(first).toMatchObject({ spaceId: work.id, parentId: null });
+      await finish(j, "built");
+      await keepTranscript(first);
+      await rt.harness.removeWorkspace(first.id);
+      await rt.harness.reviewJob(j.id, "send_back", "fix", lead.id);
+      expect(wsOf(j)).toMatchObject({ spaceId: work.id, parentId: null });
+      await finish(j, "fixed for lead");
+      await vi.waitFor(() => expect(rt.turnsOf(lead).at(-1)?.prompt).toContain("fixed for lead"));
+    });
+
+    it("moves a job by its id, whether its workspace is open or closed", async () => {
+      const [work, home] = [await space("Work"), await space("Home")];
+      const j = await add({ space: work.id });
+      const first = wsOf(j);
+      await finish(j, "built");
+      rt.harness.moveToSpace(j.id, "Home");
+      expect(first.spaceId).toBe(home.id);
+      await rt.harness.removeWorkspace(first.id);
+      expect(j.spaceId).toBe(home.id);
+      expect(rt.harness.moveToSpace(j.id, "Work")).toEqual([j]);
+      expect(rt.harness.moveToSpace(j.id, "Work")).toEqual([]);
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j).spaceId).toBe(work.id);
+      await finish(j, "again");
+      await expect(add({ space: "Home" })).rejects.toThrow(`nakhoda space move ${j.id} "Home"`);
+    });
+
+    it("picks the engine in the job's space when its parent dies during the launch", async () => {
+      const work = await space("Work");
+      rt.harness.moveToSpace(boss.id, work.id);
+      const j = await add({ autoStart: false });
+      const create = rt.harness.createWorkspace.bind(rt.harness);
+      vi.spyOn(rt.harness, "createWorkspace").mockImplementationOnce(async () => {
+        throw new ParentGoneError("parent gone");
+      }).mockImplementation(create);
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j)).toMatchObject({ spaceId: work.id, parentId: null });
+    });
   });
 
   it("resumes in the session's own folder when the job's folder is gone", async () => {

@@ -41,7 +41,7 @@ export async function handleSpaceRoute(
   const moveMatch = /^\/api\/workspaces\/([^/]+)\/space$/.exec(pathname);
   if (moveMatch && method === "POST") {
     const body = await readBody();
-    const moved = harness.moveWorkspaceToSpace(decodeURIComponent(moveMatch[1]), parseSpaceRef(body.space));
+    const moved = harness.moveToSpace(decodeURIComponent(moveMatch[1]), parseSpaceRef(body.space));
     return { status: 200, data: moved };
   }
 
@@ -66,7 +66,7 @@ export async function handleSpaceSocketCommand(
     case "space.rm":
       return harness.spaces.remove(requireRef(args.target));
     case "space.move":
-      return harness.moveWorkspaceToSpace(requireRef(args.workspace), parseSpaceRef(args.space));
+      return harness.moveToSpace(requireRef(args.workspace), parseSpaceRef(args.space));
     default:
       return NOT_HANDLED;
   }

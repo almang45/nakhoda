@@ -121,7 +121,7 @@ nakhoda schedule pause|resume|run <id|name>
 nakhoda login-url   # Web UI login URL (contains the API token)
 nakhoda new --template reviewer --backend tmux
 nakhoda new --space Work "Triage the inbox"  # a child joins its parent's space; a different --space is an error
-nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [...] | rm <space> | move <ws> <space|none>
+nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [...] | rm <space> | move <ws|job-id|schedule-id> <space|none>
 nakhoda template list | show <slug>
 nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> "<fact>"
 nakhoda search "<query>" [-n N]

@@ -1939,6 +1939,21 @@ describe("NakhodaHarness", () => {
         expect(moved.workspace).toMatchObject({ engine: "agy", spaceId: space.id });
       });
 
+      it("a schedule opens its workspace in its space, and keeps it when that workspace is closed or replaced", async () => {
+        const [work, home] = [await harness.spaces.create({ name: "Work" }), await harness.spaces.create({ name: "Home" })];
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", space: "Work" });
+        const first = (await resolveTarget(sched)).workspace;
+        expect(first.spaceId).toBe(work.id);
+        harness.moveToSpace(sched.id, "Home");
+        expect(first.spaceId).toBe(home.id);
+        await harness.removeWorkspace(first.id);
+        const second = (await resolveTarget(sched)).workspace;
+        expect(second.spaceId).toBe(home.id);
+        harness.moveToSpace(second.id, "Work");
+        harness.updateSchedule(sched.id, { engine: "agy" });
+        expect((await resolveTarget(sched)).workspace).toMatchObject({ engine: "agy", spaceId: work.id });
+      });
+
       it("still runs a legacy engine-only member", async () => {
         const member = await harness.hireCrew({ name: "Old", engine: "agy" });
         expect(member.engines).toBeUndefined();
