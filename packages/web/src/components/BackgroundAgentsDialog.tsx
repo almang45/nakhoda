@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { useEscape } from "../escape";
-import type { BackgroundAgentList } from "@nakhoda/shared";
+import type { BackgroundAgentList, Space } from "@nakhoda/shared";
 import { RefreshCw, X } from "lucide-react";
 import { api } from "../api";
+import { SpaceSelect } from "./SpaceSelect";
 
 interface Props {
+  spaces?: Space[];
+  currentSpaceId?: string;
   onClose: () => void;
   /** Called with the workspace id after an attach, or with the existing one for an attached session. */
   onOpenWorkspace: (workspaceId: string) => void;
@@ -20,11 +23,12 @@ export function ago(ms: number | null): string {
   return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
 }
 
-export function BackgroundAgentsDialog({ onClose, onOpenWorkspace }: Readonly<Props>) {
+export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClose, onOpenWorkspace }: Readonly<Props>) {
   const [list, setList] = useState<BackgroundAgentList | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState<string | null>(null);
+  const [space, setSpace] = useState(currentSpaceId);
   useEscape(true, onClose);
 
   const load = useCallback(async () => {
@@ -61,7 +65,7 @@ export function BackgroundAgentsDialog({ onClose, onOpenWorkspace }: Readonly<Pr
     setAttaching(`${account}/${id}`);
     setError(null);
     try {
-      const ws = await api.attachBackgroundAgent(account, id);
+      const ws = await api.attachBackgroundAgent(account, id, space || undefined);
       onOpenWorkspace(ws.id);
       onClose();
     } catch (err) {
@@ -89,6 +93,17 @@ export function BackgroundAgentsDialog({ onClose, onOpenWorkspace }: Readonly<Pr
           Attach opens a tmux workspace running <code className="text-slate-300">claude attach</code>. The background
           session keeps running when you leave it or delete the workspace.
         </p>
+        {spaces.length > 0 && (
+          <label className="flex items-center gap-2 text-slate-400">
+            Attach in
+            <SpaceSelect
+              spaces={spaces}
+              value={space}
+              onChange={setSpace}
+              className="rounded border border-slate-700 bg-black/40 px-2 py-1 text-slate-100"
+            />
+          </label>
+        )}
         {error && <div className="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-rose-300">{error}</div>}
         {list?.errors.map((e) => (
           <div key={e.account} className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-amber-200">

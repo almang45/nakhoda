@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
   DeliveryChannelsState,
+  NakhodaSettings,
   ScheduleNotifyOn,
   ScheduledPrompt,
+  Space,
 } from "@nakhoda/shared";
 import { Clock, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { ChannelsPanel } from "./ChannelsPanel";
-import { EngineSelect, engineLabel, useEngineChoice } from "./EngineSelect";
+import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { ScheduleEditor, useScheduleEdits } from "./ScheduleEditor";
 import { SkillsPanel } from "./SkillsPanel";
+import { SpaceSelect } from "./SpaceSelect";
 
 interface Props {
   schedules: ScheduledPrompt[];
   accounts: string[];
   defaultAccount: string | null;
+  spaces?: Space[];
+  /** Space being viewed; new entries start in it. */
+  currentSpaceId?: string;
+  engineSpaces?: NakhodaSettings["engineSpaces"];
 }
 
 const STATUS_STYLE: Record<NonNullable<ScheduledPrompt["lastStatus"]>, string> = {
@@ -54,7 +61,16 @@ function ScheduleRunInfo({ s }: { s: ScheduledPrompt }) {
   );
 }
 
-export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Props) {
+export function SchedulesSkillsView({
+  schedules,
+  accounts,
+  defaultAccount,
+  spaces = [],
+  currentSpaceId = "",
+  engineSpaces,
+}: Props) {
+  const [pickedSpace, setPickedSpace] = useState<string | null>(null);
+  const space = pickedSpace ?? currentSpaceId;
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * 1-5");
   const [prompt, setPrompt] = useState("");
@@ -98,6 +114,7 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
         engine,
         deliver: deliver.length ? deliver : undefined,
         notifyOn: deliver.length ? notifyOn : undefined,
+        space: space || undefined,
       });
       setName("");
       setPrompt("");
@@ -166,10 +183,18 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
               value={engine}
               onChange={setEngine}
               accounts={accounts}
+              blocked={(e) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount)}
               shell
               shellLabel="Shell command"
               ariaLabel="Engine"
-              className="rounded border border-slate-700 bg-black/40 px-2.5 py-1.5 text-slate-200"
+              className="min-w-0 rounded border border-slate-700 bg-black/40 px-2.5 py-1.5 text-slate-200"
+            />
+            <SpaceSelect
+              spaces={spaces}
+              value={space}
+              onChange={setPickedSpace}
+              ariaLabel="Space"
+              className="min-w-0 rounded border border-slate-700 bg-black/40 px-2.5 py-1.5 text-slate-200"
             />
             <button
               onClick={() => void handleAdd()}
@@ -246,6 +271,8 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
                     channels={channels?.channels ?? []}
                     accounts={accounts}
                     defaultAccount={defaultAccount}
+                    spaces={spaces}
+                    engineSpaces={engineSpaces}
                     onSubmit={(patch) => submitEdit(s.id, patch)}
                     onClose={() => setEditingId(null)}
                   />

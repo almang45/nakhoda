@@ -123,8 +123,8 @@ export const api = {
   listHerdrTerminals: () => req<HerdrTerminalList>("/api/herdr/terminals"),
 
   listBackgroundAgents: () => req<BackgroundAgentList>("/api/claude-bg"),
-  attachBackgroundAgent: (account: string, id: string) =>
-    req<Workspace>("/api/claude-bg/attach", { method: "POST", body: JSON.stringify({ account, id }) }),
+  attachBackgroundAgent: (account: string, id: string, space?: string) =>
+    req<Workspace>("/api/claude-bg/attach", { method: "POST", body: JSON.stringify({ account, id, space }) }),
   importHerdrTerminal: (address: string) =>
     req<Workspace>("/api/herdr/import", { method: "POST", body: JSON.stringify({ address }) }),
 
@@ -288,6 +288,7 @@ export const api = {
     crewId: string;
     cwd?: string;
     worktree?: boolean;
+    space?: string;
   }) =>
     req<CrewJob>("/api/jobs", {
       method: "POST",
@@ -318,6 +319,7 @@ export const api = {
     cwd?: string;
     deliver?: string[];
     notifyOn?: ScheduleNotifyOn;
+    space?: string;
   }) =>
     req<ScheduledPrompt>("/api/schedules", {
       method: "POST",
@@ -381,7 +383,7 @@ export const api = {
   deleteSpace: (id: string) =>
     req<{ ok: true; moved: number }>(`/api/spaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  /** Moves a root workspace and its children; null means "No space". */
+  /** Moves a root workspace and its children, a job or a schedule; null means "No space". */
   moveWorkspaceToSpace: (workspaceId: string, spaceId: string | null) =>
     req<Workspace[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/space`, {
       method: "POST",

@@ -809,7 +809,8 @@ export class NakhodaHarness {
       disabledMods: state.settings.disabledMods,
     });
     // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
-    return { ...snap, andon: this.ops.andonState(this.store.getState().workspaces) };
+    const now = this.store.getState();
+    return { ...snap, andon: this.ops.andonState(now.workspaces), engineSpaces: now.settings.engineSpaces };
   }
 
   getSettings(): NakhodaSettings {

@@ -33,7 +33,7 @@ import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewBoard } from "./components/CrewBoard";
 import { UsageView } from "./components/UsageView";
-import { EngineSelect, useEngineChoice } from "./components/EngineSelect";
+import { EngineSelect, engineBlocked, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { HerdrImportDialog } from "./components/HerdrImportDialog";
@@ -44,6 +44,7 @@ import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNoti
 import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
+import { SpaceSelect } from "./components/SpaceSelect";
 import { WorkspaceList } from "./components/WorkspaceList";
 import {
   filterBySpace,
@@ -880,17 +881,28 @@ export function App() {
                 workspaceIds={workspaceIds}
                 accounts={accounts}
                 defaultAccount={defaultAccount}
+                spaces={spaces}
+                currentSpaceId={currentSpaceId}
+                engineSpaces={ops?.engineSpaces}
                 onOpenWorkspace={(id) => {
                   openWorkspace(id);
                 }}
               />
             ) : nav === "schedules" ? (
-              <SchedulesSkillsView schedules={schedules} accounts={accounts} defaultAccount={defaultAccount} />
+              <SchedulesSkillsView
+                schedules={schedules}
+                accounts={accounts}
+                defaultAccount={defaultAccount}
+                spaces={spaces}
+                currentSpaceId={currentSpaceId}
+                engineSpaces={ops?.engineSpaces}
+              />
             ) : nav === "usage" ? (
               <UsageView />
             ) : nav === "settings" ? (
               <SettingsView
                 ops={ops}
+                spaces={spaces}
                 keyboard={{
                   overrides: keymapFile.bindings,
                   defaults: DEFAULT_KEYMAP,
@@ -960,7 +972,14 @@ export function App() {
         />
       )}
 
-      {showBg && <BackgroundAgentsDialog onClose={() => setShowBg(false)} onOpenWorkspace={(id) => openWorkspace(id)} />}
+      {showBg && (
+        <BackgroundAgentsDialog
+          spaces={spaces}
+          currentSpaceId={currentSpaceId}
+          onClose={() => setShowBg(false)}
+          onOpenWorkspace={(id) => openWorkspace(id)}
+        />
+      )}
 
       {/* New Workspace Modal */}
       {showNew && (
@@ -1028,6 +1047,7 @@ export function App() {
                   value={newEngine}
                   onChange={setNewEngine}
                   accounts={accounts}
+                  blocked={(e) => engineBlocked(e, ops?.engineSpaces, spaces.find((s) => s.id === newSpace), defaultAccount)}
                   shell
                   className="w-full rounded-lg border border-slate-700 bg-black/40 px-2.5 py-2 text-slate-100"
                 />
@@ -1049,20 +1069,13 @@ export function App() {
                 <label htmlFor="new-workspace-space" className="block text-[10px] uppercase text-slate-400 mb-1">
                   Space
                 </label>
-                <select
+                <SpaceSelect
                   id="new-workspace-space"
+                  spaces={spaces}
                   value={newSpace}
-                  onChange={(e) => setNewSpace(e.target.value)}
+                  onChange={setNewSpace}
                   className="w-full rounded-lg border border-slate-700 bg-black/40 px-2.5 py-2 text-slate-100"
-                >
-                  <option value="">No space</option>
-                  {spaces.map((sp) => (
-                    <option key={sp.id} value={sp.id}>
-                      {sp.name}
-                      {sp.account ? ` (claude: ${sp.account})` : ""}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
             )}
             <WorkdirInput value={newCwd} onChange={setNewCwd} recent={workspaces.map((w) => w.cwd)} />

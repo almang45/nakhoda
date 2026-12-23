@@ -128,6 +128,18 @@ describe("App after a daemon restart", () => {
 });
 
 describe("App spaces", () => {
+  it("greys out engines the chosen space does not allow in the launch form", () => {
+    render(<App />);
+    const ops = { accountGuard: { availableAccounts: ["home", "work"], defaultAccount: null }, disabledMods: [], engineSpaces: { "claude:work": ["sp-1"] } };
+    FakeSocket.last?.emit({ ...snapshot([], [work, pro]), ops } as never);
+    fireEvent.click(screen.getByTitle("Work (Alt+1)"));
+    fireEvent.click(screen.getByTitle("New Agent or Terminal"));
+    const option = () => screen.getByRole<HTMLOptionElement>("option", { name: /^Claude \(work\)/ });
+    expect(option().disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "sp-2" } });
+    expect(option().disabled).toBe(true);
+  });
+
   it("groups the sidebar, filters by chip and Alt+digit, and remembers the filter", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), ws("b", { spaceId: "sp-2" }), ws("c")], [work, pro]));
