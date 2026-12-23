@@ -193,6 +193,8 @@ export interface WorkRequest {
   summary?: string;
   links: RequestLink[];
   source?: WorkSource;
+  /** Crew id to the workspace that holds (or last held) its one session in this request. */
+  crewSessions?: Record<string, string>;
   /** Made by the state migration for jobs that had no request; new work never joins it by default. */
   synthetic?: true;
   createdAt: number;
@@ -218,6 +220,8 @@ export interface JobRound {
   feedback?: string;
   resultText?: string;
   failed?: true;
+  /** Why this follow-up began a new session instead of continuing the earlier one. */
+  freshReason?: string;
   /** Tokens spent in this round only. */
   usage?: TokenUsage;
 }
@@ -225,6 +229,14 @@ export interface JobRound {
 /** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
 export interface RequestDetail extends WorkRequest {
   jobs: CrewJob[];
+}
+
+/** What it takes to continue an agent's conversation after its workspace is closed. */
+export interface JobSession {
+  engine: AgentEngine;
+  /** Absent when the agent never reported one. */
+  id?: string;
+  cwd: string;
 }
 
 export interface CrewJob {
@@ -249,6 +261,8 @@ export interface CrewJob {
   worktree?: boolean;
   /** The worktree the job last ran in; a retry reuses it while it still exists. */
   worktreeInfo?: WorkspaceWorktree;
+  /** Set when the job's workspace is closed, cleared when the job runs in a new one. */
+  session?: JobSession;
   requestId?: string;
   source?: WorkSource;
   /** Every run of the job with its full result. Left out of job lists and events; read it with `nakhoda request show`. */

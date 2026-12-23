@@ -271,13 +271,15 @@ export class AgentHierarchy {
 
   // ---- Notes to parents ----
 
-  async report(childRef: string, message: string): Promise<ReportResult> {
+  /** `to` names another receiver than the child's parent: a job's later round may come from another workspace. */
+  async report(childRef: string, message: string, to?: string): Promise<ReportResult> {
     const child = this.host.findWorkspace(childRef);
     if (!child) throw new ValidationError(`Workspace not found: ${childRef}`);
     const text = message.trim();
     if (!text) throw new ValidationError("Missing report message");
     if (text.length > MAX_REPORT_CHARS) throw new ValidationError(`Report exceeds ${MAX_REPORT_CHARS} characters`);
-    const parent = child.parentId ? this.byId(child.parentId) : undefined;
+    const target = to ?? child.parentId;
+    const parent = target ? this.byId(target) : undefined;
     if (!parent) throw new ValidationError(`${child.name} has no parent to report to`);
     if (!acceptsNotes(parent)) {
       throw new ValidationError(

@@ -12,7 +12,7 @@ interface CommandIo {
 /** `job add` created the job but it is queued (every profile over cap), so it is not running. */
 export const EXIT_JOB_QUEUED = 75;
 
-const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  exit 75: job created but queued (all profiles over cap); it does not run until restarted";
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  in a request where the crew member already has a job, the work becomes that job's next round, in the same session\n  exit 75: job created but queued (all profiles over cap); it does not run until restarted";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 const RM_USAGE = "Usage: nakhoda job rm <job-id>...\n  archives done or failed jobs; their workspaces are left alone";
 const PRUNE_USAGE = "Usage: nakhoda job prune [--older-than 30d] [--dry-run]\n  archives done or failed jobs last updated before the cutoff (hours or days: 12h, 30d)";

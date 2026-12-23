@@ -96,7 +96,8 @@ nakhoda report "Suite green"               # child -> parent, tagged [from tests
 nakhoda wait --children all --timeout 600  # daemon-side waiter; exit 124 on timeout
 nakhoda crew
 nakhoda job add "Fix auth bug" "Verify token refresh flow" --crew crew-concierge
-nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # follow-up in the job's own workspace
+nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # next round in the job's own session (resumed if its workspace was closed)
+nakhoda job add "Fix review findings" "…" --crew crew-concierge --request req-1a2b3c4d   # same crew + request: next round of its job, not a new job
 nakhoda job rm job-1a2b3c4d                # archives done/failed jobs (`CrewJob.archivedAt`); never deletes them, usage labels need the title
 nakhoda job prune --older-than 30d --dry-run   # `nakhoda crew --all` lists archived jobs; retry or send-back un-archives
 nakhoda request new "jobs-PROJ-123" --source jira:PROJ-123   # jobs and children started here join it (or --request <id>)

@@ -68,7 +68,7 @@ export class JobRuntime {
 
   /** Appends one finished API call to the workspace's transcript. */
   async say(ws: Workspace, text: string): Promise<void> {
-    const at = Math.max(ws.usageAt ?? 0, Date.now()) + 1000;
+    const at = Math.max(ws.usageAt ?? 0, Date.now()) + 1;
     const message = { id: `m${at}`, model: "claude-opus-5-5", usage: { input_tokens: 10, output_tokens: 0 }, content: [{ type: "text", text }] };
     const entry = { type: "assistant", isSidechain: false, timestamp: new Date(at).toISOString(), message };
     await fs.appendFile(path.join(this.dir, `${sessionOf(ws)}.jsonl`), `${JSON.stringify(entry)}\n`);

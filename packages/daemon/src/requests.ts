@@ -143,7 +143,20 @@ export function followUpKind(job: CrewJob, first: JobRoundKind): JobRoundKind {
   return last === "research" ? "research" : "fix";
 }
 
-export function openRound(job: CrewJob, round: Pick<JobRound, "kind" | "workspaceId" | "feedback">): void {
+export type RoundStart = Pick<JobRound, "kind" | "workspaceId" | "feedback" | "freshReason">;
+
+/** First prompt of a new session that takes over a job: the new agent knows nothing of the earlier rounds. */
+export function takeoverPrompt(job: CrewJob, task: string, reason: string, followUp: string | undefined): string {
+  const result = job.rounds?.findLast((r) => r.resultText !== undefined)?.resultText;
+  return [
+    task,
+    `You take over this job in a new session (${reason}).`,
+    ...(result ? [`Result of the last round:\n${result}`] : []),
+    ...(followUp ? [`Do only this round now:\n${followUp}`] : []),
+  ].join("\n\n");
+}
+
+export function openRound(job: CrewJob, round: RoundStart): void {
   closeRound(job);
   const rounds = (job.rounds ??= []);
   rounds.push({
@@ -324,6 +337,18 @@ export class RequestService {
     if (own) return own;
     const joined = this.find(ws.requestId);
     return joined && !joined.synthetic && isOpenRequest(joined) ? joined : undefined;
+  }
+
+  /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
+  ownerOf(job: Pick<CrewJob, "requestId">): WorkRequest | undefined {
+    const request = this.find(job.requestId);
+    return request?.synthetic ? undefined : request;
+  }
+
+  /** The job that holds this crew member's session in the request. */
+  crewJob(request: WorkRequest | undefined, crewId: string): CrewJob | undefined {
+    if (!request || request.synthetic) return undefined;
+    return this.host.state().jobs.find((j) => j.requestId === request.id && j.crewId === crewId);
   }
 
   detail(id: string): RequestDetail {

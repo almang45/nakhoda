@@ -190,6 +190,24 @@ export async function isRegisteredWorktree(wt: WorkspaceWorktree): Promise<boole
   return false;
 }
 
+/** Brings a removed worktree back at its old path and branch; false when git cannot (path taken, branch in use). */
+export async function reopenWorktree(wt: WorkspaceWorktree): Promise<boolean> {
+  return serialized(`worktree:${wt.repoRoot}`, async () => {
+    if (await isRegisteredWorktree(wt)) return true;
+    if (!(await pathExists(wt.repoRoot)) || (await pathExists(wt.path))) return false;
+    // Cleanup deletes only a branch without commits, so its base is all there was.
+    const target = (await branchExists(wt.repoRoot, wt.branch)) ? ["--", wt.path, wt.branch] : ["-b", wt.branch, "--", wt.path, wt.baseCommit];
+    try {
+      await runGit(["worktree", "add", ...target], { cwd: wt.repoRoot, timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
+    } catch (err) {
+      logEvent("warn", "git", "worktree_reopen_failed", { path: wt.path, branch: wt.branch, error: errorMessage(err) });
+      return false;
+    }
+    logEvent("info", "git", "worktree_reopened", { path: wt.path, branch: wt.branch });
+    return true;
+  });
+}
+
 export interface WorktreeCleanupResult {
   removed: boolean;
   branchDeleted: boolean;
