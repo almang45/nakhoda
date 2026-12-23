@@ -245,6 +245,9 @@ describe("agent hierarchy", () => {
       setStatus(child, "done", "still ready");
       await settle();
       expect(sentTo(parent)).toEqual(["[from kid] status: done · still ready"]);
+      const log = vi.mocked(process.stderr.write).mock.calls.map(([l]) => String(l)).join("");
+      expect(log).toContain('"event":"parent_note_sent"');
+      expect(log).not.toContain("still ready");
       expect(parent.messages.at(-1)).toMatchObject({ fromWorkspace: "kid" });
 
       // The note put the parent to work; the next one waits until its turn ends.

@@ -216,7 +216,9 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
           syncing = false;
           decoder = new StringDecoder("utf8");
           if (!capture.ok || !state.ok) {
-            log("warn", "snapshot_failed", { pane, reply: [...capture.lines, ...state.lines].join(" ").slice(0, 200) });
+            // A capture that worked holds the screen, which is not for the log.
+            const reply = [capture, state].flatMap((r) => (r.ok ? [] : r.lines)).join(" ").slice(0, 200);
+            log("warn", "snapshot_failed", { pane, reply });
             return;
           }
           const fields = (state.lines[0] ?? "").split(" ");
@@ -399,7 +401,7 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
     if (detaching) return;
     const detail = stderr.trim();
     if (code !== 0 || detail) {
-      log("warn", "control_client_exited", { code, signal, stderr: detail.slice(0, 500) });
+      log("warn", "control_client_exited", { code, signal, error: detail.slice(0, 500) });
       finish({ type: "error", message: detail || `tmux control client exited with code ${code ?? signal}` });
     } else {
       finish({ type: "exit", code: 0, reason: "session ended" });

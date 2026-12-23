@@ -266,6 +266,12 @@ Optional `~/.config/nakhoda/config.json`:
 instances never share a socket. The CLI resolves the socket the same way, after `NAKHODA_SOCKET`
 (which the daemon sets for every agent it spawns).
 
+**Daemon log**: `<data dir>/logs/daemon.log` holds the daemon's JSON log lines (level `info` and up), rotated at 5 MB
+to `daemon.log.1` … `daemon.log.4`; dir `0700`, files `0600`. It records what happened, never prompts, replies, notes
+or tokens. A `started` line with no `shutdown_started` before it means the previous daemon crashed or was killed; a
+crash inside the daemon also leaves `uncaught_exception` or `fatal`. If the file cannot be written, the daemon keeps
+running and says so once on stderr.
+
 ### Keymap
 
 Settings → Keyboard rebinds every UI action (Record captures the next chord and asks before taking one from another

@@ -3,6 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import type http from "node:http";
 import { isLoopbackHost } from "@nakhoda/shared";
+import { logEvent } from "./log.js";
 
 export const WS_SUBPROTOCOL = "nakhoda.v1";
 const WS_TOKEN_PREFIX = "token.";
@@ -104,15 +105,7 @@ export interface AuthLogEntry {
 }
 
 export function logAuthRejection(entry: AuthLogEntry): void {
-  process.stderr.write(
-    `${JSON.stringify({
-      ts: new Date().toISOString(),
-      level: "warn",
-      component: "auth",
-      event: "auth_rejected",
-      ...entry,
-    })}\n`
-  );
+  logEvent("warn", "auth", "auth_rejected", { ...entry });
 }
 
 export class Authenticator {
