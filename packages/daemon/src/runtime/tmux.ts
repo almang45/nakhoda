@@ -52,6 +52,8 @@ export interface TmuxSessionInfo {
   activity: number;
   cwd: string;
   currentCommand: string;
+  /** Process of the active pane; what the user started in it descends from this one. */
+  panePid?: number;
   /** Title the program set with an OSC 0/2 escape; tmux defaults it to the host name. */
   title?: string;
 }
@@ -327,14 +329,14 @@ export class TmuxBackend {
       const out = await this.run([
         "list-sessions",
         "-F",
-        "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_title}",
+        "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_pid}\t#{pane_title}",
       ]);
       return out
         .split("\n")
         .filter(Boolean)
         .map((line) => {
           // The title goes last and may itself hold tabs.
-          const [name, windows, attached, activity, cwd, currentCommand, ...title] = line.split("\t");
+          const [name, windows, attached, activity, cwd, currentCommand, panePid, ...title] = line.split("\t");
           return {
             name,
             windows: Number(windows) || 1,
@@ -342,6 +344,7 @@ export class TmuxBackend {
             activity: (Number(activity) || 0) * 1000,
             cwd: cwd || "",
             currentCommand: currentCommand || "",
+            panePid: Number(panePid) || undefined,
             title: title.join("\t"),
           };
         });

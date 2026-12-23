@@ -304,6 +304,14 @@ describe("agent hierarchy", () => {
       await expect(harness.hierarchy.report("ghost", "hi")).rejects.toThrow(/not found/);
     });
 
+    it("does not note what the user does in the terminal of a child whose agent exited", async () => {
+      child.agentExited = true;
+      setStatus(child, "working");
+      setStatus(child, "done");
+      await settle();
+      expect(sentTo(parent)).toEqual([]);
+    });
+
     it("notes a child whose tmux session ended", async () => {
       vi.mocked(harness.tmux.listSessions).mockResolvedValue([session(parent.externalRef!), session(child.externalRef!)]);
       // init() reloads state from disk, so persist first and use the reloaded objects.

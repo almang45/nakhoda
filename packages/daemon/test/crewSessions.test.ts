@@ -332,6 +332,22 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(git(ws.cwd, "rev-parse", "HEAD").trim()).toBe(head);
   });
 
+  it("does not resume the job's session while the user runs it by hand", async () => {
+    const j = await add();
+    const old = wsOf(j);
+    await finish(j, "built");
+    await keepTranscript(old);
+    const session = sessionOf(old);
+    await rt.harness.removeWorkspace(old.id);
+    const shell = await rt.harness.createWorkspace({ engine: "shell", backend: "tmux", name: "mine", cwd: rt.dir });
+    shell.byHand = { sessionId: session };
+    await expect(rt.harness.reviewJob(j.id, "send_back", "Fix it")).rejects.toThrow(/started by hand in "mine"/);
+    shell.byHand = undefined;
+    await rt.harness.startJob(j.id);
+    expectResumed(wsOf(j), session);
+    expect(await rt.lastPrompt(wsOf(j))).toContain("Fix it");
+  });
+
   it("names the branch with the earlier commits when it cannot be restored", async () => {
     const repo = await repoAt("repo");
     const j = await add({ cwd: repo, worktree: true });

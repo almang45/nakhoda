@@ -99,6 +99,14 @@ describe("TerminalPane after an exit", () => {
     expect(sockets.at(-1)!.url).toContain("?launch=resume");
   });
 
+  it("hides the exit footer while a Claude started by hand runs in that shell", () => {
+    const exited = { ...base, agentExited: true };
+    const { rerender } = render(<TerminalPane workspace={{ ...exited, byHand: {} }} />);
+    expect(screen.queryByText(/this is a shell/)).toBeNull();
+    rerender(<TerminalPane workspace={exited} />);
+    expect(screen.getByText(/this is a shell/)).toBeTruthy();
+  });
+
   it("does not repeat a relaunch when the same pane attaches again", async () => {
     const { rerender } = render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
     fireEvent.click(await screen.findByText("Resume"));

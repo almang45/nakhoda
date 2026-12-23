@@ -61,7 +61,7 @@ function relaunchNote(workspace: Workspace, ended: boolean, connection: number |
     return `${what} Could not check whether the session is open elsewhere; if it is, close it there first, or its conversation splits.`;
   }
   // A raw shell never had a session, so there is nothing to explain.
-  return resume?.reason && workspace.engine !== "shell" ? `${what} ${resume.reason}.` : what;
+  return resume?.reason && (workspace.engine !== "shell" || workspace.handSession) ? `${what} ${resume.reason}.` : what;
 }
 
 const RESUME_RETRY_MS = 5_000;
@@ -73,7 +73,7 @@ const RESUME_RECHECK_MS = 30_000;
  */
 function useResumeInfo(workspace: Workspace, show: boolean, key: string, connection: number | null): ResumeInfo | undefined {
   const [answer, setAnswer] = useState<{ key: string; info: ResumeInfo } | null>(null);
-  const askKey = `${key}:${connection}:${workspace.sessionId ?? ""}:${Boolean(workspace.agentExited)}`;
+  const askKey = `${key}:${connection}:${workspace.handSession?.id ?? workspace.sessionId ?? ""}:${Boolean(workspace.agentExited)}`;
   const ask = show && connection !== null;
   useEffect(() => {
     if (!ask) return;
@@ -118,7 +118,7 @@ export function TerminalPane({ workspace, onDelete, connection = 0, focusRequest
     setRelaunchReq((r) => nextRelaunch(r, workspace.id, next, session, unchecked));
   // The attach whose list of found sessions is open, so a new attach starts with it closed.
   const [pickingKey, setPickingKey] = useState<string | null>(null);
-  const showRelaunch = (ended || Boolean(workspace.agentExited)) && workspace.backend === "tmux";
+  const showRelaunch = (ended || (Boolean(workspace.agentExited) && !workspace.byHand)) && workspace.backend === "tmux";
   const resume = useResumeInfo(workspace, showRelaunch, attachKey, connection);
   // Not while disconnected: the click would reach a daemon whose state this page has not seen yet.
   const canStart = connection !== null && !resume?.live;

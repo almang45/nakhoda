@@ -27,6 +27,20 @@ describe("parseAgentsJson", () => {
     expect(listed.agents.map((a) => a.id)).toEqual(["b"]);
   });
 
+  it("reads the interactive sessions a process has open, with the state their status means", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const open = { kind: "interactive", pid: 7, sessionId: id, startedAt: 5 };
+    const rows = [
+      ...["busy", "waiting", "idle", "new-status"].map((status) => ({ ...open, status })),
+      { ...open, pid: undefined },
+      { ...open, sessionId: "--help" },
+      { ...open, startedAt: undefined },
+      { ...open, kind: "background" },
+    ];
+    const { interactive } = await listAccountSessions("work", {}, async () => JSON.stringify(rows));
+    expect(interactive).toEqual(["working", "blocked", "done", undefined].map((state) => ({ pid: 7, sessionId: id, startedAt: 5, state })));
+  });
+
   it("passes the account env to the runner", async () => {
     let seen: Record<string, string> | undefined;
     const { agents } = await listAccountSessions("alm", { CLAUDE_CONFIG_DIR: "/h/.claude-alm" }, async (env) => {

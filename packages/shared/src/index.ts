@@ -95,6 +95,13 @@ export interface Workspace {
   remoteControl?: "off";
   /** The agent exited and its pane is a plain shell now: prompts are refused until the agent is relaunched. */
   agentExited?: boolean;
+  /**
+   * Claude Code the user started by hand runs in the pane, after the agent exited or in a raw shell. Prompts are still
+   * refused after an exit. `sessionId` and `account` are what `claude agents` lists for it; absent while unknown.
+   */
+  byHand?: { sessionId?: string; account?: string };
+  /** The last session started by hand here, and its account: what Resume continues instead of `sessionId`. */
+  handSession?: { id: string; account: string };
   /** Set for a workspace imported from Herdr: its tmux session runs `hc attach <address>`. */
   herdr?: HerdrLink;
   /** Attached to a Claude Code background session (`claude attach <id>`) instead of starting an agent. */

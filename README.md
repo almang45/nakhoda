@@ -350,7 +350,13 @@ as `refresh-client -C`. Closing the tab or stopping the daemon only detaches the
 **When the agent exits**, its pane drops to your shell in the same folder, and the pane offers **Resume** (Claude) and
 **New session**, which replace that shell. Until then the agent counts as exited and prompts to it (`nakhoda send`,
 jobs, schedules, notes) are refused, because the shell would run them as commands. A `claude` you start by hand in
-that shell has no status hooks and still receives no prompts; use the buttons instead. **Exiting the shell** closes the
+that shell, or in a raw shell workspace, shows its real status (see [Agent status](#agent-status-hooks-and-screen-rules))
+but still receives no prompts: they would reach the shell the moment it exits. Its session is saved once it has a
+conversation, follows `/clear`, and is what **Resume** continues after you left it or the terminal was killed; resuming
+it in a raw shell turns that workspace into a Claude one. Not saved, status only: a session in a job's workspace, one
+that another workspace or job continues, another account in a crew member's workspace, and an account that a space
+other than this one pins (or, in a space that pins one, any other account). A job is not sent back into its session
+while you have that session open by hand. **Exiting the shell** closes the
 workspace, unless that would lose something: one with a job or crew member, a worktree, children, checkpoints or a
 schedule stays, with **Restart**/**New session** and **Close**. A killed session or tmux server never closes workspaces.
 **Resume** shows only when the running daemon can resume the session (`GET /api/workspaces/:id/resume`); otherwise the
@@ -400,6 +406,10 @@ A workspace is `working`, `blocked` (needs you), `done`, `idle` or `error`. Wher
   10 s, with one call per account, and only while an attached session has a live terminal. When Claude does not
   answer (15 s limit), or no longer lists the session, the last status stays and is shown as "Status unknown";
   until it answers again, only screen rules that recognise something count, never the quiet-screen guess.
+- **Claude started by hand** (after an exit, or in a raw shell) — the same listing. The daemon notices `claude` in the
+  pane's foreground within 3 s, asks every account until one lists a process that descends from that pane, and then only
+  that account. A Claude it cannot match (a config dir Nakhoda does not know, `claude attach`) shows "Status unknown"
+  and is not saved.
 - **Everything else (`agy`, `shell`)** — screen rules (`packages/daemon/src/agentStatus/screenRules.ts`).
   Every 3 s the daemon checks tmux panes; once one has been quiet for 2 s after new output, the bottom
   15 lines of the visible screen and the foreground process are matched against a per-engine rule
