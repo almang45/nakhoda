@@ -199,12 +199,14 @@ describe("Claude background sessions", () => {
       listed("blocked");
       await poll();
       expect(ws).toMatchObject({ status: "blocked", needsAttention: true, statusSource: { kind: "listing", state: "blocked" } });
-      live(ws);
-      await pollScreen();
-      expect(ws.status).toBe("blocked");
       listed("working");
       await poll();
       expect(ws).toMatchObject({ status: "working", needsAttention: false });
+      // An old question still on the screen does not outweigh the listing.
+      tmux().captureScreen.mockResolvedValue("Do you want to proceed?");
+      live(ws);
+      await pollScreen();
+      expect(ws).toMatchObject({ status: "working", statusSource: { kind: "listing" } });
       await (server.harness as unknown as Internals).syncExternalTerminals();
       expect(ws.activity).toBe("Working");
       listed("done");
