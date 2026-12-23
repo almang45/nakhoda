@@ -228,6 +228,8 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       const job = next.store.getState().jobs[0];
       expect(job).toMatchObject({ status: "failed", session: { engine: old.engine, id: sessionOf(old), cwd: old.cwd } });
       vi.mocked(next.tmux.ensureSession).mockResolvedValue(true);
+      // Without hooks, as where no nakhoda CLI is built, the job would run as a chat.
+      vi.spyOn(next.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
       if (userResumed) await next.ensureTerminalSession(next.findWorkspace(old.id)!, "resume");
       await next.startJob(job.id);
       expect(next.findWorkspace(job.workspaceId ?? "")?.sessionId).toBe(sessionOf(old));
