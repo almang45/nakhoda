@@ -254,16 +254,34 @@ describe("DataStore", () => {
     expect(flushSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("logs, rather than throws, when a debounced save fails", async () => {
+  it("logs a failed save and tries again without waiting for another change", async () => {
     vi.useFakeTimers();
     const store = new DataStore(dir);
     await store.init();
-    vi.spyOn(store, "flush").mockRejectedValue(new Error("disk full"));
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     store.scheduleSave();
     await vi.advanceTimersByTimeAsync(250);
-    expect(errSpy).toHaveBeenCalledWith("[store] failed to save state:", expect.any(Error));
+    expect(String(errSpy.mock.calls[0][0])).toContain('"event":"state_save_failed","error":"disk full"');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(flush).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hold a new change back until the retry of a failed save", async () => {
+    vi.useFakeTimers();
+    const store = new DataStore(dir);
+    await store.init();
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(flush).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(flush).toHaveBeenCalledTimes(2);
   });
 
   describe("corrupt state.json", () => {

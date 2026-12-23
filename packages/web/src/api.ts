@@ -19,6 +19,7 @@ import type {
   MemoryFile,
   MemoryKind,
   OpsSnapshot,
+  ResumeInfo,
   RoleTemplate,
   RollbackResult,
   RuntimeBackend,
@@ -213,6 +214,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ mode }),
     }),
+
+  getResumeInfo: (id: string) => req<ResumeInfo>(`/api/workspaces/${encodeURIComponent(id)}/resume`),
 
   splitTmux: (id: string, direction: "h" | "v") =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/split`, {

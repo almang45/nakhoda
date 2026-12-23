@@ -155,11 +155,26 @@ export function claudeProfileDir(profile: string): string {
   return path.join(os.homedir(), `.claude-${profile}`);
 }
 
+/** The config dir an engine's sessions live in; plain `claude` runs with the daemon's own. */
+export function claudeConfigDir(engine: AgentEngine): string {
+  const profile = claudeProfileFromEngine(engine);
+  return profile ? claudeProfileDir(profile) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+}
+
+/**
+ * The config dir of a transcript a hook reported, when it is not the one the daemon would use now: a tmux server keeps
+ * the CLAUDE_CONFIG_DIR of the daemon that started it. Plain `claude` only; a named account has one dir.
+ */
+export function otherConfigDir(engine: AgentEngine, sessionId: string | undefined, transcriptPath: string | undefined): string | undefined {
+  if (engine !== "claude" || !transcriptPath || path.basename(transcriptPath) !== `${sessionId}.jsonl` || !existsSync(transcriptPath)) return undefined;
+  const dir = path.resolve(transcriptPath, "../../..");
+  // ~/.claude is what Claude uses without the variable; naming it there would hide the user's login.
+  return dir === claudeConfigDir(engine) || dir === path.join(os.homedir(), ".claude") ? undefined : dir;
+}
+
 /** Claude finds a session to resume by its transcript, `<config dir>/projects/<cwd slug>/<session id>.jsonl`. */
 export async function hasClaudeTranscript(engine: AgentEngine, sessionId: string): Promise<boolean> {
-  const profile = claudeProfileFromEngine(engine);
-  const root = profile ? claudeProfileDir(profile) : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const projects = path.join(root, "projects");
+  const projects = path.join(claudeConfigDir(engine), "projects");
   try {
     // Claude's slug rule is its own, so every project folder is checked instead of guessing the name.
     for (const dir of await fs.readdir(projects)) {

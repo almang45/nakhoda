@@ -127,6 +127,8 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [snapshotLoaded, setSnapshotLoaded] = useState(false);
+  /** Snapshots received so far; null while disconnected. */
+  const [connection, setConnection] = useState<number | null>(null);
   const [storedFilter, setSpaceFilterState] = useState<SpaceFilter>(loadSpaceFilter);
   // A filter for a deleted space (here or in another window) reads as All once spaces are known.
   const spaceFilter: SpaceFilter =
@@ -320,6 +322,7 @@ export function App() {
         });
     };
 
+    let snapshots = 0;
     const connect = () => {
       ws = new WebSocket(`${getWsBase()}/ws/events`, wsProtocols());
       ws.onmessage = (evt) => {
@@ -328,6 +331,7 @@ export function App() {
           setWorkspaces(msg.workspaces);
           setSpaces(msg.spaces);
           setSnapshotLoaded(true);
+          setConnection(++snapshots);
           setCrew(msg.crew);
           setJobs(msg.jobs);
           setSchedules(msg.schedules);
@@ -366,6 +370,7 @@ export function App() {
         }
       };
       ws.onclose = () => {
+        setConnection(null);
         if (!disposed) scheduleReconnect();
       };
     };
@@ -664,6 +669,7 @@ export function App() {
         key={ws.id}
         workspace={ws}
         onDelete={onDelete}
+        connection={connection}
         focusRequest={ws.id === focusTargetId ? focusPick.n : null}
         holdFocus={palette !== null}
         findHint={chordHint(keymap, "terminal.find", IS_MAC)}

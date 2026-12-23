@@ -802,6 +802,16 @@ describe("NakhodaHarness", () => {
   });
 
   describe("ensureTerminalSession", () => {
+    const SESSION = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+    /** Claude's own record of the session, which --resume needs. */
+    const keepTranscript = async (id = SESSION): Promise<void> => {
+      const project = path.join(dir, "claude", "projects", "-some-slug");
+      await fs.mkdir(project, { recursive: true });
+      await fs.writeFile(path.join(project, `${id}.jsonl`), "{}\n");
+    };
+    beforeEach(() => vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, "claude")));
+    afterEach(() => vi.unstubAllEnvs());
+
     it("rejects chat workspaces", async () => {
       const ws = await harness.createWorkspace({ engine: "claude" });
       await expect(harness.ensureTerminalSession(ws)).rejects.toBeInstanceOf(ValidationError);
@@ -823,7 +833,8 @@ describe("NakhodaHarness", () => {
 
     it("relaunches a dead Claude session with --resume and its context wrapper", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
-      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      ws.sessionId = SESSION;
+      await keepTranscript();
       vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
 
       await harness.ensureTerminalSession(ws, "resume");
@@ -835,7 +846,8 @@ describe("NakhodaHarness", () => {
     it("names Claude's session after the workspace, on launch and on --resume", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "--resume me", cwd: dir });
       expect(vi.mocked(harness.tmux.createSession).mock.calls[0][0].command).toContain("--name=--resume me");
-      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      ws.sessionId = SESSION;
+      await keepTranscript();
       await harness.ensureTerminalSession(ws, "resume");
       const { command } = vi.mocked(harness.tmux.ensureSession).mock.calls[0][0];
       expect(command).toEqual(expect.arrayContaining(["--name=--resume me", `--resume=${ws.sessionId}`]));
@@ -855,6 +867,120 @@ describe("NakhodaHarness", () => {
       expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
     });
 
+    it("keeps a session id that arrived just before the daemon was killed", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await harness.store.flush();
+      await harness.handleHook({
+        workspace: ws.id,
+        event: "SessionStart",
+        payload: { hook_event_name: "SessionStart", session_id: SESSION, source: "startup" },
+      });
+      // What the web UI still shows while the daemon is down, Resume button included.
+      expect(eventsOf("workspace_updated").at(-1)?.workspace.sessionId).toBe(SESSION);
+      await Promise.all(inflightSaves);
+      // Killed: the 250 ms debounce (a fake timer here) never fires.
+      harness.stop();
+      harness = await newHarness();
+      await keepTranscript();
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      await expect(harness.ensureTerminalSession(harness.findWorkspace(ws.id)!, "resume")).resolves.toMatchObject({ created: true });
+    });
+
+    it("keeps the last conversation resumable through a new session nobody spoke in", async () => {
+      const hook = (event: string, id: string, source?: string) =>
+        harness.handleHook({ workspace: ws.id, event, payload: { hook_event_name: event, session_id: id, ...(source ? { source } : {}) } });
+      const empty = "77daff52-58fa-4ac8-aaea-000000000009";
+      let ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      await hook("SessionStart", SESSION, "startup");
+      await keepTranscript();
+      await Promise.all(inflightSaves);
+      harness.stop();
+      harness = await newHarness();
+      ws = harness.findWorkspace(ws.id)!;
+      vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+      // Looking at the pane starts nothing; New session does, and exits unused.
+      await expect(harness.ensureTerminalSession(ws)).resolves.toMatchObject({ ended: true });
+      await harness.ensureTerminalSession(ws, "agent");
+      await hook("SessionStart", empty, "startup");
+      await hook("SessionEnd", empty);
+      expect(await harness.resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+      expect(ws.sessionId).toBe(SESSION);
+      // After /clear too, until the first prompt makes it a conversation of its own.
+      await hook("SessionStart", empty, "clear");
+      expect(ws.sessionId).toBe(SESSION);
+      await hook("UserPromptSubmit", empty);
+      expect(ws.sessionId).toBe(empty);
+      // /resume inside Claude names a session that has a conversation.
+      await hook("SessionStart", SESSION, "resume");
+      expect(ws.sessionId).toBe(SESSION);
+    });
+
+    it("says a session can be resumed exactly when a resume is accepted", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      const agree = async (reason: RegExp | null) => {
+        const info = await harness.resumeInfo(ws.id);
+        expect(info).toMatchObject({ live: false, resumable: reason === null });
+        const resume = harness.ensureTerminalSession(ws, "resume");
+        if (reason) {
+          expect(info.reason).toMatch(reason);
+          await expect(resume).rejects.toThrow(info.reason);
+        } else await expect(resume).resolves.toBeDefined();
+      };
+      await agree(/no Claude session/);
+      ws.sessionId = SESSION;
+      await agree(/no transcript/);
+      await keepTranscript();
+      await agree(null);
+      ws.engine = "shell";
+      await agree(/shell sessions/);
+      ws.engine = "claude";
+      const next = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "next round", cwd: dir, resumeSessionId: SESSION });
+      next.createdAt = ws.createdAt + 1;
+      await agree(/continues in "next round"/);
+      vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
+      expect(await harness.resumeInfo(next.id)).toMatchObject({ resumable: true });
+      // The older terminal runs that conversation again.
+      vi.mocked(harness.tmux.sessionGone).mockImplementation(async (name) => name !== ws.externalRef);
+      expect((await harness.resumeInfo(next.id)).reason).toMatch(/is open in/);
+      vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
+      await harness.removeWorkspace(next.id);
+      await agree(null);
+      ws.cwd = path.join(dir, "gone");
+      await agree(/folder is gone/);
+    });
+
+    it("resumes plain claude in the config dir its transcript is in, though the daemon now runs with another", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = SESSION;
+      await keepTranscript();
+      ws.transcriptPath = path.join(dir, "claude", "projects", "-some-slug", `${SESSION}.jsonl`);
+      vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, "elsewhere"));
+      expect(await harness.resumeInfo(ws.id)).toMatchObject({ resumable: true });
+      await harness.ensureTerminalSession(ws, "resume");
+      expect(vi.mocked(harness.tmux.ensureSession).mock.calls[0][0].sessionEnv).toMatchObject({ CLAUDE_CONFIG_DIR: path.join(dir, "claude") });
+      // A named account has one dir, so a path outside it is not followed.
+      ws.engine = "claude:work";
+      expect(await harness.resumeInfo(ws.id)).toMatchObject({ resumable: false });
+    });
+
+    it("saves a chat's new session id at once", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", cwd: dir });
+      await harness.sendMessage(ws.id, "hi");
+      const save = vi.spyOn(harness.store, "saveNow");
+      chat().turns.at(-1)!.cb.onUpdateWorkspace({ sessionId: SESSION });
+      expect(save).toHaveBeenCalledOnce();
+    });
+
+    it("offers a running terminal for attaching, not for resuming, until its agent exits", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      ws.sessionId = SESSION;
+      await keepTranscript();
+      vi.mocked(harness.tmux.hasSession).mockResolvedValue(true);
+      expect(await harness.resumeInfo(ws.id)).toEqual({ live: true, resumable: false });
+      await mark(ws, "shell");
+      expect(await harness.resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
+    });
+
     it("relaunches a dead agent session as a plain shell on request, labelled as a shell", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
       vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
@@ -868,7 +994,8 @@ describe("NakhodaHarness", () => {
 
     it("replaces the shell an exited agent left behind when asked to resume, but not on a plain attach", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
-      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      ws.sessionId = SESSION;
+      await keepTranscript();
       await mark(ws, "shell");
       let alive = true;
       vi.mocked(harness.tmux.hasSession).mockImplementation(async () => alive);
@@ -952,7 +1079,7 @@ describe("NakhodaHarness", () => {
 
     it("leaves a dead resumable Claude session for the user to choose instead of starting afresh", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
-      ws.sessionId = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+      ws.sessionId = SESSION;
 
       await expect(harness.ensureTerminalSession(ws)).resolves.toEqual({
         sessionName: ws.externalRef,

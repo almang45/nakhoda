@@ -17,6 +17,16 @@ export type WorkspaceStatus = "idle" | "working" | "blocked" | "done" | "error";
 export const TERMINAL_LAUNCHES = ["auto", "agent", "resume", "shell"] as const;
 export type TerminalLaunch = (typeof TERMINAL_LAUNCHES)[number];
 
+/** What a tmux workspace whose terminal ended can be relaunched with, judged by the running daemon. */
+export interface ResumeInfo {
+  /** The agent's terminal still runs: attach again, there is nothing to resume. */
+  live: boolean;
+  /** `--resume` can continue the recorded Claude session. */
+  resumable: boolean;
+  /** Why not, when not resumable. */
+  reason?: string;
+}
+
 export interface TokenUsage {
   inputTokens: number;
   outputTokens: number;
@@ -59,6 +69,8 @@ export interface Workspace {
   title?: string;
   /** claude --resume session id */
   sessionId?: string;
+  /** The terminal runs a newer session that nobody has spoken in yet; `sessionId` still names the one before it. */
+  sessionUnused?: boolean;
   /** Claude's own transcript of `sessionId` (tmux only), as its hooks reported it. */
   transcriptPath?: string;
   /** Transcript time up to which a tmux job's tokens are already in `usage`. */

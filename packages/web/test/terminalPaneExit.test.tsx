@@ -23,7 +23,8 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = vi.fn(); } }));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("../src/terminalWidths", () => ({ EMOJI_WIDTHS_VERSION: "11-vs16", emojiWidths: () => ({}) }));
-vi.mock("../src/api", () => ({ api: {}, getWsBase: () => "ws://localhost" }));
+const getResumeInfo = vi.hoisted(() => vi.fn());
+vi.mock("../src/api", () => ({ api: { getResumeInfo }, getWsBase: () => "ws://localhost" }));
 vi.mock("../src/auth", () => ({ wsProtocols: () => [] }));
 vi.mock("../src/components/ChangesPanel", () => ({ ChangesPanel: () => null }));
 vi.mock("../src/components/CheckpointsButton", () => ({ CheckpointsButton: () => null }));
@@ -35,6 +36,7 @@ interface FakeSocket {
   url: string;
   onopen?: () => void;
   onmessage?: (e: { data: string }) => void;
+  onclose?: () => void;
 }
 let sockets: FakeSocket[];
 
@@ -46,6 +48,7 @@ const base = {
 
 beforeEach(() => {
   sockets = [];
+  getResumeInfo.mockReset().mockResolvedValue({ live: false, resumable: true });
   vi.stubGlobal("WebSocket", class {
     static readonly OPEN = 1;
     readyState = 1;
@@ -87,21 +90,77 @@ describe("TerminalPane connection", () => {
 });
 
 describe("TerminalPane after an exit", () => {
-  it("offers Resume while the exited agent's shell is open", () => {
+  it("offers Resume while the exited agent's shell is open", async () => {
     const { rerender } = render(<TerminalPane workspace={base} />);
     expect(screen.queryByText("Resume")).toBeNull();
     rerender(<TerminalPane workspace={{ ...base, agentExited: true }} />);
     expect(screen.getByText(/this is a shell/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Resume"));
+    fireEvent.click(await screen.findByText("Resume"));
     expect(sockets.at(-1)!.url).toContain("?launch=resume");
   });
 
-  it("does not repeat a relaunch when the same pane attaches again", () => {
+  it("does not repeat a relaunch when the same pane attaches again", async () => {
     const { rerender } = render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
-    fireEvent.click(screen.getByText("Resume"));
+    fireEvent.click(await screen.findByText("Resume"));
     act(() => sockets.at(-1)!.onopen?.());
     rerender(<TerminalPane workspace={{ ...base, id: "ws-b" }} />);
     rerender(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    expect(sockets.at(-1)!.url).toMatch(/ws-a$/);
+  });
+
+  it("asks the daemon again after a reconnect, whatever its own copy of the workspace says", async () => {
+    const { rerender } = render(<TerminalPane workspace={base} connection={1} />);
+    act(() => sockets[0].onclose?.());
+    await screen.findByText("Resume");
+    rerender(<TerminalPane workspace={base} connection={null} />);
+    expect(screen.getByText(/reconnecting/)).toBeTruthy();
+    for (const label of ["Resume", "New session", "Shell"]) expect(screen.queryByText(label)).toBeNull();
+
+    getResumeInfo.mockResolvedValue({ live: false, resumable: false, reason: "This workspace has no Claude session to resume" });
+    rerender(<TerminalPane workspace={base} connection={2} />);
+    expect(screen.queryByText("Resume")).toBeNull();
+    expect(await screen.findByText(/no Claude session to resume/)).toBeTruthy();
+    expect(screen.getByText("New session")).toBeTruthy();
+  });
+
+  it("brings Resume back after a failed request and once the session is free again", async () => {
+    vi.useFakeTimers();
+    try {
+      getResumeInfo
+        .mockRejectedValueOnce(new Error("Failed to fetch"))
+        .mockResolvedValueOnce({ live: false, resumable: false, reason: 'The Claude session continues in "next round"' });
+      const { unmount } = render(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText(/Failed to fetch/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(screen.getByText(/continues in "next round"/)).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(screen.getByText("Resume")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(getResumeInfo).toHaveBeenCalledTimes(3);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks again when the agent exits while the pane is disconnected", async () => {
+    getResumeInfo.mockResolvedValue({ live: true, resumable: false });
+    const { rerender } = render(<TerminalPane workspace={base} />);
+    act(() => sockets[0].onclose?.());
+    await screen.findByText("Reattach");
+    getResumeInfo.mockResolvedValue({ live: false, resumable: true });
+    rerender(<TerminalPane workspace={{ ...base, agentExited: true }} />);
+    expect(await screen.findByText("Resume")).toBeTruthy();
+  });
+
+  it("offers only to reattach while the terminal is still running", async () => {
+    getResumeInfo.mockResolvedValue({ live: true, resumable: false });
+    render(<TerminalPane workspace={base} connection={1} />);
+    act(() => sockets[0].onclose?.());
+    fireEvent.click(await screen.findByText("Reattach"));
+    expect(screen.queryByText("New session")).toBeNull();
+    // A plain attach: if the terminal dies meanwhile, this must not start a new session.
     expect(sockets.at(-1)!.url).toMatch(/ws-a$/);
   });
 

@@ -441,6 +441,14 @@ describe("server error mapping", () => {
       expect(await set.json()).toMatchObject({ id: ws.id, permissionMode: "acceptEdits" });
     });
 
+    it("says over HTTP whether an ended terminal can be resumed", async () => {
+      const ws = await server.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      const res = await api(`/api/workspaces/${ws.id}/resume`);
+      expect(await res.json()).toEqual({ live: false, resumable: false, reason: "This workspace has no Claude session to resume" });
+      const chat = await server.harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      expect((await api(`/api/workspaces/${chat.id}/resume`)).status).toBe(400);
+    });
+
     it("requires the bearer token for approvals", async () => {
       const res = await fetch(`${baseUrl}/api/workspaces/ws-00000000/approvals/ap-1`, {
         method: "POST",
