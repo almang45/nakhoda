@@ -450,10 +450,12 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       await finish(j, "RESULT-ONE");
       const session = sessionOf(old);
       await keepTranscript(old);
-      for (const text of ["FIX-AUTH", "TRY-AGAIN"]) {
-        await rt.harness.reviewJob(j.id, "send_back", text);
-        await fail(j);
-      }
+      await rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH");
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id);
+      await fail(j);
+      await rt.harness.reviewJob(j.id, "send_back", "TRY-AGAIN");
+      await fail(j);
       await rt.harness.startWaitingJob(j.id, true);
 
       const ws = wsOf(j);
@@ -464,7 +466,8 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       const prompt = await rt.lastPrompt(ws);
       for (const part of ["Do it", "Result of the last round:\nRESULT-ONE", "FIX-AUTH", "TRY-AGAIN"]) expect(prompt).toContain(part);
       expect(prompt).not.toContain("limit");
-      expect(prompt.match(/TRY-AGAIN/g)).toHaveLength(1);
+      expect(prompt.match(/FIX-AUTH|TRY-AGAIN/g)).toEqual(["FIX-AUTH", "TRY-AGAIN"]);
+      expect(prompt).toContain("Do all of that and this round now:\nTRY-AGAIN");
       expect(j.rounds?.at(-1)).toMatchObject({ kind: "fix", feedback: "TRY-AGAIN", workspaceId: ws.id, freshReason: expect.stringContaining(session) });
       expect(rt.harness.findWorkspace(old.id)).toMatchObject({ sessionId: session, parentId: null });
       // The next round goes on in the new session.
@@ -509,7 +512,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       await fail(j);
       await rt.harness.startJob(j.id, true);
       const prompt = await rt.lastPrompt(wsOf(j));
-      for (const part of ["Do it", "RESULT-ONE", "FIX-AUTH"]) expect(prompt).toContain(part);
+      for (const part of ["Do it", "RESULT-ONE", "Do only this round now:\nFIX-AUTH"]) expect(prompt).toContain(part);
     });
 
     it("keeps the round when the new session cannot start, and says how to ask for one again", async () => {

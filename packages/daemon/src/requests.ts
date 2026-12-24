@@ -152,13 +152,14 @@ export function takeoverPrompt(job: CrewJob, task: string, reason: string, follo
   const last = rounds.findLastIndex((r) => r.resultText !== undefined && !r.failed);
   const result = rounds[last]?.resultText;
   const asked = capText(followUp ?? "");
-  const unfinished = rounds.slice(last + 1).flatMap((r) => (r.feedback && !asked.includes(r.feedback) ? [r.feedback] : []));
+  // A retry repeats the feedback of the round before it.
+  const unfinished = [...new Set(rounds.slice(last + 1).flatMap((r) => (r.feedback && !asked.includes(r.feedback) ? [r.feedback] : [])))];
   return [
     task,
     `You take over this job in a new session (${reason}).`,
     ...(result ? [`Result of the last round:\n${result}`] : []),
     ...(unfinished.length > 0 ? [`Asked since then, in rounds that did not finish:\n${unfinished.join("\n\n")}`] : []),
-    ...(followUp ? [`Do only this round now:\n${followUp}`] : []),
+    ...(followUp ? [`${unfinished.length > 0 ? "Do all of that and this round now" : "Do only this round now"}:\n${followUp}`] : []),
   ].join("\n\n");
 }
 

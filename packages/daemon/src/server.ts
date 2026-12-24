@@ -587,7 +587,7 @@ export async function startServer(options: {
         const action = jobMatch[2];
         if (action === "start") {
           const body = await readBody(req);
-          sendJson(res, 200, withoutRounds(await harness.startJob(jobId, parseOptionalBool(body.fresh, "fresh"))));
+          sendJson(res, 200, withoutRounds(await harness.startWaitingJob(jobId, parseOptionalBool(body.fresh, "fresh"))));
           return;
         }
         if (action === "review") {

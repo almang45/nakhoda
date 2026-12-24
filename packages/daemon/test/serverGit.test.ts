@@ -191,6 +191,13 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     await api(`/api/jobs/${todo}/start`, { method: "POST" });
     expect(start.mock.calls).toEqual([[todo, true], [todo, true], [todo, false]]);
     expect((await post(`/api/jobs/${todo}/start`, { fresh: "yes" })).status).toBe(400);
+
+    const later = server.harness.store.getState().jobs.find((j) => j.id === todo)!;
+    for (const status of ["review", "done"] as const) {
+      later.status = status;
+      expect(await post(`/api/jobs/${todo}/start`, { fresh: true })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/nothing waiting/) } });
+    }
+    expect(start).toHaveBeenCalledTimes(3);
   });
 
   it("archives finished jobs over HTTP and the control socket", async () => {
