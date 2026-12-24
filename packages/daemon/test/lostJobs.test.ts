@@ -41,6 +41,8 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     await harness.store.init();
     vi.spyOn(harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
   };
+  const hook = (ws: Workspace, event: string, payload: Record<string, unknown> = {}) =>
+    harness.agentStatus.handleHook({ workspace: ws.id, event, payload: { hook_event_name: event, session_id: SESSION, ...payload } });
   /** The daemon and tmux die; a new daemon starts on what was saved. */
   const restart = async (beforeInit?: () => void): Promise<void> => {
     await harness.store.flush();
@@ -159,12 +161,34 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
       expect(needsYou()).toEqual([ws.id]);
     });
 
-    it("does not count an interrupted turn whose process had not ended yet", async () => {
+    it.each([
+      ["dies", async () => {}],
+      ["dies after Claude reported its end", async (ws: Workspace) => void (await hook(ws, "SessionEnd", { reason: "other" }))],
+      [
+        "stops",
+        async () => {
+          harness.stop();
+          const { cb } = turns().at(-1)!;
+          cb.onUpdateWorkspace({ status: "idle", activity: "Interrupted" });
+          cb.onInterrupted("");
+        },
+      ],
+    ])("does not count an interrupted turn whose process was still open when the daemon %s", async (_name, end) => {
       const { job, ws } = await start();
       await harness.interruptWorkspace(ws.id);
+      await end(ws);
       await restart();
-      expect(jobOf(job.id).status).toBe("failed");
+      expect(jobOf(job.id)).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
       expect(needsYou()).toEqual([]);
+    });
+
+    it("keeps the job running when the interrupt comes before its turn has started", async () => {
+      const { job, ws } = await start();
+      vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
+      await harness.interruptWorkspace(ws.id);
+      expect(job.status).toBe("in_progress");
+      turns().at(-1)!.cb.onComplete("built");
+      expect(job).toMatchObject({ status: "review", resultSummary: "built" });
     });
     return;
   }
@@ -174,8 +198,23 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
     await sync();
     expect(needsYou()).toEqual([ws.id]);
-    await harness.agentStatus.handleHook({ workspace: ws.id, event: "SessionEnd", payload: { hook_event_name: "SessionEnd", session_id: SESSION, reason: "other" } });
+    await hook(ws, "SessionEnd", { reason: "other" });
     expect(needsYou()).toEqual([ws.id]);
+  });
+
+  it.each([
+    { name: "the user had stopped with Esc", type: "user", text: "[Request interrupted by user]", left: { status: "failed", resultSummary: "Interrupted before completion." } },
+    { name: "had just finished", type: "assistant", text: "built", left: { status: "review", resultSummary: "built" } },
+  ])("does not count a job that $name when its session died", async ({ type, text, left }) => {
+    const { job, ws } = await start();
+    const transcript = path.join(dir, `${SESSION}.jsonl`);
+    await hook(ws, "UserPromptSubmit", { transcript_path: transcript });
+    const entry = { type, timestamp: new Date(Date.now() + 1000).toISOString(), message: { content: [{ type: "text", text }] } };
+    await fs.writeFile(transcript, `${JSON.stringify(entry)}\n`);
+    expect([ws.status, job.status]).toEqual(["working", "in_progress"]);
+    await restart();
+    expect(jobOf(job.id)).toMatchObject(left);
+    expect(needsYou()).toEqual([]);
   });
 
   it.each(["shell", "closed"])("does not count an agent that was exited on purpose (%s)", async (phase) => {

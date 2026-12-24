@@ -131,7 +131,6 @@ const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
 const INTERRUPTED = "Interrupted before completion.";
-const USER_INTERRUPT = "interrupted by user";
 // One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
@@ -687,10 +686,7 @@ export class NakhodaHarness {
         job.resultSummary = "Interrupted: the daemon restarted while this job was running.";
         closeRound(job, { text: job.resultSummary, failed: true });
         if (ws) recordRoundUsage(job, ws);
-        // Interrupted just before the daemon died: the user knows.
-        if (ws && !(ws.statusSource?.kind === "runtime" && ws.statusSource.detail === USER_INTERRUPT)) {
-          this.agentStatus.runtimeTransition(ws, { status: "error", activity: "Interrupted (daemon restarted)" }, JOB_LOST);
-        }
+        if (ws) this.agentStatus.runtimeTransition(ws, { status: "error", activity: "Interrupted (daemon restarted)" }, JOB_LOST);
         job.updatedAt = Date.now();
         changed = true;
       }
@@ -923,7 +919,7 @@ export class NakhodaHarness {
       if (!(await this.tmux.sessionGone(w.externalRef))) continue;
       const job = this.runningJob(w);
       await this.cutTmuxTurn(w, "The terminal session ended before the job completed.", true);
-      // A pane marker means the agent was exited on purpose, not killed with its session.
+      // A pane marker means the agent had exited (by the user, or a crash) before its session ended.
       if (job?.status !== "failed" || job.resultSummary === INTERRUPTED || this.paneMarkers.read(w.id)) continue;
       this.agentStatus.runtimeTransition(w, { status: "error", activity: job.resultSummary ?? "Job failed" }, JOB_LOST);
       this.emit({ type: "workspace_updated", workspace: w });
@@ -2090,14 +2086,14 @@ export class NakhodaHarness {
 
   /**
    * Ends a turn that gets no Stop hook any more: its tokens count, and an end already in hand still settles the job.
-   * With `agentGone`, so does a finished turn in the transcript, whose Stop was lost.
+   * With `agentGone`, so does a finished or interrupted turn in the transcript, whose end was never reported.
    */
   private async cutTmuxTurn(ws: Workspace, reason: string, agentGone = false): Promise<void> {
     const end = this.turnEnds.get(ws.id);
     this.turnEnds.delete(ws.id);
     const turn = await this.countTmuxTurn(ws);
     if (end) this.settleTmuxJob(ws, end, turn);
-    else if (agentGone && turn?.ended) this.settleTmuxJob(ws, { status: "done", fromHook: false }, turn);
+    else if (agentGone && (turn?.ended || turn?.interrupted)) this.settleTmuxJob(ws, { status: "done", fromHook: false }, turn);
     this.failJob(ws, reason);
   }
 
@@ -2246,14 +2242,16 @@ export class NakhodaHarness {
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Before interrupting: the interrupt's own status events must not flush queued child notes.
     this.hierarchy.holdNotesAfterInterrupt(ws.id);
+    let chatStopped = false;
     if (ws.backend === "tmux" && ws.externalRef) {
       await this.tmux.interrupt(ws.externalRef);
     } else {
-      this.chat.interrupt(ws.id);
+      chatStopped = this.chat.interrupt(ws.id);
     }
-    this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, USER_INTERRUPT);
-    // A chat turn reports its own interruption when its process ends.
+    this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
     if (ws.backend === "tmux") await this.cutTmuxTurn(ws, INTERRUPTED);
+    // Not when its process ends: the daemon may be gone by then, and the job would look lost.
+    else if (chatStopped) this.failJob(ws, INTERRUPTED);
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
