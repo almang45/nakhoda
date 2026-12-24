@@ -1429,7 +1429,7 @@ export class NakhodaHarness {
 
   /**
    * Moves a root workspace (and its children) to a space, or to "No space" with null. The id of a job or schedule moves
-   * its open workspace, or else sets where its next one opens.
+   * its open workspace, or else sets where its next one opens. A job's workspace leaves its parent for that; the job still reports to it.
    */
   moveToSpace(idOrName: string, space: string | null): Array<Workspace | CrewJob | ScheduledPrompt> {
     const { jobs, schedules } = this.store.getState();
@@ -1439,10 +1439,17 @@ export class NakhodaHarness {
     if (!work) return this.spaces.move(this.requireWorkspace(idOrName), space);
     const openId = job?.workspaceId ?? schedule?.runWorkspaceId;
     const open = openId ? this.findWorkspace(openId) : undefined;
-    if (open) return this.spaces.move(open, space);
-    const target = this.spaces.resolveOptional(space)?.id;
-    if (work.spaceId === target) return [];
-    work.spaceId = target;
+    const target = this.spaces.resolveOptional(space)?.id ?? null;
+    if (open) {
+      if ((open.spaceId ?? null) === target) return [];
+      if (job) open.parentId = null;
+      return this.spaces.move(open, space);
+    }
+    // Its space is already chosen, so the move would be lost.
+    if (job?.status === "in_progress") throw new ValidationError(`Job ${job.id} is just starting; move it once its workspace is open`);
+    if (job ? job.spaceId === target : (work.spaceId ?? null) === target) return [];
+    if (job) job.spaceId = target;
+    else work.spaceId = target ?? undefined;
     this.emitJobs();
     this.emitSchedules();
     return [work];
@@ -1452,11 +1459,12 @@ export class NakhodaHarness {
     return this.spaces.list().find((s) => s.id === id) ?? null;
   }
 
-  /** The space a job's next workspace opens in: the one it had, else its parent's. */
+  /** The space a job's next workspace opens in: the one it had or was given, else its parent's. */
   private jobSpace(job: CrewJob): Space | null {
     const open = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
     const parent = job.parentId ? this.findWorkspace(job.parentId) : undefined;
-    return this.spaceById(open ? open.spaceId : job.spaceId) ?? this.spaceById(parent?.spaceId);
+    const own = open ? (open.spaceId ?? null) : job.spaceId;
+    return this.spaceById(own === undefined ? parent?.spaceId : own);
   }
 
   findWorkspace(idOrName: string): Workspace | undefined {
@@ -2299,8 +2307,10 @@ export class NakhodaHarness {
     const job = state.jobs.find((j) => j.workspaceId === ws.id);
     if (job) {
       job.session = session;
-      job.spaceId = ws.spaceId ?? undefined;
+      job.spaceId = ws.spaceId ?? null;
     }
+    // Jobs that wait follow their parent's space until it closes.
+    for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
     for (const s of state.schedules) if (s.runWorkspaceId === ws.id) s.spaceId = ws.spaceId ?? undefined;
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
     this.store.scheduleSave();
@@ -2986,7 +2996,7 @@ export class NakhodaHarness {
       );
     }
     const space = this.spaces.resolveOptional(opts.space);
-    if (earlier && space) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
+    if (earlier && space && space.id !== this.jobSpace(earlier)?.id) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
     if (earlier) return this.addRound(earlier, member, opts, parent);
 
     const job: CrewJob = {
@@ -3129,7 +3139,7 @@ export class NakhodaHarness {
     const open = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
     if (open && followUp) job.session = { engine: open.engine, ...(open.sessionId ? { id: open.sessionId } : {}), cwd: open.cwd };
     const space = this.jobSpace(job);
-    if (open) job.spaceId = open.spaceId ?? undefined;
+    if (open) job.spaceId = open.spaceId ?? null;
     // The previous run's workspace must not finish or fail this one.
     job.workspaceId = undefined;
     job.updatedAt = Date.now();

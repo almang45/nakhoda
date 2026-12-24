@@ -298,8 +298,8 @@ export interface CrewJob {
   blockedUntil?: number;
   /** Engine the job's workspace last started on (audit). */
   engine?: AgentEngine;
-  /** Space the job runs in while it has no open workspace; without one, its parent's. */
-  spaceId?: string;
+  /** Space the job runs in while it has no open workspace: null is "No space", undefined its parent's. */
+  spaceId?: string | null;
   feedback?: string;
   resultSummary?: string;
   /** Run the job in its own git worktree (see WorkspaceWorktree). */
