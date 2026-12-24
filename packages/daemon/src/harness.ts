@@ -2149,8 +2149,8 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace, job: CrewJob, text: string): void {
-    // Whoever asked for the last round gets its result, even when another workspace started the session.
-    const asker = this.requests.ownerOf(job) && job.parentId !== ws.id && job.parentId ? this.findWorkspace(job.parentId) : undefined;
+    // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
+    const asker = job.parentId && job.parentId !== ws.id ? this.findWorkspace(job.parentId) : undefined;
     const to = asker && acceptsNotes(asker) ? asker.id : ws.parentId;
     if (!to) return;
     this.hierarchy.report(ws.id, text, to).catch((err) =>
