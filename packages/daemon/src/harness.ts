@@ -3409,7 +3409,10 @@ export class NakhodaHarness {
         }
         return;
       }
-      if (job.status === "in_progress" && !unused) throw new ValidationError(`Job ${job.id} is already in progress`);
+      const running = (): boolean => job.status === "in_progress" && !unused;
+      // The next workspace counts only from its own start, so a turn that never reported its end is counted here.
+      if (ws?.backend === "tmux" && !running() && (await this.countTmuxTurn(ws)) && job.rounds?.at(-1)?.workspaceId === ws.id) recordRoundUsage(job, ws);
+      if (running()) throw new ValidationError(`Job ${job.id} is already in progress`);
       // Leaving a session must not cut off a turn the user started in it.
       if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
       if (asker) job.parentId = asker.id;
@@ -3447,14 +3450,17 @@ export class NakhodaHarness {
     job.workspaceId = this.store.getState().workspaces.find((w) => w.jobId === job.id && w.sessionId === id)?.id;
   }
 
-  /** A new round also carries the one that never started, unless it is the same text sent again. */
+  /** A new round also carries the ones that never started, each text once. */
   private withPending(job: CrewJob, round: FollowUp): FollowUp {
     const waiting = job.pendingRound?.feedback;
-    if (round.retry || !waiting || waiting === round.feedback) return round;
+    if (round.retry || !waiting) return round;
+    const text = round.feedback ?? "";
+    const earlier = `\n\n${waiting}\n\n`.replace(`\n\n${text}\n\n`, "\n\n").slice(2, -2);
+    if (!earlier) return round;
     return {
       ...round,
-      feedback: `${waiting}\n\n${round.feedback ?? ""}`,
-      prompt: `An earlier round never started; do it too:\n${waiting}\n\n${round.prompt}`,
+      feedback: `${earlier}\n\n${text}`,
+      prompt: `An earlier round never started; do it too:\n${earlier}\n\n${round.prompt}`,
     };
   }
 
@@ -3551,7 +3557,18 @@ export class NakhodaHarness {
       if (!ws) throw new ValidationError(NO_WORKSPACE);
       const refused = this.workspaceRefusal(ws);
       if (refused) this.refuseRound(job, this.withPending(job, round), refused);
-      await this.sendRound(job, ws, this.withPending(job, round));
+      const next = this.withPending(job, round);
+      try {
+        await this.sendRound(job, ws, next);
+      } catch (err) {
+        // Nothing can take the text there; a start resumes the session with it in a new workspace.
+        if (!(await this.agentGone(ws))) throw err;
+        this.keepRound(job, next);
+        this.store.scheduleSave();
+        this.emitJobs();
+        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
+        throw err;
+      }
     }
     this.store.scheduleSave();
     this.emitJobs();

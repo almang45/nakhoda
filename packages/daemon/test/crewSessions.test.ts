@@ -862,6 +862,58 @@ describe("on tmux", () => {
     });
   });
 
+  it("keeps each refused text once", async () => {
+    const { j, session } = await exited("gone");
+    listAccountSessions.mockResolvedValue({ agents: [], running: new Set([session]) });
+    for (const text of ["ONE", "TWO", "TWO", "ONE", "TWO"]) await expect(rt.harness.reviewJob(j.id, "send_back", text)).rejects.toThrow(/still open/);
+    expect(j.pendingRound?.feedback).toBe("ONE\n\nTWO");
+    listAccountSessions.mockResolvedValue({ agents: [], running: new Set<string>() });
+    await rt.harness.reviewJob(j.id, "send_back", "TWO");
+    expect((await rt.lastPrompt(wsOf(j))).match(/ONE|TWO/g)).toEqual(["ONE", "TWO"]);
+    expect(j.rounds?.at(-1)?.feedback).toBe("ONE\n\nTWO");
+  });
+
+  it.each(["shell", "gone"] as const)("keeps feedback for a job without a request whose agent has exited (%s)", async (phase) => {
+    base = { ...base, request: undefined, parent: undefined };
+    const { j, old, session } = await exited(phase);
+    if (phase === "gone") vi.mocked(rt.harness.tmux.sendText).mockRejectedValueOnce(new Error("no session"));
+    await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(`The round is kept; run it with: nakhoda job start ${j.id}`);
+    expect(j).toMatchObject({ status: "review", workspaceId: old.id, pendingRound: { feedback: "FIX-AUTH" } });
+    await rt.harness.startWaitingJob(j.id);
+    expect(wsOf(j).sessionId).toBe(session);
+    expect(await rt.lastPrompt(wsOf(j))).toContain("FIX-AUTH");
+  });
+
+  it("keeps nothing when a running agent of a job without a request refuses the text", async () => {
+    const j = await rt.harness.addJob({ ...base, request: undefined, parent: undefined });
+    await rt.finish(wsOf(j), "built");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    await rt.hook(wsOf(j), "UserPromptSubmit");
+    await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(/already running a turn/);
+    expect(j.pendingRound).toBeUndefined();
+  });
+
+  it("counts a turn that /clear cut off before the session moves on", async () => {
+    const j = await rt.harness.addJob(base);
+    const old = wsOf(j);
+    const session = sessionOf(old);
+    await rt.hook(old, "UserPromptSubmit");
+    await rt.say(old, "partial");
+    // The new workspace counts calls after its own start only.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const dir = path.join(rt.dir, "claude", "projects", "p");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${session}.jsonl`), "{}\n");
+    await rt.hook(old, "SessionStart", { source: "clear" }, "22222222-2222-4222-8222-222222222222");
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    const ws = wsOf(j);
+    expect(ws.id).not.toBe(old.id);
+    await rt.finish(ws, "fixed");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    await rt.harness.removeWorkspace(old.id);
+    expect([old.usage.inputTokens, ws.usage.inputTokens, j.usage.inputTokens]).toEqual([10, 10, 20]);
+  });
+
   it("counts a round's tokens once when the terminal left behind by /clear is closed", async () => {
     const j = await rt.harness.addJob(base);
     const old = wsOf(j);
