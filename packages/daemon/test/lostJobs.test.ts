@@ -162,7 +162,7 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     });
 
     it.each([
-      ["dies", async () => {}],
+      ["dies", () => Promise.resolve()],
       ["dies after Claude reported its end", async (ws: Workspace) => void (await hook(ws, "SessionEnd", { reason: "other" }))],
       [
         "stops",
