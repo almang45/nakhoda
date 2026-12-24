@@ -80,6 +80,7 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
+import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
@@ -129,6 +130,8 @@ const OPS_POLL_MS = 15_000;
 const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
+const INTERRUPTED = "Interrupted before completion.";
+const USER_INTERRUPT = "interrupted by user";
 // One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
@@ -684,6 +687,10 @@ export class NakhodaHarness {
         job.resultSummary = "Interrupted: the daemon restarted while this job was running.";
         closeRound(job, { text: job.resultSummary, failed: true });
         if (ws) recordRoundUsage(job, ws);
+        // Interrupted just before the daemon died: the user knows.
+        if (ws && !(ws.statusSource?.kind === "runtime" && ws.statusSource.detail === USER_INTERRUPT)) {
+          this.agentStatus.runtimeTransition(ws, { status: "error", activity: "Interrupted (daemon restarted)" }, JOB_LOST);
+        }
         job.updatedAt = Date.now();
         changed = true;
       }
@@ -888,7 +895,7 @@ export class NakhodaHarness {
             w.activity = nextActivity;
             touched.add(w);
           }
-        } else if (w.status !== "idle") {
+        } else if (w.status !== "idle" && !lostItsJob(w)) {
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, "tmux session not found");
           lost.push(w);
           touched.add(w);
@@ -913,7 +920,14 @@ export class NakhodaHarness {
   private async failLostJobs(live: ReadonlyMap<string, TmuxSessionInfo>): Promise<void> {
     for (const w of this.store.getState().workspaces) {
       if (w.backend !== "tmux" || !w.externalRef || live.has(w.externalRef) || !this.runningJob(w)) continue;
-      if (await this.tmux.sessionGone(w.externalRef)) await this.cutTmuxTurn(w, "The terminal session ended before the job completed.", true);
+      if (!(await this.tmux.sessionGone(w.externalRef))) continue;
+      const job = this.runningJob(w);
+      await this.cutTmuxTurn(w, "The terminal session ended before the job completed.", true);
+      // A pane marker means the agent was exited on purpose, not killed with its session.
+      if (job?.status !== "failed" || job.resultSummary === INTERRUPTED || this.paneMarkers.read(w.id)) continue;
+      this.agentStatus.runtimeTransition(w, { status: "error", activity: job.resultSummary ?? "Job failed" }, JOB_LOST);
+      this.emit({ type: "workspace_updated", workspace: w });
+      this.store.scheduleSave();
     }
   }
 
@@ -1959,10 +1973,14 @@ export class NakhodaHarness {
           onInterrupted: (partialText) => {
             if (frozen) frozen.pending = undefined;
             this.notify(`${workspaceLabel(ws)} interrupted`, "Turn stopped before completion", "warning", ws.id);
+            // Ended by the daemon's own shutdown, not by the user.
+            if (this.stopped && this.runningJob(ws)) {
+              this.agentStatus.runtimeTransition(ws, { status: "error", activity: "Interrupted (daemon stopped)" }, JOB_LOST);
+            }
             this.emit({ type: "workspace_updated", workspace: ws });
             this.store.scheduleSave();
-            this.failJob(ws, "Interrupted before completion.");
-            opts?.onTurnEnd?.({ status: "error", text: `Interrupted before completion.\n${partialText}` });
+            this.failJob(ws, INTERRUPTED);
+            opts?.onTurnEnd?.({ status: "error", text: `${INTERRUPTED}\n${partialText}` });
             resolve(partialText ? `${partialText}\n[interrupted]` : "[interrupted]");
           },
           onError: (err) => {
@@ -2098,7 +2116,7 @@ export class NakhodaHarness {
     } else if (end.reply === undefined && turn?.error !== undefined) {
       this.failJob(ws, `Error: ${turn.error}`);
     } else if (end.reply === undefined && turn?.interrupted) {
-      this.failJob(ws, "Interrupted before completion.");
+      this.failJob(ws, INTERRUPTED);
     } else if (end.fromHook || turn?.ended) {
       this.checkJobCompletion(ws, end.reply ?? turn?.text ?? "");
     } else {
@@ -2233,9 +2251,9 @@ export class NakhodaHarness {
     } else {
       this.chat.interrupt(ws.id);
     }
-    this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
+    this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, USER_INTERRUPT);
     // A chat turn reports its own interruption when its process ends.
-    if (ws.backend === "tmux") await this.cutTmuxTurn(ws, "Interrupted before completion.");
+    if (ws.backend === "tmux") await this.cutTmuxTurn(ws, INTERRUPTED);
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
@@ -2342,6 +2360,8 @@ export class NakhodaHarness {
     // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
     if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
+    } else if (lostItsJob(ws)) {
+      this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "terminal relaunched");
     }
     if (sessionId && (ws.claudeBg || hand || ws.handSession || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId, hand);
     this.rememberSessionBrief(ws, asShell ? undefined : read.brief);
@@ -2386,7 +2406,7 @@ export class NakhodaHarness {
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     if (ws.backend === "tmux" && ws.externalRef) {
-      await this.cutTmuxTurn(ws, "Interrupted before completion.");
+      await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
     } else {
       this.chat.interrupt(ws.id);

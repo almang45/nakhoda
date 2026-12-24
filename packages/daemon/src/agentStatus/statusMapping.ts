@@ -1,4 +1,4 @@
-import type { WorkspaceStatus } from "@nakhoda/shared";
+import type { Workspace, WorkspaceStatus } from "@nakhoda/shared";
 import type { HookEvent } from "./hookPayload.js";
 
 export interface StatusChange {
@@ -6,6 +6,14 @@ export interface StatusChange {
   activity: string;
   /** Short, human-readable reason stored with the status source (shown by `nakhoda explain`). */
   detail?: string;
+}
+
+/** Status source of a workspace whose job failed because its session or the daemon died. */
+export const JOB_LOST = "job lost";
+
+/** Its error stays until it is dealt with, although nothing runs there any more. */
+export function lostItsJob(ws: Workspace): boolean {
+  return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail === JOB_LOST;
 }
 
 // Notification types that mean Claude is waiting on the human, not on itself.

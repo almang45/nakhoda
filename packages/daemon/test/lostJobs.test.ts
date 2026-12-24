@@ -1,0 +1,237 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CrewJob, Workspace } from "@nakhoda/shared";
+import { NOTE_DEBOUNCE_MS } from "../src/hierarchy.js";
+import type { MockChatRunner } from "./runtimeMocks.js";
+
+// External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
+vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
+  TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
+}));
+vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
+  ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
+}));
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountSessions: async () => ({ agents: [], running: new Set() }),
+}));
+vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
+
+const { NakhodaHarness } = await import("../src/harness.js");
+
+const SESSION = "11111111-1111-4111-8111-111111111111";
+
+describe.each(["tmux", "chat"] as const)("a %s job whose session died with the daemon", (backend) => {
+  let dir: string;
+  let harness: InstanceType<typeof NakhodaHarness>;
+
+  const state = () => harness.store.getState();
+  const jobOf = (id: string): CrewJob => state().jobs.find((j) => j.id === id)!;
+  const wsOf = (job: CrewJob): Workspace => harness.findWorkspace(job.workspaceId ?? "")!;
+  const needsYou = () => harness.ops.andonState(state().workspaces).needsYou;
+  const turns = () => (harness.chat as unknown as MockChatRunner).turns;
+  const sync = () => (harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
+
+  const boot = async (): Promise<void> => {
+    harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+    await harness.store.init();
+    vi.spyOn(harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
+  };
+  /** The daemon and tmux die; a new daemon starts on what was saved. */
+  const restart = async (beforeInit?: () => void): Promise<void> => {
+    await harness.store.flush();
+    harness.stop();
+    await boot();
+    vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
+    beforeInit?.();
+    await harness.init();
+  };
+  const start = async (opts: { parent?: string; request?: string } = {}): Promise<{ job: CrewJob; ws: Workspace }> => {
+    const job = await harness.addJob({ title: "T", instructions: "Do it", crewId: "crew-concierge", cwd: dir, ...opts });
+    const ws = wsOf(job);
+    ws.sessionId = SESSION;
+    return { job, ws };
+  };
+  /** Runs a job, loses it, and returns what the new daemon has. */
+  const lose = async (opts?: { parent?: string; request?: string }): Promise<{ job: CrewJob; ws: Workspace }> => {
+    const { job } = await start(opts);
+    await restart();
+    const now = jobOf(job.id);
+    return { job: now, ws: wsOf(now) };
+  };
+
+  beforeEach(async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-lost-"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, "claude"));
+    const projects = path.join(dir, "claude", "projects", "p");
+    await fs.mkdir(projects, { recursive: true });
+    await fs.writeFile(path.join(projects, `${SESSION}.jsonl`), "{}\n");
+    await boot();
+    state().settings.childrenBackend = backend;
+  });
+
+  afterEach(async () => {
+    harness.stop();
+    await harness.store.flush();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("counts until it is opened, over polls and further restarts", async () => {
+    const { job, ws } = await lose();
+    expect(job.status).toBe("failed");
+    expect(harness.ops.andonState(state().workspaces)).toMatchObject({ lamp: "red", needsYou: [ws.id] });
+    await sync();
+    expect(needsYou()).toEqual([ws.id]);
+    await restart();
+    expect(needsYou()).toEqual([ws.id]);
+    harness.markRead(ws.id);
+    expect(needsYou()).toEqual([]);
+    await sync();
+    await restart();
+    expect(needsYou()).toEqual([]);
+  });
+
+  it.each([
+    ["approved", (job: CrewJob) => harness.reviewJob(job.id, "approve")],
+    ["archived", (job: CrewJob) => harness.archiveJobs([job.id])],
+    ["started again", (job: CrewJob) => harness.startWaitingJob(job.id)],
+    ["started fresh", (job: CrewJob) => harness.startWaitingJob(job.id, true)],
+    ["closed", (job: CrewJob) => harness.removeWorkspace(job.workspaceId!)],
+  ])("stops counting when it is %s", async (_name, decide) => {
+    const { job } = await lose();
+    expect(needsYou()).toHaveLength(1);
+    await decide(job);
+    expect(needsYou()).toEqual([]);
+  });
+
+  it.each(["start", "fresh", "send_back"] as const)("runs its next round in a request (%s)", async (how) => {
+    const request = harness.requests.create({ title: "r" }).id;
+    const { job, ws } = await lose({ request });
+    if (how === "send_back") await harness.reviewJob(job.id, "send_back", "again");
+    else await harness.startWaitingJob(job.id, how === "fresh");
+    expect(job.status).toBe("in_progress");
+    const next = wsOf(job);
+    expect(next.status).toBe("working");
+    expect(next.id === ws.id).toBe(backend === "chat" && how !== "fresh");
+    expect(next.sessionId === SESSION).toBe(how !== "fresh");
+    expect(needsYou()).toEqual([]);
+  });
+
+  it("does not count a job the user interrupted, one whose workspace was closed, or one failed before the upgrade", async () => {
+    const interrupted = await start();
+    await harness.interruptWorkspace(interrupted.ws.id);
+    if (backend === "chat") turns().at(-1)!.cb.onInterrupted("");
+    expect(interrupted.job.status).toBe("failed");
+    const closed = await start();
+    await harness.removeWorkspace(closed.ws.id);
+    const old = await start();
+    old.job.status = "failed";
+    old.ws.status = "idle";
+    await restart();
+    expect(needsYou()).toEqual([]);
+  });
+
+  it("does not count a session that ends without a running job", async () => {
+    const ws = await harness.createWorkspace({ engine: "claude", backend, cwd: dir });
+    harness.agentStatus.runtimeTransition(ws, { status: "working", activity: "Working" }, "test");
+    await restart();
+    expect(harness.findWorkspace(ws.id)?.status).toBe("idle");
+    expect(needsYou()).toEqual([]);
+  });
+
+  if (backend === "chat") {
+    it("counts a turn that a stopping daemon ended itself", async () => {
+      const { job, ws } = await start();
+      harness.stop();
+      const { cb } = turns().at(-1)!;
+      cb.onUpdateWorkspace({ status: "idle", activity: "Interrupted" });
+      cb.onInterrupted("");
+      expect(job.status).toBe("failed");
+      await restart();
+      expect(needsYou()).toEqual([ws.id]);
+    });
+
+    it("does not count an interrupted turn whose process had not ended yet", async () => {
+      const { job, ws } = await start();
+      await harness.interruptWorkspace(ws.id);
+      await restart();
+      expect(jobOf(job.id).status).toBe("failed");
+      expect(needsYou()).toEqual([]);
+    });
+    return;
+  }
+
+  it("counts a session that dies under a running daemon, also when Claude reports its end late", async () => {
+    const { ws } = await start();
+    vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
+    await sync();
+    expect(needsYou()).toEqual([ws.id]);
+    await harness.agentStatus.handleHook({ workspace: ws.id, event: "SessionEnd", payload: { hook_event_name: "SessionEnd", session_id: SESSION, reason: "other" } });
+    expect(needsYou()).toEqual([ws.id]);
+  });
+
+  it.each(["shell", "closed"])("does not count an agent that was exited on purpose (%s)", async (phase) => {
+    const { job, ws } = await start();
+    await fs.mkdir(path.join(dir, "panes"), { recursive: true });
+    await fs.writeFile(path.join(dir, "panes", ws.id), phase);
+    await restart();
+    expect(jobOf(job.id).status).toBe("failed");
+    expect(needsYou()).toEqual([]);
+  });
+
+  it.each(["resume", "agent", "shell"] as const)("is idle again once its terminal is relaunched (%s)", async (launch) => {
+    const { ws } = await lose();
+    await harness.ensureTerminalSession(ws, "auto");
+    expect(ws.status).toBe("error");
+    vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+    expect(await harness.ensureTerminalSession(ws, launch)).toMatchObject({ created: true });
+    expect(ws.status).toBe("idle");
+    expect(needsYou()).toEqual([]);
+  });
+
+  it("does not count a job the user interrupts while the poll finds its session gone", async () => {
+    const { job, ws } = await start();
+    let interrupt: Promise<void> | undefined;
+    vi.mocked(harness.tmux.sessionGone).mockImplementation(async () => {
+      interrupt ??= harness.interruptWorkspace(ws.id);
+      while (ws.activity !== "Interrupted") await Promise.resolve();
+      return true;
+    });
+    await sync();
+    await interrupt;
+    expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
+    expect(needsYou()).toEqual([]);
+  });
+
+  it.each([
+    ["under a running daemon", ["status: exited · session ended"]],
+    ["with the daemon", []],
+  ])("tells the parent once that the job failed when its session died %s", async (when, exit) => {
+    const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    const { ws } = await start({ parent: boss.id });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const sent: string[] = [];
+    const record = () =>
+      void vi.spyOn(harness, "sendMessage").mockImplementation(async (_to, text) => {
+        sent.push(text.split("\n")[0]);
+        return { workspace: boss };
+      });
+    if (when === "with the daemon") await restart(record);
+    else {
+      record();
+      harness.hierarchy.markSessionStarted(ws.id);
+      vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
+      await sync();
+    }
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
+    expect(sent).toEqual([expect.stringMatching(/^Job failed: T/), ...exit]);
+  });
+});

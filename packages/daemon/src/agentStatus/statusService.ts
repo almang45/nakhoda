@@ -17,7 +17,7 @@ import { PROMPT_WITHDRAWN, chatPromptsViaStdio } from "../runtime/chatRunner.js"
 import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
-import { mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { lostItsJob, mapHookEvent, type StatusChange } from "./statusMapping.js";
 import { readFlushedTurn } from "./turnTranscript.js";
 
 /** What `nakhoda hook PermissionRequest` prints back to Claude; an empty object means "no decision". */
@@ -198,7 +198,8 @@ export class AgentStatusService {
     if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
     if (sessionChanged || leavesHand) this.deps.onSessionChange?.(ws);
 
-    const change = mapHookEvent(evt, ws.status);
+    // A killed Claude can report its end after the poll already found its job lost.
+    const change = evt.event === "SessionEnd" && lostItsJob(ws) ? null : mapHookEvent(evt, ws.status);
     const source: StatusSource = {
       kind: "hook",
       event: evt.event,
