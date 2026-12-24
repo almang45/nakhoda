@@ -3,7 +3,7 @@ import { useEscape } from "../escape";
 import type { BackgroundAgentList, Space } from "@nakhoda/shared";
 import { RefreshCw, X } from "lucide-react";
 import { api } from "../api";
-import { SpaceSelect } from "./SpaceSelect";
+import { SpaceSelect, knownSpace } from "./SpaceSelect";
 
 interface Props {
   spaces?: Space[];
@@ -28,7 +28,8 @@ export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClo
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [attaching, setAttaching] = useState<string | null>(null);
-  const [space, setSpace] = useState(currentSpaceId);
+  const [pickedSpace, setPickedSpace] = useState(currentSpaceId);
+  const space = knownSpace(spaces, pickedSpace);
   useEscape(true, onClose);
 
   const load = useCallback(async () => {
@@ -99,7 +100,7 @@ export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClo
             <SpaceSelect
               spaces={spaces}
               value={space}
-              onChange={setSpace}
+              onChange={setPickedSpace}
               className="rounded border border-slate-700 bg-black/40 px-2 py-1 text-slate-100"
             />
           </label>

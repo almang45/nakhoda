@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
+  AgentEngine,
   DeliveryChannelsState,
   NakhodaSettings,
   ScheduleNotifyOn,
@@ -9,10 +10,10 @@ import type {
 import { Clock, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { ChannelsPanel } from "./ChannelsPanel";
-import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
+import { BLOCKED_ENGINE_HINT, EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { ScheduleEditor, useScheduleEdits } from "./ScheduleEditor";
 import { SkillsPanel } from "./SkillsPanel";
-import { SpaceSelect } from "./SpaceSelect";
+import { SpaceSelect, knownSpace } from "./SpaceSelect";
 
 interface Props {
   schedules: ScheduledPrompt[];
@@ -70,11 +71,12 @@ export function SchedulesSkillsView({
   engineSpaces,
 }: Props) {
   const [pickedSpace, setPickedSpace] = useState<string | null>(null);
-  const space = pickedSpace ?? currentSpaceId;
+  const space = knownSpace(spaces, pickedSpace ?? currentSpaceId);
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * 1-5");
   const [prompt, setPrompt] = useState("");
   const [engine, setEngine] = useEngineChoice(accounts, defaultAccount);
+  const blocked = (e: AgentEngine) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount);
   const [deliver, setDeliver] = useState<string[]>([]);
   const [notifyOn, setNotifyOn] = useState<ScheduleNotifyOn>("always");
   const [channels, setChannels] = useState<DeliveryChannelsState | null>(null);
@@ -183,7 +185,7 @@ export function SchedulesSkillsView({
               value={engine}
               onChange={setEngine}
               accounts={accounts}
-              blocked={(e) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount)}
+              blocked={blocked}
               shell
               shellLabel="Shell command"
               ariaLabel="Engine"
@@ -198,11 +200,13 @@ export function SchedulesSkillsView({
             />
             <button
               onClick={() => void handleAdd()}
-              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500"
+              disabled={blocked(engine)}
+              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" /> Add Schedule
             </button>
           </div>
+          {blocked(engine) && <p role="status" className="text-[11px] text-amber-300">{BLOCKED_ENGINE_HINT}</p>}
         </div>
 
         {actionError && (

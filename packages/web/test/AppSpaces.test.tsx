@@ -349,6 +349,17 @@ describe("App spaces", () => {
     await waitFor(() => expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true"));
   });
 
+  it("launches without a space when the picked one was deleted meanwhile", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([], [work, pro]));
+    fireEvent.click(screen.getByTitle("New Agent or Terminal"));
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "sp-2" } });
+    FakeSocket.last?.emit({ type: "spaces_updated", spaces: [work] });
+    fireEvent.click(screen.getByText("Launch"));
+    await waitFor(() => expect(api.createWorkspace).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.createWorkspace).mock.calls[0][0].space ?? null).toBeNull();
+  });
+
   it("sends one launch per pending form, shows it, and keeps the form usable after a failure", async () => {
     let reject: (err: Error) => void = () => undefined;
     vi.mocked(api.createWorkspace).mockImplementationOnce(

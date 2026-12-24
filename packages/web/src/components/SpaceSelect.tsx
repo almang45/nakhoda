@@ -10,6 +10,9 @@ interface Props {
   ariaLabel?: string;
 }
 
+/** The picked space, or "No space" once it was deleted, which is also what the select then shows. */
+export const knownSpace = (spaces: Space[], id: string): string => (spaces.some((s) => s.id === id) ? id : "");
+
 export function SpaceSelect({ spaces, value, onChange, className, id, ariaLabel }: Readonly<Props>) {
   if (spaces.length === 0) return null;
   return (

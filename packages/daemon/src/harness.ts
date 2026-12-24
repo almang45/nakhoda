@@ -425,7 +425,10 @@ export class NakhodaHarness {
       save: () => this.store.scheduleSave(),
       accounts: () => this.ops.discoverAccounts(),
       emitSpaces: (spaces) => this.emit({ type: "spaces_updated", spaces }),
-      emitWorkspace: (ws) => this.emit({ type: "workspace_updated", workspace: ws }),
+      emitWorkspace: (ws) => {
+        this.emit({ type: "workspace_updated", workspace: ws });
+        if (this.syncScheduleSpaces()) this.emitSchedules();
+      },
     });
     this.requests = new RequestService({
       state: () => this.store.getState(),
@@ -684,6 +687,7 @@ export class NakhodaHarness {
       }
     }
     if (reconcileInterruptedRuns(state.schedules)) changed = true;
+    if (this.syncScheduleSpaces()) changed = true;
     if (changed) this.store.scheduleSave();
   }
 
@@ -2390,7 +2394,6 @@ export class NakhodaHarness {
     }
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
-    for (const s of state.schedules) if (s.runWorkspaceId === ws.id) s.spaceId = ws.spaceId ?? undefined;
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
@@ -3610,6 +3613,18 @@ export class NakhodaHarness {
     return list.find((s) => s.id === idOrName) || list.find((s) => s.name.toLowerCase() === idOrName.toLowerCase());
   }
 
+  /** A schedule's space is that of its open run workspace, which can be moved without it; true when one changed. */
+  private syncScheduleSpaces(): boolean {
+    let changed = false;
+    for (const s of this.store.getState().schedules) {
+      const run = s.runWorkspaceId ? this.findWorkspace(s.runWorkspaceId) : undefined;
+      if (!run || (run.spaceId ?? undefined) === s.spaceId) continue;
+      s.spaceId = run.spaceId ?? undefined;
+      changed = true;
+    }
+    return changed;
+  }
+
   private emitSchedules(): void {
     this.store.scheduleSave();
     this.emit({ type: "schedules_updated", schedules: this.store.getState().schedules });
@@ -3629,9 +3644,6 @@ export class NakhodaHarness {
   updateSchedule(idOrName: string, patch: SchedulePatch): ScheduledPrompt | undefined {
     const sched = this.findSchedule(idOrName);
     if (!sched) return undefined;
-    // A new engine drops the run workspace, but not its space.
-    const run = sched.runWorkspaceId ? this.findWorkspace(sched.runWorkspaceId) : undefined;
-    if (run) sched.spaceId = run.spaceId ?? undefined;
     if (applySchedulePatch(sched, patch)) this.emitSchedules();
     return sched;
   }
@@ -3700,6 +3712,7 @@ export class NakhodaHarness {
       ...(space ? { space: space.id } : {}),
     });
     sched.runWorkspaceId = ws.id;
+    this.syncScheduleSpaces();
     return { workspace: ws, text: sched.prompt };
   }
 

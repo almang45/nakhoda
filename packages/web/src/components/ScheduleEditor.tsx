@@ -1,8 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
 import type { AgentEngine, DeliveryChannelInfo, NakhodaSettings, ScheduleNotifyOn, ScheduledPrompt, Space } from "@nakhoda/shared";
 import { api, type SchedulePatch } from "../api";
-import { EngineSelect, engineBlocked } from "./EngineSelect";
-import { SpaceSelect } from "./SpaceSelect";
+import { BLOCKED_ENGINE_HINT, EngineSelect, engineBlocked } from "./EngineSelect";
+import { SpaceSelect, knownSpace } from "./SpaceSelect";
 
 const PATCH_KEYS = ["name", "cron", "prompt", "engine", "deliver", "notifyOn"] as const;
 
@@ -95,7 +95,11 @@ export function ScheduleEditor({
   const [engine, setEngine] = useState<AgentEngine>(schedule.engine);
   const [deliver, setDeliver] = useState<string[]>(schedule.deliver ?? []);
   const [notifyOn, setNotifyOn] = useState<ScheduleNotifyOn>(schedule.notifyOn ?? "always");
-  const [space, setSpace] = useState(schedule.spaceId ?? "");
+  const [pickedSpace, setSpace] = useState(schedule.spaceId ?? "");
+  const space = knownSpace(spaces, pickedSpace);
+  const blocked = (e: AgentEngine) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount);
+  // A run aimed at a workspace or a crew member does not use the schedule's own engine.
+  const cannotRun = !schedule.targetWorkspaceId && !schedule.targetCrewId && blocked(engine);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -118,8 +122,9 @@ export function ScheduleEditor({
     setSaving(true);
     setError(null);
     try {
-      if (space !== (schedule.spaceId ?? "")) await api.moveWorkspaceToSpace(schedule.id, space || null);
+      // The engine first: the move is checked against it.
       if (Object.keys(patch).length > 0) await onSubmit(patch);
+      if (space !== knownSpace(spaces, schedule.spaceId ?? "")) await api.moveWorkspaceToSpace(schedule.id, space || null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -142,7 +147,7 @@ export function ScheduleEditor({
           value={engine}
           onChange={setEngine}
           accounts={accounts}
-          blocked={(e) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount)}
+          blocked={blocked}
           shell
           shellLabel="Shell command"
           ariaLabel="Engine"
@@ -167,6 +172,7 @@ export function ScheduleEditor({
           <option value="failure">on failure</option>
         </select>
       </div>
+      {cannotRun && <p role="status" className="text-amber-300">{BLOCKED_ENGINE_HINT}</p>}
       {error && <div className="rounded bg-rose-500/10 px-2 py-1 text-rose-300">{error}</div>}
       <div className="flex justify-end gap-2">
         <button onClick={onClose} className="rounded px-2 py-0.5 text-slate-400 hover:bg-slate-800">
@@ -174,7 +180,7 @@ export function ScheduleEditor({
         </button>
         <button
           onClick={() => void save()}
-          disabled={saving}
+          disabled={saving || cannotRun}
           className="rounded bg-indigo-600 px-2 py-0.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
         >
           {saving ? "Saving…" : "Save"}

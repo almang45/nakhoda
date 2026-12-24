@@ -44,7 +44,7 @@ import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNoti
 import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
-import { SpaceSelect } from "./components/SpaceSelect";
+import { SpaceSelect, knownSpace } from "./components/SpaceSelect";
 import { WorkspaceList } from "./components/WorkspaceList";
 import {
   filterBySpace,
@@ -236,7 +236,8 @@ export function App() {
   // One guard for every launcher, held here so it survives a launcher unmounting mid-launch.
   const launches = useInFlight();
   const [newTemplate, setNewTemplate] = useState("");
-  const [newSpace, setNewSpace] = useState("");
+  const [pickedSpace, setNewSpace] = useState("");
+  const newSpace = knownSpace(spaces, pickedSpace);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
 
   const setSpaceFilter = (filter: SpaceFilter) => {

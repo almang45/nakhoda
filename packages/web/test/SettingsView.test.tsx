@@ -101,6 +101,19 @@ describe("SettingsView", () => {
     await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ engineSpaces: { "claude:old": ["sp-1"] } }));
   });
 
+  it("builds on a limit that another window set while the page was open", async () => {
+    const spaces = [{ id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 }];
+    const { rerender } = render(<SettingsView ops={ops(["work"])} spaces={spaces} />);
+    await screen.findByRole("group", { name: "Claude (work)" });
+    rerender(<SettingsView ops={{ ...ops(["work"]), engineSpaces: { "claude:work": ["sp-1"] } }} spaces={spaces} />);
+    const box = (engine: string) => within(screen.getByRole("group", { name: engine })).getByRole<HTMLInputElement>("checkbox", { name: "Work" });
+    expect(box("Claude (work)").checked).toBe(true);
+    fireEvent.click(box("Antigravity CLI (agy)"));
+    await waitFor(() =>
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ engineSpaces: { "claude:work": ["sp-1"], agy: ["sp-1"] } })
+    );
+  });
+
   it("drops a deleted space from the list it changes", async () => {
     vi.mocked(api.getSettings).mockResolvedValue(settings({ engineSpaces: { agy: ["sp-gone"] } }));
     render(<SettingsView ops={ops([])} spaces={[{ id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 }]} />);

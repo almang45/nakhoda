@@ -62,12 +62,16 @@ describe("BackgroundAgentsDialog", () => {
     vi.mocked(api.listBackgroundAgents).mockResolvedValue(listOf([agent({})]));
     vi.mocked(api.attachBackgroundAgent).mockRejectedValue(new Error("not there"));
     const spaces = ["Work", "Home"].map((name, i) => ({ id: `sp-${i + 1}`, name, color: "#6366f1", account: null, createdAt: 0 }));
-    render(<BackgroundAgentsDialog spaces={spaces} currentSpaceId="sp-1" onClose={vi.fn()} onOpenWorkspace={vi.fn()} />);
+    const { rerender } = render(<BackgroundAgentsDialog spaces={spaces} currentSpaceId="sp-1" onClose={vi.fn()} onOpenWorkspace={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
     await waitFor(() => expect(api.attachBackgroundAgent).toHaveBeenLastCalledWith("gdn", "ef9e1f4f", "sp-1"));
     fireEvent.change(screen.getByLabelText("Attach in"), { target: { value: "sp-2" } });
     fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
     await waitFor(() => expect(api.attachBackgroundAgent).toHaveBeenLastCalledWith("gdn", "ef9e1f4f", "sp-2"));
+    // The picked space is deleted while the dialog is open.
+    rerender(<BackgroundAgentsDialog spaces={spaces.slice(0, 1)} currentSpaceId="sp-1" onClose={vi.fn()} onOpenWorkspace={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Attach" }));
+    await waitFor(() => expect(api.attachBackgroundAgent).toHaveBeenLastCalledWith("gdn", "ef9e1f4f", undefined));
   });
 
   it("opens an already attached session instead of attaching again", async () => {

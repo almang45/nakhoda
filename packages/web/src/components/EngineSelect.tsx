@@ -72,12 +72,12 @@ export function engineBlocked(
   defaultAccount?: string | null
 ): boolean {
   const account = space?.account ?? defaultAccount;
-  const names: AgentEngine[] = engine === "claude" && account ? ["claude", `claude:${account}`] : [engine];
-  return names.some((name) => {
-    const allowed = engineSpaces?.[name];
-    return allowed !== undefined && !(space && allowed.includes(space.id));
-  });
+  const runsOn: AgentEngine = engine === "claude" && account ? `claude:${account}` : engine;
+  const allowed = engineSpaces?.[runsOn];
+  return allowed !== undefined && !(space && allowed.includes(space.id));
 }
+
+export const BLOCKED_ENGINE_HINT = "This engine is not allowed here, so every run would be refused. Choose another engine or space.";
 
 interface Props extends EngineChoiceOptions {
   /** Engines to grey out: not allowed in the chosen space. */
