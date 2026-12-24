@@ -11,6 +11,7 @@ vi.mock("../src/api", () => ({
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
     createWorkspace: vi.fn(async (p: { space?: string }) => ({ id: "ws-new", name: "new", spaceId: p.space ?? null })),
     moveWorkspaceToSpace: vi.fn(async () => []),
+    setOrchestrator: vi.fn(async () => ({})),
     createSpace: vi.fn(),
     updateSpace: vi.fn(),
     deleteSpace: vi.fn(),
@@ -425,6 +426,37 @@ describe("App spaces", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
     expect(api.moveWorkspaceToSpace).toHaveBeenCalledWith("a", "sp-1");
     expect(await screen.findByText("Could not move workspace")).toBeTruthy();
+  });
+
+  it("keeps the pinned Orchestrator and its children on top, in the order Alt+Down walks", async () => {
+    window.localStorage.setItem("nakhoda.expandedTrees", '["lead"]');
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '["none"]');
+    render(<App />);
+    const list = [ws("a", { spaceId: "sp-1" }), ws("lead"), ws("kid", { parentId: "lead" }), ws("z")];
+    const order = () => [...sidebar().querySelectorAll("[data-workspace-id]")].map((e) => e.getAttribute("data-workspace-id"));
+    FakeSocket.last?.emit(snapshot(list, [work]));
+    expect(order()).toEqual(["a"]);
+    const ops = { orchestrator: { workspaceId: "lead" }, accountGuard: { availableAccounts: [] }, andon: {} };
+    FakeSocket.last?.emit({ type: "ops_updated", ops: ops as never });
+    expect(order()).toEqual(["lead", "kid", "a"]);
+    fireEvent.click(within(sidebar()).getByText("lead"));
+    fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    expect(screen.getByTestId("pane").textContent).toBe("kid");
+    fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    expect(screen.getByTestId("pane").textContent).toBe("a");
+
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "lead" });
+    expect(order()).toEqual(["a"]);
+  });
+
+  it("pins from the context menu and toasts a refusal", async () => {
+    vi.mocked(api.setOrchestrator).mockRejectedValueOnce(new Error("plain shell"));
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], [work]));
+    fireEvent.contextMenu(within(sidebar()).getByText("a"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make this the Orchestrator" }));
+    expect(api.setOrchestrator).toHaveBeenCalledWith("a");
+    expect(await screen.findByText("Could not change the Orchestrator")).toBeTruthy();
   });
 
   it("opens the space dialog for new and existing spaces", () => {

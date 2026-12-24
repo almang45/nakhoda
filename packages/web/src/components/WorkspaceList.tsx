@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { useEscape } from "../escape";
 import type { Space, Workspace } from "@nakhoda/shared";
-import { Bot, Check, ChevronDown, ChevronRight, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronRight, Pin, Terminal } from "lucide-react";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 import { childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
 import { groupRowsBySpace, needsYou } from "../spaceView";
@@ -17,6 +17,8 @@ export function statusDotClass(w: Workspace): string {
 }
 
 interface Props {
+  /** The Orchestrator with its shown children, above everything else; empty when it is not in this view. */
+  pinned?: WorkspaceTreeRow[];
   rows: WorkspaceTreeRow[];
   spaces: Space[];
   /** Show a header per space (the "All" view); a single-space view lists rows bare. */
@@ -31,7 +33,12 @@ interface Props {
   secondaryId: string | null;
   onSelect: (w: Workspace, asSecondary: boolean) => void;
   onMove: (w: Workspace, spaceId: string | null) => void;
+  /** Pins `w` as the Orchestrator, or unpins it with null. */
+  onOrchestrator: (w: Workspace | null) => void;
 }
+
+/** What the daemon accepts as the Orchestrator: an agent that stands on its own. */
+const canOrchestrate = (w: Workspace): boolean => w.engine !== "shell" && !w.parentId && !w.jobId;
 
 interface MenuState {
   workspace: Workspace;
@@ -41,6 +48,7 @@ interface MenuState {
 
 function Row({
   row,
+  pinned,
   selected,
   secondary,
   onSelect,
@@ -49,12 +57,13 @@ function Row({
   onContextMenu,
 }: Readonly<{
   row: WorkspaceTreeRow;
+  pinned: boolean;
   selected: boolean;
   secondary: boolean;
   onSelect: Props["onSelect"];
   folded: boolean;
   onToggleTree: Props["onToggleTree"];
-  onContextMenu?: (e: MouseEvent) => void;
+  onContextMenu: (e: MouseEvent) => void;
 }>) {
   const Chevron = folded ? ChevronRight : ChevronDown;
   const { workspace: w, depth, children, hidden } = row;
@@ -86,6 +95,7 @@ function Row({
               <span className="truncate text-xs font-medium text-slate-100" title={w.title ? w.name : undefined}>
                 {workspaceLabel(w)}
               </span>
+              {pinned && <Pin aria-label="Orchestrator" className="ml-auto h-3 w-3 shrink-0 text-indigo-400" />}
               {unread > 0 && (
                 <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{unread}</span>
               )}
@@ -136,12 +146,21 @@ function Row({
   );
 }
 
-function MoveMenu({
+function RowMenu({
   menu,
   spaces,
+  pinned,
   onMove,
+  onOrchestrator,
   onClose,
-}: Readonly<{ menu: MenuState; spaces: Space[]; onMove: Props["onMove"]; onClose: () => void }>) {
+}: Readonly<{
+  menu: MenuState;
+  spaces: Space[];
+  pinned: boolean;
+  onMove: Props["onMove"];
+  onOrchestrator: Props["onOrchestrator"];
+  onClose: () => void;
+}>) {
   const w = menu.workspace;
   const current = w.spaceId ?? null;
   const targets: Array<{ id: string | null; name: string; color?: string }> = [
@@ -152,15 +171,30 @@ function MoveMenu({
     <div
       role="menu"
       tabIndex={-1}
-      aria-label={`Move ${workspaceLabel(w)} to space`}
+      aria-label={`Actions for ${workspaceLabel(w)}`}
       onClick={(e) => e.stopPropagation()}
       style={{ left: menu.x, top: menu.y }}
       className="fixed z-50 min-w-44 rounded-lg border border-slate-700 bg-[#121826] p-1 text-xs shadow-2xl"
     >
-      <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-slate-500">Move to space</div>
-      {w.parentId ? (
+      {canOrchestrate(w) && (
+        <button
+          role="menuitem"
+          onClick={() => {
+            onOrchestrator(pinned ? null : w);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+        >
+          <Pin className="h-3 w-3 shrink-0" />
+          {pinned ? "Unpin the Orchestrator" : "Make this the Orchestrator"}
+        </button>
+      )}
+      {spaces.length > 0 && <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-slate-500">Move to space</div>}
+      {spaces.length > 0 && w.parentId && (
         <div className="px-2 py-1.5 text-slate-400">Child agents stay in their root workspace's space.</div>
-      ) : (
+      )}
+      {spaces.length > 0 &&
+        !w.parentId &&
         targets.map((t) => (
           <button
             key={t.id ?? "none"}
@@ -176,14 +210,14 @@ function MoveMenu({
             <span className="flex-1 truncate">{t.name}</span>
             {t.id === current && <Check className="h-3 w-3" />}
           </button>
-        ))
-      )}
+        ))}
     </div>
   );
 }
 
 /** cmux-style sidebar list: status dots, attention rings, child summaries, grouped by space in the All view. */
 export function WorkspaceList({
+  pinned = [],
   rows,
   spaces,
   grouped,
@@ -195,6 +229,7 @@ export function WorkspaceList({
   secondaryId,
   onSelect,
   onMove,
+  onOrchestrator,
 }: Readonly<Props>) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   useEscape(menu !== null, () => setMenu(null));
@@ -206,28 +241,29 @@ export function WorkspaceList({
     return () => window.removeEventListener("click", close);
   }, [menu]);
 
+  const orchestrator = pinned[0]?.workspace.id;
   const renderRow = (row: WorkspaceTreeRow) => (
     <Row
       key={row.workspace.id}
       row={row}
+      pinned={row.workspace.id === orchestrator}
       selected={selectedId === row.workspace.id}
       secondary={secondaryId === row.workspace.id}
       onSelect={onSelect}
       folded={!expandedTrees.has(row.workspace.id)}
       onToggleTree={onToggleTree}
-      onContextMenu={
-        spaces.length > 0
-          ? (e) => {
-              e.preventDefault();
-              setMenu({ workspace: row.workspace, x: e.clientX, y: e.clientY });
-            }
-          : undefined
-      }
+      onContextMenu={(e) => {
+        // Nothing to offer: keep the browser's own menu.
+        if (spaces.length === 0 && !canOrchestrate(row.workspace)) return;
+        e.preventDefault();
+        setMenu({ workspace: row.workspace, x: e.clientX, y: e.clientY });
+      }}
     />
   );
 
   return (
     <>
+      {pinned.map(renderRow)}
       {grouped
         ? groupRowsBySpace(rows, spaces).map((section) => {
             const name = section.space?.name ?? "No space";
@@ -257,7 +293,7 @@ export function WorkspaceList({
             );
           })
         : rows.map(renderRow)}
-      {menu && <MoveMenu menu={menu} spaces={spaces} onMove={onMove} onClose={() => setMenu(null)} />}
+      {menu && <RowMenu menu={menu} spaces={spaces} pinned={menu.workspace.id === orchestrator} onMove={onMove} onOrchestrator={onOrchestrator} onClose={() => setMenu(null)} />}
     </>
   );
 }

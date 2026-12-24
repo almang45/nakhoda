@@ -41,7 +41,7 @@ import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
+import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree, splitPinned } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { SpaceSelect, knownSpace } from "./components/SpaceSelect";
@@ -192,16 +192,18 @@ export function App() {
       w.id === shownSecondaryId
   );
   const crewJobCount = useMemo(() => allRows.filter((r) => r.depth === 0 && r.workspace.jobId).length, [allRows]);
-  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
-  const treeRows = useMemo(
-    () =>
-      groupedBySpace
-        ? groupRowsBySpace(sidebarRows, spaces)
-            .filter((section) => !collapsedSpaces.has(section.key))
-            .flatMap((section) => section.rows)
-        : sidebarRows,
-    [sidebarRows, groupedBySpace, spaces, collapsedSpaces]
-  );
+  // Its subtree stays with it, above the space sections and never folded with them.
+  const orchestratorId = ops?.orchestrator?.workspaceId;
+  const { pinned: pinnedRows, rest: otherRows } = splitPinned(sidebarRows, orchestratorId);
+  // Sidebar rendering and Alt+Up/Down must walk the same order: the Orchestrator, then the pre-order tree, sectioned by space when grouped.
+  const treeRows = [
+    ...pinnedRows,
+    ...(groupedBySpace
+      ? groupRowsBySpace(otherRows, spaces)
+          .filter((section) => !collapsedSpaces.has(section.key))
+          .flatMap((section) => section.rows)
+      : otherRows),
+  ];
   const toggleSpaceSection = (key: string) => setCollapsedSpaces((prev) => toggled(prev, key));
   const toggleTree = (id: string) => setExpandedTrees((prev) => toggled(prev, id));
   const toggleCrewJobs = () => setShowCrewJobs((prev) => !prev);
@@ -537,6 +539,12 @@ export function App() {
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
   };
 
+  const setOrchestrator = (w: Workspace | null) => {
+    api.setOrchestrator(w?.id ?? null).catch((err: unknown) =>
+      pushToast({ id: `orchestrator-${Date.now()}`, title: "Could not change the Orchestrator", body: err instanceof Error ? err.message : String(err), level: "error" })
+    );
+  };
+
   // ⌘W closes what Escape would (popups, then views); closing an agent takes a second press within 3 s, since it stops the agent.
   const closeArmed = useRef<{ id: string; at: number } | null>(null);
   const closeActive = () => {
@@ -779,7 +787,8 @@ export function App() {
             </div>
           ) : (
             <WorkspaceList
-              rows={sidebarRows}
+              pinned={pinnedRows}
+              rows={otherRows}
               spaces={spaces}
               grouped={groupedBySpace}
               collapsed={collapsedSpaces}
@@ -790,6 +799,7 @@ export function App() {
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}
               onSelect={handleSelectWorkspace}
               onMove={moveToSpace}
+              onOrchestrator={setOrchestrator}
             />
           )}
         </div>

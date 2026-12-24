@@ -401,6 +401,10 @@ export const api = {
   updateSettings: (patch: Partial<NakhodaSettings>) =>
     req<NakhodaSettings>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
 
+  /** Pins a workspace as the Orchestrator; null unpins it. */
+  setOrchestrator: (workspaceId: string | null) =>
+    req<NakhodaSettings>("/api/settings", { method: "PATCH", body: JSON.stringify({ orchestrator: workspaceId === null ? null : { workspaceId } }) }),
+
   refreshOps: (force = false) =>
     req<OpsSnapshot>(`/api/ops${force ? "?refresh=1" : ""}`),
 

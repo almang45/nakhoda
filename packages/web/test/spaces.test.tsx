@@ -15,7 +15,7 @@ const { api } = await import("../src/api");
 const { SpaceBar } = await import("../src/components/SpaceBar");
 const { SpaceDialog } = await import("../src/components/SpaceDialog");
 const { WorkspaceList, statusDotClass } = await import("../src/components/WorkspaceList");
-const { flattenWorkspaceTree, foldWorkspaceTree } = await import("../src/workspaceTree");
+const { flattenWorkspaceTree, foldWorkspaceTree, splitPinned } = await import("../src/workspaceTree");
 
 const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: "work", createdAt: 0 };
 const pro: Space = { id: "sp-2", name: "Pro", color: "#10b981", account: null, createdAt: 0 };
@@ -129,6 +129,7 @@ describe("WorkspaceList", () => {
   const renderList = (props: Partial<Parameters<typeof WorkspaceList>[0]> = {}) => {
     const onSelect = vi.fn();
     const onMove = vi.fn();
+    const onOrchestrator = vi.fn();
     const onToggleSection = vi.fn();
     const onToggleTree = vi.fn();
     render(
@@ -144,10 +145,11 @@ describe("WorkspaceList", () => {
         secondaryId="loose"
         onSelect={onSelect}
         onMove={onMove}
+        onOrchestrator={onOrchestrator}
         {...props}
       />
     );
-    return { onSelect, onMove, onToggleSection, onToggleTree };
+    return { onSelect, onMove, onOrchestrator, onToggleSection, onToggleTree };
   };
 
   it("toggles a parent's children from its summary line", () => {
@@ -224,7 +226,7 @@ describe("WorkspaceList", () => {
     const { onMove } = renderList({ grouped: false });
     expect(screen.queryByRole("region")).toBeNull();
     fireEvent.contextMenu(screen.getByText("boss"));
-    const menu = screen.getByRole("menu", { name: "Move boss to space" });
+    const menu = screen.getByRole("menu", { name: "Actions for boss" });
     expect(within(menu).getByRole<HTMLButtonElement>("menuitem", { name: "Work" }).disabled).toBe(true);
     fireEvent.click(within(menu).getByRole("menuitem", { name: "No space" }));
     expect(onMove).toHaveBeenCalledWith(list[0], null);
@@ -243,10 +245,29 @@ describe("WorkspaceList", () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it("has no move menu without spaces", () => {
-    renderList({ spaces: [], grouped: false });
-    fireEvent.contextMenu(screen.getByText("boss"));
+  it("offers only the Orchestrator without spaces, and nothing for what cannot be one", () => {
+    const rows = flattenWorkspaceTree([ws("lead"), ws("kid", { parentId: "lead" }), ws("sh", { engine: "shell" }), ws("job", { jobId: "job-1" })]);
+    const { onOrchestrator } = renderList({ rows, spaces: [], grouped: false });
+    for (const id of ["kid", "sh", "job"]) {
+      fireEvent.contextMenu(screen.getByText(id));
+      expect(screen.queryByRole("menu")).toBeNull();
+    }
+    fireEvent.contextMenu(screen.getByText("lead"));
+    expect(screen.queryByText("Move to space")).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make this the Orchestrator" }));
+    expect(onOrchestrator).toHaveBeenCalledWith(rows[0].workspace);
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("shows the Orchestrator above the space sections and unpins it from its menu", () => {
+    const { pinned, rest } = splitPinned(flattenWorkspaceTree(list), "boss");
+    const { onOrchestrator } = renderList({ pinned, rows: rest });
+    expect(screen.queryByRole("region", { name: "Work" })).toBeNull();
+    expect(screen.getAllByLabelText("Orchestrator")).toHaveLength(1);
+    expect(document.querySelector("[data-workspace-id]")?.getAttribute("data-workspace-id")).toBe("boss");
+    fireEvent.contextMenu(screen.getByText("boss"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unpin the Orchestrator" }));
+    expect(onOrchestrator).toHaveBeenCalledWith(null);
   });
 
   it("says when a child has no Remote Control", () => {
