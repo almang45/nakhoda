@@ -3409,12 +3409,17 @@ export class NakhodaHarness {
         }
         return;
       }
+      // Leaving a session must not cut off a turn the user started in it.
+      const refuseBusy = (): void => {
+        if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      };
+      // Before the count, so a refused start counts nothing, and after it, as a turn can start meanwhile.
+      refuseBusy();
       const running = (): boolean => job.status === "in_progress" && !unused;
       // The next workspace counts only from its own start, so a turn that never reported its end is counted here.
       if (ws?.backend === "tmux" && !running() && (await this.countTmuxTurn(ws)) && job.rounds?.at(-1)?.workspaceId === ws.id) recordRoundUsage(job, ws);
       if (running()) throw new ValidationError(`Job ${job.id} is already in progress`);
-      // Leaving a session must not cut off a turn the user started in it.
-      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      refuseBusy();
       if (asker) job.parentId = asker.id;
       // Kept before the launch, which can fail: a retry then runs this round and not the one before it.
       this.keepRound(job, round);
@@ -3563,7 +3568,8 @@ export class NakhodaHarness {
       } catch (err) {
         // Nothing can take the text there; a start resumes the session with it in a new workspace.
         if (!(await this.agentGone(ws))) throw err;
-        this.keepRound(job, next);
+        // Again: another text may have been kept while this one was being sent.
+        this.keepRound(job, this.withPending(job, round));
         this.store.scheduleSave();
         this.emitJobs();
         if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;

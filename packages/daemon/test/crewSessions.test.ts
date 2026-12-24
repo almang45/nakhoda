@@ -898,6 +898,29 @@ describe("on tmux", () => {
     expect(await rt.lastPrompt(wsOf(j))).toContain("FIX-AUTH");
   });
 
+  it("keeps both texts sent at once to a job without a request whose terminal disappears", async () => {
+    base = { ...base, request: undefined, parent: undefined };
+    const { j } = await exited("gone");
+    vi.mocked(rt.harness.tmux.sendText).mockRejectedValue(new Error("no session"));
+    const results = await Promise.allSettled(["ONE", "TWO"].map((text) => rt.harness.reviewJob(j.id, "send_back", text)));
+    for (const r of results) expect(r).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("The round is kept") } });
+    expect(j.pendingRound?.feedback?.split("\n\n").sort()).toEqual(["ONE", "TWO"]);
+  });
+
+  it("counts nothing yet when a busy terminal refuses to leave its session", async () => {
+    const j = await rt.harness.addJob(base);
+    const old = wsOf(j);
+    await rt.say(old, "limit");
+    await rt.hook(old, "StopFailure", { error: "rate_limit", last_assistant_message: "limit" });
+    await vi.waitFor(() => expect(j.status).toBe("failed"));
+    const counted = old.usage.inputTokens;
+    await rt.hook(old, "UserPromptSubmit");
+    await rt.say(old, "half a call");
+    rt.harness.store.getState().crew.find((c) => c.id === j.crewId)!.engines = ["claude:two"];
+    await expect(rt.harness.startJob(j.id)).rejects.toThrow(/already running a turn/);
+    expect(old.usage.inputTokens).toBe(counted);
+  });
+
   it("keeps nothing when a running agent of a job without a request refuses the text", async () => {
     const j = await rt.harness.addJob({ ...base, request: undefined, parent: undefined });
     await rt.finish(wsOf(j), "built");
