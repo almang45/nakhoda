@@ -1274,6 +1274,13 @@ async function handleSocketCommand(
       return harness.archiveJobs(args.jobIds.map(String));
     case "job_prune":
       return harness.pruneJobs(parseOlderThan(args.olderThan), parseOptionalBool(args.dryRun, "dryRun"));
+    case "orchestrator.show":
+      return harness.orchestrator();
+    case "orchestrator.pin": {
+      const target = optionalString(args.target);
+      await harness.updateSettings({ orchestrator: target ? { workspaceId: target } : null });
+      return harness.orchestrator();
+    }
     case "schedule.list":
       return harness.store.getState().schedules;
     case "schedule.pause":

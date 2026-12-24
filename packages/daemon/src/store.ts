@@ -9,7 +9,7 @@ import { addLogSecret, errorMessage, logEvent, openLogFile } from "./log.js";
 import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
 import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
-import { defaultSettings, normalizeSettings } from "./settings.js";
+import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
 import type {
@@ -108,8 +108,9 @@ export class DataStore {
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
       const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces);
+      const unpinned = dropLostOrchestrator(this.state.settings, this.state.workspaces);
       const errorsSeen = settleOldErrors(this.state);
-      if (errorsSeen || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      if (errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";

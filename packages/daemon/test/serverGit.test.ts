@@ -153,6 +153,16 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect(ws?.worktree?.branch).toBe("nakhoda/rina-job");
   });
 
+  it("shows, pins and unpins the Orchestrator on the control socket", async () => {
+    const lead = (await sock("new", { name: "lead", engine: "claude", backend: "chat", cwd: repo })).data as Workspace;
+    const shell = (await sock("new", { name: "sh", engine: "shell", cwd: repo })).data as Workspace;
+    expect((await sock("orchestrator.show", {})).data).toBeNull();
+    expect((await sock("orchestrator.pin", { target: "lead" })).data).toMatchObject({ id: lead.id });
+    expect((await sock("orchestrator.pin", { target: shell.id })).error).toMatch(/plain shell/);
+    expect((await sock("orchestrator.show", {})).data).toMatchObject({ id: lead.id });
+    expect((await sock("orchestrator.pin", {})).data).toBeNull();
+  });
+
   it("exposes new/checkpoint/checkpoints/rollback/kill/job.add on the control socket", async () => {
     const created = await sock("new", { name: "sock", engine: "shell", backend: "tmux", cwd: repo, worktree: true });
     expect(created.ok).toBe(true);

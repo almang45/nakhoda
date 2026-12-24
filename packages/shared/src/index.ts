@@ -488,6 +488,8 @@ export interface NakhodaSettings {
   childrenRemoteControl: boolean;
   /** Space ids each listed engine or account may run in; an empty list means nowhere. One that is not listed runs everywhere, also without a space. */
   engineSpaces?: Partial<Record<AgentEngine, string[]>>;
+  /** The pinned Orchestrator, the single entry point for work; absent while none is pinned. */
+  orchestrator?: { workspaceId: string };
 }
 
 export interface InfraState {
@@ -585,6 +587,8 @@ export interface OpsSnapshot {
   disabledMods: BuiltinModId[];
   /** Copy of the setting, so the forms can grey out what the daemon would refuse. */
   engineSpaces?: NakhodaSettings["engineSpaces"];
+  /** Copy of the setting, for the sidebar. */
+  orchestrator?: NakhodaSettings["orchestrator"];
   tools: {
     tmux: boolean;
     claude: boolean;
