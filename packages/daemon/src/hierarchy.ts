@@ -10,6 +10,7 @@ import type {
 } from "@nakhoda/shared";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
+import { EngineSpaceError } from "./engineSpaces.js";
 import { AgentExitedError } from "./runtime/paneLifecycle.js";
 import { errorMessage, logEvent } from "./log.js";
 
@@ -360,7 +361,8 @@ export class AgentHierarchy {
       await this.host.deliver(parentId, note.text, note.fromName);
       return false;
     } catch (err) {
-      if (!(err instanceof ChatBusyError)) throw err;
+      // Refused for its space: moving it there, or a changed limit, sends the queue.
+      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) throw err;
       this.enqueue(parentId, [note]);
       return true;
     }
@@ -386,6 +388,14 @@ export class AgentHierarchy {
     if (this.heldAfterInterrupt.has(parentId)) return;
     this.heldAfterInterrupt.add(parentId);
     logEvent("debug", "hierarchy", "parent_notes_held", { parentId, reason: "interrupted" });
+  }
+
+  /** Tries every queue again, for parents that were refused until a setting changed. */
+  flushQueued(): void {
+    for (const id of [...this.outbox.keys()]) {
+      const parent = this.byId(id);
+      if (parent) this.flushOutbox(parent, parent.status);
+    }
   }
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */

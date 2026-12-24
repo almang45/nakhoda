@@ -53,7 +53,7 @@ Usage:
   nakhoda notify <message>
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
   nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
-             [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: queued, all profiles over cap)
+             [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: created but not running: over cap, or refused for its space)
   nakhoda job start <job-id>
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)

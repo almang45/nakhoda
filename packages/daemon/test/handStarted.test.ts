@@ -126,6 +126,12 @@ describe("Claude started by hand", () => {
   };
   const addSpace = (id: string, account: string | null) =>
     state().spaces.push({ id, name: id, color: "#6366f1", account, createdAt: 1 } satisfies Space);
+  /** Keeps the account to a new space of that name: by a limit, or with none set by the space's pin. */
+  const limit = (account: string, id: string, by: "limit" | "pin" = "limit") => {
+    addSpace(id, by === "pin" ? account : null);
+    if (by === "pin") return;
+    state().settings.engineSpaces = { [`claude:${account}`]: [id] };
+  };
   const start = async () => {
     server = await startServer({ host: "127.0.0.1", port: 0, dataDir: dir });
     (server.harness.ops as unknown as MockOps).discoverAccounts.mockResolvedValue(["work", "home"]);
@@ -353,6 +359,30 @@ describe("Claude started by hand", () => {
     expect(await recorded("Other", "home", S2)).toEqual({ id: S2, account: "home" });
   });
 
+  it("records an account only where its limit allows it", async () => {
+    limit("work", "Work");
+    // A pin limits nothing, neither its account nor the space.
+    addSpace("Other", "home");
+    await transcript("work", S1);
+    await transcript("home", S2);
+    const recorded = async (spaceId: string, account: string, id: string) => {
+      const ws = await shell({ space: spaceId });
+      foreground(ws, "claude");
+      lists({ [account]: [session(CLAUDE, id, "working")] });
+      await poll();
+      // The status is shown whatever the account.
+      expect(ws).toMatchObject({ status: "working", byHand: { account } });
+      const result = ws.handSession;
+      await harness().removeWorkspace(ws.id);
+      return result;
+    };
+    expect(await recorded("Work", "work", S1)).toEqual({ id: S1, account: "work" });
+    expect(await recorded("Work", "home", S2)).toEqual({ id: S2, account: "home" });
+    expect(await recorded("Other", "work", S1)).toBeUndefined();
+    expect(await recorded("Other", "home", S2)).toEqual({ id: S2, account: "home" });
+    expect(await recorded("", "home", S2)).toEqual({ id: S2, account: "home" });
+  });
+
   it("goes by the account's name when the default account lists the same process", async () => {
     addSpace("Work", "work");
     await fs.mkdir(path.join(home, ".claude"));
@@ -418,18 +448,18 @@ describe("Claude started by hand", () => {
     }
   });
 
-  it.each(["refused here", "gone"])("resumes the workspace's own session when the one started by hand is %s", async (why) => {
+  it.each(["pinned elsewhere", "limited elsewhere", "gone"])("resumes the workspace's own session when the one started by hand is %s", async (why) => {
     const ws = await exited();
     ws.handSession = { id: S1, account: "home" };
-    if (why === "refused here") {
-      addSpace("Home", "home");
+    if (why !== "gone") {
+      limit("home", "Home", why === "pinned elsewhere" ? "pin" : "limit");
       await transcript("home", S1);
     }
-    const refused = why === "refused here";
+    const refused = why !== "gone";
     expect(await harness().resumeInfo(ws.id)).toEqual({
       live: false,
       resumable: true,
-      ...(refused ? { reason: expect.stringMatching(/belongs to account home/) as string } : {}),
+      ...(refused ? { reason: expect.stringMatching(/belongs to account home|claude:home may not run without a space/) as string } : {}),
     });
     tmux().hasSession.mockResolvedValueOnce(true).mockResolvedValue(false);
     await harness().ensureTerminalSession(ws, "resume");
@@ -438,11 +468,11 @@ describe("Claude started by hand", () => {
     expect(ws.handSession).toEqual(refused ? { id: S1, account: "home" } : undefined);
   });
 
-  it("keeps a session refused for its account until the user speaks to the workspace's own one", async () => {
+  it.each(["pin", "limit"] as const)("keeps a session refused for its account (%s) until the user speaks to the workspace's own one", async (by) => {
     const ws = await exited();
     ws.handSession = { id: S1, account: "home" };
     await transcript("home", S1);
-    addSpace("Home", "home");
+    limit("home", "Home", by);
     tmux().hasSession.mockResolvedValueOnce(true).mockResolvedValue(false);
     await harness().ensureTerminalSession(ws, "resume");
     // It runs its own session now, so no other workspace may take that one.
@@ -458,6 +488,7 @@ describe("Claude started by hand", () => {
     expect(ws.handSession).toEqual({ id: S1, account: "home" });
     // Allowed again: it is the one to resume.
     state().spaces.length = 0;
+    state().settings.engineSpaces = {};
     expect(await harness().resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
     await hook("UserPromptSubmit");
     expect(ws.handSession).toBeUndefined();
@@ -473,13 +504,27 @@ describe("Claude started by hand", () => {
     expect(ws.usageAt).toBeGreaterThanOrEqual(before);
   });
 
-  it("does not resume a recorded session whose account the workspace may no longer use", async () => {
+  it.each(["pin", "limit"] as const)("does not resume a recorded session whose account the workspace may no longer use (%s)", async (by) => {
     const ws = await shell();
     await transcript("work", S1);
     ws.handSession = { id: S1, account: "work" };
-    addSpace("Work", "work");
-    expect(await harness().resumeInfo(ws.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(/belongs to account work/) as string });
-    await expect(harness().ensureTerminalSession(ws, "resume")).rejects.toThrow(/belongs to account work/);
+    limit("work", "Work", by);
+    expect(await harness().resumeInfo(ws.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(/belongs to account work|claude:work may not run without a space/) as string });
+    await expect(harness().ensureTerminalSession(ws, "resume")).rejects.toThrow(/belongs to account work|claude:work may not run without a space/);
+  });
+
+  it("does not exempt the workspace's own account", async () => {
+    const ws = await exited();
+    limit("work", "Work");
+    expect(await harness().resumeInfo(ws.id)).toMatchObject({ resumable: false, reason: expect.stringMatching(`space move ${ws.id} "Work"`) as string });
+    tmux().hasSession.mockResolvedValue(true);
+    await expect(harness().ensureTerminalSession(ws, "agent")).rejects.toThrow(/claude:work may not run without a space/);
+    // Refused before the user's shell is touched; the shell itself stays available.
+    expect(tmux().killSession).not.toHaveBeenCalled();
+    tmux().hasSession.mockResolvedValue(false);
+    await harness().ensureTerminalSession(ws, "shell");
+    harness().moveToSpace(ws.id, "Work");
+    expect(await harness().resumeInfo(ws.id)).toEqual({ live: false, resumable: true });
   });
 
   it("does not record another account in a crew member's workspace", async () => {

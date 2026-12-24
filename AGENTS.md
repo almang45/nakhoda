@@ -55,6 +55,7 @@ nakhoda/
 │   │       ├── requestRoutes.ts # REST + socket handlers for requests
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move
 │   │       ├── spaceRoutes.ts   # REST + socket handlers for spaces
+│   │       ├── engineSpaces.ts  # `settings.engineSpaces`: spaces an engine/account may run in; `Harness.engineRefusal` is the one decision, so every new way to start or continue an agent must ask it
 │   │       ├── claudeSessions.ts # Finds Claude transcripts of a folder + account when a workspace recorded no session id
 │   │       ├── logFile.ts       # <data dir>/logs/daemon.log: 0600, rotated 5 × 5 MB, scrubs content and credentials
 │   │       └── store.ts         # Persistent JSON state & memory files (data dir, see README)

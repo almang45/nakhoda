@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecord, WatchInfo } from "@nakhoda/shared";
+import { EngineSpaceError } from "../src/engineSpaces.js";
 import { ChatBusyError } from "../src/runtime/chatRunner.js";
 import {
   WATCH_MAX_OUTPUT_BYTES,
@@ -16,6 +17,7 @@ import {
 } from "../src/watch.js";
 import { avoidedTurn } from "../src/usage.js";
 
+const NOT_NOW = [["is busy", new ChatBusyError("ws-1")], ["may not run in its space", new EngineSpaceError("not here")]] as const;
 const env = { PATH: process.env.PATH ?? "" };
 
 describe("watch request parsing", () => {
@@ -155,9 +157,9 @@ describe("WatchService", () => {
     expect(svc.list()).toEqual([]);
   });
 
-  it("keeps the news for the next check while the chat is busy", async () => {
+  it.each(NOT_NOW)("keeps the news for the next check while the chat %s", async (_why, refusal) => {
     let out = "a";
-    const wake = vi.fn().mockRejectedValueOnce(new ChatBusyError("ws-1")).mockResolvedValue(undefined);
+    const wake = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValue(undefined);
     const { svc } = service({ run: async () => out, wake });
     const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     await svc.check(w.id);
@@ -167,9 +169,9 @@ describe("WatchService", () => {
     expect(await svc.check(w.id)).toBe("avoided");
   });
 
-  it("keeps the stop notice until a busy chat can take it", async () => {
+  it.each(NOT_NOW)("keeps the stop notice for later while the chat %s", async (_why, refusal) => {
     const run = vi.fn().mockRejectedValue(new Error("exit 1"));
-    const wake = vi.fn().mockRejectedValueOnce(new ChatBusyError("ws-1")).mockResolvedValue(undefined);
+    const wake = vi.fn().mockRejectedValueOnce(refusal).mockResolvedValue(undefined);
     const { svc, stored } = service({ run, wake });
     const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status" }));
     expect([await svc.check(w.id), await svc.check(w.id), await svc.check(w.id)]).toEqual(["error", "error", "busy"]);

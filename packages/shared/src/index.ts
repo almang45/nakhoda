@@ -486,6 +486,8 @@ export interface NakhodaSettings {
   childrenBackend: RuntimeBackend;
   /** Claude children on tmux start with Remote Control, so the Claude apps can reach them (their transcript then goes to Anthropic). */
   childrenRemoteControl: boolean;
+  /** Space ids each listed engine or account may run in; an empty list means nowhere. One that is not listed runs everywhere, also without a space. */
+  engineSpaces?: Partial<Record<AgentEngine, string[]>>;
 }
 
 export interface InfraState {
