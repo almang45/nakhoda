@@ -567,6 +567,7 @@ export async function startServer(options: {
           parentImplicit: body.parentImplicit === true,
           request: optionalRequestId(body.request),
           source: parseSource(body),
+          space: optionalSpaceRef(body.space),
         });
         sendJson(res, 201, withoutRounds(job));
         return;
@@ -622,6 +623,7 @@ export async function startServer(options: {
             typeof body.targetCrewId === "string" ? body.targetCrewId : undefined,
           deliver: parseDeliverList(body.deliver),
           notifyOn: parseNotifyOn(body.notifyOn),
+          space: optionalSpaceRef(body.space),
         });
         sendJson(res, 201, sched);
         return;
@@ -1258,6 +1260,7 @@ async function handleSocketCommand(
         parentImplicit: args.parentImplicit === true,
         request: optionalRequestId(args.request),
         source: parseSource(args),
+        space: optionalSpaceRef(args.space),
       }));
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));

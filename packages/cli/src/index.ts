@@ -32,7 +32,7 @@ Usage:
              [--request ID] [--source jira:PROJ-1] [--source-url URL] [prompt]
                             inside a workspace the new agent is its child (and joins its space) unless --no-parent
   nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [--name N] [--color #hex] [--account NAME|none]
-  nakhoda space rm <space> | move <workspace> <space|none>
+  nakhoda space rm <space> | move <workspace|job-id|schedule-id> <space|none>
                             group workspaces; a space's account pins plain \`claude\` for workspaces created in it
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
@@ -53,7 +53,7 @@ Usage:
   nakhoda notify <message>
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
   nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
-             [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: queued, all profiles over cap)
+             [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: queued, all profiles over cap)
   nakhoda job start <job-id>
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)

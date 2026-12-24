@@ -298,6 +298,8 @@ export interface CrewJob {
   blockedUntil?: number;
   /** Engine the job's workspace last started on (audit). */
   engine?: AgentEngine;
+  /** Space the job runs in while it has no open workspace: null is "No space", undefined its parent's. */
+  spaceId?: string | null;
   feedback?: string;
   resultSummary?: string;
   /** Run the job in its own git worktree (see WorkspaceWorktree). */
@@ -342,6 +344,8 @@ export interface ScheduledPrompt {
   /** Result excerpt of the last finished run (or the error message when it failed). */
   lastOutput?: string;
   nextRunAt?: number;
+  /** Space a new run workspace opens in. */
+  spaceId?: string;
   /** Workspace reused by untargeted runs, so each fire does not create a new one. */
   runWorkspaceId?: string;
   /** Delivery channel ids notified when a run finishes. */

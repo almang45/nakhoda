@@ -9,7 +9,7 @@ interface CommandIo {
 
 const SPACE_USAGE =
   "Usage: nakhoda space [list] | add <name> [--color #hex] [--account NAME] | " +
-  "edit <space> [--name NAME] [--color #hex] [--account NAME|none] | rm <space> | move <workspace> <space|none>";
+  "edit <space> [--name NAME] [--color #hex] [--account NAME|none] | rm <space> | move <workspace|job-id|schedule-id> <space|none>";
 
 /** `nakhoda list`: tree lines grouped under one header per space, "No space" last; flat when there are no spaces. */
 export function formatSpaceGroups(list: Workspace[], spaces: Space[]): string[] {
@@ -86,8 +86,8 @@ export async function runSpaceCommand(argv: string[], call: SocketCall, io: Comm
     const [workspace, target] = [argv[2], argv[3]];
     if (!workspace || !target) throw new Error(SPACE_USAGE);
     const space = target === "none" ? null : target;
-    const moved = (await call("space.move", { workspace, space })) as Workspace[];
-    io.log(moved.length === 0 ? `${workspace} is already there` : `Moved ${moved.map((w) => w.name).join(", ")} to ${space ?? "No space"}`);
+    const moved = (await call("space.move", { workspace, space })) as Array<{ name?: string; title?: string }>;
+    io.log(moved.length === 0 ? `${workspace} is already there` : `Moved ${moved.map((w) => w.name ?? w.title).join(", ")} to ${space ?? "No space"}`);
     return true;
   }
   throw new Error(SPACE_USAGE);

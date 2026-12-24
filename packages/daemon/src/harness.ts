@@ -1175,9 +1175,12 @@ export class NakhodaHarness {
     const sessions = accounts.flatMap((account) => (lists.get(account)?.interactive ?? []).map((s) => ({ ...s, account })));
     const found = panePid && procs ? sessionInPane(panePid, sessions, procs) : undefined;
     const { sessionId, account } = ws.byHand;
+    const own = ownAccount(ws);
+    // Its own account can share the default one's dir too: while that listing is missing, the match may be its own.
+    const ownMissing = own !== undefined && lists.has(own) && !lists.get(own);
     // With a pin, taken for the default account only once no named one can still turn out to list it.
     const pins = this.store.getState().spaces.some((s) => s.account);
-    const sure = found && (!pins || found.account !== DEFAULT_BG_ACCOUNT || ownAccount(ws) === DEFAULT_BG_ACCOUNT || [...lists.values()].every(Boolean));
+    const sure = found && (found.account !== DEFAULT_BG_ACCOUNT || own === DEFAULT_BG_ACCOUNT || (!ownMissing && (!pins || [...lists.values()].every(Boolean))));
     if (found && sure) ws.byHand = { sessionId: found.sessionId, account: found.account };
     // Without a match, only complete answers mean that it is another Claude than before.
     else if (!found && procs && [...lists.values()].every(Boolean)) ws.byHand = {};
@@ -1424,9 +1427,44 @@ export class NakhodaHarness {
     return inherited;
   }
 
-  /** Moves a root workspace (and its children) to a space, or to "No space" with null. */
-  moveWorkspaceToSpace(idOrName: string, space: string | null): Workspace[] {
-    return this.spaces.move(this.requireWorkspace(idOrName), space);
+  /**
+   * Moves a root workspace (and its children) to a space, or to "No space" with null. The id of a job or schedule moves
+   * its open workspace, or else sets where its next one opens. A job's workspace leaves its parent for that; the job still reports to it.
+   */
+  moveToSpace(idOrName: string, space: string | null): Array<Workspace | CrewJob | ScheduledPrompt> {
+    const { jobs, schedules } = this.store.getState();
+    const job = jobs.find((j) => j.id === idOrName);
+    const schedule = schedules.find((s) => s.id === idOrName);
+    const work = job ?? schedule;
+    if (!work) return this.spaces.move(this.requireWorkspace(idOrName), space);
+    const openId = job?.workspaceId ?? schedule?.runWorkspaceId;
+    const open = openId ? this.findWorkspace(openId) : undefined;
+    const target = this.spaces.resolveOptional(space)?.id ?? null;
+    if (open) {
+      if ((open.spaceId ?? null) === target) return [];
+      if (job) open.parentId = null;
+      return this.spaces.move(open, space);
+    }
+    // Its space is already chosen, so the move would be lost.
+    if (job?.status === "in_progress") throw new ValidationError(`Job ${job.id} is just starting; move it once its workspace is open`);
+    if (job ? job.spaceId === target : (work.spaceId ?? null) === target) return [];
+    if (job) job.spaceId = target;
+    else work.spaceId = target ?? undefined;
+    this.emitJobs();
+    this.emitSchedules();
+    return [work];
+  }
+
+  private spaceById(id: string | null | undefined): Space | null {
+    return this.spaces.list().find((s) => s.id === id) ?? null;
+  }
+
+  /** The space a job's next workspace opens in: the one it had or was given, else its parent's. */
+  private jobSpace(job: CrewJob): Space | null {
+    const open = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+    const parent = job.parentId ? this.findWorkspace(job.parentId) : undefined;
+    const own = open ? (open.spaceId ?? null) : job.spaceId;
+    return this.spaceById(own === undefined ? parent?.spaceId : own);
   }
 
   findWorkspace(idOrName: string): Workspace | undefined {
@@ -2014,8 +2052,8 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace, job: CrewJob, text: string): void {
-    // Whoever asked for the last round gets its result, even when another workspace started the session.
-    const asker = this.requests.ownerOf(job) && job.parentId !== ws.id && job.parentId ? this.findWorkspace(job.parentId) : undefined;
+    // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
+    const asker = job.parentId && job.parentId !== ws.id ? this.findWorkspace(job.parentId) : undefined;
     const to = asker && acceptsNotes(asker) ? asker.id : ws.parentId;
     if (!to) return;
     this.hierarchy.report(ws.id, text, to).catch((err) =>
@@ -2267,7 +2305,13 @@ export class NakhodaHarness {
     const session = await this.sessionOf(ws);
     const state = this.store.getState();
     const job = state.jobs.find((j) => j.workspaceId === ws.id);
-    if (job) job.session = session;
+    if (job) {
+      job.session = session;
+      job.spaceId = ws.spaceId ?? null;
+    }
+    // Jobs that wait follow their parent's space until it closes.
+    for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
+    for (const s of state.schedules) if (s.runWorkspaceId === ws.id) s.spaceId = ws.spaceId ?? undefined;
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
@@ -2923,6 +2967,8 @@ export class NakhodaHarness {
     request?: string;
     /** Defaults to the request's source, then the parent's. */
     source?: WorkSource;
+    /** Space id or name; by default the parent's. A parent elsewhere still gets the result. */
+    space?: string;
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
@@ -2949,6 +2995,8 @@ export class NakhodaHarness {
           'For other work, make its request first: nakhoda request new "<title>"'
       );
     }
+    const space = this.spaces.resolveOptional(opts.space);
+    if (earlier && space && space.id !== this.jobSpace(earlier)?.id) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
     if (earlier) return this.addRound(earlier, member, opts, parent);
 
     const job: CrewJob = {
@@ -2962,6 +3010,7 @@ export class NakhodaHarness {
       worktree: opts.worktree === true ? true : undefined,
       ...(request ? { requestId: request.id } : {}),
       ...(source ? { source } : {}),
+      ...(space ? { spaceId: space.id } : {}),
       rounds: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -3087,15 +3136,16 @@ export class NakhodaHarness {
     job.waitingReason = undefined;
     job.blockedUntil = undefined;
     // Recorded before the link is cut: a daemon stopped during this launch must find the session on its next start.
-    const old = followUp && job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
-    if (old) job.session = { engine: old.engine, ...(old.sessionId ? { id: old.sessionId } : {}), cwd: old.cwd };
+    const open = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+    if (open && followUp) job.session = { engine: open.engine, ...(open.sessionId ? { id: open.sessionId } : {}), cwd: open.cwd };
+    const space = this.jobSpace(job);
+    if (open) job.spaceId = open.spaceId ?? null;
     // The previous run's workspace must not finish or fail this one.
     job.workspaceId = undefined;
     job.updatedAt = Date.now();
     let engine: AgentEngine;
     let resume: Awaited<ReturnType<NakhodaHarness["resumableSession"]>> | undefined;
     let parent = job.parentId;
-    let space: Space | null = null;
     // A plain rerun leaves the earlier workspace open, so there it still counts.
     const replaces = followUp && prev.workspaceId;
     try {
@@ -3104,7 +3154,7 @@ export class NakhodaHarness {
         try {
           const found = this.hierarchy.resolveParent(parent, replaces);
           if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
-          space = this.workspaceSpace(found, undefined);
+          if ((found.spaceId ?? null) !== (space?.id ?? null)) throw new HierarchyError(`${found.name} is in another space`);
         } catch (err) {
           if (!(err instanceof HierarchyError)) throw err;
           logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
@@ -3144,7 +3194,7 @@ export class NakhodaHarness {
           ...(freshReason ? { freshReason } : {}),
         },
         // The orchestrator being killed must not take a running implementer with it.
-        ...(p ? { parent: p, outliveParent: true } : {}),
+        ...(p ? { parent: p, outliveParent: true } : { space: space?.id }),
         worktree: job.worktree === true,
         reuseWorktree: job.worktreeInfo,
         checkpointLabel: `job start: ${job.title}`,
@@ -3154,10 +3204,10 @@ export class NakhodaHarness {
       ws = await create(parent);
     } catch (err) {
       if (parent && err instanceof ParentGoneError) {
-        // The parent died during the engine pick: run unparented once, on the engine the global account allows.
+        // The parent died during the engine pick: run unparented once, in the same space.
         logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
         try {
-          if (!session) engine = await this.pickEngineFor(member, null);
+          if (!session) engine = await this.pickEngineFor(member, space);
           ws = await create(undefined);
         } catch (retryErr) {
           this.failJobStart(job, prev, retryErr);
@@ -3268,8 +3318,7 @@ export class NakhodaHarness {
     const engine = ws?.engine ?? job.session?.engine;
     const member = this.store.getState().crew.find((c) => c.id === job.crewId);
     if (!engine || !member) return undefined;
-    const spaceId = ws ? ws.spaceId : this.findWorkspace(job.parentId ?? "")?.spaceId;
-    const settings = settingsForSpace(this.store.getState().settings, spaceId ? (this.spaces.find(spaceId) ?? null) : null);
+    const settings = settingsForSpace(this.store.getState().settings, ws ? this.spaceById(ws.spaceId) : this.jobSpace(job));
     const own = crewEngines(member);
     const allowed = [...own, ...(await Promise.all(own.map((e) => resolveDefaultEngine(e, settings))))];
     // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
@@ -3408,9 +3457,12 @@ export class NakhodaHarness {
     targetCrewId?: string;
     deliver?: string[];
     notifyOn?: ScheduleNotifyOn;
+    /** Space id or name its run workspace opens in. */
+    space?: string;
   }): ScheduledPrompt {
     // Throws CronValidationError so a schedule that could never fire is not persisted.
     const parsed = validateCron(opts.cron);
+    const space = this.spaces.resolveOptional(opts.space);
     const sched: ScheduledPrompt = {
       id: `sched-${crypto.randomBytes(4).toString("hex")}`,
       name: opts.name,
@@ -3424,6 +3476,7 @@ export class NakhodaHarness {
       nextRunAt: nextCronRun(parsed),
       deliver: opts.deliver?.length ? opts.deliver : undefined,
       notifyOn: opts.notifyOn,
+      ...(space ? { spaceId: space.id } : {}),
     };
     this.store.getState().schedules.push(sched);
     this.emitSchedules();
@@ -3454,6 +3507,9 @@ export class NakhodaHarness {
   updateSchedule(idOrName: string, patch: SchedulePatch): ScheduledPrompt | undefined {
     const sched = this.findSchedule(idOrName);
     if (!sched) return undefined;
+    // A new engine drops the run workspace, but not its space.
+    const run = sched.runWorkspaceId ? this.findWorkspace(sched.runWorkspaceId) : undefined;
+    if (run) sched.spaceId = run.spaceId ?? undefined;
     if (applySchedulePatch(sched, patch)) this.emitSchedules();
     return sched;
   }
@@ -3518,7 +3574,7 @@ export class NakhodaHarness {
       ? this.store.getState().workspaces.find((w) => w.id === sched.runWorkspaceId)
       : undefined;
     const member = sched.targetCrewId ? this.store.getState().crew.find((c) => c.id === sched.targetCrewId) : undefined;
-    const space = reused ? this.workspaceSpace(reused, undefined) : null;
+    const space = this.spaceById(reused ? reused.spaceId : sched.spaceId);
     if (reused && !(member && (await this.overCap(member, reused.engine, space)))) return { workspace: reused, text: sched.prompt };
     // The replacement stays in the reused workspace's space, the one the cap check just used.
     const ws = await this.createWorkspace({

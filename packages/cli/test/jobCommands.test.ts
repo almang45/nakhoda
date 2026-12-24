@@ -55,6 +55,13 @@ describe("runJobCommand parent", () => {
     expect(codes).toEqual([75]);
   });
 
+  it("passes --space on and refuses it without a value", async () => {
+    const { call, done } = run(["job", "add", "T", "--space", "Work"]);
+    await done;
+    expect(call).toHaveBeenCalledWith("job.add", expect.objectContaining({ space: "Work" }));
+    await expect(run(["job", "add", "T", "--space", "--worktree"]).done).rejects.toThrow("--space needs a space");
+  });
+
   it("refuses --parent with --no-parent", async () => {
     const { call, done } = run(["job", "add", "T", "--parent", "b", "--no-parent"]);
     await expect(done).rejects.toThrow("mutually exclusive");
