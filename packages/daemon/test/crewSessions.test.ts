@@ -586,6 +586,17 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       await vi.waitFor(() => expect(rt.turnsOf(boss).at(-1)?.prompt).toContain("built in Work"));
     });
 
+    it.each(["added there", "moved while open", "moved, then started"])("reports to its parent in another space without a request (%s)", async (how) => {
+      await space("Work");
+      const j = await add({ request: undefined, ...(how === "added there" ? { space: "Work" } : {}), autoStart: how !== "moved, then started" });
+      if (how !== "added there") rt.harness.moveToSpace(j.id, "Work");
+      if (how === "moved, then started") await rt.harness.startJob(j.id);
+      expect(wsOf(j).parentId).toBeNull();
+      await finish(j, "built in Work");
+      await vi.waitFor(() => expect(rt.turnsOf(boss).at(-1)?.prompt).toContain("built in Work"));
+      expect(rt.turnsOf(boss).filter((t) => t.prompt.includes("built in Work"))).toHaveLength(1);
+    });
+
     it("refuses to move a job while its workspace is being opened", async () => {
       await space("Work");
       const j = await add({ autoStart: false });
