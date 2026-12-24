@@ -133,4 +133,74 @@ describe("spaces in engine forms", () => {
     rerender(board());
     expect(optionOf("Engine", "claude:work")?.textContent).toBe("Claude (work)");
   });
+
+  it("does not add a schedule whose engine may not run in the picked space, and says why", async () => {
+    render(<SchedulesSkillsView schedules={[]} currentSpaceId="sp-2" {...limited} defaultAccount="work" />);
+    await waitFor(() => expect(screen.getByLabelText<HTMLSelectElement>("Engine").value).toBe("claude:work"));
+    const add = screen.getByRole<HTMLButtonElement>("button", { name: /Add Schedule/ });
+    expect(add.disabled).toBe(true);
+    expect(screen.getByText(/not allowed here, so every run/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "sp-1" } });
+    expect(add.disabled).toBe(false);
+    expect(screen.queryByText(/not allowed here, so every run/)).toBeNull();
+  });
+
+  it("the schedule editor saves the engine before the space, and not a blocked pair", async () => {
+    const order: string[] = [];
+    vi.mocked(api.moveWorkspaceToSpace).mockImplementationOnce(async () => {
+      order.push("move");
+      return [];
+    });
+    const onSubmit = async () => void order.push("patch");
+    render(<ScheduleEditor schedule={{ ...schedule, engine: "claude:work", spaceId: "sp-1" }} channels={[]} {...limited} onSubmit={onSubmit} onClose={vi.fn()} />);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "sp-2" } });
+    expect(save.disabled).toBe(true);
+    expect(screen.getByText(/not allowed here, so every run/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Engine"), { target: { value: "agy" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(order).toEqual(["patch", "move"]));
+  });
+
+  it("the schedule editor still saves a schedule that runs in a workspace or as a crew member", () => {
+    const aimed = { ...schedule, engine: "claude:work" as const, targetCrewId: "crew-1" };
+    render(<ScheduleEditor schedule={aimed} channels={[]} {...limited} onSubmit={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(false);
+  });
+
+  it("a space deleted while the form is open counts as no space", async () => {
+    const form = (known: typeof spaces) => <SchedulesSkillsView schedules={[]} accounts={["home"]} defaultAccount={null} spaces={known} />;
+    const { rerender } = render(form(spaces));
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "sp-2" } });
+    rerender(form(spaces.slice(0, 1)));
+    fireEvent.change(screen.getByPlaceholderText(/Schedule name/), { target: { value: "triage" } });
+    fireEvent.change(screen.getByPlaceholderText(/Prompt to execute/), { target: { value: "check PRs" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add Schedule/ }));
+    await waitFor(() => expect(api.addSchedule).toHaveBeenCalledWith(expect.objectContaining({ name: "triage", space: undefined })));
+  });
+
+  it("a job and an edited schedule leave out a space deleted meanwhile", async () => {
+    const ada = { id: "crew-1", name: "Ada", role: "dev", engine: "agy", defaultCwd: "/repo" } as CrewMember;
+    const board = (known: typeof spaces) => (
+      <CrewBoard crew={[ada]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} currentSpaceId="sp-2" {...limited} spaces={known} />
+    );
+    const { rerender, unmount } = render(board(spaces));
+    fireEvent.click(screen.getByRole("button", { name: /New Job/ }));
+    fireEvent.change(screen.getByPlaceholderText("Job title"), { target: { value: "t" } });
+    rerender(board(spaces.slice(0, 1)));
+    fireEvent.click(screen.getByRole("button", { name: "Dispatch Job" }));
+    await waitFor(() => expect(api.addJob).toHaveBeenCalledWith(expect.objectContaining({ space: undefined })));
+    unmount();
+
+    const onClose = vi.fn();
+    const editor = (known: typeof spaces) => (
+      <ScheduleEditor schedule={{ ...schedule, spaceId: "sp-1" }} channels={[]} {...limited} spaces={known} onSubmit={vi.fn()} onClose={onClose} />
+    );
+    const { rerender: update } = render(editor(spaces));
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "sp-2" } });
+    update(editor(spaces.slice(0, 1)));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(api.moveWorkspaceToSpace).toHaveBeenCalledWith("sched-1", null);
+  });
 });

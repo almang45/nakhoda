@@ -615,6 +615,66 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       expect(wsOf(j).spaceId).toBe(work.id);
       await finish(j, "again");
       await expect(add({ space: "Home" })).rejects.toThrow(`nakhoda space move ${j.id} "Home"`);
+      await add({ space: "Work" });
+      expect(j.rounds).toHaveLength(3);
+    });
+
+    it("a waiting job follows its parent's space, and keeps it when the parent closes", async () => {
+      const [work, home] = [await space("Work"), await space("Home")];
+      rt.harness.moveToSpace(boss.id, home.id);
+      const j = await add({ autoStart: false });
+      rt.harness.moveToSpace(boss.id, work.id);
+      await rt.harness.removeWorkspace(boss.id);
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j)).toMatchObject({ spaceId: work.id, parentId: null });
+    });
+
+    it("keeps a job moved to No space out of its parent's space", async () => {
+      const work = await space("Work");
+      rt.harness.moveToSpace(boss.id, work.id);
+      const j = await add({ autoStart: false });
+      expect(rt.harness.moveToSpace(j.id, null)).toEqual([j]);
+      expect(rt.harness.moveToSpace(j.id, null)).toEqual([]);
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j)).toMatchObject({ spaceId: null, parentId: null });
+    });
+
+    it("keeps a closed job without a space there when someone in a space sends it back", async () => {
+      const work = await space("Work");
+      const lead = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "lead", cwd: rt.dir, space: work.id });
+      const j = await add({ parent: undefined });
+      await finish(j, "built");
+      await keepTranscript(wsOf(j));
+      await rt.harness.removeWorkspace(wsOf(j).id);
+      await rt.harness.reviewJob(j.id, "send_back", "fix", lead.id);
+      expect(wsOf(j)).toMatchObject({ spaceId: null, parentId: null });
+    });
+
+    it("moves a job whose open workspace is a child without its parent, and still reports there", async () => {
+      const work = await space("Work");
+      const j = await add();
+      const ws = wsOf(j);
+      expect(ws.parentId).toBe(boss.id);
+      expect(rt.harness.moveToSpace(j.id, null)).toEqual([]);
+      expect(() => rt.harness.moveToSpace(j.id, "Nowhere")).toThrow("Unknown space");
+      expect(ws.parentId).toBe(boss.id);
+      expect(rt.harness.moveToSpace(j.id, "Work")).toEqual([ws]);
+      expect(ws).toMatchObject({ spaceId: work.id, parentId: null });
+      expect(boss.spaceId ?? null).toBeNull();
+      await finish(j, "built in Work");
+      await vi.waitFor(() => expect(rt.turnsOf(boss).at(-1)?.prompt).toContain("built in Work"));
+    });
+
+    it("refuses to move a job while its workspace is being opened", async () => {
+      await space("Work");
+      const j = await add({ autoStart: false });
+      const create = rt.harness.createWorkspace.bind(rt.harness);
+      vi.spyOn(rt.harness, "createWorkspace").mockImplementationOnce((o) => {
+        expect(() => rt.harness.moveToSpace(j.id, "Work")).toThrow("just starting");
+        return create(o);
+      });
+      await rt.harness.startJob(j.id);
+      expect(rt.harness.moveToSpace(j.id, "Work")).toEqual([wsOf(j)]);
     });
 
     it("picks the engine in the job's space when its parent dies during the launch", async () => {
@@ -879,6 +939,58 @@ describe("on tmux", () => {
       await rt.harness.ensureTerminalSession(old, "resume");
       expect(resumes(session)).toBe(2);
     });
+  });
+
+  it("keeps each refused text once", async () => {
+    const { j, session } = await exited("gone");
+    listAccountSessions.mockResolvedValue({ agents: [], running: new Set([session]) });
+    for (const text of ["ONE", "TWO", "TWO", "ONE", "TWO"]) await expect(rt.harness.reviewJob(j.id, "send_back", text)).rejects.toThrow(/still open/);
+    expect(j.pendingRound?.feedback).toBe("ONE\n\nTWO");
+    listAccountSessions.mockResolvedValue({ agents: [], running: new Set<string>() });
+    await rt.harness.reviewJob(j.id, "send_back", "TWO");
+    expect((await rt.lastPrompt(wsOf(j))).match(/ONE|TWO/g)).toEqual(["ONE", "TWO"]);
+    expect(j.rounds?.at(-1)?.feedback).toBe("ONE\n\nTWO");
+  });
+
+  it.each(["shell", "gone"] as const)("keeps feedback for a job without a request whose agent has exited (%s)", async (phase) => {
+    base = { ...base, request: undefined, parent: undefined };
+    const { j, old, session } = await exited(phase);
+    if (phase === "gone") vi.mocked(rt.harness.tmux.sendText).mockRejectedValueOnce(new Error("no session"));
+    await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(`The round is kept; run it with: nakhoda job start ${j.id}`);
+    expect(j).toMatchObject({ status: "review", workspaceId: old.id, pendingRound: { feedback: "FIX-AUTH" } });
+    await rt.harness.startWaitingJob(j.id);
+    expect(wsOf(j).sessionId).toBe(session);
+    expect(await rt.lastPrompt(wsOf(j))).toContain("FIX-AUTH");
+  });
+
+  it("keeps nothing when a running agent of a job without a request refuses the text", async () => {
+    const j = await rt.harness.addJob({ ...base, request: undefined, parent: undefined });
+    await rt.finish(wsOf(j), "built");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    await rt.hook(wsOf(j), "UserPromptSubmit");
+    await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow(/already running a turn/);
+    expect(j.pendingRound).toBeUndefined();
+  });
+
+  it("counts a turn that /clear cut off before the session moves on", async () => {
+    const j = await rt.harness.addJob(base);
+    const old = wsOf(j);
+    const session = sessionOf(old);
+    await rt.hook(old, "UserPromptSubmit");
+    await rt.say(old, "partial");
+    // The new workspace counts calls after its own start only.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const dir = path.join(rt.dir, "claude", "projects", "p");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${session}.jsonl`), "{}\n");
+    await rt.hook(old, "SessionStart", { source: "clear" }, "22222222-2222-4222-8222-222222222222");
+    await rt.harness.reviewJob(j.id, "send_back", "fix");
+    const ws = wsOf(j);
+    expect(ws.id).not.toBe(old.id);
+    await rt.finish(ws, "fixed");
+    await vi.waitFor(() => expect(j.status).toBe("review"));
+    await rt.harness.removeWorkspace(old.id);
+    expect([old.usage.inputTokens, ws.usage.inputTokens, j.usage.inputTokens]).toEqual([10, 10, 20]);
   });
 
   it("counts a round's tokens once when the terminal left behind by /clear is closed", async () => {
