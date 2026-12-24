@@ -101,6 +101,14 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
     await launch("claude", work);
   });
 
+  it("knows the account by its folder, however its name is typed", async () => {
+    const twin = path.join(rt.dir, ".claude-Work");
+    // One folder on a case-insensitive disk; elsewhere another account.
+    if (!(await fs.stat(twin).catch(() => undefined))) return;
+    limit();
+    await expect(launch("claude:Work")).rejects.toThrow(/may not run/);
+  });
+
   it("allows it nowhere once its space is deleted", async () => {
     limit();
     const ws = await launch(WORK, work);
@@ -117,6 +125,73 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
     await expect(launch(WORK, work)).rejects.toBeInstanceOf(EngineSpaceError);
     expect(rt.harness.tmux.killSession).toHaveBeenCalledOnce();
     expect(state().workspaces).toHaveLength(before);
+  });
+
+  it("refuses a turn whose space is deleted while its context is built", async () => {
+    if (backend === "tmux") return;
+    limit();
+    const ws = await launch(WORK, work);
+    const internals = rt.harness as unknown as { buildAgentContext: (...args: unknown[]) => Promise<string> };
+    const build = internals.buildAgentContext.bind(rt.harness);
+    vi.spyOn(internals, "buildAgentContext").mockImplementationOnce((...args) => {
+      rt.harness.spaces.remove(work.id);
+      return build(...args);
+    });
+    await expect(rt.harness.sendMessage(ws.id, "hi")).rejects.toBeInstanceOf(EngineSpaceError);
+    expect(ws.messages).toEqual([]);
+  });
+
+  it("sends nothing into a session of the account that the user started in a shell", async () => {
+    const root = await launch("agy", other, { backend: "chat" });
+    const ws = await launch("shell", undefined, { backend: "tmux", parent: root.id });
+    ws.byHand = { sessionId: "77daff52-58fa-4ac8-aaea-000000000001", account: "work" };
+    // Without a limit it is reached, also when a space pins the account.
+    work.account = "work";
+    await rt.harness.sendMessage(ws.id, "hi");
+    limit();
+    await expect(rt.harness.sendMessage(ws.id, "hi")).rejects.toThrow(`nakhoda space move ${root.id} "Work"`);
+    const sched = rt.harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "agy", cwd: rt.dir, targetWorkspaceId: ws.id });
+    await rt.harness.triggerSchedule(sched.id);
+    expect(sched).toMatchObject({ lastStatus: "error", lastError: expect.stringMatching(/claude:work may not run/) as string });
+    ws.byHand = { sessionId: "77daff52-58fa-4ac8-aaea-000000000002", account: "home" };
+    await rt.harness.sendMessage(ws.id, "hi");
+  });
+
+  it("checks a new agent in an old terminal by the account it starts on", async () => {
+    if (backend === "chat") return;
+    limit();
+    const ws = await launch("claude");
+    const id = "77daff52-58fa-4ac8-aaea-000000000009";
+    const dir = path.join(rt.dir, ".claude-home", "projects", "-x");
+    await fs.mkdir(dir, { recursive: true });
+    ws.sessionId = id;
+    ws.transcriptPath = path.join(dir, `${id}.jsonl`);
+    await fs.writeFile(ws.transcriptPath, "{}\n");
+    vi.mocked(rt.harness.tmux.hasSession).mockResolvedValue(false);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(rt.dir, ".claude-work"));
+    await expect(rt.harness.ensureTerminalSession(ws, "agent")).rejects.toThrow(/account of claude:work\) may not run/);
+    // Resumed, it stays on the account that has its transcript.
+    await rt.harness.ensureTerminalSession(ws, "resume");
+  });
+
+  it("names the root of the tree when a child is refused", async () => {
+    const root = await launch("agy", undefined, { backend: "chat" });
+    limit();
+    const fix = `nakhoda space move ${root.id} "Work"`;
+    await expect(launch(WORK, undefined, { parent: root.id })).rejects.toThrow(fix);
+    await expect(rt.harness.createWorkspace({ crewId: member.id, cwd: rt.dir, parent: root.id })).rejects.toThrow(fix);
+    rt.harness.moveToSpace(root.id, "Work");
+    await launch(WORK, undefined, { parent: root.id });
+  });
+
+  it("names the root of the tree when a session started by hand in a child is refused", async () => {
+    if (backend === "chat") return;
+    const root = await launch("agy", undefined, { backend: "chat" });
+    const ws = await launch("shell", undefined, { parent: root.id });
+    ws.handSession = { id: "77daff52-58fa-4ac8-aaea-000000000001", account: "work" };
+    vi.mocked(rt.harness.tmux.hasSession).mockResolvedValue(false);
+    limit();
+    expect((await rt.harness.resumeInfo(ws.id)).reason).toContain(`nakhoda space move ${root.id} "Work"`);
   });
 
   it("refuses a message to an open workspace, says how to fix it, and takes it after the move", async () => {
@@ -151,6 +226,15 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
     limit();
     expect(await rt.harness.hierarchy.report(child.id, "found it")).toMatchObject({ queued: true });
     rt.harness.moveToSpace(parent.id, "Work");
+    await vi.waitFor(() => expect(rt.turnsOf(parent).at(-1)?.prompt).toContain("found it"));
+  });
+
+  it("delivers a queued note once the limit is lifted", async () => {
+    const parent = await launch(WORK, undefined, { backend: "chat" });
+    const child = await launch("agy", undefined, { backend: "chat", parent: parent.id });
+    limit();
+    await rt.harness.hierarchy.report(child.id, "found it");
+    await rt.harness.updateSettings({ engineSpaces: {} });
     await vi.waitFor(() => expect(rt.turnsOf(parent).at(-1)?.prompt).toContain("found it"));
   });
 
@@ -226,6 +310,33 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(j).toMatchObject({ status: "review", pendingRound: { feedback: "one" } });
     });
 
+    it.each(["open", "closed"])("starts a retry anew when the member no longer has the refused engine (%s workspace)", async (workspace) => {
+      const j = await job({ request: rt.harness.requests.create({ title: "jobs-PROJ-1" }).id });
+      await finish(j);
+      j.status = "failed";
+      if (workspace === "closed") await rt.harness.removeWorkspace(j.workspaceId ?? "");
+      limit();
+      member.engines = ["claude:home"];
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j)).toMatchObject({ engine: "claude:home", spaceId: null });
+      expect(j.rounds?.at(-1)?.freshReason).toMatch(/no longer runs on claude:work/);
+    });
+
+    it("moves a job whose open workspace is a child, unless its account may not run there", async () => {
+      const root = await launch("agy", undefined, { backend: "chat" });
+      const j = await job({ parent: root.id });
+      const first = wsOf(j);
+      j.status = "failed";
+      limit();
+      expect(() => rt.harness.moveToSpace(j.id, "Other")).toThrow(EngineSpaceError);
+      expect(first).toMatchObject({ parentId: root.id, spaceId: null });
+      await expect(rt.harness.startJob(j.id)).rejects.toThrow(`space move ${j.id} "Work"`);
+      rt.harness.moveToSpace(j.id, "Work");
+      await rt.harness.startJob(j.id);
+      expect(wsOf(j)).toMatchObject({ engine: WORK, spaceId: work.id, parentId: null });
+      expect(root.spaceId).toBeNull();
+    });
+
     it("retries a failed job in its own space only", async () => {
       const request = rt.harness.requests.create({ title: "jobs-PROJ-1" }).id;
       const j = await job({ request, space: "Other" });
@@ -238,6 +349,40 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       await rt.harness.startJob(j.id);
       expect(wsOf(j).spaceId).toBe(work.id);
     });
+  });
+
+  it("moves a crew schedule on to the next engine the space allows", async () => {
+    member.engines = [WORK, "claude:home"];
+    const sched = rt.harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: WORK, cwd: rt.dir, targetCrewId: member.id });
+    const run = async () => {
+      await rt.harness.triggerSchedule(sched.id);
+      expect(sched.lastError).toBeUndefined();
+      const ws = rt.harness.findWorkspace(sched.runWorkspaceId ?? "")!;
+      rt.turnsOf(ws).at(-1)?.cb.onComplete("ok");
+      await vi.waitFor(() => expect(sched.lastStatus).toBe("ok"));
+      return ws;
+    };
+    expect((await run()).engine).toBe(WORK);
+    limit();
+    const next = await run();
+    expect(next.engine).toBe("claude:home");
+    expect(await run()).toBe(next);
+    state().settings.engineSpaces = { [WORK]: [work.id], "claude:home": [work.id] };
+    await rt.harness.triggerSchedule(sched.id);
+    expect(sched.lastError).toMatch(/member engines: claude:work, claude:home/);
+  });
+
+  it("keeps a crew schedule in its open workspace when only the default account became limited", async () => {
+    member.engines = ["claude"];
+    const sched = rt.harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", cwd: rt.dir, targetCrewId: member.id });
+    await rt.harness.triggerSchedule(sched.id);
+    const first = rt.harness.findWorkspace(sched.runWorkspaceId ?? "")!;
+    rt.turnsOf(first).at(-1)?.cb.onComplete("ok");
+    await vi.waitFor(() => expect(sched.lastStatus).toBe("ok"));
+    limit();
+    state().settings.defaultClaudeAccount = "work";
+    await rt.harness.triggerSchedule(sched.id);
+    expect(sched).toMatchObject({ lastStatus: "running", runWorkspaceId: first.id });
   });
 
   it("fails a schedule run with the way out, and runs it after the move", async () => {

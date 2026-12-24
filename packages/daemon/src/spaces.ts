@@ -226,7 +226,7 @@ export class SpaceService {
     return { ok: true, moved: moved.length };
   }
 
-  /** Moves a root workspace and its whole subtree; children cannot leave their parent's space. `check` throws for one that may not move. */
+  /** Moves a root workspace and its whole subtree; children cannot leave their parent's space. `check` throws for one that may not move; `detach` lets a child leave its parent. */
   move(
     workspace: Workspace,
     spaceRef: string | null,
