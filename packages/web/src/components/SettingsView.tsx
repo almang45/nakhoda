@@ -158,7 +158,7 @@ function EngineSpacesSection({
   return (
     <Section
       title="Engines and spaces"
-      description="Tick a space to limit an engine or account to the ticked spaces; it then no longer runs without a space. Running agents are not stopped."
+      description="Tick a space to limit an engine or account to the ticked spaces; it then no longer runs without a space. Crew members then use their next allowed engine; messages and schedules for the limited one are refused. Running agents are not stopped."
     >
       {spaces.length === 0 && <p className="mb-2 text-xs text-slate-500">Create a space first to limit an engine to it.</p>}
       <div className="space-y-2">
@@ -375,6 +375,14 @@ export function SettingsView({ ops, spaces = [], keyboard }: Readonly<Props>) {
   useEffect(() => {
     api.getSettings().then(setSettings, (err: unknown) => setError(`Could not load settings: ${errorText(err)}`));
   }, []);
+
+  // Limits set in another window arrive with ops; the next tick must build on them, not undo them.
+  const liveLimits = ops?.engineSpaces;
+  const [seenLimits, setSeenLimits] = useState(liveLimits);
+  if (seenLimits !== liveLimits) {
+    setSeenLimits(liveLimits);
+    if (settings) setSettings({ ...settings, engineSpaces: liveLimits });
+  }
 
   /** Sends one change; the daemon validates it, stores it and pushes fresh ops to every window itself. */
   const save: Save = async (patch) => {

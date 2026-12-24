@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
-import { SpaceSelect } from "./SpaceSelect";
+import { SpaceSelect, knownSpace } from "./SpaceSelect";
 import { WorkdirInput } from "./WorkdirInput";
 
 interface Props {
@@ -101,7 +101,8 @@ export function CrewBoard({
   const [jobTitle, setJobTitle] = useState("");
   const [jobInstructions, setJobInstructions] = useState("");
   const [jobWorktree, setJobWorktree] = useState(false);
-  const [jobSpace, setJobSpace] = useState("");
+  const [pickedJobSpace, setJobSpace] = useState("");
+  const jobSpace = knownSpace(spaces, pickedJobSpace);
   const [jobFormError, setJobFormError] = useState<string | null>(null);
   const [jobCrewId, setJobCrewId] = useState(crew[0]?.id ?? "");
 

@@ -35,6 +35,7 @@ describe("engineBlocked", () => {
     expect(engineBlocked("claude", limits, undefined, "work")).toBe(true);
     expect(engineBlocked("claude", limits, undefined, null)).toBe(false);
     expect(engineBlocked("claude", limits, { ...work, id: "sp-2", account: "home" }, "work")).toBe(false);
+    expect(engineBlocked("claude", { claude: ["sp-1"] }, undefined, "work")).toBe(false);
   });
 
   it("greys a blocked option out, and keeps it selectable when asked", () => {

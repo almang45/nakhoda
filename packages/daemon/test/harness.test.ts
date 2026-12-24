@@ -1954,6 +1954,29 @@ describe("NakhodaHarness", () => {
         expect((await resolveTarget(sched)).workspace).toMatchObject({ engine: "agy", spaceId: work.id });
       });
 
+      it("a schedule shows the space its open workspace is really in", async () => {
+        const [work, home] = [await harness.spaces.create({ name: "Work" }), await harness.spaces.create({ name: "Home" })];
+        const sched = harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: "claude", space: "Work" });
+        const opening = resolveTarget(sched);
+        harness.moveToSpace(sched.id, "Home");
+        const run = (await opening).workspace;
+        expect(run.spaceId).toBe(work.id);
+        expect(sched.spaceId).toBe(work.id);
+        const shown: Array<string | undefined> = [];
+        harness.subscribe((e) => {
+          if (e.type === "schedules_updated") shown.push(e.schedules[0].spaceId);
+        });
+        harness.moveToSpace(run.id, "Home");
+        harness.moveToSpace(run.id, "Work");
+        harness.spaces.remove("Work");
+        expect(shown).toEqual([home.id, work.id, undefined]);
+        await restart((s) => {
+          s.schedules[0].spaceId = home.id;
+        });
+        await harness.init();
+        expect(harness.store.getState().schedules[0].spaceId).toBeUndefined();
+      });
+
       it("still runs a legacy engine-only member", async () => {
         const member = await harness.hireCrew({ name: "Old", engine: "agy" });
         expect(member.engines).toBeUndefined();

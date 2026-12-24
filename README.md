@@ -189,7 +189,7 @@ node packages/cli/dist/index.js space rm Job                  # its workspaces m
 node packages/cli/dist/index.js list                          # grouped by space
 ```
 
-Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space; asked for from another space, it stays in its own, top-level, and still reports back. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
+Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space until that parent closes, then stays there; asked for from another space, or moved out of its parent's, it stays in its own, top-level, and still reports back. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
 
 #### Limit an engine or account to spaces
 
@@ -201,10 +201,11 @@ curl -X PATCH "$NAKHODA_URL/api/settings" -H "Authorization: Bearer $TOKEN" -H '
 ```
 
 - Or tick the spaces in Settings → "Engines and spaces". The Launch and schedule forms grey out what the chosen space does not allow; new jobs, schedules and attached sessions start in the space you are viewing.
-- It covers launches, crew picks, schedules, messages, watches, job starts, retries and send-backs, Resume, attached background sessions and `space move`. Plain `claude` counts as the account it really runs on. "No space" is not a space: a limited account does not run there.
+- It covers launches, crew picks, schedules, messages (also into a Claude of that account you started in a shell, once Nakhoda has recognised it), watches, job starts, retries and send-backs, Resume, attached background sessions and `space move`. Plain `claude` counts as the account it really runs on. "No space" is not a space: a limited account does not run there.
 - A refused launch or message says which space to use. A crew member runs on the first engine its job's space allows; with none, the job is kept as `failed`. A refused send-back keeps its feedback: move the job (`nakhoda space move <job-id> Work`), then `nakhoda job start <job-id>`.
 - Turns and terminals that already run are not stopped, and what you type in a terminal yourself cannot be limited.
-- Deleting its last space leaves the account allowed nowhere, until you change the setting. A space's `account` only chooses what plain `claude` means there; it limits nothing.
+- Deleting its last space leaves the account allowed nowhere, until you change the setting. A space's `account` only chooses what plain `claude` means there. While no limit is set, it also keeps Nakhoda from resuming that account's hand-started sessions in other spaces, as before; with a limit set, only the limits count.
+- An older Nakhoda does not know the setting and drops it at its next save: after a downgrade, set the limits again.
 
 ### Agent trees
 

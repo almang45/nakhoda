@@ -9,7 +9,8 @@ export class EngineSpaceError extends ValidationError {}
 /** One account can have two names: a symlinked config dir, or the daemon's own CLAUDE_CONFIG_DIR behind plain `claude`. */
 function realDir(dir: string): string {
   try {
-    return realpathSync(dir);
+    // Native, because only that one gives ~/.claude-Work and ~/.claude-work one name on a case-insensitive disk.
+    return realpathSync.native(dir);
   } catch {
     // Not created yet, so nothing links to it either.
     return dir;
