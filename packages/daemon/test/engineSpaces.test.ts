@@ -75,6 +75,7 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
 
   it("launches it in that space only, and every other engine everywhere", async () => {
     await rt.harness.updateSettings({ engineSpaces: { [WORK]: [work.id] } });
+    expect((await rt.harness.refreshOps()).engineSpaces).toEqual({ [WORK]: [work.id] });
     expect((await launch(WORK, work)).spaceId).toBe(work.id);
     await expect(launch(WORK, other)).rejects.toThrow('claude:work may not run in space "Other", only in "Work"');
     vi.mocked(rt.harness.tmux.createSession).mockClear();

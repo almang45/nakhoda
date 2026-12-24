@@ -583,6 +583,8 @@ export interface OpsSnapshot {
   worktrees: WorktreeRepo[];
   /** Built-in mods switched off in Settings; their fields above hold empty values. */
   disabledMods: BuiltinModId[];
+  /** Copy of the setting, so the forms can grey out what the daemon would refuse. */
+  engineSpaces?: NakhodaSettings["engineSpaces"];
   tools: {
     tmux: boolean;
     claude: boolean;

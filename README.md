@@ -199,6 +199,7 @@ curl -X PATCH "$NAKHODA_URL/api/settings" -H "Authorization: Bearer $TOKEN" -H '
   -d '{"engineSpaces": {"claude:work": ["sp-1a2b3c4d"]}}'     # {} removes every limit
 ```
 
+- Or tick the spaces in Settings → "Engines and spaces". The Launch and schedule forms grey out what the chosen space does not allow; new jobs, schedules and attached sessions start in the space you are viewing.
 - It covers launches, crew picks, schedules, messages (also into a Claude of that account you started in a shell, once Nakhoda has recognised it), watches, job starts, retries and send-backs, Resume, attached background sessions and `space move`. Plain `claude` counts as the account it really runs on. "No space" is not a space: a limited account does not run there.
 - A refused launch or message says which space to use. A crew member runs on the first engine its job's space allows; with none, the job is kept as `failed`. A refused send-back keeps its feedback: move the job (`nakhoda space move <job-id> Work`), then `nakhoda job start <job-id>`.
 - Turns and terminals that already run are not stopped, and what you type in a terminal yourself cannot be limited.
