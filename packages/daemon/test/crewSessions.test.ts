@@ -467,7 +467,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       for (const part of ["Do it", "Result of the last round:\nRESULT-ONE", "FIX-AUTH", "TRY-AGAIN"]) expect(prompt).toContain(part);
       expect(prompt).not.toContain("limit");
       expect(prompt.match(/FIX-AUTH|TRY-AGAIN/g)).toEqual(["FIX-AUTH", "TRY-AGAIN"]);
-      expect(prompt).toContain("Do all of that and this round now:\nTRY-AGAIN");
+      expect(prompt).toContain("Also do what is still open above, unless this round changes or replaces it:\nTRY-AGAIN");
       expect(j.rounds?.at(-1)).toMatchObject({ kind: "fix", feedback: "TRY-AGAIN", workspaceId: ws.id, freshReason: expect.stringContaining(session) });
       expect(rt.harness.findWorkspace(old.id)).toMatchObject({ sessionId: session, parentId: null });
       // The next round goes on in the new session.
@@ -503,6 +503,34 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       await expect(rt.harness.startJob(j.id, true)).rejects.toThrow(/already running a turn/);
       expect(j).toMatchObject({ status: "failed", workspaceId: ws.id });
       expect(rt.harness.store.getState().workspaces).toHaveLength(2);
+    });
+
+    it("lets the newest round win over feedback the user interrupted", async () => {
+      const j = await add();
+      await finish(j, "RESULT-ONE");
+      await rt.harness.reviewJob(j.id, "send_back", "DROP-IT");
+      const old = wsOf(j);
+      await rt.harness.interruptWorkspace(old.id);
+      if (backend === "chat") rt.turnsOf(old).at(-1)?.cb.onInterrupted("");
+      await vi.waitFor(() => expect(j).toMatchObject({ status: "failed", resultSummary: expect.stringContaining("Interrupted") }));
+      await rt.harness.reviewJob(j.id, "send_back", "KEEP-IT");
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id, true);
+      const prompt = await rt.lastPrompt(wsOf(j));
+      expect(prompt).toContain("in rounds that did not finish:\nDROP-IT");
+      expect(prompt).toContain("Do this round now. Also do what is still open above, unless this round changes or replaces it:\nKEEP-IT");
+    });
+
+    it.each([false, true])("starts a finished job without a request again once its workspace is closed (fresh: %s)", async (fresh) => {
+      const j = await add({ request: undefined, parent: undefined });
+      const old = wsOf(j);
+      await finish(j, "RESULT-ONE");
+      await expect(rt.harness.startWaitingJob(j.id, fresh)).rejects.toThrow(/nothing waiting/);
+      await rt.harness.removeWorkspace(old.id);
+      await expect(rt.harness.reviewJob(j.id, "send_back", "x")).rejects.toThrow(/start it again/);
+      await rt.harness.startWaitingJob(j.id, fresh);
+      expect(j.status).toBe("in_progress");
+      expect(await rt.lastPrompt(wsOf(j))).toContain("Do it");
     });
 
     it("gives a job without a request its last result too", async () => {

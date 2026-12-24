@@ -193,6 +193,8 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await post(`/api/jobs/${todo}/start`, { fresh: "yes" })).status).toBe(400);
 
     const later = server.harness.store.getState().jobs.find((j) => j.id === todo)!;
+    // With an open workspace it takes a send-back.
+    later.workspaceId = (job.data as CrewJob).workspaceId;
     for (const status of ["review", "done"] as const) {
       later.status = status;
       expect(await post(`/api/jobs/${todo}/start`, { fresh: true })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/nothing waiting/) } });

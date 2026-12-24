@@ -3237,10 +3237,11 @@ export class NakhodaHarness {
     return job;
   }
 
-  /** `job start`: runs what is waiting or failed; a finished job takes a send-back instead. */
+  /** `job start`: runs what is waiting or failed; a finished job takes a send-back instead, unless it has nowhere to go. */
   async startWaitingJob(jobId: string, fresh = false): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
-    if (job && (job.status === "review" || job.status === "done") && !job.pendingRound) {
+    const canSendBack = job && (this.requests.ownerOf(job) || (job.workspaceId && this.findWorkspace(job.workspaceId)));
+    if (canSendBack && (job.status === "review" || job.status === "done") && !job.pendingRound) {
       throw new ValidationError(`Job ${job.id} is ${job.status} and has nothing waiting; use nakhoda job send-back for more work`);
     }
     return this.startJob(jobId, fresh);

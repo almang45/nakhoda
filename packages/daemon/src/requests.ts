@@ -159,7 +159,7 @@ export function takeoverPrompt(job: CrewJob, task: string, reason: string, follo
     `You take over this job in a new session (${reason}).`,
     ...(result ? [`Result of the last round:\n${result}`] : []),
     ...(unfinished.length > 0 ? [`Asked since then, in rounds that did not finish:\n${unfinished.join("\n\n")}`] : []),
-    ...(followUp ? [`${unfinished.length > 0 ? "Do all of that and this round now" : "Do only this round now"}:\n${followUp}`] : []),
+    ...(followUp ? [`${unfinished.length > 0 ? "Do this round now. Also do what is still open above, unless this round changes or replaces it" : "Do only this round now"}:\n${followUp}`] : []),
   ].join("\n\n");
 }
 
