@@ -3608,6 +3608,13 @@ export class NakhodaHarness {
     return job;
   }
 
+  /** `job approve`: only a finished round can be approved; approving a running job would lose its result. */
+  async approveJob(jobId: string): Promise<CrewJob> {
+    const job = this.store.getState().jobs.find((j) => j.id === jobId);
+    if (job && job.status !== "review") throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
+    return this.reviewJob(jobId, "approve");
+  }
+
   /** All or nothing: one unknown or open job archives none of them. Workspaces are left alone. */
   archiveJobs(ids: string[]): ArchivedJob[] {
     if (ids.length === 0) throw new ValidationError("At least one job id is required");

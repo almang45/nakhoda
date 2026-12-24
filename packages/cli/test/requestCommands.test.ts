@@ -76,15 +76,28 @@ describe("nakhoda request", () => {
   });
 
   it("closes with an optional summary, cancels and links", async () => {
-    const closed = run(["request", "done", "req-1", "Merged", "in #7"]);
+    const closed = run(["request", "done", "req-1", "Merged", "in #7"], { ...REQ, status: "done", jobs: [] });
     await closed.done;
     expect(closed.call).toHaveBeenCalledWith("request.done", { id: "req-1", summary: "Merged in #7" });
+    expect(closed.lines).toHaveLength(1);
     const cancelled = run(["request", "cancel", "req-1"]);
     await cancelled.done;
     expect(cancelled.call).toHaveBeenCalledWith("request.cancel", { id: "req-1", summary: undefined });
     const linked = run(["request", "link", "req-1", "pr:acme/app#7"]);
     await linked.done;
     expect(linked.call).toHaveBeenCalledWith("request.link", { id: "req-1", link: "pr:acme/app#7" });
+  });
+
+  it("names the jobs that are still open when it closes a request", async () => {
+    const job = (id: string, status: string) => ({ id, status, title: `T ${id}`, crewId: "c1" });
+    const jobs = [job("job-1", "done"), job("job-2", "review"), job("job-3", "in_progress"), job("job-4", "failed")];
+    const { lines, done } = run(["request", "done", "req-1"], { ...REQ, status: "done", jobs });
+    await done;
+    expect(lines.slice(1)).toEqual([
+      "still open; closing the request did not approve or stop these jobs:",
+      "  job-2  review      T job-2 · nakhoda job approve job-2",
+      "  job-3  in_progress T job-3",
+    ]);
   });
 
   it.each([

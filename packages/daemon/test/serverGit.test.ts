@@ -180,6 +180,12 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await sock("job.start", { jobId: (job.data as CrewJob).id })).error).toMatch(/already in progress/);
     expect((await sock("job.start", { jobId: "job-missing" })).error).toMatch(/Job not found/);
     expect((await sock("job.send_back", { jobId: "job-missing", feedback: "x" })).error).toMatch(/Job not found/);
+    const running = server.harness.store.getState().jobs[0];
+    expect((await sock("job.approve", { jobId: running.id })).error).toMatch(/is in_progress; only a job in review/);
+    expect((await sock("job.approve", { jobId: "job-missing" })).error).toMatch(/Job not found/);
+    running.status = "review";
+    expect((await sock("job.approve", { jobId: running.id })).data).toMatchObject({ id: running.id, status: "done" });
+    running.status = "in_progress";
     const review = vi.spyOn(server.harness, "reviewJob");
     await sock("job.send_back", { jobId: "job-missing", feedback: "x", fromWorkspace: "ws-lead" });
     expect(review).toHaveBeenCalledWith("job-missing", "send_back", "x", "ws-lead");

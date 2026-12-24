@@ -213,6 +213,7 @@ describe("role templates, memory and transcripts", () => {
     it("serves template CRUD with validation and 404s", async () => {
       expect(((await (await api("/api/templates")).json()) as Array<{ slug: string }>).map((t) => t.slug)).toEqual([
         "implementer",
+        "orchestrator",
         "researcher",
         "reviewer",
       ]);
@@ -281,7 +282,7 @@ describe("role templates, memory and transcripts", () => {
     it("handles template, memory and search commands", async () => {
       const sock = harness().store.socketPath;
       const list = await socketCommand(sock, { cmd: "template.list" });
-      expect((list.data as unknown[]).length).toBe(3);
+      expect((list.data as unknown[]).length).toBe(4);
       expect(await socketCommand(sock, { cmd: "template.show", args: { slug: "ghost" } })).toEqual({
         ok: false,
         error: "Template not found: ghost",
