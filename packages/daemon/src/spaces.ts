@@ -226,15 +226,20 @@ export class SpaceService {
     return { ok: true, moved: moved.length };
   }
 
-  /** Moves a root workspace and its whole subtree; children cannot leave their parent's space. `check` throws for one that may not move. */
-  move(workspace: Workspace, spaceRef: string | null, check?: (ws: Workspace, spaceId: string | null) => void): Workspace[] {
-    if (workspace.parentId) {
+  /** Moves a root workspace and its whole subtree; children cannot leave their parent's space. `check` throws for one that may not move; `detach` lets a child leave its parent. */
+  move(
+    workspace: Workspace,
+    spaceRef: string | null,
+    { check, detach = false }: { check?: (ws: Workspace, spaceId: string | null) => void; detach?: boolean } = {}
+  ): Workspace[] {
+    if (workspace.parentId && !detach) {
       throw new ValidationError(`"${workspace.name}" is a child agent; move its root workspace instead`);
     }
     const space = this.resolveOptional(spaceRef);
     const target = space?.id ?? null;
     const moved = this.subtree(workspace).filter((w) => (w.spaceId ?? null) !== target);
     for (const ws of moved) check?.(ws, target);
+    if (detach) workspace.parentId = null;
     for (const ws of moved) {
       ws.spaceId = target;
       ws.updatedAt = Date.now();

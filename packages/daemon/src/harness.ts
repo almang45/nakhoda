@@ -836,6 +836,7 @@ export class NakhodaHarness {
       ...(patch.childrenRemoteControl === undefined ? {} : { childrenRemoteControl: patch.childrenRemoteControl }),
       ...(patch.engineSpaces ? { engineSpaces: patch.engineSpaces } : {}),
     });
+    if (patch.engineSpaces) this.hierarchy.flushQueued();
     await this.refreshOps();
     return this.getSettings();
   }
@@ -1221,13 +1222,34 @@ export class NakhodaHarness {
   /** Why the workspace's own engine may not run in its space, or in the one it is to move to. */
   private workspaceRefusal(ws: Workspace, spaceId = ws.spaceId): EngineSpaceError | undefined {
     const configDir = ws.backend === "tmux" ? otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath) : undefined;
-    // Only the root of a tree can be moved.
-    return this.engineRefusal(ws.engine, spaceId, { configDir, moveId: ancestorIds(ws, this.store.getState().workspaces).at(-1) ?? ws.id });
+    return this.engineRefusal(ws.engine, spaceId, { configDir, moveId: this.treeRoot(ws) });
   }
 
-  /** Why the session the user started by hand may not continue in this workspace. */
+  /** Only the root of a tree can be moved to another space. */
+  private treeRoot(ws: Workspace): string {
+    return ancestorIds(ws, this.store.getState().workspaces).at(-1) ?? ws.id;
+  }
+
+  /**
+   * Why the session the user started by hand may not continue in this workspace. While no engine is limited, an account
+   * that a space pins is kept to that space, next to any other; a workspace's own account never is.
+   */
   private handRefusal(ws: Workspace, account = ws.handSession?.account): EngineSpaceError | undefined {
-    return account === undefined ? undefined : this.engineRefusal(backgroundEngine(account), ws.spaceId, { moveId: ws.id });
+    if (account === undefined) return undefined;
+    const { settings, spaces } = this.store.getState();
+    if (Object.keys(settings.engineSpaces ?? {}).length > 0) return this.engineRefusal(backgroundEngine(account), ws.spaceId, { moveId: this.treeRoot(ws) });
+    const pinnedBy = account === ownAccount(ws) ? [] : spaces.filter((s) => s.account === account);
+    if (pinnedBy.length === 0 || pinnedBy.some((s) => s.id === ws.spaceId)) return undefined;
+    return new EngineSpaceError(`it belongs to account ${account}, which this workspace's space does not use`);
+  }
+
+  /** Why a message may not reach what runs in the workspace, which can be a Claude the user started in its shell. */
+  private messageRefusal(ws: Workspace): EngineSpaceError | undefined {
+    const byHand = ws.byHand?.account;
+    return (
+      this.workspaceRefusal(ws) ??
+      (byHand === undefined ? undefined : this.engineRefusal(backgroundEngine(byHand), ws.spaceId, { moveId: this.treeRoot(ws) }))
+    );
   }
 
   private assertEngineAllowed(refused: EngineSpaceError | undefined, context: Record<string, unknown>): void {
@@ -1467,22 +1489,28 @@ export class NakhodaHarness {
 
   /**
    * Moves a root workspace (and its children) to a space, or to "No space" with null. The id of a job or schedule moves
-   * its open workspace, or else sets where its next one opens.
+   * its open workspace, or else sets where its next one opens. A job's workspace leaves its parent for that; the job still reports to it.
    */
   moveToSpace(idOrName: string, space: string | null): Array<Workspace | CrewJob | ScheduledPrompt> {
     const { jobs, schedules } = this.store.getState();
     const job = jobs.find((j) => j.id === idOrName);
     const schedule = schedules.find((s) => s.id === idOrName);
     const work = job ?? schedule;
-    const move = (ws: Workspace) =>
-      this.spaces.move(ws, space, (w, spaceId) => this.assertEngineAllowed(this.workspaceRefusal(w, spaceId), { workspaceId: w.id }));
+    const move = (ws: Workspace, detach = false) =>
+      this.spaces.move(ws, space, { check: (w, spaceId) => this.assertEngineAllowed(this.workspaceRefusal(w, spaceId), { workspaceId: w.id }), detach });
     if (!work) return move(this.requireWorkspace(idOrName));
     const openId = job?.workspaceId ?? schedule?.runWorkspaceId;
     const open = openId ? this.findWorkspace(openId) : undefined;
-    if (open) return move(open);
-    const target = this.spaces.resolveOptional(space)?.id;
-    if (work.spaceId === target) return [];
-    work.spaceId = target;
+    const target = this.spaces.resolveOptional(space)?.id ?? null;
+    if (open) {
+      if ((open.spaceId ?? null) === target) return [];
+      return move(open, job !== undefined);
+    }
+    // Its space is already chosen, so the move would be lost.
+    if (job?.status === "in_progress") throw new ValidationError(`Job ${job.id} is just starting; move it once its workspace is open`);
+    if (job ? job.spaceId === target : (work.spaceId ?? null) === target) return [];
+    if (job) job.spaceId = target;
+    else work.spaceId = target ?? undefined;
     this.emitJobs();
     this.emitSchedules();
     return [work];
@@ -1492,11 +1520,12 @@ export class NakhodaHarness {
     return this.spaces.list().find((s) => s.id === id) ?? null;
   }
 
-  /** The space a job's next workspace opens in: the one it had, else its parent's. */
+  /** The space a job's next workspace opens in: the one it had or was given, else its parent's. */
   private jobSpace(job: CrewJob, parentId = job.parentId): Space | null {
     const open = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
     const parent = parentId ? this.findWorkspace(parentId) : undefined;
-    return this.spaceById(open ? open.spaceId : job.spaceId) ?? this.spaceById(parent?.spaceId);
+    const own = open ? (open.spaceId ?? null) : job.spaceId;
+    return this.spaceById(own === undefined ? parent?.spaceId : own);
   }
 
   findWorkspace(idOrName: string): Workspace | undefined {
@@ -1588,7 +1617,8 @@ export class NakhodaHarness {
     // A request without a source is work of its own: the parent's ticket is not its ticket.
     const source = opts.source ?? (request ?? parent)?.source;
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
-    if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space)) };
+    const moveId = opts.jobId ?? opts.scheduleId ?? (parent ? this.treeRoot(parent) : undefined);
+    if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space, moveId)) };
     // An attach or resume must keep the config dir that holds the session, so the default-account pin is skipped.
     const engine =
       (opts.claudeBg || opts.resumeSessionId) && opts.engine
@@ -1600,7 +1630,6 @@ export class NakhodaHarness {
             )
           );
     const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
-    const moveId = opts.jobId ?? opts.scheduleId;
     this.assertEngineAllowed(this.engineRefusal(engine, space?.id, { moveId }), { jobId: opts.jobId, scheduleId: opts.scheduleId });
     // A crew agent's sub-agents keep its env and tool rules, even with --no-parent or after the parent is gone.
     const creator = opts.creator ? this.findWorkspace(opts.creator) : undefined;
@@ -1753,7 +1782,7 @@ export class NakhodaHarness {
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
-    this.assertEngineAllowed(this.workspaceRefusal(ws), { workspaceId: ws.id });
+    this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A resumed Claude session keeps the system prompt it began with: any change to it re-bills the whole
@@ -1777,6 +1806,8 @@ export class NakhodaHarness {
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
     if (this.stopped) throw new Error("Nakhoda is shutting down");
+    // Again: the space or the limit may have changed during the awaits above.
+    this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
     if (!frozen && claudeChat && contextSnapshotEnabled()) {
       this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief: read.noFullBuild ? undefined : brief });
@@ -2253,7 +2284,8 @@ export class NakhodaHarness {
     const otherDir = sessionId && otherConfigDir(target.engine, sessionId, target.transcriptPath);
     if (otherDir) agentEnv.CLAUDE_CONFIG_DIR = otherDir;
     if (launch !== "shell") {
-      const refused = hand ? this.handRefusal(ws) : this.workspaceRefusal(ws);
+      // By the config dir it starts with: a new agent does not get the one of the session before it.
+      const refused = this.engineRefusal(target.engine, ws.spaceId, { configDir: otherDir || undefined, moveId: this.treeRoot(ws) });
       this.assertEngineAllowed(refused, { workspaceId: ws.id });
     }
     const cwd = await existingDirOrHome(ws.cwd);
@@ -2354,8 +2386,10 @@ export class NakhodaHarness {
     const job = state.jobs.find((j) => j.workspaceId === ws.id);
     if (job) {
       job.session = session;
-      job.spaceId = ws.spaceId ?? undefined;
+      job.spaceId = ws.spaceId ?? null;
     }
+    // Jobs that wait follow their parent's space until it closes.
+    for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
     for (const s of state.schedules) if (s.runWorkspaceId === ws.id) s.spaceId = ws.spaceId ?? undefined;
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
     this.store.scheduleSave();
@@ -3054,7 +3088,7 @@ export class NakhodaHarness {
       );
     }
     const space = this.spaces.resolveOptional(opts.space);
-    if (earlier && space) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
+    if (earlier && space && space.id !== this.jobSpace(earlier)?.id) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
     if (earlier) return this.addRound(earlier, member, opts, parent);
 
     const job: CrewJob = {
@@ -3199,7 +3233,7 @@ export class NakhodaHarness {
     const open = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
     if (open && followUp) job.session = { engine: open.engine, ...(open.sessionId ? { id: open.sessionId } : {}), cwd: open.cwd };
     const space = this.jobSpace(job);
-    if (open) job.spaceId = open.spaceId ?? undefined;
+    if (open) job.spaceId = open.spaceId ?? null;
     // The previous run's workspace must not finish or fail this one.
     job.workspaceId = undefined;
     job.updatedAt = Date.now();
@@ -3327,15 +3361,15 @@ export class NakhodaHarness {
       const round = this.withPending(job, asked);
       this.relinkSession(job);
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+      const leaveSession = round.retry ? await this.engineBlocked(job, ws) : undefined;
       // Never moved to another account instead: the session, and the choice of space, are the user's.
       const space = this.jobSpace(job, asker?.id ?? job.parentId);
       const session = job.session && this.engineRefusal(job.session.engine, space?.id, { moveId: job.id });
       const refused = ws ? this.workspaceRefusal(ws) : session;
-      if (refused && job.status !== "in_progress") {
+      if (refused && !leaveSession && job.status !== "in_progress") {
         if (asker) job.parentId = asker.id;
         this.refuseRound(job, round, refused);
       }
-      const leaveSession = round.retry ? await this.engineBlocked(job, ws) : undefined;
       // A follow-up means nothing to a session that was just started or cleared: the job's own is resumed elsewhere.
       const unused = ws?.sessionUnused === true;
       if (ws && !leaveSession && !unused && !(await this.agentGone(ws))) {
@@ -3405,13 +3439,17 @@ export class NakhodaHarness {
     const allowed = [...own, ...(await Promise.all(own.map((e) => resolveDefaultEngine(e, settings))))];
     // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
     if (!allowed.includes(engine) && !(own.includes("claude") && isClaudeEngine(engine))) return `${member.name} no longer runs on ${engine}`;
-    const guard = await this.ops.readAccountGuard(settings.defaultClaudeAccount ?? null);
+    return (await this.overCap(engine, settings)) ? `${engine} is over its cap` : undefined;
+  }
+
+  private async overCap(engine: AgentEngine, { defaultClaudeAccount }: Pick<NakhodaSettings, "defaultClaudeAccount">): Promise<boolean> {
+    const guard = await this.ops.readAccountGuard(defaultClaudeAccount ?? null);
     try {
       pickCrewEngine({ engine }, guard);
-      return undefined;
+      return false;
     } catch (err) {
-      if (!(err instanceof OverCapError)) throw err;
-      return `${engine} is over its cap`;
+      if (err instanceof OverCapError) return true;
+      throw err;
     }
   }
 
@@ -3640,17 +3678,6 @@ export class NakhodaHarness {
     return sched;
   }
 
-  /** True when the engine's profile is over cap now; the caller then picks again from the allowlist. */
-  private async overCap(member: CrewMember, engine: AgentEngine, space: Space | null, moveId: string): Promise<boolean> {
-    try {
-      await this.pickEngineFor({ ...member, engine, engines: [engine] }, space, moveId);
-      return false;
-    } catch (err) {
-      if (err instanceof OverCapError) return true;
-      throw err;
-    }
-  }
-
   private async resolveScheduleTarget(sched: ScheduledPrompt): Promise<{ workspace: Workspace; text: string }> {
     const target = sched.targetWorkspaceId ? this.findWorkspace(sched.targetWorkspaceId) : undefined;
     if (target) return { workspace: target, text: `[scheduled: ${sched.name}] ${sched.prompt}` };
@@ -3659,7 +3686,9 @@ export class NakhodaHarness {
       : undefined;
     const member = sched.targetCrewId ? this.store.getState().crew.find((c) => c.id === sched.targetCrewId) : undefined;
     const space = this.spaceById(reused ? reused.spaceId : sched.spaceId);
-    if (reused && !(member && (await this.overCap(member, reused.engine, space, sched.id)))) return { workspace: reused, text: sched.prompt };
+    // A crew member's run leaves a workspace whose account is over its cap or not allowed there, for the next engine in its list.
+    const leave = reused && member && (this.workspaceRefusal(reused) ?? (await this.overCap(assertCrewEngine(reused.engine), settingsForSpace(this.store.getState().settings, space))));
+    if (reused && !leave) return { workspace: reused, text: sched.prompt };
     // The replacement stays in the reused workspace's space, the one the cap check just used.
     const ws = await this.createWorkspace({
       name: `cron:${sched.name}`,
