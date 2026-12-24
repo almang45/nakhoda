@@ -386,6 +386,17 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
     expect(sched).toMatchObject({ lastStatus: "running", runWorkspaceId: first.id });
   });
 
+  it("reports a refused job to its parent once the way out was followed", async () => {
+    const boss = await launch("agy", undefined, { backend: "chat" });
+    limit();
+    const j = await job({ parent: boss.id });
+    const [, id, space] = /space move (\S+) "([^"]+)"/.exec(j.resultSummary ?? "")!;
+    rt.harness.moveToSpace(id, space);
+    await rt.harness.startJob(j.id);
+    await finish(j, "built in Work");
+    await vi.waitFor(() => expect(rt.turnsOf(boss).at(-1)?.prompt).toContain("built in Work"));
+  });
+
   it("fails a schedule run with the way out, and runs it after the move", async () => {
     const schedule = (over: object) => rt.harness.addSchedule({ name: "s", cron: "0 * * * *", prompt: "p", engine: WORK, cwd: rt.dir, ...over });
     limit();
