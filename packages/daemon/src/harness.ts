@@ -279,7 +279,7 @@ export class NakhodaHarness {
   // Addresses being imported: the duplicate check runs before several awaits, so concurrent imports need a reservation.
   private readonly herdrImports = new Set<string>();
   private readonly backgroundAttaches = new Set<string>();
-  /** Claude sessions a resume launch is about to run. */
+  /** Claude sessions a Resume or a job's round is about to run. */
   private readonly resuming = new Set<string>();
   readonly agentStatus: AgentStatusService;
   readonly hierarchy: AgentHierarchy;
@@ -961,10 +961,29 @@ export class NakhodaHarness {
     }
     if (blind && !unchecked) throw new ValidationError("Could not check whether that Claude session is open elsewhere");
     // No await from here to the claim: a launch checked at the same time may have started or recorded it meanwhile.
-    const recorded = picked !== undefined && this.store.getState().workspaces.some((w) => w.id !== ws.id && this.recordedSession(w) === id);
+    // An older workspace may still name the recorded session: a job's next round continues it in a newer one.
+    const recorded = this.store
+      .getState()
+      .workspaces.some((w) => w.id !== ws.id && (picked !== undefined || w.createdAt > ws.createdAt) && this.recordedSession(w) === id);
     if (recorded || this.resuming.has(id)) throw new ValidationError("Another workspace is resuming that Claude session");
     this.resuming.add(id);
     return id;
+  }
+
+  /** The same claim for a job's round; the caller releases it once the new workspace has recorded the session, or failed to. */
+  private async claimJobSession(id: string): Promise<void> {
+    if (this.resuming.has(id)) throw new ValidationError("The job's Claude session is being resumed in a terminal; try again when that is open");
+    this.resuming.add(id);
+    try {
+      // A Resume that ended just before the claim has the session open now.
+      for (const w of this.store.getState().workspaces) {
+        if (w.sessionUnused || this.recordedSession(w) !== id || (await this.agentGone(w))) continue;
+        throw new ValidationError(`The job's Claude session was just resumed in "${workspaceLabel(w)}"`);
+      }
+    } catch (err) {
+      this.resuming.delete(id);
+      throw err;
+    }
   }
 
   /** The session a workspace continues with `--resume`: the background one it is attached to, the last one started by hand if its account may run here, or its own. */
@@ -2429,7 +2448,11 @@ export class NakhodaHarness {
           old.backend === "tmux" && old.externalRef && this.paneMarkers.read(old.id) !== "closed" && !(await this.tmux.sessionGone(old.externalRef));
         if (live) {
           // The user may be working in that terminal. It is no longer the job's, so it leaves the parent's child limit.
-          if (old.sessionId === ws.sessionId) old.sessionId = undefined;
+          if (old.sessionId === ws.sessionId) {
+            old.sessionId = undefined;
+            // The new workspace counts what is written there from now on.
+            old.transcriptPath = undefined;
+          }
           old.parentId = null;
           this.store.scheduleSave();
           this.emit({ type: "workspace_updated", workspace: old });
@@ -3261,6 +3284,7 @@ export class NakhodaHarness {
       resume = followUp && (await this.resumableSession(job, prev.workspaceId, leaveSession));
       // A session lives in one account, so resuming it leaves no choice of engine.
       engine = resume && "id" in resume ? resume.engine : await this.pickEngineFor(member, space, job.id);
+      if (resume && "id" in resume) await this.claimJobSession(resume.id);
     } catch (err) {
       if (err instanceof EngineSpaceError) this.failJobStart(job, prev, err);
       else this.releaseJobClaim(job, prev, err);
@@ -3315,6 +3339,8 @@ export class NakhodaHarness {
         this.failJobStart(job, prev, err);
         throw err;
       }
+    } finally {
+      if (session) this.resuming.delete(session.id);
     }
     // Retried: the earlier workspaces are done with, but not one that failed right away.
     this.settleJobErrors(job, ws);
@@ -3383,9 +3409,17 @@ export class NakhodaHarness {
         }
         return;
       }
-      if (job.status === "in_progress" && !unused) throw new ValidationError(`Job ${job.id} is already in progress`);
       // Leaving a session must not cut off a turn the user started in it.
-      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      const refuseBusy = (): void => {
+        if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      };
+      // Before the count, so a refused start counts nothing, and after it, as a turn can start meanwhile.
+      refuseBusy();
+      const running = (): boolean => job.status === "in_progress" && !unused;
+      // The next workspace counts only from its own start, so a turn that never reported its end is counted here.
+      if (ws?.backend === "tmux" && !running() && (await this.countTmuxTurn(ws)) && job.rounds?.at(-1)?.workspaceId === ws.id) recordRoundUsage(job, ws);
+      if (running()) throw new ValidationError(`Job ${job.id} is already in progress`);
+      refuseBusy();
       if (asker) job.parentId = asker.id;
       // Kept before the launch, which can fail: a retry then runs this round and not the one before it.
       this.keepRound(job, round);
@@ -3421,14 +3455,17 @@ export class NakhodaHarness {
     job.workspaceId = this.store.getState().workspaces.find((w) => w.jobId === job.id && w.sessionId === id)?.id;
   }
 
-  /** A new round also carries the one that never started, unless it is the same text sent again. */
+  /** A new round also carries the ones that never started, each text once. */
   private withPending(job: CrewJob, round: FollowUp): FollowUp {
     const waiting = job.pendingRound?.feedback;
-    if (round.retry || !waiting || waiting === round.feedback) return round;
+    if (round.retry || !waiting) return round;
+    const text = round.feedback ?? "";
+    const earlier = `\n\n${waiting}\n\n`.replace(`\n\n${text}\n\n`, "\n\n").slice(2, -2);
+    if (!earlier) return round;
     return {
       ...round,
-      feedback: `${waiting}\n\n${round.feedback ?? ""}`,
-      prompt: `An earlier round never started; do it too:\n${waiting}\n\n${round.prompt}`,
+      feedback: `${earlier}\n\n${text}`,
+      prompt: `An earlier round never started; do it too:\n${earlier}\n\n${round.prompt}`,
     };
   }
 
@@ -3525,7 +3562,19 @@ export class NakhodaHarness {
       if (!ws) throw new ValidationError(NO_WORKSPACE);
       const refused = this.workspaceRefusal(ws);
       if (refused) this.refuseRound(job, this.withPending(job, round), refused);
-      await this.sendRound(job, ws, this.withPending(job, round));
+      const next = this.withPending(job, round);
+      try {
+        await this.sendRound(job, ws, next);
+      } catch (err) {
+        // Nothing can take the text there; a start resumes the session with it in a new workspace.
+        if (!(await this.agentGone(ws))) throw err;
+        // Again: another text may have been kept while this one was being sent.
+        this.keepRound(job, this.withPending(job, round));
+        this.store.scheduleSave();
+        this.emitJobs();
+        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
+        throw err;
+      }
     }
     this.store.scheduleSave();
     this.emitJobs();
