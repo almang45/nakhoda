@@ -495,12 +495,19 @@ export function CrewBoard({
 
                       {/* A removed owner cannot run the job again. */}
                       {job.status === "failed" && owner && (
-                        <div className="pt-1.5 border-t border-slate-800">
+                        <div className="flex gap-1.5 pt-1.5 border-t border-slate-800">
                           <button
                             onClick={() => runJobAction(() => api.startJob(job.id))}
-                            className="w-full flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20"
+                            className="flex-1 flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20"
                           >
                             <RotateCcw className="h-3 w-3" /> Retry
+                          </button>
+                          <button
+                            onClick={() => runJobAction(() => api.startJob(job.id, true))}
+                            title="Starts over in a new session with the task, the last result and the pending feedback. The old session stays."
+                            className="flex-1 flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/50 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
+                          >
+                            <Plus className="h-3 w-3" /> New session
                           </button>
                         </div>
                       )}

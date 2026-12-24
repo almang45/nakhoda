@@ -443,6 +443,116 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(Boolean(rt.harness.findWorkspace(old.id))).toBe(backend === "tmux");
   });
 
+  describe("start --fresh", () => {
+    it("runs a job in a new session with the task, the last result and what is still open, and keeps the old one", async () => {
+      const j = await add();
+      const old = wsOf(j);
+      await finish(j, "RESULT-ONE");
+      const session = sessionOf(old);
+      await keepTranscript(old);
+      await rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH");
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id);
+      await fail(j);
+      await rt.harness.reviewJob(j.id, "send_back", "TRY-AGAIN");
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id, true);
+
+      const ws = wsOf(j);
+      expect(ws.id).not.toBe(old.id);
+      expect(ws).toMatchObject({ requestId: req.id, parentId: boss.id });
+      expect(ws.sessionId).toBeUndefined();
+      if (backend === "tmux") expect(commandOf(ws).join(" ")).not.toContain("--resume");
+      const prompt = await rt.lastPrompt(ws);
+      for (const part of ["Do it", "Result of the last round:\nRESULT-ONE", "FIX-AUTH", "TRY-AGAIN"]) expect(prompt).toContain(part);
+      expect(prompt).not.toContain("limit");
+      expect(prompt.match(/FIX-AUTH|TRY-AGAIN/g)).toEqual(["FIX-AUTH", "TRY-AGAIN"]);
+      expect(prompt).toContain("Also do what is still open above, unless this round changes or replaces it:\nTRY-AGAIN");
+      expect(j.rounds?.at(-1)).toMatchObject({ kind: "fix", feedback: "TRY-AGAIN", workspaceId: ws.id, freshReason: expect.stringContaining(session) });
+      expect(rt.harness.findWorkspace(old.id)).toMatchObject({ sessionId: session, parentId: null });
+      // The next round goes on in the new session.
+      await finish(j, "fixed");
+      await rt.harness.reviewJob(j.id, "send_back", "more");
+      expect(j.workspaceId).toBe(ws.id);
+    });
+
+    it("keeps an old workspace whose agent is gone, and names the session of a closed one", async () => {
+      const j = await add();
+      const old = wsOf(j);
+      old.sessionId = sessionOf(old);
+      await fail(j);
+      vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(true);
+      await rt.harness.startJob(j.id, true);
+      expect(rt.harness.findWorkspace(old.id)?.sessionId).toBe(sessionOf(old));
+
+      const second = wsOf(j);
+      const session = (second.sessionId = sessionOf(second));
+      await fail(j);
+      await rt.harness.removeWorkspace(second.id);
+      await rt.harness.startJob(j.id, true);
+      expect(j.rounds?.at(-1)?.freshReason).toContain(session);
+    });
+
+    it("refuses a job that runs, or whose old workspace is busy", async () => {
+      const j = await add();
+      const ws = wsOf(j);
+      await expect(rt.harness.startWaitingJob(j.id, true)).rejects.toThrow(/already in progress/);
+      await fail(j);
+      if (backend === "chat") vi.mocked(rt.harness.chat.isRunning).mockReturnValue(true);
+      else await rt.hook(ws, "UserPromptSubmit");
+      await expect(rt.harness.startJob(j.id, true)).rejects.toThrow(/already running a turn/);
+      expect(j).toMatchObject({ status: "failed", workspaceId: ws.id });
+      expect(rt.harness.store.getState().workspaces).toHaveLength(2);
+    });
+
+    it("lets the newest round win over feedback the user interrupted", async () => {
+      const j = await add();
+      await finish(j, "RESULT-ONE");
+      await rt.harness.reviewJob(j.id, "send_back", "DROP-IT");
+      const old = wsOf(j);
+      await rt.harness.interruptWorkspace(old.id);
+      if (backend === "chat") rt.turnsOf(old).at(-1)?.cb.onInterrupted("");
+      await vi.waitFor(() => expect(j).toMatchObject({ status: "failed", resultSummary: expect.stringContaining("Interrupted") }));
+      await rt.harness.reviewJob(j.id, "send_back", "KEEP-IT");
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id, true);
+      const prompt = await rt.lastPrompt(wsOf(j));
+      expect(prompt).toContain("in rounds that did not finish:\nDROP-IT");
+      expect(prompt).toContain("Do this round now. Also do what is still open above, unless this round changes or replaces it:\nKEEP-IT");
+    });
+
+    it.each([false, true])("starts a finished job without a request again once its workspace is closed (fresh: %s)", async (fresh) => {
+      const j = await add({ request: undefined, parent: undefined });
+      const old = wsOf(j);
+      await finish(j, "RESULT-ONE");
+      await expect(rt.harness.startWaitingJob(j.id, fresh)).rejects.toThrow(/nothing waiting/);
+      await rt.harness.removeWorkspace(old.id);
+      await expect(rt.harness.reviewJob(j.id, "send_back", "x")).rejects.toThrow(/start it again/);
+      await rt.harness.startWaitingJob(j.id, fresh);
+      expect(j.status).toBe("in_progress");
+      expect(await rt.lastPrompt(wsOf(j))).toContain("Do it");
+    });
+
+    it("gives a job without a request its last result too", async () => {
+      const j = await add({ request: undefined, parent: undefined });
+      await finish(j, "RESULT-ONE");
+      await rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH");
+      await fail(j);
+      await rt.harness.startJob(j.id, true);
+      const prompt = await rt.lastPrompt(wsOf(j));
+      for (const part of ["Do it", "RESULT-ONE", "Do only this round now:\nFIX-AUTH"]) expect(prompt).toContain(part);
+    });
+
+    it("keeps the round when the new session cannot start, and says how to ask for one again", async () => {
+      const j = await add();
+      const old = wsOf(j);
+      await fail(j);
+      vi.spyOn(rt.harness, "createWorkspace").mockRejectedValueOnce(new Error("boom"));
+      await expect(rt.harness.startJob(j.id, true)).rejects.toThrow(`run it with: nakhoda job start ${j.id} --fresh`);
+      expect(j).toMatchObject({ status: "failed", workspaceId: old.id });
+    });
+  });
+
   it("hands the checkpoints of a session it leaves to the new workspace", async () => {
     const repo = await repoAt("repo");
     const j = await add({ cwd: repo });

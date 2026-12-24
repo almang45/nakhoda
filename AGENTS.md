@@ -103,6 +103,7 @@ nakhoda job add "Fix auth bug" "Verify token refresh flow" --crew crew-concierge
 nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # next round in the job's own session (resumed if its workspace was closed)
 nakhoda job add "Fix review findings" "…" --crew crew-concierge --request req-1a2b3c4d   # same crew + request: next round of its job, not a new job
 nakhoda job start job-1a2b3c4d             # runs a queued or failed job, or a follow-up that could not start
+nakhoda job start job-1a2b3c4d --fresh     # same, in a new session: for one that cannot go on ("prompt is too long")
 nakhoda job rm job-1a2b3c4d                # archives done/failed jobs (`CrewJob.archivedAt`); never deletes them, usage labels need the title
 nakhoda job prune --older-than 30d --dry-run   # `nakhoda crew --all` lists archived jobs; retry or send-back un-archives
 nakhoda request new "jobs-PROJ-123" --source jira:PROJ-123   # jobs and children started here join it (or --request <id>)

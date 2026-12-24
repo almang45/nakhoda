@@ -295,9 +295,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  startJob: (id: string) =>
+  startJob: (id: string, fresh = false) =>
     req<CrewJob>(`/api/jobs/${encodeURIComponent(id)}/start`, {
       method: "POST",
+      body: JSON.stringify({ fresh }),
     }),
 
   reviewJob: (id: string, decision: "approve" | "send_back", feedback?: string) =>

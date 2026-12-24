@@ -240,6 +240,21 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
   });
 
   describe("crew", () => {
+    it.each(["open", "closed"])("starts a new session on an allowed engine when the account of the %s one may not run", async (old) => {
+      member.engines = [WORK, "claude:home"];
+      const j = await job({ request: rt.harness.requests.create({ title: "r" }).id });
+      const first = rt.harness.findWorkspace(j.workspaceId ?? "")!;
+      expect(first.engine).toBe(WORK);
+      await finish(j);
+      j.status = "failed";
+      if (old === "closed") await rt.harness.removeWorkspace(first.id);
+      limit();
+      await expect(rt.harness.startWaitingJob(j.id)).rejects.toThrow(EngineSpaceError);
+      await rt.harness.startWaitingJob(j.id, true);
+      expect(rt.harness.findWorkspace(j.workspaceId ?? "")).toMatchObject({ engine: "claude:home" });
+      expect(rt.harness.findWorkspace(first.id)?.engine).toBe(old === "open" ? WORK : undefined);
+    });
+
     it("picks the first engine the space allows", async () => {
       limit();
       member.engines = [WORK, "claude:home"];

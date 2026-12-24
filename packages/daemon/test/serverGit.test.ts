@@ -183,6 +183,23 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     const review = vi.spyOn(server.harness, "reviewJob");
     await sock("job.send_back", { jobId: "job-missing", feedback: "x", fromWorkspace: "ws-lead" });
     expect(review).toHaveBeenCalledWith("job-missing", "send_back", "x", "ws-lead");
+
+    const start = vi.spyOn(server.harness, "startJob").mockImplementation(async () => server.harness.store.getState().jobs[0]);
+    const todo = (await post<CrewJob>("/api/jobs", { title: "Later", instructions: "x", crewId: crew.id, autoStart: false })).body.id;
+    await post(`/api/jobs/${todo}/start`, { fresh: true });
+    await sock("job.start", { jobId: todo, fresh: true });
+    await api(`/api/jobs/${todo}/start`, { method: "POST" });
+    expect(start.mock.calls).toEqual([[todo, true], [todo, true], [todo, false]]);
+    expect((await post(`/api/jobs/${todo}/start`, { fresh: "yes" })).status).toBe(400);
+
+    const later = server.harness.store.getState().jobs.find((j) => j.id === todo)!;
+    // With an open workspace it takes a send-back.
+    later.workspaceId = (job.data as CrewJob).workspaceId;
+    for (const status of ["review", "done"] as const) {
+      later.status = status;
+      expect(await post(`/api/jobs/${todo}/start`, { fresh: true })).toMatchObject({ status: 400, body: { error: expect.stringMatching(/nothing waiting/) } });
+    }
+    expect(start).toHaveBeenCalledTimes(3);
   });
 
   it("archives finished jobs over HTTP and the control socket", async () => {

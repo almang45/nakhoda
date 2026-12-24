@@ -586,7 +586,8 @@ export async function startServer(options: {
         const jobId = decodeURIComponent(jobMatch[1]);
         const action = jobMatch[2];
         if (action === "start") {
-          sendJson(res, 200, withoutRounds(await harness.startJob(jobId)));
+          const body = await readBody(req);
+          sendJson(res, 200, withoutRounds(await harness.startWaitingJob(jobId, parseOptionalBool(body.fresh, "fresh"))));
           return;
         }
         if (action === "review") {
@@ -1265,7 +1266,7 @@ async function handleSocketCommand(
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));
     case "job.start":
-      return withoutRounds(await harness.startWaitingJob(String(args.jobId || "")));
+      return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh")));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
       return harness.archiveJobs(args.jobIds.map(String));

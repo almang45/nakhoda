@@ -147,12 +147,19 @@ export type RoundStart = Pick<JobRound, "kind" | "workspaceId" | "feedback" | "f
 
 /** First prompt of a new session that takes over a job: the new agent knows nothing of the earlier rounds. */
 export function takeoverPrompt(job: CrewJob, task: string, reason: string, followUp: string | undefined): string {
-  const result = job.rounds?.findLast((r) => r.resultText !== undefined)?.resultText;
+  const rounds = job.rounds ?? [];
+  // The text of a failed round is its error.
+  const last = rounds.findLastIndex((r) => r.resultText !== undefined && !r.failed);
+  const result = rounds[last]?.resultText;
+  const asked = capText(followUp ?? "");
+  // A retry repeats the feedback of the round before it.
+  const unfinished = [...new Set(rounds.slice(last + 1).flatMap((r) => (r.feedback && !asked.includes(r.feedback) ? [r.feedback] : [])))];
   return [
     task,
     `You take over this job in a new session (${reason}).`,
     ...(result ? [`Result of the last round:\n${result}`] : []),
-    ...(followUp ? [`Do only this round now:\n${followUp}`] : []),
+    ...(unfinished.length > 0 ? [`Asked since then, in rounds that did not finish:\n${unfinished.join("\n\n")}`] : []),
+    ...(followUp ? [`${unfinished.length > 0 ? "Do this round now. Also do what is still open above, unless this round changes or replaces it" : "Do only this round now"}:\n${followUp}`] : []),
   ].join("\n\n");
 }
 
