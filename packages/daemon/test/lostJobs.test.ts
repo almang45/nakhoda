@@ -22,6 +22,7 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 
@@ -189,6 +190,25 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
       expect(job.status).toBe("in_progress");
       turns().at(-1)!.cb.onComplete("built");
       expect(job).toMatchObject({ status: "review", resultSummary: "built" });
+    });
+
+    it.each([
+      { name: "a job without a request", inRequest: false, close: false },
+      { name: "a job without a request whose workspace is closed", inRequest: false, close: true },
+      { name: "a job in a request whose workspace is closed", inRequest: true, close: true },
+    ])("starts $name again only once its interrupted process has closed", async ({ inRequest, close }) => {
+      const { job, ws } = await start(inRequest ? { request: harness.requests.create({ title: "r" }).id } : {});
+      await harness.interruptWorkspace(ws.id);
+      if (close) await harness.removeWorkspace(ws.id);
+      await expect(harness.startWaitingJob(job.id)).rejects.toBeInstanceOf(ChatBusyError);
+      expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion.", workspaceId: ws.id });
+      expect(turns()).toHaveLength(1);
+      turns()[0].cb.onInterrupted("");
+      expect(job.status).toBe("failed");
+      await harness.startWaitingJob(job.id);
+      expect(job.status).toBe("in_progress");
+      expect(turns()).toHaveLength(2);
+      expect(wsOf(job).id).not.toBe(ws.id);
     });
     return;
   }

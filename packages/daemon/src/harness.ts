@@ -3272,6 +3272,8 @@ export class NakhodaHarness {
   private async launchJob(job: CrewJob, followUp?: FollowUp, leaveSession?: string): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === job.crewId);
     if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
+    // An interrupted chat can still write files until its process has closed, also when its workspace is gone.
+    if (job.workspaceId && this.chat.isRunning(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
     const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId };
     job.status = "in_progress";
