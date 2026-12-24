@@ -213,7 +213,7 @@ describe("NakhodaHarness", () => {
   });
 
   describe("init / restart reconciliation", () => {
-    it("idles chat workspaces and fails chat-backed jobs left running by a dead daemon", async () => {
+    it("fails chat-backed jobs left running, with their workspace in error, and idles other chats left busy by a dead daemon", async () => {
       const chatWs = await harness.createWorkspace({ engine: "claude", name: "chat" });
       const blockedWs = await harness.createWorkspace({ engine: "claude", name: "asking" });
       const tmuxWs = await harness.createWorkspace({ engine: "shell", name: "term" });
@@ -235,7 +235,7 @@ describe("NakhodaHarness", () => {
       await harness.init();
 
       expect(harness.findWorkspace(chatWs.id)).toMatchObject({
-        status: "idle",
+        status: "error",
         activity: "Interrupted (daemon restarted)",
       });
       expect(harness.findWorkspace(blockedWs.id)?.status).toBe("idle");

@@ -8,6 +8,7 @@ import type {
   Workspace,
   WorkspaceStatus,
 } from "@nakhoda/shared";
+import { lostItsJob } from "./agentStatus/statusMapping.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
 import { EngineSpaceError } from "./engineSpaces.js";
@@ -304,7 +305,8 @@ export class AgentHierarchy {
       return;
     }
     // The parent was told that its agent exited; a Claude the user started there since is the user's own.
-    if (!ws.parentId || ws.notifyParent === false || ws.agentExited) return;
+    // A lost job is reported by its failure.
+    if (!ws.parentId || ws.notifyParent === false || ws.agentExited || lostItsJob(ws)) return;
     this.cancelPendingNote(ws.id);
     const status = ws.status;
     const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);

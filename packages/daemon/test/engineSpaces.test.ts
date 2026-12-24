@@ -342,6 +342,8 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       const root = await launch("agy", undefined, { backend: "chat" });
       const j = await job({ parent: root.id });
       const first = wsOf(j);
+      // A chat that is still running keeps its job from starting again.
+      rt.turnsOf(first).at(-1)?.cb.onError("boom");
       j.status = "failed";
       limit();
       expect(() => rt.harness.moveToSpace(j.id, "Other")).toThrow(EngineSpaceError);
