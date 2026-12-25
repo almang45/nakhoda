@@ -60,6 +60,27 @@ export interface ChatMessage {
   timestamp: number;
   fromWorkspace?: string;
   usage?: TokenUsage;
+  /** The daemon's own answer to an OrchestratorCommand. Only the daemon sets it, so no text in a message can claim it. */
+  commandAnswer?: true;
+}
+
+/** Role template of the pinned Orchestrator (`settings.orchestrator`). */
+export const ORCHESTRATOR_SLUG = "orchestrator";
+
+/** What the daemon answers from its own state in the Orchestrator's chat, without a Claude turn. */
+export const ORCHESTRATOR_COMMANDS = ["status", "reviews", "jobs", "request", "usage"] as const;
+
+export interface OrchestratorCommand {
+  name: (typeof ORCHESTRATOR_COMMANDS)[number];
+  /** The words after the command, "" without any. */
+  arg: string;
+}
+
+/** The command a message starts with; null for anything else, also for Claude's own slash commands. */
+export function parseOrchestratorCommand(text: string): OrchestratorCommand | null {
+  const [head, ...rest] = text.trim().split(/\s+/);
+  const name = ORCHESTRATOR_COMMANDS.find((c) => `/${c}` === head);
+  return name ? { name, arg: rest.join(" ") } : null;
 }
 
 export interface Workspace {

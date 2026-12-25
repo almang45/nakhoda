@@ -37,6 +37,7 @@ import {
   type ServerEvent,
   type Space,
   type TerminalLaunch,
+  type OrchestratorCommand,
   type UsageReport,
   type WatchInfo,
   type TranscriptSearchHit,
@@ -55,6 +56,8 @@ import {
   type WorkspaceWorktree,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
+  ORCHESTRATOR_SLUG,
+  parseOrchestratorCommand,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
@@ -99,7 +102,8 @@ import { serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
-import { ORCHESTRATOR_SLUG, TemplateStore } from "./templates.js";
+import { TemplateStore } from "./templates.js";
+import { INTERRUPTED, START_FAILED, answerCommand } from "./orchestratorCommands.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -130,7 +134,6 @@ const OPS_POLL_MS = 15_000;
 const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
-const INTERRUPTED = "Interrupted before completion.";
 // One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
@@ -1860,6 +1863,13 @@ export class NakhodaHarness {
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    // Before every check a turn needs: a command starts none, so it also works during one.
+    const command = opts?.fromWorkspace ? null : this.commandFor(ws, text);
+    if (command) {
+      const reply = await this.runCommand(ws, text, command);
+      opts?.onTurnEnd?.({ status: "ok", text: reply });
+      return { workspace: ws, reply };
+    }
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
@@ -2043,6 +2053,29 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     return { workspace: ws };
+  }
+
+  /** Only the Orchestrator's chat has commands; every other workspace gets the text as it is. */
+  private commandFor(ws: Workspace, text: string): OrchestratorCommand | null {
+    return ws.backend === "chat" && this.orchestrator()?.id === ws.id ? parseOrchestratorCommand(text) : null;
+  }
+
+  /**
+   * Answers from state. Question and answer are shown in the chat only: Claude's own session never holds them, and
+   * the status is left alone, so a running turn goes on.
+   */
+  private async runCommand(ws: Workspace, text: string, command: OrchestratorCommand): Promise<string> {
+    const askedAt = Date.now();
+    const reply = (await answerCommand(command, { state: this.store.getState(), usage: (range) => this.usageReport(range) })).trim();
+    // An update of a workspace closed meanwhile would bring it back in the UI.
+    if (this.findWorkspace(ws.id) !== ws) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
+    this.appendMessage(ws, { id: crypto.randomUUID(), role: "user", content: text, timestamp: askedAt });
+    this.appendMessage(ws, { id: crypto.randomUUID(), role: "system", content: reply, commandAnswer: true, timestamp: Date.now() });
+    ws.updatedAt = Date.now();
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.store.scheduleSave();
+    logEvent("info", "harness", "command_answered", { workspaceId: ws.id, command: command.name });
+    return reply;
   }
 
   private trackUsage(write: Promise<void>): void {
@@ -3252,7 +3285,7 @@ export class NakhodaHarness {
    * Over cap is a wait, not a failure: a todo job stays todo, visibly, and can be started again (no auto-retry).
    * startJob's pre-check already unparents on HierarchyError, so only a child/depth cap race at createWorkspace reaches that branch.
    */
-  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
+  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId" | "updatedAt">, err: unknown): void {
     Object.assign(job, prev);
     if (err instanceof OverCapError && prev.status === "todo") {
       job.resultSummary = err.message.slice(0, 800);
@@ -3267,13 +3300,13 @@ export class NakhodaHarness {
     this.emitJobs();
   }
 
-  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
+  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId" | "updatedAt">, err: unknown): void {
     // Refused for its space: a job that never ran fails with the reason, a later round leaves the job as it was.
     const refusedRound = err instanceof EngineSpaceError && prev.status !== "todo";
     if (err instanceof HierarchyError || err instanceof OverCapError || refusedRound) return this.releaseJobClaim(job, prev, err);
     job.status = "failed";
     job.workspaceId ??= prev.workspaceId;
-    job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
+    job.resultSummary = `${START_FAILED} ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
     // Open only when the workspace came up and its first prompt failed.
     closeRound(job, { text: job.resultSummary, failed: true });
     job.updatedAt = Date.now();
@@ -3322,7 +3355,7 @@ export class NakhodaHarness {
     // An interrupted chat can still write files until its process has closed, also when its workspace is gone.
     if (job.workspaceId && this.chat.isRunning(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
-    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId };
+    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId, updatedAt: job.updatedAt };
     job.status = "in_progress";
     job.resultSummary = undefined;
     job.waitingReason = undefined;
@@ -3510,6 +3543,7 @@ export class NakhodaHarness {
   private keepRound(job: CrewJob, round: FollowUp): void {
     job.pendingRound = { kind: round.kind ?? this.followUpKind(job), ...(round.feedback === undefined ? {} : { feedback: round.feedback }) };
     job.feedback = round.feedback;
+    job.updatedAt = Date.now();
   }
 
   /** The round waits on the job until the user has moved it to a space where its account may run. */

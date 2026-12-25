@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { ORCHESTRATOR_SLUG } from "@nakhoda/shared";
 import type {
   CrewJob,
   CrewMember,
@@ -233,7 +234,9 @@ export function App() {
   const [showBg, setShowBg] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEngine, setNewEngine] = useEngineChoice(accounts, defaultAccount);
-  const [newBackend, setNewBackend] = useState<RuntimeBackend>("tmux");
+  const [pickedBackend, setPickedBackend] = useState<RuntimeBackend>("tmux");
+  // The Orchestrator is a chat unless picked otherwise; its commands and cards do not exist in a terminal.
+  const [orchestratorBackend, setOrchestratorBackend] = useState<RuntimeBackend>("chat");
   const [newCwd, setNewCwd] = useState("");
   const [newPrompt, setNewPrompt] = useState("");
   const [newWorktree, setNewWorktree] = useState(false);
@@ -241,6 +244,9 @@ export function App() {
   // One guard for every launcher, held here so it survives a launcher unmounting mid-launch.
   const launches = useInFlight();
   const [newTemplate, setNewTemplate] = useState("");
+  // Each keeps its own pick, so a look at the Orchestrator role does not change the backend of the others.
+  const [newBackend, setNewBackend] =
+    newTemplate === ORCHESTRATOR_SLUG ? [orchestratorBackend, setOrchestratorBackend] : [pickedBackend, setPickedBackend];
   const [pickedSpace, setNewSpace] = useState("");
   const newSpace = knownSpace(spaces, pickedSpace);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
@@ -717,7 +723,7 @@ export function App() {
 
     const onDelete = () => api.deleteWorkspace(ws.id);
     return ws.backend === "chat" ? (
-      <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
+      <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} onDelete={onDelete} />
     ) : (
       <TerminalPane
         key={ws.id}

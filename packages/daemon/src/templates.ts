@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { AgentPersonality, RoleTemplate } from "@nakhoda/shared";
+import { ORCHESTRATOR_SLUG, type AgentPersonality, type RoleTemplate } from "@nakhoda/shared";
 import { ValidationError, parseEngine } from "./runtime/engines.js";
 import { errorCode, errorMessage, logEvent } from "./log.js";
 import { readRegularFile, writeFileAtomic } from "./safeFs.js";
@@ -19,9 +19,6 @@ export const TEMPLATE_LIMITS = {
   descriptionChars: 300,
   skills: 32,
 } as const;
-
-/** Role of the pinned Orchestrator (`settings.orchestrator`). */
-export const ORCHESTRATOR_SLUG = "orchestrator";
 
 const SEED_MARKER = ".seeded";
 /** Older marker files hold only a date; these are the roles that were seeded with them. */
