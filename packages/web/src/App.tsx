@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { ORCHESTRATOR_SLUG } from "@nakhoda/shared";
 import type {
   CrewJob,
   CrewMember,
@@ -717,7 +718,7 @@ export function App() {
 
     const onDelete = () => api.deleteWorkspace(ws.id);
     return ws.backend === "chat" ? (
-      <ChatPane key={ws.id} workspace={ws} onDelete={onDelete} />
+      <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} onDelete={onDelete} />
     ) : (
       <TerminalPane
         key={ws.id}
@@ -1079,6 +1080,9 @@ export function App() {
                   setNewTemplate(e.target.value);
                   const t = templates.find((x) => x.slug === e.target.value);
                   if (t) setNewEngine(t.engine);
+                  // The Orchestrator is a chat; its commands and cards do not exist in a terminal.
+                  if (e.target.value === ORCHESTRATOR_SLUG) setNewBackend("chat");
+                  else if (newTemplate === ORCHESTRATOR_SLUG) setNewBackend("tmux");
                 }}
                 className="w-full rounded-lg border border-slate-700 bg-black/40 px-2.5 py-2 text-slate-100"
               >

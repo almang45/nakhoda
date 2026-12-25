@@ -144,6 +144,18 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 - In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
 - The pin is the setting `orchestrator.workspaceId` (`PATCH /api/settings` with `{"orchestrator": {"workspaceId": "ws-…"}}`, or `null` to unpin). It survives restarts and ends when the workspace is closed.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
+- The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
+- In its chat the daemon answers these from its own state, with no Claude turn, also while a turn runs:
+
+  | Command | Answer |
+  | --- | --- |
+  | `/status` | what needs you, open requests with their jobs, closed ones counted |
+  | `/reviews` | jobs in review with their result |
+  | `/jobs [crew]` | jobs that are not archived, of one crew member if named |
+  | `/request <id>` | one request: source, links, outcome, jobs |
+  | `/usage [today\|month]` | turns, cost and tokens (UTC days) |
+
+  The answer is shown in the chat and is never sent to Claude. Any other `/x` goes to Claude as usual, and so does a message from another agent. `nakhoda send <orchestrator> /status` from a plain terminal prints the answer.
 
 ### Requests and job rounds
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
+import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
 import {
   Bot,
   Send,
@@ -19,10 +19,22 @@ import { ApprovalPrompt } from "./ApprovalPrompt";
 
 interface Props {
   workspace: Workspace;
+  /** The pinned Orchestrator: the daemon answers its commands, also during a turn. */
+  orchestrator?: boolean;
   onDelete?: () => void;
 }
 
-export function ChatPane({ workspace, onDelete }: Props) {
+/** Agent output is untrusted (it echoes repo files, web pages, tool results): sanitized before injecting. */
+function AgentMarkdown({ source }: { source: string }) {
+  return (
+    <div
+      className="prose prose-invert prose-sm max-w-none [&_pre]:bg-black/60 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_code]:text-indigo-300"
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(source) }}
+    />
+  );
+}
+
+export function ChatPane({ workspace, orchestrator = false, onDelete }: Props) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -30,6 +42,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
   // The daemon runs one turn per workspace and answers 409 to a second send.
   // A turn waiting on an approval is still running, so it counts as busy too.
   const running = workspace.backend === "chat" && (workspace.status === "working" || workspace.status === "blocked");
+  const mustWait = running && !(orchestrator && parseOrchestratorCommand(input));
   const isClaude = workspace.engine === "claude" || workspace.engine.startsWith("claude:");
   const [modeError, setModeError] = useState<string | null>(null);
 
@@ -50,7 +63,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || sending || running) return;
+    if (!text || sending || mustWait) return;
     setSending(true);
     setSendError(null);
     setInput("");
@@ -169,10 +182,17 @@ export function ChatPane({ workspace, onDelete }: Props) {
               );
             }
 
+            if (m.commandAnswer) {
+              return (
+                <section key={m.id} aria-label="Answer from Nakhoda" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-sm text-slate-200">
+                  <div className="mb-1 text-[10px] font-semibold uppercase text-emerald-300">Nakhoda · no Claude turn</div>
+                  <AgentMarkdown source={m.content} />
+                </section>
+              );
+            }
+
             const isUser = m.role === "user";
             const isSystem = m.role === "system";
-            // Agent output is untrusted (it echoes repo files, web pages, tool results): sanitize before injecting.
-            const html = isUser ? null : renderMarkdown(m.content);
 
             return (
               <div
@@ -191,10 +211,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
                   {isUser ? (
                     <div className="whitespace-pre-wrap">{m.content}</div>
                   ) : (
-                    <div
-                      className="prose prose-invert prose-sm max-w-none [&_pre]:bg-black/60 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_code]:text-indigo-300"
-                      dangerouslySetInnerHTML={{ __html: html || "" }}
-                    />
+                    <AgentMarkdown source={m.content} />
                   )}
                 </div>
               </div>
@@ -228,15 +245,15 @@ export function ChatPane({ workspace, onDelete }: Props) {
               rows={2}
               placeholder={
                 running
-                  ? `${workspace.name} is working… (Stop it or wait to send)`
+                  ? `${workspace.name} is working… (Stop it or wait to send${orchestrator ? "; /status and /reviews work now" : ""})`
                   : `Message ${workspace.name}… (Enter to send, Shift+Enter newline)`
               }
               className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
             <button
               onClick={handleSend}
-              disabled={sending || running || !input.trim()}
-              title={running ? "Wait for the current turn to finish or press Stop" : undefined}
+              disabled={sending || mustWait || !input.trim()}
+              title={mustWait ? "Wait for the current turn to finish or press Stop" : undefined}
               className="flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
             >
               <Send className="h-3.5 w-3.5" />

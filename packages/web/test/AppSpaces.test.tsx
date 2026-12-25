@@ -350,6 +350,23 @@ describe("App spaces", () => {
     await waitFor(() => expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true"));
   });
 
+  it("launches the Orchestrator role as a chat, and other roles in a terminal", async () => {
+    const role = (slug: string) => ({ slug, name: slug, description: "", engine: "claude", skills: [], body: "", updatedAt: 0 }) as const;
+    vi.mocked(api.listTemplates).mockResolvedValue([role("orchestrator"), role("reviewer")].map((r) => ({ ...r, skills: [] })));
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([], []));
+    fireEvent.click(screen.getByTitle("New Agent or Terminal"));
+    await screen.findByText(/^reviewer/);
+    const pick = (slug: string) => fireEvent.change(screen.getByLabelText("Role template"), { target: { value: slug } });
+    pick("orchestrator");
+    expect(screen.getByDisplayValue("Structured Chat Stream")).toBeTruthy();
+    pick("reviewer");
+    expect(screen.getByDisplayValue(/^Tmux/)).toBeTruthy();
+    pick("orchestrator");
+    fireEvent.click(screen.getByText("Launch"));
+    await waitFor(() => expect(api.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ templateSlug: "orchestrator", backend: "chat" })));
+  });
+
   it("launches without a space when the picked one was deleted meanwhile", async () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([], [work, pro]));

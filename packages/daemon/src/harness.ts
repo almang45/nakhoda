@@ -37,6 +37,7 @@ import {
   type ServerEvent,
   type Space,
   type TerminalLaunch,
+  type OrchestratorCommand,
   type UsageReport,
   type WatchInfo,
   type TranscriptSearchHit,
@@ -55,6 +56,8 @@ import {
   type WorkspaceWorktree,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
+  ORCHESTRATOR_SLUG,
+  parseOrchestratorCommand,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
@@ -99,7 +102,8 @@ import { serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
-import { ORCHESTRATOR_SLUG, TemplateStore } from "./templates.js";
+import { TemplateStore } from "./templates.js";
+import { answerCommand } from "./orchestratorCommands.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -1860,6 +1864,13 @@ export class NakhodaHarness {
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    // Before every check a turn needs: a command starts none, so it also works during one.
+    const command = opts?.fromWorkspace ? null : this.commandFor(ws, text);
+    if (command) {
+      const reply = await this.runCommand(ws, text, command);
+      opts?.onTurnEnd?.({ status: "ok", text: reply });
+      return { workspace: ws, reply };
+    }
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
@@ -2043,6 +2054,29 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     return { workspace: ws };
+  }
+
+  /** Only the Orchestrator's chat has commands; every other workspace gets the text as it is. */
+  private commandFor(ws: Workspace, text: string): OrchestratorCommand | null {
+    return ws.backend === "chat" && this.orchestrator()?.id === ws.id ? parseOrchestratorCommand(text) : null;
+  }
+
+  /**
+   * Answers from state. Question and answer are shown in the chat only: Claude's own session never holds them, and
+   * the status is left alone, so a running turn goes on.
+   */
+  private async runCommand(ws: Workspace, text: string, command: OrchestratorCommand): Promise<string> {
+    const askedAt = Date.now();
+    const reply = (await answerCommand(command, { state: this.store.getState(), usage: (range) => this.usageReport(range) })).trim();
+    // An update of a workspace closed meanwhile would bring it back in the UI.
+    if (this.findWorkspace(ws.id) !== ws) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
+    this.appendMessage(ws, { id: crypto.randomUUID(), role: "user", content: text, timestamp: askedAt });
+    this.appendMessage(ws, { id: crypto.randomUUID(), role: "system", content: reply, commandAnswer: true, timestamp: Date.now() });
+    ws.updatedAt = Date.now();
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.store.scheduleSave();
+    logEvent("info", "harness", "command_answered", { workspaceId: ws.id, command: command.name });
+    return reply;
   }
 
   private trackUsage(write: Promise<void>): void {
