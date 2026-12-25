@@ -62,6 +62,23 @@ export interface ChatMessage {
   usage?: TokenUsage;
   /** The daemon's own answer to an OrchestratorCommand. Only the daemon sets it, so no text in a message can claim it. */
   commandAnswer?: true;
+  /** The notes from children that `content` is made of. Only the daemon sets them, so text that looks like a note has none. */
+  notes?: ChildNote[];
+}
+
+/** "review" and "failed" are the daemon's word on a job, "report" is the child's own; the rest is its status. */
+export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited";
+
+export interface ChildNote {
+  kind: ChildNoteKind;
+  /** The child's name when it was sent. */
+  from: string;
+  /** Absent for a job that was lost before it had a workspace. */
+  workspaceId?: string;
+  jobTitle?: string;
+  /** Where the note's own words are in the message's `content`. */
+  start: number;
+  end: number;
 }
 
 /** Role template of the pinned Orchestrator (`settings.orchestrator`). */

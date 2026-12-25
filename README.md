@@ -156,6 +156,7 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
   | `/usage [today\|month]` | turns, cost and tokens (UTC days) |
 
   The answer is shown in the chat and is never sent to Claude. Any other `/x` goes to Claude as usual, and so does a message from another agent. `nakhoda send <orchestrator> /status` from a plain terminal prints the answer.
+- Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
 
 ### Requests and job rounds
 

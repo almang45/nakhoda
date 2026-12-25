@@ -1,4 +1,5 @@
 import type {
+  ChildNote,
   ChildOutcome,
   ChildWaitEntry,
   ChildWaitMode,
@@ -182,14 +183,31 @@ export interface HierarchyHost {
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
   /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
-  deliver(parentId: string, text: string, fromName?: string): Promise<void>;
+  deliver(parentId: string, text: string, fromName: string | undefined, notes: ChildNote[]): Promise<void>;
   /** Persist and broadcast a workspace whose tree fields changed. */
   touch(ws: Workspace): void;
 }
 
+/** What the chat shows of a note; `head` is how much of its text only repeats the other fields. */
+export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle"> & { head: number };
+
 interface QueuedNote {
   text: string;
   fromName: string;
+  card: NoteCard;
+}
+
+const senderPrefix = (fromName: string): string => `[from ${fromName}] `;
+
+/** Finds each note in the message they are delivered as: one per line block, each behind its sender. */
+function childNotes(queue: QueuedNote[]): ChildNote[] {
+  let at = 0;
+  return queue.map(({ text, fromName, card: { head, ...card } }) => {
+    const start = at + senderPrefix(fromName).length;
+    const end = start + text.length;
+    at = end + 1;
+    return { ...card, from: fromName, start: Math.min(start + head, end), end };
+  });
 }
 
 interface Waiter {
@@ -274,7 +292,7 @@ export class AgentHierarchy {
   // ---- Notes to parents ----
 
   /** `to` names another receiver than the child's parent: a job's later round may come from another workspace. */
-  async report(childRef: string, message: string, to?: string): Promise<ReportResult> {
+  async report(childRef: string, message: string, to?: string, card: NoteCard = { kind: "report", head: 0 }): Promise<ReportResult> {
     const child = this.host.findWorkspace(childRef);
     if (!child) throw new ValidationError(`Workspace not found: ${childRef}`);
     const text = message.trim();
@@ -289,14 +307,14 @@ export class AgentHierarchy {
       );
     }
     // An explicit report ignores --no-notify: that flag only silences automatic notes.
-    const queued = await this.deliverTo(parent.id, { text, fromName: child.name });
+    const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { ...card, workspaceId: child.id } });
     logEvent("info", "hierarchy", "report_sent", { childId: child.id, parentId: parent.id, queued });
     return { parentId: parent.id, queued };
   }
 
   /** A message about work that has no workspace of its own; the caller picks a receiver that accepts notes. */
-  async tell(to: string, text: string, fromName: string): Promise<void> {
-    await this.deliverTo(to, { text, fromName });
+  async tell(to: string, text: string, fromName: string, card: NoteCard): Promise<void> {
+    await this.deliverTo(to, { text, fromName, card });
   }
 
   private observeStatus(ws: Workspace): void {
@@ -330,16 +348,15 @@ export class AgentHierarchy {
     const ws = this.byId(id);
     if (ws?.status !== status || this.lastNotified.get(id) === status) return;
     this.lastNotified.set(id, status);
-    const detail = ws.activity ? ` · ${ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS)}` : "";
-    this.sendAutomaticNote(ws, `status: ${status}${detail}`);
+    this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
   private noteExited(ws: Workspace, reason: string): void {
     this.cancelPendingNote(ws.id);
-    this.sendAutomaticNote(ws, `status: exited · ${reason}`);
+    this.sendAutomaticNote(ws, "exited", reason);
   }
 
-  private sendAutomaticNote(child: Workspace, text: string): void {
+  private sendAutomaticNote(child: Workspace, kind: NotableStatus | "exited", detail: string): void {
     const parentId = child.parentId;
     if (!parentId || child.notifyParent === false || this.dying.has(parentId) || this.host.isArchived(child)) return;
     const parent = this.byId(parentId);
@@ -348,7 +365,8 @@ export class AgentHierarchy {
       logEvent("debug", "hierarchy", "parent_note_skipped", { childId: child.id, parentId, reason: "shell parent" });
       return;
     }
-    this.deliverTo(parentId, { text, fromName: child.name }).then(
+    const head = `status: ${kind}${detail ? " · " : ""}`;
+    this.deliverTo(parentId, { text: head + detail, fromName: child.name, card: { kind, workspaceId: child.id, head: head.length } }).then(
       (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
         logEvent("warn", "hierarchy", "parent_note_failed", { childId: child.id, parentId, error: errorMessage(err) })
@@ -365,7 +383,7 @@ export class AgentHierarchy {
       return true;
     }
     try {
-      await this.host.deliver(parentId, note.text, note.fromName);
+      await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
       return false;
     } catch (err) {
       // Refused for its space: moving it there, or a changed limit, sends the queue.
@@ -425,8 +443,8 @@ export class AgentHierarchy {
     const [first] = queue;
     const delivery =
       queue.length === 1
-        ? this.host.deliver(parent.id, first.text, first.fromName)
-        : this.host.deliver(parent.id, queue.map((n) => `[from ${n.fromName}] ${n.text}`).join("\n"));
+        ? this.host.deliver(parent.id, first.text, first.fromName, childNotes(queue))
+        : this.host.deliver(parent.id, queue.map((n) => senderPrefix(n.fromName) + n.text).join("\n"), undefined, childNotes(queue));
     delivery
       .then(
         () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),

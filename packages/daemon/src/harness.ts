@@ -38,6 +38,7 @@ import {
   type Space,
   type TerminalLaunch,
   type OrchestratorCommand,
+  type ChildNote,
   type UsageReport,
   type WatchInfo,
   type TranscriptSearchHit,
@@ -407,8 +408,8 @@ export class NakhodaHarness {
       workspaces: () => this.store.getState().workspaces,
       findWorkspace: (ref) => this.findWorkspace(ref),
       isArchived: (ws) => this.store.getState().jobs.some((j) => j.id === ws.jobId && j.archivedAt !== undefined),
-      deliver: async (parentId, text, fromName) => {
-        await this.sendMessage(parentId, text, { fromWorkspace: fromName });
+      deliver: async (parentId, text, fromName, notes) => {
+        await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
       touch: (ws) => {
         ws.updatedAt = Date.now();
@@ -1860,12 +1861,12 @@ export class NakhodaHarness {
   async sendMessage(
     idOrName: string,
     text: string,
-    opts?: { fromWorkspace?: string; wait?: boolean; preamble?: string; onTurnEnd?: (outcome: RunOutcome) => void }
+    opts?: { fromWorkspace?: string; notes?: ChildNote[]; wait?: boolean; preamble?: string; onTurnEnd?: (outcome: RunOutcome) => void }
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Before every check a turn needs: a command starts none, so it also works during one.
-    const command = opts?.fromWorkspace ? null : this.commandFor(ws, text);
+    const command = opts?.fromWorkspace || opts?.notes ? null : this.commandFor(ws, text);
     if (command) {
       const reply = await this.runCommand(ws, text, command);
       opts?.onTurnEnd?.({ status: "ok", text: reply });
@@ -1915,6 +1916,7 @@ export class NakhodaHarness {
       role: "user",
       content: formatted,
       fromWorkspace: opts?.fromWorkspace,
+      ...(opts?.notes ? { notes: opts.notes } : {}),
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
@@ -2234,17 +2236,19 @@ export class NakhodaHarness {
     const header = `Job ready for review: ${job.title} (${job.id})\n\n`;
     const room = MAX_REPORT_CHARS - header.length;
     const body = summary.length > room ? `${sliceCodePoints(summary, room - TRUNCATED_MARK.length)}${TRUNCATED_MARK}` : summary;
-    this.reportJobToParent(ws, job, header + body);
+    this.reportJobToParent(ws, job, "review", header, body);
   }
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
-  private reportJobToParent(ws: Workspace | undefined, job: CrewJob, text: string): void {
+  private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
     const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
     const to = asker && acceptsNotes(asker) ? asker.id : ws?.parentId;
     if (!to) return;
     // A job lost while it was being launched has no workspace to report from.
-    const sent = ws ? this.hierarchy.report(ws.id, text, to) : this.hierarchy.tell(to, text, job.title);
+    const text = header + body;
+    const card = { kind, jobTitle: job.title, head: header.length };
+    const sent = ws ? this.hierarchy.report(ws.id, text, to, card) : this.hierarchy.tell(to, text, job.title, card);
     sent.catch((err) =>
       logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: to, error: errorMessage(err) })
     );
@@ -2265,7 +2269,7 @@ export class NakhodaHarness {
   }
 
   private reportFailure(ws: Workspace | undefined, job: CrewJob): void {
-    this.reportJobToParent(ws, job, `Job failed: ${job.title} (${job.id})\n\n${job.resultSummary}`);
+    this.reportJobToParent(ws, job, "failed", `Job failed: ${job.title} (${job.id})\n\n`, job.resultSummary ?? "");
   }
 
   async readWorkspace(
