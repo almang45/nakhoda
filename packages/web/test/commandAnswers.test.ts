@@ -7,7 +7,7 @@ import { renderMarkdown } from "../src/markdown";
 const HOSTILE = [
   "## Summary\nAll good",
   "- Fixed", "+ Fixed", "* Fixed", "1. one", "2) two",
-  "---", "===", "=", "- - -", "***", "___",
+  "---", "===", "=", "- - -", ":-", "***", "___",
   "> quote", "```js", "~~~", "    code", "| a | b |\n|---|---|",
   "www.evil.example/pay", "see WWW.evil.example", "http://www.evil.example", "https://evil.example/a_b", "ftp://evil.example",
   "a@evil.example", "mailto:a@evil.example", "xmpp:a@evil.example",

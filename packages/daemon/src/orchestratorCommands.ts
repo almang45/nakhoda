@@ -35,8 +35,8 @@ export function literal(text: string, max = MAX_TEXT_CHARS): string {
   const line = chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
   return line
     .replace(/[\\`*_[\]<>&~|@]/g, String.raw`\$&`)
-    // What begins a heading, a list or a rule.
-    .replace(/^[#+=-]/, String.raw`\$&`)
+    // What begins a heading, a list, a rule or a table's second line.
+    .replace(/^[#+=:-]/, String.raw`\$&`)
     .replace(/^(\d+)([.)])/, String.raw`$1\$2`)
     // What makes a bare address a link; "@" is above.
     .replaceAll("://", String.raw`\://`)
@@ -71,11 +71,17 @@ function jobRowWithResult(job: CrewJob, crew: CrewMember[]): string {
 }
 
 function needsYou({ requests, jobs, workspaces, crew }: CommandState): string[] {
-  const kept = jobs.filter((j) => j.archivedAt === undefined);
+  // Closing a request settles its jobs. A synthetic one closes by itself, also when its last job failed.
+  const settled = new Set(requests.filter((r) => !r.synthetic && (r.status === "done" || r.status === "cancelled")).map((r) => r.id));
+  const kept = jobs.filter((j) => j.archivedAt === undefined && !(j.requestId && settled.has(j.requestId)));
   // Nothing starts a waiting job or round by itself.
   const waiting = kept.filter((j) => (j.status === "todo" && j.waitingReason) || (j.pendingRound && j.status !== "in_progress"));
-  // One with an open workspace shows by that workspace's lamp until its error is seen.
-  const failed = kept.filter((j) => j.status === "failed" && !j.pendingRound && !workspaces.some((w) => w.id === j.workspaceId));
+  // A red workspace has its own row; after that only a newer failure counts, such as a retry that could not start.
+  const known = (j: CrewJob): boolean => {
+    const ws = workspaces.find((w) => w.id === j.workspaceId);
+    return ws !== undefined && (andonLamp(ws) === "red" || j.updatedAt <= (ws.errorSeenAt ?? Infinity));
+  };
+  const failed = kept.filter((j) => j.status === "failed" && !j.pendingRound && !known(j));
   return [
     ...rows(requests.filter((r) => r.status === "needs_decision"), (r) => `${named(r.title, r.id)} needs a decision`),
     ...rows(workspaces.filter((w) => andonLamp(w) === "red"), (w) => `${named(workspaceLabel(w), w.id)}, ${w.status}: ${literal(w.activity)}`),

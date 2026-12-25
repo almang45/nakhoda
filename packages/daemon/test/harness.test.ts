@@ -1854,8 +1854,10 @@ describe("NakhodaHarness", () => {
         const job = await harness.addJob({ title: "T", instructions: "I", crewId: member.id, autoStart: false });
         job.status = "failed";
         job.resultSummary = "Error: boom";
+        job.updatedAt = 5;
         await expect(harness.startJob(job.id)).rejects.toBeInstanceOf(ValidationError);
-        expect(job).toMatchObject({ status: "failed", resultSummary: "Error: boom" });
+        // Its time stays too: a refused start is no newer failure.
+        expect(job).toMatchObject({ status: "failed", resultSummary: "Error: boom", updatedAt: 5 });
       });
 
       it("sets waitingReason and blockedUntil on an over-cap todo job, and clears them on start", async () => {

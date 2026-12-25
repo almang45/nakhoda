@@ -67,7 +67,7 @@ describe("answerCommand", () => {
       job({ id: "job-1", status: "review", pendingRound }),
       job({ id: "job-2", status: "in_progress", pendingRound }),
       job({ id: "job-3", status: "failed", resultSummary: "no such folder" }),
-      job({ id: "job-4", status: "failed", workspaceId: "ws-1" }),
+      job({ id: "job-4", status: "failed", workspaceId: "ws-1", updatedAt: 5 }),
       job({ id: "job-5", status: "failed", workspaceId: "ws-closed" }),
       job({ id: "job-6", status: "failed", pendingRound }),
       job({ id: "job-7", status: "failed", archivedAt: 1 }),
@@ -77,6 +77,32 @@ describe("answerCommand", () => {
     expect(text.match(/job-\d/g)).toEqual(["job-1", "job-6", "job-3", "job-5"]);
     expect(text).toContain("(`job-1`), Ada, review; its next round waits to be started");
     expect(text).toContain("no such folder");
+  });
+
+  it("/status asks for a failure newer than the last error the user saw in the job's workspace", async () => {
+    const workspaces = [
+      { id: "ws-1", name: "seen", status: "error", activity: "", errorSeenAt: 10 },
+      { id: "ws-2", name: "red", status: "error", activity: "boom", errorSeenAt: 10, statusSource: { kind: "runtime", detail: "", at: 11 } },
+    ] as Workspace[];
+    const jobs = [
+      job({ id: "job-1", status: "failed", workspaceId: "ws-1", updatedAt: 9 }),
+      job({ id: "job-2", status: "failed", workspaceId: "ws-1", updatedAt: 11, resultSummary: "Could not start: no such folder" }),
+      job({ id: "job-3", status: "failed", workspaceId: "ws-2", updatedAt: 11 }),
+    ];
+    const text = await ask("/status", { jobs, workspaces });
+    expect(text.match(/job-\d/g)).toEqual(["job-2"]);
+    expect(text).toContain("Could not start");
+    expect(text).toContain("(`ws-2`), error: boom");
+  });
+
+  it.each(["done", "cancelled"] as const)("/status leaves out the jobs of a %s request", async (status) => {
+    const jobs = [job({ status: "failed" }), job({ id: "job-2", status: "review", pendingRound: { kind: "fix" } })];
+    expect(await ask("/status", { requests: [request({ status })], jobs })).not.toContain("job-");
+  });
+
+  it("/status still lists a failure in a finished synthetic request, which closes by itself", async () => {
+    const text = await ask("/status", { requests: [request({ status: "done", synthetic: true })], jobs: [job({ status: "failed" })] });
+    expect(text).toContain("(`job-1`), Ada, failed");
   });
 
   it("/reviews shows only jobs in review, with their result", async () => {
@@ -166,6 +192,22 @@ describe("commands in the Orchestrator's chat", () => {
     expect(turns()).toHaveLength(1);
     expect(turns()[0].prompt).toBe("hello");
     expect(turns()[0].opts.systemPrompt).not.toContain("Open requests");
+  });
+
+  it("/status asks again for a job the user saw fail once its restart fails too", async () => {
+    const job = await harness.addJob({ title: "Build", instructions: "I", crewId: "crew-concierge" });
+    const now = vi.spyOn(Date, "now");
+    now.mockReturnValue(Date.now() + 1000);
+    turns()[0].cb.onUpdateWorkspace({ status: "error", activity: "boom" });
+    turns()[0].cb.onError("boom");
+    now.mockReturnValue(Date.now() + 1000);
+    harness.markRead(job.workspaceId!);
+    expect((await harness.sendMessage(lead.id, "/status")).reply).not.toContain(job.id);
+
+    now.mockReturnValue(Date.now() + 1000);
+    vi.spyOn(harness, "createWorkspace").mockRejectedValue(new Error("no such folder"));
+    await expect(harness.startJob(job.id)).rejects.toThrow("no such folder");
+    expect((await harness.sendMessage(lead.id, "/status")).reply).toContain("Could not start: no such folder");
   });
 
   it("answers while a turn runs and leaves that turn alone", async () => {
