@@ -181,6 +181,8 @@ describe("runJobCommand", () => {
     const { call, lines, done } = run(["job", "approve", "job-1"]);
     await expect(done).resolves.toBe(true);
     expect(call).toHaveBeenCalledWith("job.approve", { jobId: "job-1" });
+    await runJobCommand(["job", "approve", "job-1"], call, { log: () => undefined }, "/repo", "ws-me");
+    expect(call).toHaveBeenLastCalledWith("job.approve", { jobId: "job-1", fromWorkspace: "ws-me" });
     expect(lines[0]).toContain("job-1");
     for (const argv of [["job", "approve"], ["job", "approve", "--all"], ["job", "approve", "a", "b"]]) {
       const bad = run(argv);

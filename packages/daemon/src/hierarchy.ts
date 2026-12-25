@@ -294,6 +294,11 @@ export class AgentHierarchy {
     return { parentId: parent.id, queued };
   }
 
+  /** A message about work that has no workspace of its own; the caller picks a receiver that accepts notes. */
+  async tell(to: string, text: string, fromName: string): Promise<void> {
+    await this.deliverTo(to, { text, fromName });
+  }
+
   private observeStatus(ws: Workspace): void {
     const prev = this.lastStatus.get(ws.id);
     this.lastStatus.set(ws.id, ws.status);

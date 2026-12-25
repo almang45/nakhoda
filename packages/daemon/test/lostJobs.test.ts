@@ -157,9 +157,50 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
       const { cb } = turns().at(-1)!;
       cb.onUpdateWorkspace({ status: "idle", activity: "Interrupted" });
       cb.onInterrupted("");
-      expect(job.status).toBe("failed");
       await restart();
+      expect(jobOf(job.id)).toMatchObject({ status: "failed", resultSummary: expect.stringMatching(/daemon restarted/) as string });
       expect(needsYou()).toEqual([ws.id]);
+    });
+
+    /** Prompts the parent got that tell about a failed job, in the daemon running now. */
+    const reports = (parent: string) => turns().filter((t) => t.workspace.id === parent && t.prompt.includes("Job failed: T"));
+
+    it.each(["dies", "stops"])("tells the parent once when the daemon %s, not again on later restarts", async (how) => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+      const { job } = await start({ parent: boss.id });
+      if (how === "stops") {
+        harness.stop();
+        const { cb } = turns().at(-1)!;
+        cb.onUpdateWorkspace({ status: "idle", activity: "Interrupted" });
+        cb.onInterrupted("");
+        expect(reports(boss.id)).toHaveLength(0);
+      }
+      await restart();
+      await vi.waitFor(() => expect(reports(boss.id)).toHaveLength(1));
+      expect(reports(boss.id)[0].prompt).toContain(job.id);
+      for (let i = 0; i < 2; i++) {
+        await restart();
+        await new Promise((r) => setTimeout(r, 50));
+        expect(turns()).toHaveLength(0);
+      }
+    });
+
+    it("tells only the top of a chain whose jobs were all lost", async () => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+      const mid = await start({ parent: boss.id });
+      await start({ parent: mid.ws.id });
+      await restart();
+      await vi.waitFor(() => expect(reports(boss.id)).toHaveLength(1));
+      expect(reports(mid.ws.id)).toHaveLength(0);
+      expect(needsYou()).toContain(mid.ws.id);
+    });
+
+    it("tells the parent about a job that was lost before it had a workspace", async () => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+      const { job } = await start({ parent: boss.id });
+      job.workspaceId = undefined;
+      await restart();
+      await vi.waitFor(() => expect(reports(boss.id)).toHaveLength(1));
     });
 
     it.each([

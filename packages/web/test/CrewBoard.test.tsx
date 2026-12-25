@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, CrewMember } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
-  api: { listTemplates: vi.fn(async () => []), archiveJob: vi.fn(async () => ({})), startJob: vi.fn(async () => ({})) },
+  api: { listTemplates: vi.fn(async () => []), archiveJob: vi.fn(async () => ({})), startJob: vi.fn(async () => ({})), reviewJob: vi.fn() },
 }));
 
 const { api } = await import("../src/api");
@@ -28,6 +28,13 @@ const job = (id: string, workspaceId: string): CrewJob =>
 afterEach(cleanup);
 
 describe("CrewBoard job cards", () => {
+  it("shows why an approve was refused", async () => {
+    vi.mocked(api.reviewJob).mockRejectedValueOnce(new Error("run it first: nakhoda job start a"));
+    render(<CrewBoard crew={[member]} jobs={[job("a", "ws-a")]} onOpenWorkspace={vi.fn()} workspaceIds={new Set(["ws-a"])} accounts={[]} defaultAccount={null} />);
+    fireEvent.click(screen.getByRole("button", { name: /Approve/ }));
+    expect(await screen.findByText(/nakhoda job start a/)).toBeTruthy();
+  });
+
   it("opens only workspaces that still exist", () => {
     const onOpen = vi.fn();
     render(
