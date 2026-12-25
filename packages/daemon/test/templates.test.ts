@@ -134,6 +134,18 @@ describe("TemplateStore", () => {
     expect((await new TemplateStore(store.dir).list()).map((t) => t.slug)).toEqual(["implementer", "reviewer"]);
   });
 
+  it("still serves an older directory it cannot write to, but fails on a first seed it cannot write", async () => {
+    await olderDir();
+    const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    vi.spyOn(fs, "writeFile").mockRejectedValue(denied);
+    try {
+      expect((await new TemplateStore(store.dir).list()).map((t) => t.slug)).toEqual(["implementer", "researcher", "reviewer"]);
+      await expect(new TemplateStore(path.join(dir, "new")).list()).rejects.toThrow(/EACCES/);
+    } finally {
+      vi.mocked(fs.writeFile).mockRestore();
+    }
+  });
+
   it("keeps the user's own orchestrator template", async () => {
     await olderDir();
     await fs.writeFile(path.join(store.dir, "orchestrator.md"), "---\nname: Mine\n---\nmy way\n");
@@ -147,6 +159,9 @@ describe("TemplateStore", () => {
     expect(body).toContain('Act on a job only when a message says "Job ready for review" or "Job failed"');
     expect(body).toContain("`cd` to the right repo first");
     expect(body).toMatch(/job send-back <job-id>.*Never use a new `job add`/);
+    expect(body).toContain("Never send anything to a crew member whose status is blocked");
+    expect(body).toContain("Pass every permission prompt or other blocked dialog to the user");
+    expect(body).toMatch(/Exit code 75.*Tell the user in this reply that it is waiting, with the printed reason/);
     expect(body.indexOf("nakhoda job approve")).toBeGreaterThan(0);
     expect(body.indexOf("nakhoda job approve")).toBeLessThan(body.indexOf("nakhoda request done"));
   });

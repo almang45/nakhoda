@@ -194,7 +194,16 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await sock("job.approve", { jobId: running.id })).error).toMatch(/is in_progress; only a job in review/);
     expect((await sock("job.approve", { jobId: "job-missing" })).error).toMatch(/Job not found/);
     running.status = "review";
-    expect((await sock("job.approve", { jobId: running.id })).data).toMatchObject({ id: running.id, status: "done" });
+    expect((await sock("job.approve", { jobId: running.id, fromWorkspace: running.workspaceId })).error).toMatch(/runs in this workspace/);
+    running.pendingRound = { kind: "fix", feedback: "FIX-SQLI" };
+    const hint = `nakhoda job start ${running.id}`;
+    expect((await sock("job.approve", { jobId: running.id })).error).toContain(hint);
+    const board = await post<{ error?: string }>(`/api/jobs/${running.id}/review`, { decision: "approve" });
+    expect(board.status).toBe(400);
+    expect(board.body.error).toContain(hint);
+    expect(running).toMatchObject({ status: "review", pendingRound: { feedback: "FIX-SQLI" } });
+    delete running.pendingRound;
+    expect((await sock("job.approve", { jobId: running.id, fromWorkspace: "ws-lead" })).data).toMatchObject({ id: running.id, status: "done" });
     running.status = "in_progress";
     const review = vi.spyOn(server.harness, "reviewJob");
     await sock("job.send_back", { jobId: "job-missing", feedback: "x", fromWorkspace: "ws-lead" });

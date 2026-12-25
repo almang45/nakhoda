@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentPersonality, RoleTemplate } from "@nakhoda/shared";
 import { ValidationError, parseEngine } from "./runtime/engines.js";
-import { errorCode, logEvent } from "./log.js";
+import { errorCode, errorMessage, logEvent } from "./log.js";
 import { readRegularFile, writeFileAtomic } from "./safeFs.js";
 
 // The slug is the file name, so it is restricted to a path-safe subset.
@@ -329,12 +329,12 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       '1. Create its request: `nakhoda request new "<ticket key or short title>" --source <kind>:<ref> --source-url <URL>`. Leave the source out when there is none.',
       "2. Pick the crew member with `nakhoda crew`.",
       '3. Hand off: `cd <repo> && nakhoda job add "<title>" "<instructions>" --crew <id> --request <request-id>`. The folder you run it from becomes the job\'s folder, so always `cd` to the right repo first, and add `--worktree` when the job changes files. Always pass `--request`. The crew member sees only your instructions: give the goal, the constraints and what done means.',
-      "4. Exit code 75 means the job exists but is not running. Do not add it again; run `nakhoda job start <job-id>` later.",
+      "4. Exit code 75 means the job exists but is not running. Do not add it again. Tell the user in this reply that it is waiting, with the printed reason: nothing starts it by itself. Run `nakhoda job start <job-id>` when the reason is gone or the user asks.",
       "5. End your turn. Do not wait or poll: results arrive as messages.",
       "",
       "## When to act",
       "",
-      'Act on a job only when a message says "Job ready for review" or "Job failed". Anything else from a crew member, such as its own `nakhoda report` or a status note, can arrive while its turn is still running: do not review, send back, approve or close because of it. The exceptions are a question or a blocked crew member: answer it, or pass it to the user. A crew member that never starts may be stuck at Claude\'s trust question for a new folder; only the user can answer that.',
+      'Act on a job only when a message says "Job ready for review" or "Job failed". Anything else from a crew member, such as its own `nakhoda report` or a status note, can arrive while its turn is still running: do not review, send back, approve or close because of it. The one exception is a question: answer it, or pass it to the user. Never send anything to a crew member whose status is blocked: it may show a permission prompt, and your message could approve it. Pass every permission prompt or other blocked dialog to the user. A crew member that never starts may be stuck at Claude\'s trust question for a new folder; only the user can answer that.',
       "",
       "## The loop",
       "",
@@ -383,6 +383,16 @@ export class TemplateStore {
     const offered = new Set(seeded ? [...FIRST_SEED, ...seeded.text.split("\n")] : []);
     const missing = DEFAULT_TEMPLATES.filter((t) => !offered.has(t.slug));
     if (missing.length === 0) return;
+    try {
+      await this.seed(missing, marker);
+    } catch (err) {
+      if (!seeded) throw err;
+      // The user's templates are still readable, for example in a read-only folder; the next daemon start tries again.
+      logEvent("warn", "templates", "defaults_not_added", { dir: this.dir, slugs: missing.map((t) => t.slug), error: errorMessage(err) });
+    }
+  }
+
+  private async seed(missing: typeof DEFAULT_TEMPLATES, marker: string): Promise<void> {
     for (const t of missing) {
       try {
         await fs.writeFile(this.fileFor(t.slug), serializeTemplate({ ...t, updatedAt: Date.now() }), { encoding: "utf8", flag: "wx" });
