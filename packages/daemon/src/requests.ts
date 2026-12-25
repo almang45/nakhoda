@@ -324,7 +324,7 @@ export interface RequestHost {
   findWorkspace(ref: string): Workspace | undefined;
 }
 
-const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
+export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
 
 export class RequestService {
   constructor(private readonly host: RequestHost) {}

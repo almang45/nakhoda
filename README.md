@@ -143,6 +143,7 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 
 - In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
 - The pin is the setting `orchestrator.workspaceId` (`PATCH /api/settings` with `{"orchestrator": {"workspaceId": "ws-…"}}`, or `null` to unpin). It survives restarts and ends when the workspace is closed.
+- Closing the pinned Orchestrator asks first and says what it costs: the pin, its running children and its open requests. `nakhoda kill` refuses it without `--force`, and `DELETE /api/workspaces/<id>` answers 409 (`orchestrator_pinned`) without `?force=1`. Every other workspace closes at once.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
 - In its chat the daemon answers these from its own state, with no Claude turn, also while a turn runs:

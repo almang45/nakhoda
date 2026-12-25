@@ -74,6 +74,7 @@ import {
   onMenuEvent,
   onOpenSettings,
 } from "./updater";
+import { CloseOrchestratorDialog } from "./components/CloseOrchestratorDialog";
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
@@ -579,6 +580,17 @@ export function App() {
     );
   };
 
+  const [confirmClose, setConfirmClose] = useState<{ id: string; impact: string } | null>(null);
+  const closeWorkspace = async (id: string, force = false) => {
+    try {
+      await api.deleteWorkspace(id, force);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if ((err as { code?: string }).code === "orchestrator_pinned") setConfirmClose({ id, impact: message });
+      else pushToast({ id: `close-${id}-${Date.now()}`, title: "Could not close workspace", body: message, level: "error" });
+    }
+  };
+
   // ⌘W closes what Escape would (popups, then views); closing an agent takes a second press within 3 s, since it stops the agent.
   const closeArmed = useRef<{ id: string; at: number } | null>(null);
   const closeActive = () => {
@@ -586,9 +598,7 @@ export function App() {
     const armed = closeArmed.current;
     if (armed?.id === activeWs.id && Date.now() - armed.at < 3000) {
       closeArmed.current = null;
-      api.deleteWorkspace(activeWs.id).catch((err: unknown) =>
-        pushToast({ id: `close-${activeWs.id}-${Date.now()}`, title: "Could not close workspace", body: err instanceof Error ? err.message : String(err), level: "error" })
-      );
+      void closeWorkspace(activeWs.id);
       return;
     }
     closeArmed.current = { id: activeWs.id, at: Date.now() };
@@ -721,7 +731,7 @@ export function App() {
       );
     }
 
-    const onDelete = () => api.deleteWorkspace(ws.id);
+    const onDelete = () => void closeWorkspace(ws.id);
     return ws.backend === "chat" ? (
       <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} workspaces={workspaces} onOpenWorkspace={openWorkspace} onDelete={onDelete} />
     ) : (
@@ -1016,6 +1026,17 @@ export function App() {
           onClose={() => setEditingSpace(undefined)}
           onSaved={(saved) => {
             if (saved && !editingSpace) setSpaceFilter(saved.id as SpaceFilter);
+          }}
+        />
+      )}
+
+      {confirmClose && (
+        <CloseOrchestratorDialog
+          impact={confirmClose.impact}
+          onCancel={() => setConfirmClose(null)}
+          onConfirm={() => {
+            setConfirmClose(null);
+            void closeWorkspace(confirmClose.id, true);
           }}
         />
       )}
