@@ -1266,7 +1266,7 @@ async function handleSocketCommand(
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));
     case "job.approve":
-      return withoutRounds(await harness.approveJob(String(args.jobId || "")));
+      return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace)));
     case "job.start":
       return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh")));
     case "job_archive":
@@ -1277,8 +1277,9 @@ async function handleSocketCommand(
     case "orchestrator.show":
       return harness.orchestrator();
     case "orchestrator.pin": {
-      const target = optionalString(args.target);
-      await harness.updateSettings({ orchestrator: target ? { workspaceId: target } : null });
+      // Only a missing target unpins; anything else is checked with the setting.
+      const target = args.target ?? null;
+      await harness.updateSettings({ orchestrator: target === null ? null : { workspaceId: target } });
       return harness.orchestrator();
     }
     case "schedule.list":
