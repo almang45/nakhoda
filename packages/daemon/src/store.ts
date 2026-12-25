@@ -10,9 +10,11 @@ import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
 import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
+import { normalizeClosed } from "./closedWorkspaces.js";
 import { migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
 import type {
+  ClosedWorkspace,
   CrewJob,
   CrewMember,
   NakhodaSettings,
@@ -35,6 +37,8 @@ export interface PersistedState {
   settings: NakhodaSettings;
   watches: WatchInfo[];
   requests: WorkRequest[];
+  /** Recently closed workspaces, newest first. */
+  closed: ClosedWorkspace[];
   /** Set once errors carry `errorSeenAt`; false for a state from a version that never cleared them. */
   errorsTracked: boolean;
 }
@@ -70,6 +74,7 @@ export class DataStore {
     settings: defaultSettings(),
     watches: [],
     requests: [],
+    closed: [],
     errorsTracked: true,
   };
   private token = "";
@@ -210,6 +215,7 @@ export class DataStore {
       // Entries are validated when the harness resumes them.
       watches: Array.isArray(state.watches) ? state.watches : [],
       requests: Array.isArray(state.requests) ? state.requests : [],
+      closed: normalizeClosed(state.closed),
       errorsTracked: state.errorsTracked === true,
     };
   }

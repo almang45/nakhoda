@@ -13,6 +13,7 @@ import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxCont
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { errorCode, errorMessage, logEvent } from "./log.js";
+import { SessionUncheckedError } from "./closedWorkspaces.js";
 import { ValidationError, parseBackend, parseEngine } from "./runtime/engines.js";
 import { discoverSkills } from "./ops/skills.js";
 import { SkillNotFoundError, SkillshareCommandError, SkillshareUnavailableError } from "./ops/skillManager.js";
@@ -406,6 +407,13 @@ export async function startServer(options: {
           return;
         }
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      const reopenMatch = pathname.match(/^\/api\/closed\/([^/]+)\/reopen$/);
+      if (reopenMatch && req.method === "POST") {
+        const body = await readBody(req);
+        sendJson(res, 201, await harness.reopenWorkspace(decodeURIComponent(reopenMatch[1]), parseOptionalBool(body.unchecked, "unchecked")));
         return;
       }
 
@@ -919,6 +927,10 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "job_open" });
         return;
       }
+      if (err instanceof SessionUncheckedError) {
+        sendJson(res, 409, { error: err.message, code: "session_unchecked" });
+        return;
+      }
       if (err instanceof OrchestratorPinnedError) {
         sendJson(res, 409, { error: err.impact, code: "orchestrator_pinned" });
         return;
@@ -1276,6 +1288,10 @@ async function handleSocketCommand(
       harness.assertCloseConfirmed(target, parseOptionalBool(args.force, "force"));
       return harness.removeWorkspace(target);
     }
+    case "closed.list":
+      return harness.store.getState().closed;
+    case "closed.reopen":
+      return harness.reopenWorkspace(String(args.target || ""), parseOptionalBool(args.unchecked, "unchecked"));
     case "checkpoint":
       return harness.checkpointWorkspace(String(args.target || ""), normalizeLabel(args.label, "manual"));
     case "checkpoints":

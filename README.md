@@ -261,7 +261,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.
   `--timeout` must be a finite positive number of seconds.
 - Killing a workspace kills its descendants depth-first; children started with `--outlive-parent` are re-parented
-  to the root (`parentId: null`) and logged as `orphan_reparented`.
+  to the root (`parentId: null`) and logged as `orphan_reparented`. [Reopening](#reopening-closed-workspaces) the parent takes them back.
 - Child agents get `NAKHODA_PARENT`; every agent's context (below) includes a short note about `report`/`wait`.
 
 
@@ -418,6 +418,26 @@ workspace or are open in another process; one is resumed only when you pick it. 
 another process is not resumed either. If Claude cannot say which sessions are open, the pane says so and leaves the
 choice to you (**Resume anyway**). A workspace attached to a background agent offers **Resume** once that agent's process is gone,
 and then runs the session itself (a workspace attached before this version can do so while Claude still lists the agent).
+
+### Reopening closed workspaces
+
+`nakhoda closed` lists the last 20 closed workspaces that had a Claude session, and `nakhoda reopen <id|name>` continues
+one (`POST /api/closed/<id>/reopen`). It opens a **new** workspace, with a new id, that resumes the same session in the same
+folder and on the same account, with the checks of **Resume**. No Claude turn starts: a terminal waits at its prompt, a chat
+for your next message.
+
+- **Comes back**: name, space, crew member, role, parent, the chat as it was shown (command answers and note cards
+  included), and the Orchestrator pin when nothing else is pinned. Children that stayed open and still have no parent go
+  back under it; requests, jobs and schedules that still name it point to it again.
+- **Does not come back**: checkpoints, watches, scrollback and token totals (`nakhoda usage` keeps those).
+- **Refused, with the reason**: the session is open in another process or workspace, its transcript or folder is gone, its
+  space no longer allows the engine, or its worktree was removed. A worktree with uncommitted changes is kept on close, so that one
+  can be reopened. When Claude cannot say whether the session is open elsewhere, `--unchecked` (`{"unchecked": true}`) goes on anyway.
+- **Not listed**: job workspaces (use `nakhoda job send-back`), shells and agents without a Claude session, and terminals
+  attached to a background agent or a Herdr terminal.
+- **Stored**: `state.json` holds what the list needs (name, folder, engine, account, space, session id, crew member, role, parent,
+  children, worktree) and no conversation text. A chat's messages are in `<data dir>/transcripts/<id>.chat.json` (`0600`) while its
+  workspace is in the list, and are deleted when it leaves the list or is reopened. An older version ignores both and loses only the list.
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.
 

@@ -656,7 +656,10 @@ export type ServerEvent =
       ops: OpsSnapshot;
       /** keymap.json overrides; absent from daemons before keymap support (the UI then uses its defaults). */
       keymap?: KeymapState;
+      /** Newest first; absent from daemons that cannot reopen workspaces. */
+      closed?: ClosedWorkspace[];
     }
+  | { type: "closed_updated"; closed: ClosedWorkspace[] }
   | { type: "spaces_updated"; spaces: Space[] }
   | ({ type: "keymap_updated" } & KeymapState)
   | { type: "workspace_updated"; workspace: Workspace }
@@ -831,8 +834,53 @@ export interface FileDiff {
 
 export interface WorkspaceRemovalResult {
   ok: true;
+  /** Set when it is in the recently closed list, under its old id, and can be reopened. */
+  reopenable?: true;
   /** Set when cleanup left something behind (e.g. a dirty worktree that was kept). */
   warning?: string;
+}
+
+/** The workspace fields a closed workspace keeps; none holds conversation text. */
+export type ClosedWorkspaceFields = Pick<
+  Workspace,
+  | "name"
+  | "engine"
+  | "backend"
+  | "cwd"
+  | "account"
+  | "sessionId"
+  | "handSession"
+  | "transcriptPath"
+  | "crewId"
+  | "launchCrewId"
+  | "templateSlug"
+  | "parentId"
+  | "notifyParent"
+  | "outliveParent"
+  | "requestId"
+  | "source"
+  | "spaceId"
+  | "permissionMode"
+  | "worktree"
+>;
+
+/** What Reopen needs of a closed workspace with a Claude session. */
+export interface ClosedWorkspace extends ClosedWorkspaceFields {
+  /** Its id while it was open. */
+  id: string;
+  closedAt: number;
+  /** It was the pinned Orchestrator. */
+  pinned?: true;
+  /** Children that stayed open without it. */
+  childIds: string[];
+  /** Its worktree was removed when it closed, so it cannot be reopened. */
+  worktreeGone?: true;
+}
+
+export interface ReopenResult {
+  workspace: Workspace;
+  /** What could not be brought back. */
+  warnings: string[];
 }
 
 // ---- Scheduled prompt delivery (Telegram / Slack / ntfy / webhook) ----

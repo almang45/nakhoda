@@ -59,6 +59,7 @@ nakhoda/
 │   │       ├── engineSpaces.ts  # `settings.engineSpaces`: spaces an engine/account may run in; `Harness.engineRefusal` is the one decision, so every new way to start or continue an agent must ask it
 │   │       ├── claudeSessions.ts # Finds Claude transcripts of a folder + account when a workspace recorded no session id
 │   │       ├── logFile.ts       # <data dir>/logs/daemon.log: 0600, rotated 5 × 5 MB, scrubs content and credentials
+│   │       ├── closedWorkspaces.ts # Recently closed list: record fields, load validation (close/reopen live in harness.ts)
 │   │       └── store.ts         # Persistent JSON state & memory files (data dir, see README)
 │   ├── map/                     # @nakhoda/map — per-repo SQLite symbol index (node:sqlite + web-tree-sitter): lang.ts (extractors), indexer.ts (git-aware incremental update), resolve.ts (imports), query.ts (capped answers)
 │   ├── cli/                     # @nakhoda/cli — `nakhoda` CLI client talking over the Unix control socket
@@ -95,6 +96,8 @@ nakhoda send reviewer --wait "Review the diff in src/"
 nakhoda read reviewer --screen
 nakhoda explain reviewer   # status + source (hook event or screen rule) + timestamp
 nakhoda interrupt reviewer
+nakhoda closed             # last 20 closed workspaces with a Claude session
+nakhoda reopen reviewer    # new workspace on that session, no turn; refuses with the reason
 nakhoda notify "Build and tests passed"
 nakhoda new --name tests "Run the suite"   # inside a workspace: becomes a child (--parent X / --no-parent)
 nakhoda report "Suite green"               # child -> parent, tagged [from tests]
