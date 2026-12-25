@@ -3,7 +3,7 @@ import { useEscape } from "../escape";
 import type { Space, Workspace } from "@nakhoda/shared";
 import { Bot, Check, ChevronDown, ChevronRight, Pin, Terminal } from "lucide-react";
 import { ApprovalPrompt } from "./ApprovalPrompt";
-import { childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
+import { canOrchestrate, childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
 import { groupRowsBySpace, needsYou } from "../spaceView";
 
 export function statusDotClass(w: Workspace): string {
@@ -36,9 +36,6 @@ interface Props {
   /** Pins `w` as the Orchestrator, or unpins it with null. */
   onOrchestrator: (w: Workspace | null) => void;
 }
-
-/** What the daemon accepts as the Orchestrator: an agent that stands on its own. */
-const canOrchestrate = (w: Workspace): boolean => w.engine !== "shell" && !w.parentId && !w.jobId;
 
 interface MenuState {
   workspace: Workspace;

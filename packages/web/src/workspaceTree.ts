@@ -36,6 +36,9 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
   return rows;
 }
 
+/** What the daemon accepts as the Orchestrator: an agent that stands on its own. */
+export const canOrchestrate = (w: Workspace): boolean => w.engine !== "shell" && !w.parentId && !w.jobId;
+
 /** Takes the row of `id` out with the child rows shown under it, for the top of the sidebar. */
 export function splitPinned(rows: WorkspaceTreeRow[], id: string | undefined): { pinned: WorkspaceTreeRow[]; rest: WorkspaceTreeRow[] } {
   const start = rows.findIndex((r) => r.workspace.id === id);

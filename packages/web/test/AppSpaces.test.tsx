@@ -459,6 +459,24 @@ describe("App spaces", () => {
     expect(await screen.findByText("Could not change the Orchestrator")).toBeTruthy();
   });
 
+  it("pins and unpins the open workspace from the command palette, but offers it for no shell", () => {
+    const offered = () => {
+      fireEvent.keyDown(window, { key: "P", code: "KeyP", altKey: true, shiftKey: true });
+      return screen.queryByText("Pin or unpin this workspace as the Orchestrator");
+    };
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" }), ws("sh", { engine: "shell" })], [work]));
+    fireEvent.click(within(sidebar()).getByText("a"));
+    fireEvent.click(offered()!);
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith("a");
+    const ops = { orchestrator: { workspaceId: "a" }, accountGuard: { availableAccounts: [] }, andon: {} };
+    FakeSocket.last?.emit({ type: "ops_updated", ops: ops as never });
+    fireEvent.click(offered()!);
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith(null);
+    fireEvent.click(within(sidebar()).getByText("sh"));
+    expect(offered()).toBeNull();
+  });
+
   it("opens the space dialog for new and existing spaces", () => {
     window.localStorage.setItem("nakhoda.spaceFilter", "sp-1");
     render(<App />);

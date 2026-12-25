@@ -41,7 +41,7 @@ import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree, splitPinned } from "./workspaceTree";
+import { canOrchestrate, firstRoot, flattenWorkspaceTree, foldWorkspaceTree, splitPinned } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { SpaceSelect, knownSpace } from "./components/SpaceSelect";
@@ -622,6 +622,8 @@ export function App() {
       jumpToUrgent,
       newWorkspace: openNewWorkspace,
       closeWorkspace: closeActive,
+      canOrchestrate: () => activeWs !== null && canOrchestrate(activeWs),
+      toggleOrchestrator: () => setOrchestrator(activeWs?.id === orchestratorId ? null : activeWs),
       canSelectSpace: (digit) => filterForDigit(digit, spaces) !== null,
       selectSpace,
       toggleSplit,

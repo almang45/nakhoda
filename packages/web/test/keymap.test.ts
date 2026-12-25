@@ -17,6 +17,8 @@ function context(over: Partial<ActionContext> = {}): ActionContext {
     jumpToUrgent: vi.fn(),
     newWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
+    canOrchestrate: () => true,
+    toggleOrchestrator: vi.fn(),
     canSelectSpace: vi.fn(() => true),
     selectSpace: vi.fn(),
     toggleSplit: vi.fn(),
