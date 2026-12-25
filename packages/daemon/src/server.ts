@@ -187,7 +187,7 @@ function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
   socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`);
 }
 
-/** The request URL, or null when it cannot be parsed or its path cannot be percent-decoded (then no part of it can). */
+/** The request URL, or null when it cannot be parsed or percent-decoded. A path that decodes as a whole does so in each segment. */
 function parseRequestUrl(req: http.IncomingMessage, base: string): URL | null {
   try {
     const url = new URL(req.url || "/", base);
