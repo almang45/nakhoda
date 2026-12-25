@@ -36,6 +36,7 @@ it("reports Enter, and logs why a snapshot failed without the captured screen", 
   const onEnter = vi.fn();
   const bridge = attachTmuxControl(ws as unknown as WebSocket, { tmuxBin, socketName: "none", sessionName: "s", env: process.env, onEnter });
   try {
+    expect(() => ws.emit("message", "null")).not.toThrow();
     ws.emit("message", JSON.stringify({ type: "input", data: "retry" }));
     expect(onEnter).not.toHaveBeenCalled();
     ws.emit("message", JSON.stringify({ type: "input", data: "\r" }));

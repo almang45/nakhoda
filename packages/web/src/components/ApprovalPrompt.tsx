@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ApprovalDecision, ApprovalDecisionBody, PendingApproval } from "@nakhoda/shared";
 import { ShieldAlert } from "lucide-react";
+import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
 import { renderMarkdown } from "../markdown";
+import { openExternal } from "../terminalLinks";
 
 type Extras = Omit<ApprovalDecisionBody, "decision">;
 
@@ -142,10 +144,18 @@ function QuestionForm({ approval, busy, decide }: FormProps) {
 function PlanReview({ approval, busy, decide }: FormProps) {
   const [feedback, setFeedback] = useState("");
   const html = renderMarkdown(approval.plan ?? "");
+  const planRef = useRef<HTMLDivElement | null>(null);
+  // Outside the app, so typed feedback stays.
+  useAgentLinks(planRef, (href) => {
+    openExternal(href).catch((err: unknown) =>
+      console.warn(JSON.stringify({ component: "approval", event: "open_link_failed", error: String(err) }))
+    );
+  });
 
   return (
     <div className="mt-1 space-y-1.5">
       <div
+        ref={planRef}
         className="prose prose-invert prose-sm max-h-64 overflow-auto rounded bg-black/40 p-2 text-[11px]"
         dangerouslySetInnerHTML={{ __html: html }}
       />

@@ -51,4 +51,17 @@ describe("ApprovalPrompt", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send back" }));
     expect(decideApproval).toHaveBeenCalledWith("w1", "ap1", "deny", { message: "split step 2" });
   });
+
+  it("opens plan links in a new tab, never in place of the app", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const plan = "[docs](https://example.com/docs) ![Chart](https://example.com/c.png) [file](src/a.ts)";
+    render(<ApprovalPrompt workspaceId="w1" approval={{ ...base, toolName: "ExitPlanMode", kind: "plan", plan }} />);
+    // fireEvent.click is false when the page's own navigation was prevented.
+    expect(["docs", "Chart", "file"].map((text) => fireEvent.click(screen.getByText(text)))).toEqual([false, false, false]);
+    expect(open.mock.calls).toEqual([
+      ["https://example.com/docs", "_blank", "noopener,noreferrer"],
+      ["https://example.com/c.png", "_blank", "noopener,noreferrer"],
+    ]);
+    expect(fireEvent.click(screen.getByText("docs"), { metaKey: true })).toBe(true);
+  });
 });
