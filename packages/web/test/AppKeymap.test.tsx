@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerEvent, Space, Workspace } from "@nakhoda/shared";
@@ -10,6 +10,7 @@ vi.mock("../src/api", () => ({
     markRead: vi.fn(async () => ({ ok: true })),
     listTemplates: vi.fn(async () => []),
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
+    setOrchestrator: vi.fn(async () => ({})),
     interruptWorkspace: vi.fn(async () => ({ ok: true })),
     saveKeymap: vi.fn(async () => ({ bindings: {}, issues: [] })),
     deleteWorkspace: vi.fn(async () => ({ ok: true })),
@@ -32,7 +33,15 @@ vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => <h2>Crew board<
 vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
-vi.mock("../src/components/ChatPane", () => ({ ChatPane: () => null }));
+vi.mock("../src/components/ChatPane", () => ({
+  ChatPane: ({ workspace }: { workspace: Workspace }) => (
+    <div data-testid="pane">
+      {workspace.name}
+      <p>{workspace.name} text</p>
+      <textarea aria-label={`${workspace.name} input`} />
+    </div>
+  ),
+}));
 vi.mock("../src/components/WelcomeScreen", () => ({ WelcomeScreen: () => null }));
 // Bind the actions that have no default chord, so the App side of each is reachable from the keyboard.
 vi.mock("../src/keymap/defaults", async (importActual) => {
@@ -213,6 +222,96 @@ describe("App keymap (Linux defaults)", () => {
     // Recording over: the chord runs its action again.
     press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
     expect(screen.getByText("Crew board")).toBeTruthy();
+  });
+});
+
+describe("the pane in use", () => {
+  const run = (filter: string) => {
+    press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: filter } });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  };
+  const focus = (name: string) => act(() => screen.getByLabelText(`${name} input`).focus());
+  const ctrlC = () => press(window, { ctrlKey: true, shiftKey: true, key: "C", code: "KeyC" });
+  const toggleSplit = () => press(window, { ctrlKey: true, shiftKey: true, key: "D", code: "KeyD" });
+  const focusOther = () => press(window, { ctrlKey: true, shiftKey: true, key: "O", code: "KeyO" });
+  const split = (over: Partial<Workspace> = {}) => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", over), ws("b", over), ws("c", over)], []));
+    toggleSplit();
+    expect(shown()).toEqual(["a", "b"]);
+  };
+
+  describe.each(["tmux", "chat"] as const)("%s", (backend) => {
+    it("gets the pin and Ctrl+C, from the palette and by chord, and keeps the cursor", () => {
+      split({ backend });
+      focus("b");
+      run("pin or unpin");
+      expect(api.setOrchestrator).toHaveBeenLastCalledWith("b");
+      run("send ctrl+c");
+      expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
+      expect(document.activeElement).toBe(screen.getByLabelText("b input"));
+      focus("a");
+      ctrlC();
+      expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+      expect(document.activeElement).toBe(screen.getByLabelText("a input"));
+    });
+
+    it("is forgotten when it is removed, swapped or hidden", () => {
+      split({ backend });
+      focus("b");
+      toggleSplit();
+      ctrlC();
+      expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+      toggleSplit();
+      ctrlC();
+      expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+
+      focus("b");
+      fireEvent.click(within(document.querySelector("aside")!).getByText("c"), { shiftKey: true });
+      expect(shown()).toEqual(["a", "c"]);
+      ctrlC();
+      expect(api.interruptWorkspace).toHaveBeenLastCalledWith("c");
+
+      focus("c");
+      FakeSocket.last?.emit({ type: "workspace_removed", id: "c" });
+      ctrlC();
+      expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+    });
+  });
+
+  it("follows a click on chat text, and a later pick wins over it", () => {
+    split({ backend: "chat" });
+    fireEvent.pointerDown(screen.getByText("b text"));
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
+    focusOther();
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+  });
+
+  it("does not take the cursor from what was focused inside a terminal pane", () => {
+    split();
+    const before = screen.getAllByTestId("pane").map((p) => p.dataset.focus);
+    const button = document.createElement("button");
+    screen.getAllByTestId("pane")[1].append(button);
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    expect(screen.getAllByTestId("pane").map((p) => p.dataset.focus)).toEqual(before);
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
+  });
+
+  it("stays with a chat picked by chord although closing the palette gives the cursor back to the other pane", () => {
+    split({ backend: "chat" });
+    focus("a");
+    focusOther();
+    run("pin or unpin");
+    expect(document.activeElement).toBe(screen.getByLabelText("a input"));
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith("b");
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
   });
 });
 
