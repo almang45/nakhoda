@@ -20,6 +20,9 @@ export const TEMPLATE_LIMITS = {
   skills: 32,
 } as const;
 
+/** Role of the pinned Orchestrator (`settings.orchestrator`). */
+export const ORCHESTRATOR_SLUG = "orchestrator";
+
 const SEED_MARKER = ".seeded";
 /** Older marker files hold only a date; these are the roles that were seeded with them. */
 const FIRST_SEED: readonly string[] = ["reviewer", "implementer", "researcher"];
@@ -312,7 +315,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
     ].join("\n"),
   },
   {
-    slug: "orchestrator",
+    slug: ORCHESTRATOR_SLUG,
     name: "Orchestrator",
     description: "Single entry point for work: turns it into requests, hands jobs to the crew and reports back. Never does the work itself.",
     engine: "claude",

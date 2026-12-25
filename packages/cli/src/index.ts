@@ -5,6 +5,7 @@ import type { ScheduledPrompt, Space, StatusExplanation, StatusSource, Workspace
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
+import { runOrchestratorCommand } from "./orchestratorCommands.js";
 import { runRequestCommand, takeWorkFlag } from "./requestCommands.js";
 import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
@@ -66,6 +67,9 @@ Usage:
                             open request unless --request names another
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
                             show lists every round of every job (--json: with the full results)
+  nakhoda orchestrator [show] | pin <workspace> | unpin
+                            the one workspace work comes in through; \`new --template orchestrator --no-parent\` creates
+                            it, and pins it when none is pinned
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
   nakhoda checkpoints <target>            list checkpoints
   nakhoda rollback <target> <id> [--force]  restore files to a checkpoint (saves a pre-rollback one first)
@@ -336,6 +340,7 @@ async function main(): Promise<void> {
 
   if (await runJobCommand(argv, callSocket, consoleIo, process.cwd())) return;
   if (await runRequestCommand(argv, callSocket, consoleIo)) return;
+  if (await runOrchestratorCommand(argv, callSocket, consoleIo)) return;
   if (cmd === "map" || cmd === "mcp") {
     // Lazy: @nakhoda/map needs node:sqlite, which must not take down hooks and every other command when it can't load.
     const { runMapCommand, runMcpCommand } = await import("./mapCommands.js");

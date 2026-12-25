@@ -88,7 +88,7 @@ import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
-import { assertWorkdirsExist, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
+import { assertWorkdirsExist, dropLostOrchestrator, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
@@ -99,7 +99,7 @@ import { serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
-import { TemplateStore } from "./templates.js";
+import { ORCHESTRATOR_SLUG, TemplateStore } from "./templates.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -597,6 +597,7 @@ export class NakhodaHarness {
     const { workspaces, schedules } = this.store.getState();
     if (ws.jobId || ws.crewId) return "crew";
     if (ws.worktree) return "worktree";
+    if (this.orchestrator()?.id === ws.id) return "orchestrator";
     if (workspaces.some((w) => w.parentId === ws.id)) return "children";
     if (schedules.some((s) => s.targetWorkspaceId && this.findWorkspace(s.targetWorkspaceId)?.id === ws.id)) return "schedule";
     try {
@@ -829,7 +830,7 @@ export class NakhodaHarness {
     });
     // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
     const now = this.store.getState();
-    return { ...snap, andon: this.ops.andonState(now.workspaces), engineSpaces: now.settings.engineSpaces };
+    return { ...snap, andon: this.ops.andonState(now.workspaces), engineSpaces: now.settings.engineSpaces, orchestrator: now.settings.orchestrator };
   }
 
   getSettings(): NakhodaSettings {
@@ -842,6 +843,8 @@ export class NakhodaHarness {
     const state = this.store.getState();
     const patch = parseSettingsPatch(body, accounts, state.spaces.map((s) => s.id), state.settings.engineSpaces);
     if (patch.workdirs) await assertWorkdirsExist(patch.workdirs, state.settings.workdirs);
+    // After the awaits: a workspace closed meanwhile must not be pinned.
+    if (patch.orchestrator) patch.orchestrator = { workspaceId: this.orchestratorCandidate(patch.orchestrator.workspaceId).id };
     state.settings = { ...state.settings, ...patch };
     this.store.scheduleSave();
     // Paths can name private folders; log which settings changed, not their values.
@@ -854,10 +857,33 @@ export class NakhodaHarness {
       ...(patch.childrenBackend === undefined ? {} : { childrenBackend: patch.childrenBackend }),
       ...(patch.childrenRemoteControl === undefined ? {} : { childrenRemoteControl: patch.childrenRemoteControl }),
       ...(patch.engineSpaces ? { engineSpaces: patch.engineSpaces } : {}),
+      ...("orchestrator" in patch ? { orchestrator: patch.orchestrator?.workspaceId ?? null } : {}),
     });
     if (patch.engineSpaces) this.hierarchy.flushQueued();
+    if ("orchestrator" in patch) this.emitOrchestrator();
     await this.refreshOps();
     return this.getSettings();
+  }
+
+  /** The pinned Orchestrator, or null. */
+  orchestrator(): Workspace | null {
+    const id = this.store.getState().settings.orchestrator?.workspaceId;
+    return (id && this.findWorkspace(id)) || null;
+  }
+
+  private orchestratorCandidate(ref: string): Workspace {
+    const ws = this.findWorkspace(ref);
+    if (!ws) throw new ValidationError(`Workspace not found: ${ref}`);
+    if (ws.engine === "shell") throw new ValidationError(`${ws.name} is a plain shell; the Orchestrator must be an agent`);
+    if (ws.parentId || ws.jobId) throw new ValidationError(`${ws.name} works for another workspace or a job; the Orchestrator must stand on its own`);
+    return ws;
+  }
+
+  /** Tells clients at once: a whole new ops snapshot can take seconds, or fail. */
+  private emitOrchestrator(): void {
+    if (!this.opsCache) return;
+    this.opsCache = { ...this.opsCache, orchestrator: this.store.getState().settings.orchestrator };
+    this.emit({ type: "ops_updated", ops: this.opsCache });
   }
 
   async refreshOps(forceWorktrees = false): Promise<OpsSnapshot> {
@@ -1793,6 +1819,13 @@ export class NakhodaHarness {
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Started on its prompt" }, "launched with a prompt");
     }
     this.store.getState().workspaces.unshift(ws);
+    // The first one made from the role becomes the Orchestrator; a pinned one is never replaced.
+    const { settings } = this.store.getState();
+    if (template?.slug === ORCHESTRATOR_SLUG && !settings.orchestrator && !ws.parentId && !ws.jobId && engine !== "shell") {
+      settings.orchestrator = { workspaceId: ws.id };
+      logEvent("info", "harness", "orchestrator_pinned", { workspaceId: ws.id });
+      this.emitOrchestrator();
+    }
     // Linked in the same step that lists it: a hook that arrives right away must find its job.
     const job = ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId) : undefined;
     if (job) {
@@ -2447,6 +2480,7 @@ export class NakhodaHarness {
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
+    if (dropLostOrchestrator(state.settings, state.workspaces)) this.emitOrchestrator();
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
 

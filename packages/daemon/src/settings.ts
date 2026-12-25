@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { BUILTIN_MODS, type AgentEngine, type BuiltinModId, type NakhodaSettings } from "@nakhoda/shared";
+import { BUILTIN_MODS, type AgentEngine, type BuiltinModId, type NakhodaSettings, type Workspace } from "@nakhoda/shared";
 import { CLAUDE_PROFILE_PATTERN, ValidationError, claudeProfileFromEngine, parseEngine } from "./runtime/engines.js";
 import { errorMessage, logEvent } from "./log.js";
 
@@ -77,7 +77,24 @@ export function normalizeSettings(raw: unknown): NakhodaSettings {
   else if (backend !== undefined) logEvent("warn", "settings", "invalid_children_backend_dropped", { type: typeof backend });
   const engineSpaces = (raw as Record<string, unknown>).engineSpaces;
   if (engineSpaces !== undefined) settings.engineSpaces = normalizeEngineSpaces(engineSpaces);
+  const orchestrator = (raw as Record<string, unknown>).orchestrator;
+  if (isOrchestrator(orchestrator)) settings.orchestrator = { workspaceId: orchestrator.workspaceId };
+  else if (orchestrator !== undefined) logEvent("warn", "settings", "invalid_orchestrator_dropped", { type: typeof orchestrator });
   return settings;
+}
+
+function isOrchestrator(value: unknown): value is { workspaceId: string } {
+  const id = (value as { workspaceId?: unknown } | null | undefined)?.workspaceId;
+  return typeof id === "string" && id !== "";
+}
+
+/** Unpins an Orchestrator whose workspace is gone; true when it did. */
+export function dropLostOrchestrator(settings: NakhodaSettings, workspaces: Pick<Workspace, "id">[]): boolean {
+  const id = settings.orchestrator?.workspaceId;
+  if (id === undefined || workspaces.some((w) => w.id === id)) return false;
+  delete settings.orchestrator;
+  logEvent("info", "settings", "orchestrator_unpinned", { workspaceId: id });
+  return true;
 }
 
 /** A damaged list stays a limit without spaces: dropping it would open the account to every space. */
@@ -107,11 +124,12 @@ function isLimitable(key: string): key is AgentEngine {
   }
 }
 
-const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl", "engineSpaces"]);
+const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl", "engineSpaces", "orchestrator"]);
 
 /**
  * Validates a settings PATCH body. `defaultClaudeAccount` takes a discovered profile name, or
  * null/"" to go back to inheriting the daemon's CLAUDE_CONFIG_DIR. `workdirs` and `engineSpaces` replace the whole value.
+ * `orchestrator` takes { workspaceId } (the caller checks the workspace), or null to unpin.
  */
 export function parseSettingsPatch(
   body: Record<string, unknown>,
@@ -136,6 +154,10 @@ export function parseSettingsPatch(
     patch.childrenBackend = backend;
   }
   if ("engineSpaces" in body) patch.engineSpaces = parseEngineSpaces(body.engineSpaces, accounts, spaceIds, stored);
+  if ("orchestrator" in body) {
+    if (body.orchestrator !== null && !isOrchestrator(body.orchestrator)) throw new ValidationError("orchestrator must be { workspaceId } or null");
+    patch.orchestrator = body.orchestrator === null ? undefined : { workspaceId: body.orchestrator.workspaceId };
+  }
   return patch;
 }
 

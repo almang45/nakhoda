@@ -132,6 +132,18 @@ node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 - **Old clients:** a `PATCH /api/crew/:id` that sets only `engine` replaces the allowlist with `[engine]`, dropping any fallbacks. Clients that know `engines` should send it instead.
 - `job add` reports back to the calling workspace (`NAKHODA_WORKSPACE`) unless `--no-parent`; `--parent TARGET` must exist, a defaulted parent that is gone is dropped.
 
+### The Orchestrator
+
+One workspace can be pinned as the **Orchestrator**, the single entry point for work. It routes: it makes requests, hands jobs to the crew and reports back (role template `orchestrator`).
+
+```bash
+nakhoda new --template orchestrator --no-parent --name orchestrator   # pinned at once when none is pinned yet
+nakhoda orchestrator [show] | pin <workspace> | unpin
+```
+
+- The pin is the setting `orchestrator.workspaceId` (`PATCH /api/settings` with `{"orchestrator": {"workspaceId": "ws-…"}}`, or `null` to unpin). It survives restarts and ends when the workspace is closed.
+- A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
+
 ### Requests and job rounds
 
 A **request** (`req-…`) groups the jobs and workspaces of one piece of work and records where it came from.

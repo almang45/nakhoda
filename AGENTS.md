@@ -109,6 +109,7 @@ nakhoda job rm job-1a2b3c4d                # archives done/failed jobs (`CrewJob
 nakhoda job prune --older-than 30d --dry-run   # `nakhoda crew --all` lists archived jobs; retry or send-back un-archives
 nakhoda request new "jobs-PROJ-123" --source jira:PROJ-123   # jobs and children started here join it (or --request <id>)
 nakhoda request ls | show <id> [--json] | link <id> pr:acme/app#7 | done|cancel <id> [summary]
+nakhoda orchestrator [show] | pin <ws> | unpin   # `settings.orchestrator.workspaceId`; `new --template orchestrator --no-parent` pins itself when none is pinned
 nakhoda ops
 nakhoda new --name fixer --worktree        # own git worktree at <repo>/.nakhoda/worktrees/fixer, branch nakhoda/fixer
 nakhoda checkpoint "$NAKHODA_WORKSPACE" "before risky change"
