@@ -3,6 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,6 +38,18 @@ function socketCommand(socketPath: string, payload: unknown): Promise<Record<str
         resolve(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
       }
     });
+  });
+}
+
+/** Sends raw bytes and resolves with the start of the answer; fetch would normalize the path first. */
+function rawRequest(port: number, head: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const conn = net.createConnection(port, "127.0.0.1", () => conn.write(`${head.join("\r\n")}\r\n\r\n`));
+    conn.once("data", (chunk) => {
+      conn.destroy();
+      resolve(chunk.toString("utf8"));
+    });
+    conn.once("error", reject);
   });
 }
 
@@ -107,6 +120,58 @@ describe("server error mapping", () => {
       "form-action": "'self'",
       "frame-ancestors": "'none'",
     });
+  });
+
+  const port = (): number => (server.httpServer.address() as AddressInfo).port;
+  const upgradeHeaders = (): string[] => [
+    "Host: localhost",
+    "Connection: Upgrade",
+    "Upgrade: websocket",
+    "Sec-WebSocket-Version: 13",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+    `Sec-WebSocket-Protocol: nakhoda.v1, token.${server.harness.store.getToken()}`,
+  ];
+
+  it.each(["//", "/%zz", "/api/workspaces/%zz"])("answers 400 to the malformed request path %s", async (target) => {
+    const answer = await rawRequest(port(), [`GET ${target} HTTP/1.1`, "Host: localhost"]);
+    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    expect(answer).toMatch(/^content-security-policy: default-src 'self'/im);
+  });
+
+  it.each(["//", "/ws/terminal/%zz"])("answers 400 to an upgrade with the malformed path %s", async (target) => {
+    const answer = await rawRequest(port(), [`GET ${target} HTTP/1.1`, ...upgradeHeaders()]);
+    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    expect(answer).toMatch(/^content-security-policy: default-src 'self'/im);
+  });
+
+  it("sends the content security policy with a refused origin", async () => {
+    const res = await api("/api/snapshot", { headers: { origin: "https://other.example.com" } });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("content-security-policy")).toContain("default-src 'self'");
+  });
+
+  it("handles a connection error on a refused upgrade", () => {
+    const socket = new PassThrough();
+    server.httpServer.emit("upgrade", { url: "/ws/events", headers: {}, socket: {} }, socket, Buffer.alloc(0));
+    expect(() => socket.emit("error", new Error("reset"))).not.toThrow();
+  });
+
+  it("handles a bad frame while the terminal is still being prepared", async () => {
+    const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
+    let prepared = (): void => undefined;
+    const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockImplementation(async () => {
+      await new Promise<void>((resolve) => (prepared = resolve));
+      return { sessionName: "s", created: false, ended: true };
+    });
+    const conn = net.createConnection(port(), "127.0.0.1");
+    conn.on("error", () => undefined);
+    conn.write(`${[`GET /ws/terminal/${ws.id} HTTP/1.1`, ...upgradeHeaders()].join("\r\n")}\r\n\r\n`);
+    await vi.waitFor(() => expect(ensure).toHaveBeenCalled());
+    // An unmasked client frame is a protocol error.
+    conn.write(Buffer.from([0x81, 0x01, 0x61]));
+    await vi.waitFor(() => expect(JSON.stringify(vi.mocked(process.stderr.write).mock.calls)).toContain("terminal_socket_error"));
+    prepared();
+    conn.destroy();
   });
 
   it("passes the picked session and the accepted risk of a resume to the harness", async () => {
