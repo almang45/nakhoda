@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
 import type { ApprovalDecision, ApprovalDecisionBody, PendingApproval } from "@nakhoda/shared";
 import { ShieldAlert } from "lucide-react";
 import { api } from "../api";
+import { renderMarkdown } from "../markdown";
 
 type Extras = Omit<ApprovalDecisionBody, "decision">;
 
@@ -15,7 +14,7 @@ const fieldCls = "w-full rounded bg-black/40 p-1.5 text-[11px] text-slate-200 pl
 /**
  * Card for a pending approval: tool permission (Allow / Always / Deny), AskUserQuestion (pick or
  * type answers) or ExitPlanMode (approve or send back). Agent text is rendered as React text, and
- * the plan as markdown sanitized with DOMPurify, never as raw HTML.
+ * the plan as markdown sanitized by renderMarkdown, never as raw HTML.
  */
 export function ApprovalPrompt({ workspaceId, approval }: { workspaceId: string; approval: PendingApproval }) {
   const [busy, setBusy] = useState(false);
@@ -142,9 +141,7 @@ function QuestionForm({ approval, busy, decide }: FormProps) {
 
 function PlanReview({ approval, busy, decide }: FormProps) {
   const [feedback, setFeedback] = useState("");
-  const html = DOMPurify.sanitize(marked.parse(approval.plan ?? "", { async: false }), {
-    USE_PROFILES: { html: true },
-  });
+  const html = renderMarkdown(approval.plan ?? "");
 
   return (
     <div className="mt-1 space-y-1.5">

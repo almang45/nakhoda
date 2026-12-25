@@ -92,6 +92,23 @@ describe("server error mapping", () => {
     expect(await res.json()).toEqual({ error: "tmux failed (exit 1): no server" });
   });
 
+  it.each(["/", "/some/client/route", "/icon.png", "/%2e%2e%2f%2e%2e%2fpackage.json"])("sends the content security policy with %s", async (pathname) => {
+    const policy = (await fetch(`${baseUrl}${pathname}`)).headers.get("content-security-policy") ?? "";
+    const directives = Object.fromEntries(policy.split("; ").map((d) => [d.split(" ")[0], d.split(" ").slice(1).join(" ")]));
+    expect(directives).toEqual({
+      "default-src": "'self'",
+      "script-src": "'self'",
+      "style-src": "'self' 'unsafe-inline'",
+      "img-src": "'self' data:",
+      "connect-src": "'self'",
+      "frame-src": "http: https:",
+      "object-src": "'none'",
+      "base-uri": "'self'",
+      "form-action": "'self'",
+      "frame-ancestors": "'none'",
+    });
+  });
+
   it("passes the picked session and the accepted risk of a resume to the harness", async () => {
     const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
     const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockResolvedValue({ sessionName: "s", created: false, ended: true });

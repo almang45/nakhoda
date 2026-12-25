@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
 import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
 import {
   Bot,
@@ -12,6 +10,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { api } from "../api";
+import { renderMarkdown } from "../markdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
@@ -187,11 +186,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
             const isUser = m.role === "user";
             const isSystem = m.role === "system";
             // Agent output is untrusted (it echoes repo files, web pages, tool results): sanitize before injecting.
-            const html = isUser
-              ? null
-              : DOMPurify.sanitize(marked.parse(m.content, { async: false }), {
-                  USE_PROFILES: { html: true },
-                });
+            const html = isUser ? null : renderMarkdown(m.content);
 
             return (
               <div
