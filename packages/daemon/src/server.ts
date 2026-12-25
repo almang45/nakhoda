@@ -67,6 +67,21 @@ const MIME: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+// Keep close to app.security.csp in src-tauri/tauri.conf.json. 'self' also covers the same-origin WebSocket under any
+// host name; style-src needs inline styles for xterm; frame-src is the side panel's browser, which only the web UI frames.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src http: https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 // Bodies are small JSON commands; memory files are the largest legitimate payload.
 const MAX_BODY_BYTES = 1024 * 1024;
 // A control-socket request is one JSON line; anything larger is a misbehaving or hostile client.
@@ -292,6 +307,7 @@ export async function startServer(options: {
     }
     // Same-origin requests and the SPA both depend on Origin, so caches must key on it.
     res.setHeader("Vary", "Origin");
+    res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
 
     if (req.method === "OPTIONS") {
       sendJson(res, isApi ? 204 : 404, {});
