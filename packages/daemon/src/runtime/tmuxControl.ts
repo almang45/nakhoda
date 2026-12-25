@@ -417,7 +417,7 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
   ws.on("message", (raw) => {
     let msg: { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
     try {
-      msg = JSON.parse(raw.toString()) as typeof msg;
+      msg = (JSON.parse(raw.toString()) ?? {}) as typeof msg;
     } catch (err) {
       log("debug", "malformed_frame", { error: errorMessage(err) });
       return;
@@ -434,10 +434,6 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
     ) {
       resize(Math.min(msg.cols as number, MAX_DIMENSION), Math.min(msg.rows as number, MAX_DIMENSION));
     }
-  });
-
-  ws.on("error", (err) => {
-    log("warn", "ws_error", { error: err.message });
   });
 
   /** Detach only: EOF on stdin makes the control client leave; the session itself is never touched. */

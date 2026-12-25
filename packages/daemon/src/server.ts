@@ -67,6 +67,21 @@ const MIME: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+// Keep close to app.security.csp in src-tauri/tauri.conf.json. 'self' also covers the same-origin WebSocket under any
+// host name; style-src needs inline styles for xterm; frame-src is the side panel's browser, which only the web UI frames.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src http: https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 // Bodies are small JSON commands; memory files are the largest legitimate payload.
 const MAX_BODY_BYTES = 1024 * 1024;
 // A control-socket request is one JSON line; anything larger is a misbehaving or hostile client.
@@ -167,7 +182,20 @@ export function parseTerminalLaunch(value: string | null): TerminalLaunch | null
 
 function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
   const text = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
-  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  // Node hands the socket over without an error listener, and the client may already be gone.
+  socket.on("error", (err) => logEvent("debug", "ws", "rejected_socket_error", { error: err.message }));
+  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`);
+}
+
+/** The request URL, or null when it cannot be parsed or percent-decoded. A path that decodes as a whole does so in each segment. */
+function parseRequestUrl(req: http.IncomingMessage, base: string): URL | null {
+  try {
+    const url = new URL(req.url || "/", base);
+    decodeURIComponent(url.pathname);
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 /** Resolve a URL path inside WEB_DIST_DIR, or null when it would escape the bundle directory. */
@@ -278,7 +306,16 @@ export async function startServer(options: {
   };
 
   const httpServer = http.createServer(async (req, res) => {
-    const url = new URL(req.url || "/", serverUrl);
+    // First, so that refused requests carry them too. Same-origin requests and the SPA both depend on Origin, so
+    // caches must key on it.
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+
+    const url = parseRequestUrl(req, serverUrl);
+    if (!url) {
+      sendJson(res, 400, { error: "Malformed request path" });
+      return;
+    }
     const pathname = url.pathname;
     const origin = req.headers.origin;
     const isApi = pathname.startsWith("/api/");
@@ -290,8 +327,6 @@ export async function startServer(options: {
       }
       applyCors(res, origin);
     }
-    // Same-origin requests and the SPA both depend on Origin, so caches must key on it.
-    res.setHeader("Vary", "Origin");
 
     if (req.method === "OPTIONS") {
       sendJson(res, isApi ? 204 : 404, {});
@@ -935,6 +970,10 @@ export async function startServer(options: {
     sessionId: string | undefined,
     unchecked: boolean
   ): Promise<void> => {
+    // The bridge listens only once the session is ready; a bad frame before that must not go unhandled.
+    ws.on("error", (err) => {
+      logEvent("warn", "ws", "terminal_socket_error", { workspaceId: wsModel.id, error: err.message });
+    });
     // The browser sends its size the moment the socket opens; hold frames until the bridge listens.
     const early: RawData[] = [];
     const hold = (data: RawData): void => {
@@ -969,7 +1008,11 @@ export async function startServer(options: {
   };
 
   httpServer.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url || "/", serverUrl);
+    const url = parseRequestUrl(req, serverUrl);
+    if (!url) {
+      rejectUpgrade(socket, 400);
+      return;
+    }
     const failure = auth.checkWebSocket(req);
     if (failure) {
       logAuthRejection({

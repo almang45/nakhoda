@@ -580,6 +580,9 @@ The daemon can spawn shells and agents, so the HTTP/WebSocket surface is locked 
   Vite dev server (`http://127.0.0.1:5173`, `http://localhost:5173`) and Tauri
   (`tauri://localhost`). Add more with
   `NAKHODA_ALLOWED_ORIGINS=https://nakhoda.example.ts.net,http://myhost:3210`.
+- **Agent-written HTML** (chat messages, plans) is reduced to plain Markdown elements: no forms, media, styles or
+  app attributes, and a remote image shows as a link. The daemon also sends a `Content-Security-Policy` that limits
+  scripts, connections and images to the app itself (plus embedded `data:` images).
 - Binding a non-loopback address logs a `non_loopback_bind` warning. Auth rejections are logged to
   stderr as JSON lines (`event: "auth_rejected"`, reason, path, origin — never the token).
 - The CLI uses the `0600` Unix control socket, which is its trust boundary; it needs no token.

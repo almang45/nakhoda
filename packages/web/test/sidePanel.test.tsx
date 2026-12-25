@@ -104,6 +104,14 @@ describe("ChatPane side panel", () => {
     expect(screen.queryByLabelText("Side panel")).toBeNull();
   });
 
+  it("shows a remote image in a message as a link that opens beside the chat", () => {
+    const messages = [{ id: "m1", role: "assistant", content: "![Chart](https://example.com/c.png)" }];
+    const { container } = render(<ChatPane workspace={{ ...workspace, messages } as unknown as Workspace} />);
+    expect(container.querySelector("img")).toBeNull();
+    fireEvent.click(screen.getByText("Chart"));
+    expect(screen.getByTitle("Browser").getAttribute("src")).toBe("https://example.com/c.png");
+  });
+
   it("leaves modifier clicks to the browser in a web tab", () => {
     render(<ChatPane workspace={workspace} />);
     const link = screen.getByText("docs");

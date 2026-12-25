@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
 import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
 import {
   Bot,
@@ -12,10 +10,11 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { api } from "../api";
+import { renderMarkdown } from "../markdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
-import { isDesktop, isPlainClick } from "../updater";
+import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 
 interface Props {
@@ -66,24 +65,10 @@ export function ChatPane({ workspace, onDelete }: Props) {
     }
   };
 
-  // Agent links must never navigate the app's own webview away: open them beside the chat instead.
-  // Delegated natively: the links live in sanitized HTML, not in React elements.
-  useEffect(() => {
-    const el = transcriptRef.current;
-    if (!el) return;
-    const onClick = (e: MouseEvent) => {
-      const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
-      // In a browser tab, Cmd/Ctrl-click keeps its usual "open in new tab".
-      if (!link || (!isDesktop() && !isPlainClick(e))) return;
-      const href = link.getAttribute("href") ?? "";
-      if (href.startsWith("#")) return;
-      e.preventDefault();
-      const view = sideViewFor(href);
-      if (view) setSide(view);
-    };
-    el.addEventListener("click", onClick);
-    return () => el.removeEventListener("click", onClick);
-  }, []);
+  useAgentLinks(transcriptRef, (href) => {
+    const view = sideViewFor(href);
+    if (view) setSide(view);
+  });
 
   return (
     <div className="flex h-full bg-[#0b0e14]">
@@ -187,13 +172,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
             const isUser = m.role === "user";
             const isSystem = m.role === "system";
             // Agent output is untrusted (it echoes repo files, web pages, tool results): sanitize before injecting.
-            const html = isUser
-              ? null
-              : DOMPurify.sanitize(marked.parse(m.content, { async: false }), {
-                  USE_PROFILES: { html: true },
-                  // No data-*: the app finds its own elements by them (data-pane decides what Ctrl+C reaches).
-                  ALLOW_DATA_ATTR: false,
-                });
+            const html = isUser ? null : renderMarkdown(m.content);
 
             return (
               <div
