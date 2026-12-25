@@ -63,6 +63,12 @@ describe("renderMarkdown", () => {
     expect(html).toContain("Send");
   });
 
+  it("lets no other input in after a checkbox, in the same text or the next", () => {
+    const source = '<input type="checkbox"><input type="text"><input><input type="submit">';
+    expect(renderMarkdown(source).match(/<input/g)).toHaveLength(1);
+    expect(renderMarkdown('<input type="text">')).not.toContain("<input");
+  });
+
   it("drops attributes the app uses for its own elements", () => {
     expect(renderMarkdown('<div class="a" id="b" style="color:red" data-c="d" aria-label="e" role="alert" name="f" title="ok">x</div>')).toBe(
       '<div title="ok">x</div>'
