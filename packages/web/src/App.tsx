@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { ORCHESTRATOR_SLUG } from "@nakhoda/shared";
 import type {
+  ClosedWorkspace,
   CrewJob,
   CrewMember,
   NotificationToast,
@@ -38,7 +39,7 @@ import { EngineSelect, engineBlocked, useEngineChoice } from "./components/Engin
 import { WorkdirInput } from "./components/WorkdirInput";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { HerdrImportDialog } from "./components/HerdrImportDialog";
-import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
+import { BackgroundAgentsDialog, ago } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
@@ -74,6 +75,7 @@ import {
   onMenuEvent,
   onOpenSettings,
 } from "./updater";
+import { ClosedList } from "./components/ClosedList";
 import { CloseOrchestratorDialog } from "./components/CloseOrchestratorDialog";
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
@@ -94,6 +96,17 @@ const IS_MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.userA
 const DEFAULT_KEYMAP = defaultKeymap(IS_MAC, isDesktop());
 const MENU_CHORDS: ReadonlySet<string> = isDesktop() && IS_MAC ? MAC_MENU_CHORDS : new Set();
 const NO_OVERRIDES: KeymapState = { bindings: {}, issues: [] };
+
+/** `reopen`: a button that reopens this closed workspace; `unchecked` once the user was told that its session may be open elsewhere. */
+type UiToast = NotificationToast & { reopen?: { id: string; unchecked?: boolean } };
+/** Long enough to notice a close by mistake. */
+const REOPEN_TOAST_MS = 15_000;
+
+const PALETTE_TEXT: Record<PaletteMode, { title: string; placeholder: string }> = {
+  actions: { title: "Command palette", placeholder: "Type a command…" },
+  workspaces: { title: "Go to workspace", placeholder: "Workspace name or space…" },
+  closed: { title: "Reopen a closed workspace", placeholder: "Workspace name or folder…" },
+};
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
 
@@ -149,7 +162,8 @@ export function App() {
   const [ops, setOps] = useState<OpsSnapshot | null>(null);
   const accounts = useMemo(() => ops?.accountGuard.availableAccounts ?? [], [ops]);
   const defaultAccount = ops?.accountGuard.defaultAccount ?? null;
-  const [toasts, setToasts] = useState<NotificationToast[]>([]);
+  const [toasts, setToasts] = useState<UiToast[]>([]);
+  const [closed, setClosed] = useState<ClosedWorkspace[]>([]);
   // keymap.json as the daemon read it; an older daemon sends none, so the defaults apply.
   const [keymapFile, setKeymapFile] = useState<KeymapState>(NO_OVERRIDES);
   const keymap = useMemo(() => resolveKeymap(DEFAULT_KEYMAP, keymapFile.bindings, MENU_CHORDS), [keymapFile]);
@@ -352,6 +366,7 @@ export function App() {
           setSchedules(msg.schedules);
           setOps(msg.ops);
           setKeymapFile(msg.keymap ?? NO_OVERRIDES);
+          setClosed(msg.closed ?? []);
           setActiveId((prev) => prev || firstRoot(msg.workspaces)?.id || null);
         } else if (msg.type === "workspace_updated") {
           setWorkspaces((prev) => {
@@ -364,6 +379,8 @@ export function App() {
           setWorkspaces((prev) => prev.filter((w) => w.id !== msg.id));
           setActiveId((prev) => (prev === msg.id ? null : prev));
           setSecondaryId((prev) => (prev === msg.id ? null : prev));
+        } else if (msg.type === "closed_updated") {
+          setClosed(msg.closed);
         } else if (msg.type === "keymap_updated") {
           setKeymapFile({ bindings: msg.bindings, issues: msg.issues });
         } else if (msg.type === "spaces_updated") {
@@ -569,7 +586,7 @@ export function App() {
     });
   };
 
-  const pushToast = (toast: Omit<NotificationToast, "timestamp">, ttlMs = 5000) => {
+  const pushToast = (toast: Omit<UiToast, "timestamp">, ttlMs = 5000) => {
     setToasts((prev) => [{ ...toast, timestamp: Date.now() }, ...prev].slice(0, 4));
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
   };
@@ -580,10 +597,31 @@ export function App() {
     );
   };
 
+  const reopens = useInFlight();
+  const reopenWorkspace = (id: string, unchecked = false) =>
+    reopens.run(id, async () => {
+      // The offer made on close, or the question below: answered now.
+      setToasts((prev) => prev.filter((t) => t.id !== `closed-${id}`));
+      try {
+        const { workspace, warnings } = await api.reopenWorkspace(id, unchecked);
+        openWorkspace(workspace);
+        if (warnings.length > 0) {
+          pushToast({ id: `reopened-${workspace.id}`, title: `Reopened ${workspace.name}, with something missing`, body: warnings.join(". "), level: "warning" }, REOPEN_TOAST_MS);
+        }
+      } catch (err) {
+        const body = err instanceof Error ? err.message : String(err);
+        const reopen = (err as { code?: string }).code === "session_unchecked" ? { id, unchecked: true } : undefined;
+        pushToast({ id: `closed-${id}`, title: "Could not reopen workspace", body, level: "error", reopen }, REOPEN_TOAST_MS);
+      }
+    });
+
   const [confirmClose, setConfirmClose] = useState<{ id: string; impact: string } | null>(null);
   const closeWorkspace = async (id: string, force = false) => {
+    const ws = workspaces.find((w) => w.id === id);
     try {
-      await api.deleteWorkspace(id, force);
+      const { reopenable } = await api.deleteWorkspace(id, force);
+      if (!reopenable) return;
+      pushToast({ id: `closed-${id}`, title: `Closed ${ws ? workspaceLabel(ws) : id}`, body: "Its Claude session is kept.", level: "info", reopen: { id } }, REOPEN_TOAST_MS);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if ((err as { code?: string }).code === "orchestrator_pinned") setConfirmClose({ id, impact: message });
@@ -660,6 +698,7 @@ export function App() {
     if (palette === null) paletteReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPalette({ mode, actions: mode === "actions" ? actions : [] });
   };
+  const reopenable = closed.filter((c) => !c.worktreeGone);
   const focusedWs = nav === "workspace" ? workspaces.find((w) => w.id === focusedId) : undefined;
   useEffect(() => {
     actionCtx.current = {
@@ -667,6 +706,7 @@ export function App() {
       jumpToUrgent,
       newWorkspace: openNewWorkspace,
       closeWorkspace: closeActive,
+      canReopen: () => reopenable.length > 0,
       canOrchestrate: () => focusedWs !== undefined && canOrchestrate(focusedWs),
       toggleOrchestrator: () => {
         if (focusedWs) setOrchestrator(focusedWs.id === orchestratorId ? null : focusedWs);
@@ -701,11 +741,25 @@ export function App() {
     // Its terminal was replaced meanwhile. Flushed, so focus lands before the item runs and may move it on.
     else if (focusedId) flushSync(() => pickFocus(focusedId));
   };
+  const paletteItems = ({ mode, actions }: { mode: PaletteMode; actions: PaletteItem[] }): PaletteItem[] => {
+    if (mode === "actions") return actions;
+    if (mode === "closed") return reopenable.map((c) => ({ id: c.id, label: c.name, detail: `${c.cwd} · closed ${ago(c.closedAt)}` }));
+    return workspaces.map((w) => ({
+      id: w.id,
+      label: workspaceLabel(w),
+      detail: spaces.find((s) => s.id === w.spaceId)?.name,
+      dot: statusDotClass(w),
+    }));
+  };
   const runPaletteItem = (item: PaletteItem) => {
     const mode = palette?.mode;
     closePalette();
     if (mode === "workspaces") {
       openWorkspace(item.id);
+      return;
+    }
+    if (mode === "closed") {
+      void reopenWorkspace(item.id);
       return;
     }
     const { action, arg } = splitBindingKey(item.id);
@@ -856,6 +910,7 @@ export function App() {
               onOrchestrator={setOrchestrator}
             />
           )}
+          <ClosedList closed={closed} pending={reopens.pending} onReopen={(id) => void reopenWorkspace(id)} />
         </div>
 
         {/* Secondary navigation, kept at the bottom so the workspace list sits right under the main views */}
@@ -1202,18 +1257,8 @@ export function App() {
         <CommandPalette
           // A new mode starts with an empty filter.
           key={palette.mode}
-          title={palette.mode === "workspaces" ? "Go to workspace" : "Command palette"}
-          placeholder={palette.mode === "workspaces" ? "Workspace name or space…" : "Type a command…"}
-          items={
-            palette.mode === "workspaces"
-              ? workspaces.map((w) => ({
-                  id: w.id,
-                  label: workspaceLabel(w),
-                  detail: spaces.find((s) => s.id === w.spaceId)?.name,
-                  dot: statusDotClass(w),
-                }))
-              : palette.actions
-          }
+          {...PALETTE_TEXT[palette.mode]}
+          items={paletteItems(palette)}
           onRun={runPaletteItem}
           onClose={closePalette}
         />
@@ -1236,7 +1281,21 @@ export function App() {
               <Bell className="h-3.5 w-3.5 text-indigo-400" />
               {t.title}
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{t.body}</p>
+            {/* The reason of a refusal has to be readable in full. */}
+            <p className={`mt-0.5 text-[11px] text-slate-400 ${t.id.startsWith("closed-") ? "" : "line-clamp-2"}`}>{t.body}</p>
+            {t.reopen && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (t.reopen) void reopenWorkspace(t.reopen.id, t.reopen.unchecked);
+                }}
+                disabled={reopens.pending !== null}
+                className="mt-2 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-60"
+              >
+                {t.reopen.unchecked ? "Reopen anyway" : "Reopen"}
+              </button>
+            )}
           </div>
         ))}
       </div>

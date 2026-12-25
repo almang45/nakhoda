@@ -8,6 +8,7 @@ export interface ActionContext {
   jumpToUrgent(): void;
   newWorkspace(): void;
   closeWorkspace(): void;
+  canReopen(): boolean;
   canOrchestrate(): boolean;
   toggleOrchestrator(): void;
   canSelectSpace(digit: number): boolean;
@@ -26,7 +27,7 @@ export interface ActionContext {
   paletteOpen(): boolean;
 }
 
-export type PaletteMode = "actions" | "workspaces";
+export type PaletteMode = "actions" | "workspaces" | "closed";
 
 /** A web UI action (not a mod action: those are argv templates the daemon runs). */
 export interface UiAction {
@@ -46,6 +47,12 @@ export const UI_ACTIONS: Record<UiActionId, UiAction> = {
   "workspace.new": { title: "New agent or terminal", group: "Workspace", run: (ctx) => ctx.newWorkspace() },
   "workspace.close": { title: "Close workspace", group: "Workspace", run: (ctx) => ctx.closeWorkspace() },
   "workspace.pick": { title: "Go to workspace…", group: "Workspace", run: (ctx) => ctx.openPalette("workspaces") },
+  "workspace.reopen": {
+    title: "Reopen a closed workspace…",
+    group: "Workspace",
+    run: (ctx) => ctx.openPalette("closed"),
+    enabled: (ctx) => ctx.canReopen(),
+  },
   "workspace.orchestrator": {
     title: "Pin or unpin this workspace as the Orchestrator",
     group: "Workspace",

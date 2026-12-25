@@ -34,6 +34,7 @@ import type {
   TranscriptSearchHit,
   UsageReport,
   Workspace,
+  ReopenResult,
   WorkspaceRemovalResult,
 } from "@nakhoda/shared";
 import { UnauthorizedError, authHeaders, markAuthorized, markUnauthorized } from "./auth";
@@ -151,6 +152,10 @@ export const api = {
     req<WorkspaceRemovalResult>(`/api/workspaces/${encodeURIComponent(id)}${force ? "?force=1" : ""}`, {
       method: "DELETE",
     }),
+
+  /** Rejects with code "session_unchecked" when nobody could say whether its session is open elsewhere, unless `unchecked` is set. */
+  reopenWorkspace: (id: string, unchecked = false) =>
+    req<ReopenResult>(`/api/closed/${encodeURIComponent(id)}/reopen`, { method: "POST", body: JSON.stringify({ unchecked }) }),
 
   listCheckpoints: (id: string) =>
     req<Checkpoint[]>(`/api/workspaces/${encodeURIComponent(id)}/checkpoints`),

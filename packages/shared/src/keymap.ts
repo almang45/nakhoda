@@ -9,6 +9,7 @@ export const ACTION_IDS = [
   "workspace.new",
   "workspace.close",
   "workspace.pick",
+  "workspace.reopen",
   "workspace.orchestrator",
   "space.select",
   "view.split.toggle",
