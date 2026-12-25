@@ -1277,8 +1277,9 @@ async function handleSocketCommand(
     case "orchestrator.show":
       return harness.orchestrator();
     case "orchestrator.pin": {
-      const target = optionalString(args.target);
-      await harness.updateSettings({ orchestrator: target ? { workspaceId: target } : null });
+      // Only a missing target unpins; anything else is checked with the setting.
+      const target = args.target ?? null;
+      await harness.updateSettings({ orchestrator: target === null ? null : { workspaceId: target } });
       return harness.orchestrator();
     }
     case "schedule.list":

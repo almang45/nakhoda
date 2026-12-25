@@ -159,8 +159,11 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await sock("orchestrator.show", {})).data).toBeNull();
     expect((await sock("orchestrator.pin", { target: "lead" })).data).toMatchObject({ id: lead.id });
     expect((await sock("orchestrator.pin", { target: shell.id })).error).toMatch(/plain shell/);
+    for (const target of [123, "", " ", false, {}]) expect((await sock("orchestrator.pin", { target })).ok).toBe(false);
     expect((await sock("orchestrator.show", {})).data).toMatchObject({ id: lead.id });
     expect((await sock("orchestrator.pin", {})).data).toBeNull();
+    await sock("orchestrator.pin", { target: "lead" });
+    expect((await sock("orchestrator.pin", { target: null })).data).toBeNull();
   });
 
   it("exposes new/checkpoint/checkpoints/rollback/kill/job.add on the control socket", async () => {

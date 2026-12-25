@@ -860,6 +860,7 @@ export class NakhodaHarness {
       ...("orchestrator" in patch ? { orchestrator: patch.orchestrator?.workspaceId ?? null } : {}),
     });
     if (patch.engineSpaces) this.hierarchy.flushQueued();
+    if ("orchestrator" in patch) this.emitOrchestrator();
     await this.refreshOps();
     return this.getSettings();
   }
@@ -878,7 +879,7 @@ export class NakhodaHarness {
     return ws;
   }
 
-  /** The setting changed outside updateSettings, which waits for a whole new ops snapshot. */
+  /** Tells clients at once: a whole new ops snapshot can take seconds, or fail. */
   private emitOrchestrator(): void {
     if (!this.opsCache) return;
     this.opsCache = { ...this.opsCache, orchestrator: this.store.getState().settings.orchestrator };

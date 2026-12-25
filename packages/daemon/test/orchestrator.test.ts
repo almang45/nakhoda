@@ -62,6 +62,18 @@ describe("the pinned Orchestrator", () => {
     expect(harness.orchestrator()).toBeNull();
   });
 
+  it("tells clients about a pin and an unpin before the ops snapshot, also when that fails", async () => {
+    const ws = await create();
+    await harness.refreshOps();
+    const pins: Array<string | undefined> = [];
+    harness.subscribe((e) => e.type === "ops_updated" && pins.push(e.ops.orchestrator?.workspaceId));
+    vi.mocked(harness.ops.snapshot).mockRejectedValue(new Error("kubectl timed out"));
+    await expect(pin(ws.id)).rejects.toThrow(/kubectl/);
+    expect(pins).toEqual([ws.id]);
+    await expect(harness.updateSettings({ orchestrator: null })).rejects.toThrow(/kubectl/);
+    expect(pins).toEqual([ws.id, undefined]);
+  });
+
   it("is unpinned when its workspace is killed, and clients are told", async () => {
     const ws = await create();
     const other = await create();
