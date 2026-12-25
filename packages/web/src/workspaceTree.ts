@@ -36,6 +36,18 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
   return rows;
 }
 
+/** What the daemon accepts as the Orchestrator: an agent that stands on its own. */
+export const canOrchestrate = (w: Workspace): boolean => w.engine !== "shell" && !w.parentId && !w.jobId;
+
+/** Takes the row of `id` out with the child rows shown under it, for the top of the sidebar. */
+export function splitPinned(rows: WorkspaceTreeRow[], id: string | undefined): { pinned: WorkspaceTreeRow[]; rest: WorkspaceTreeRow[] } {
+  const start = rows.findIndex((r) => r.workspace.id === id);
+  if (start < 0) return { pinned: [], rest: rows };
+  const next = rows.findIndex((r, i) => i > start && r.depth <= rows[start].depth);
+  const end = next < 0 ? rows.length : next;
+  return { pinned: rows.slice(start, end), rest: [...rows.slice(0, start), ...rows.slice(end)] };
+}
+
 /** The workspace to show when none was picked: child agents are hidden by default, so a root comes first. */
 export function firstRoot(list: Workspace[]): Workspace | undefined {
   return list.find((w) => !w.parentId) ?? list[0];

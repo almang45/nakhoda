@@ -11,6 +11,7 @@ vi.mock("../src/api", () => ({
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
     createWorkspace: vi.fn(async (p: { space?: string }) => ({ id: "ws-new", name: "new", spaceId: p.space ?? null })),
     moveWorkspaceToSpace: vi.fn(async () => []),
+    setOrchestrator: vi.fn(async () => ({})),
     createSpace: vi.fn(),
     updateSpace: vi.fn(),
     deleteSpace: vi.fn(),
@@ -425,6 +426,78 @@ describe("App spaces", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
     expect(api.moveWorkspaceToSpace).toHaveBeenCalledWith("a", "sp-1");
     expect(await screen.findByText("Could not move workspace")).toBeTruthy();
+  });
+
+  it("keeps the pinned Orchestrator and its children on top, in the order Alt+Down walks", async () => {
+    window.localStorage.setItem("nakhoda.expandedTrees", '["lead"]');
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '["none"]');
+    render(<App />);
+    const list = [ws("a", { spaceId: "sp-1" }), ws("lead"), ws("kid", { parentId: "lead" }), ws("z")];
+    const order = () => [...sidebar().querySelectorAll("[data-workspace-id]")].map((e) => e.getAttribute("data-workspace-id"));
+    FakeSocket.last?.emit(snapshot(list, [work]));
+    expect(order()).toEqual(["a"]);
+    const ops = { orchestrator: { workspaceId: "lead" }, accountGuard: { availableAccounts: [] }, andon: {} };
+    FakeSocket.last?.emit({ type: "ops_updated", ops: ops as never });
+    expect(order()).toEqual(["lead", "kid", "a"]);
+    fireEvent.click(within(sidebar()).getByText("lead"));
+    fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    expect(screen.getByTestId("pane").textContent).toBe("kid");
+    fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    expect(screen.getByTestId("pane").textContent).toBe("a");
+
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "lead" });
+    expect(order()).toEqual(["a"]);
+  });
+
+  it("pins from the context menu and toasts a refusal", async () => {
+    vi.mocked(api.setOrchestrator).mockRejectedValueOnce(new Error("plain shell"));
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], [work]));
+    fireEvent.contextMenu(within(sidebar()).getByText("a"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Make this the Orchestrator" }));
+    expect(api.setOrchestrator).toHaveBeenCalledWith("a");
+    expect(await screen.findByText("Could not change the Orchestrator")).toBeTruthy();
+  });
+
+  /** Opens the command palette; null when it does not list the pin action. */
+  const offered = () => {
+    fireEvent.keyDown(window, { key: "P", code: "KeyP", altKey: true, shiftKey: true });
+    // Settings lists the same titles in its keymap.
+    const palette = within(screen.getByRole("listbox", { name: "Command palette" }));
+    expect(palette.getByText("Next workspace")).toBeTruthy();
+    return palette.queryByText("Pin or unpin this workspace as the Orchestrator");
+  };
+
+  it("pins the focused pane of a split view from the command palette", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" }), ws("b", { engine: "claude" })], []));
+    fireEvent.click(screen.getByText("toggle split"));
+    fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
+    expect(focusOf()).toEqual(["a:null", "b:1"]);
+    fireEvent.click(offered()!);
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith("b");
+  });
+
+  it("does not offer the pin action while Settings is open", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" })], []));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
+    expect(offered()).toBeNull();
+  });
+
+  it("pins and unpins the open workspace from the command palette, but offers it for no shell", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" }), ws("sh", { engine: "shell" })], [work]));
+    fireEvent.click(within(sidebar()).getByText("a"));
+    fireEvent.click(offered()!);
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith("a");
+    const ops = { orchestrator: { workspaceId: "a" }, accountGuard: { availableAccounts: [] }, andon: {} };
+    FakeSocket.last?.emit({ type: "ops_updated", ops: ops as never });
+    fireEvent.click(offered()!);
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith(null);
+    fireEvent.click(within(sidebar()).getByText("sh"));
+    expect(offered()).toBeNull();
   });
 
   it("opens the space dialog for new and existing spaces", () => {

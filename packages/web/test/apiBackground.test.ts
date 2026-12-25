@@ -30,3 +30,18 @@ describe("keymap API", () => {
     expect(calls[3][1]).toMatchObject({ method: "POST" });
   });
 });
+
+describe("Orchestrator API", () => {
+  it("pins a workspace and unpins with null", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.setOrchestrator("ws-1");
+    await api.setOrchestrator(null);
+    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
+    expect(calls[0][0]).toMatch(/\/api\/settings$/);
+    expect(calls.map((c) => [c[1].method, c[1].body])).toEqual([
+      ["PATCH", JSON.stringify({ orchestrator: { workspaceId: "ws-1" } })],
+      ["PATCH", JSON.stringify({ orchestrator: null })]
+    ]);
+  });
+});

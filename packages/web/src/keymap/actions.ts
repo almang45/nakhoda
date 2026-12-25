@@ -8,6 +8,8 @@ export interface ActionContext {
   jumpToUrgent(): void;
   newWorkspace(): void;
   closeWorkspace(): void;
+  canOrchestrate(): boolean;
+  toggleOrchestrator(): void;
   canSelectSpace(digit: number): boolean;
   selectSpace(digit: number): void;
   toggleSplit(): void;
@@ -44,6 +46,12 @@ export const UI_ACTIONS: Record<UiActionId, UiAction> = {
   "workspace.new": { title: "New agent or terminal", group: "Workspace", run: (ctx) => ctx.newWorkspace() },
   "workspace.close": { title: "Close workspace", group: "Workspace", run: (ctx) => ctx.closeWorkspace() },
   "workspace.pick": { title: "Go to workspace…", group: "Workspace", run: (ctx) => ctx.openPalette("workspaces") },
+  "workspace.orchestrator": {
+    title: "Pin or unpin this workspace as the Orchestrator",
+    group: "Workspace",
+    run: (ctx) => ctx.toggleOrchestrator(),
+    enabled: (ctx) => ctx.canOrchestrate(),
+  },
   "space.select": {
     title: "Show space",
     group: "Spaces",

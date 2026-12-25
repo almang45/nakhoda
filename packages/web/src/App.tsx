@@ -41,7 +41,7 @@ import { BackgroundAgentsDialog } from "./components/BackgroundAgentsDialog";
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { firstRoot, flattenWorkspaceTree, foldWorkspaceTree } from "./workspaceTree";
+import { canOrchestrate, firstRoot, flattenWorkspaceTree, foldWorkspaceTree, splitPinned } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { SpaceSelect, knownSpace } from "./components/SpaceSelect";
@@ -157,6 +157,9 @@ export function App() {
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
   // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
   const [focusPick, setFocusPick] = useState<{ id: string | null; n: number }>({ id: null, n: 0 });
+  /** The pane last clicked or typed in. Apart from focusPick, whose change makes a terminal take the cursor. */
+  const [usedPane, setUsedPane] = useState<string | null>(null);
+  const restoringFocus = useRef(false);
   const lastTerminalInput = useRef<HTMLElement | null>(null);
   const [showCrewJobs, setShowCrewJobs] = useState(loadShowCrewJobs);
   const [collapsedSpaces, setCollapsedSpaces] = useState(loadCollapsedSpaces);
@@ -192,16 +195,18 @@ export function App() {
       w.id === shownSecondaryId
   );
   const crewJobCount = useMemo(() => allRows.filter((r) => r.depth === 0 && r.workspace.jobId).length, [allRows]);
-  // Sidebar rendering and Alt+Up/Down must walk the same order: the pre-order tree, sectioned by space when grouped.
-  const treeRows = useMemo(
-    () =>
-      groupedBySpace
-        ? groupRowsBySpace(sidebarRows, spaces)
-            .filter((section) => !collapsedSpaces.has(section.key))
-            .flatMap((section) => section.rows)
-        : sidebarRows,
-    [sidebarRows, groupedBySpace, spaces, collapsedSpaces]
-  );
+  // Its subtree stays with it, above the space sections and never folded with them.
+  const orchestratorId = ops?.orchestrator?.workspaceId;
+  const { pinned: pinnedRows, rest: otherRows } = splitPinned(sidebarRows, orchestratorId);
+  // Sidebar rendering and Alt+Up/Down must walk the same order: the Orchestrator, then the pre-order tree, sectioned by space when grouped.
+  const treeRows = [
+    ...pinnedRows,
+    ...(groupedBySpace
+      ? groupRowsBySpace(otherRows, spaces)
+          .filter((section) => !collapsedSpaces.has(section.key))
+          .flatMap((section) => section.rows)
+      : otherRows),
+  ];
   const toggleSpaceSection = (key: string) => setCollapsedSpaces((prev) => toggled(prev, key));
   const toggleTree = (id: string) => setExpandedTrees((prev) => toggled(prev, id));
   const toggleCrewJobs = () => setShowCrewJobs((prev) => !prev);
@@ -392,11 +397,31 @@ export function App() {
     const onFocusIn = (e: FocusEvent) => {
       if (e.target instanceof HTMLElement && e.target.matches(TERMINAL_INPUT)) lastTerminalInput.current = e.target;
     };
+    let lastFocused: EventTarget | null = null;
+    // Both: a click on plain text in a chat focuses nothing, and Tab clicks nothing.
+    const onUse = (e: Event) => {
+      if (e.type === "focusin") {
+        // The window itself got focus back: the cursor returns to where it was, nobody chose that pane again.
+        if (e.target === lastFocused) return;
+        lastFocused = e.target;
+      }
+      const pane = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-pane]") : null;
+      if (pane?.dataset.pane && !restoringFocus.current) setUsedPane(pane.dataset.pane);
+    };
     document.addEventListener("focusin", onFocusIn);
-    return () => document.removeEventListener("focusin", onFocusIn);
+    document.addEventListener("focusin", onUse);
+    document.addEventListener("pointerdown", onUse, true);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusin", onUse);
+      document.removeEventListener("pointerdown", onUse, true);
+    };
   }, []);
 
-  const pickFocus = useCallback((id: string) => setFocusPick((p) => ({ id, n: p.n + 1 })), []);
+  const pickFocus = useCallback((id: string) => {
+    setUsedPane(null);
+    setFocusPick((p) => ({ id, n: p.n + 1 }));
+  }, []);
   const showWorkspace = useCallback(
     (id: string) => {
       setActiveId(id);
@@ -509,6 +534,11 @@ export function App() {
     focusPick.id !== null && (focusPick.id === activeWs?.id || (splitMode && focusPick.id === secondaryWs?.id))
       ? focusPick.id
       : (activeWs?.id ?? null);
+  const usedPaneShown = nav === "workspace" && usedPane !== null && (usedPane === activeWs?.id || (splitMode && usedPane === secondaryWs?.id));
+  // Forgotten once off screen, so a pane that comes back is not acted on by surprise.
+  if (usedPane !== null && !usedPaneShown) setUsedPane(null);
+  /** The workspace that focus actions, the pin and Ctrl+C work on. */
+  const focusedId = usedPaneShown ? usedPane : focusTargetId;
 
   const daemonAccount = ops?.accountGuard.activeAccount ?? null;
   // The chip follows the panes on screen; off the workspace view it shows where new launches go.
@@ -537,6 +567,12 @@ export function App() {
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
   };
 
+  const setOrchestrator = (w: Workspace | null) => {
+    api.setOrchestrator(w?.id ?? null).catch((err: unknown) =>
+      pushToast({ id: `orchestrator-${Date.now()}`, title: "Could not change the Orchestrator", body: err instanceof Error ? err.message : String(err), level: "error" })
+    );
+  };
+
   // ⌘W closes what Escape would (popups, then views); closing an agent takes a second press within 3 s, since it stops the agent.
   const closeArmed = useRef<{ id: string; at: number } | null>(null);
   const closeActive = () => {
@@ -559,7 +595,7 @@ export function App() {
   };
   const otherPaneId = () => {
     if (nav !== "workspace" || !splitMode || !activeWs || !secondaryWs) return null;
-    return focusTargetId === activeWs.id ? secondaryWs.id : activeWs.id;
+    return focusedId === activeWs.id ? secondaryWs.id : activeWs.id;
   };
   const hint = (key: string) => chordHint(keymap, key, IS_MAC);
   const [urgentHint, prevHint, nextHint, spaceHint] = ["workspace.urgent", "workspace.prev", "workspace.next", "space.select:1"].map(hint);
@@ -608,12 +644,17 @@ export function App() {
     if (palette === null) paletteReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPalette({ mode, actions: mode === "actions" ? actions : [] });
   };
+  const focusedWs = nav === "workspace" ? workspaces.find((w) => w.id === focusedId) : undefined;
   useEffect(() => {
     actionCtx.current = {
       moveWorkspace,
       jumpToUrgent,
       newWorkspace: openNewWorkspace,
       closeWorkspace: closeActive,
+      canOrchestrate: () => focusedWs !== undefined && canOrchestrate(focusedWs),
+      toggleOrchestrator: () => {
+        if (focusedWs) setOrchestrator(focusedWs.id === orchestratorId ? null : focusedWs);
+      },
       canSelectSpace: (digit) => filterForDigit(digit, spaces) !== null,
       selectSpace,
       toggleSplit,
@@ -621,7 +662,7 @@ export function App() {
       focusOther,
       terminalTarget,
       openFind: (id) => getPane(id)?.openFind(),
-      interruptTarget: () => (nav === "workspace" ? focusTargetId : null),
+      interruptTarget: () => (nav === "workspace" ? focusedId : null),
       interrupt,
       navigate,
       openPalette,
@@ -635,9 +676,14 @@ export function App() {
     // Unmounted now, so its Escape entry is gone before the item runs: ⌘W would otherwise just close the palette again.
     flushSync(() => setPalette(null));
     const back = paletteReturn.current;
-    if (back?.isConnected) back.focus();
+    if (back?.isConnected) {
+      // The cursor may have stayed in another pane than the one picked since; giving it back picks nothing.
+      restoringFocus.current = true;
+      back.focus();
+      restoringFocus.current = false;
+    }
     // Its terminal was replaced meanwhile. Flushed, so focus lands before the item runs and may move it on.
-    else if (focusTargetId) flushSync(() => pickFocus(focusTargetId));
+    else if (focusedId) flushSync(() => pickFocus(focusedId));
   };
   const runPaletteItem = (item: PaletteItem) => {
     const mode = palette?.mode;
@@ -779,7 +825,8 @@ export function App() {
             </div>
           ) : (
             <WorkspaceList
-              rows={sidebarRows}
+              pinned={pinnedRows}
+              rows={otherRows}
               spaces={spaces}
               grouped={groupedBySpace}
               collapsed={collapsedSpaces}
@@ -790,6 +837,7 @@ export function App() {
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}
               onSelect={handleSelectWorkspace}
               onMove={moveToSpace}
+              onOrchestrator={setOrchestrator}
             />
           )}
         </div>
@@ -925,15 +973,17 @@ export function App() {
               />
             ) : splitMode ? (
               <div className="grid h-full grid-cols-2 divide-x divide-slate-800">
-                <div className="min-w-0 h-full overflow-hidden">
+                <div data-pane={activeWs?.id} className="min-w-0 h-full overflow-hidden">
                   {renderWorkspacePane(activeWs)}
                 </div>
-                <div className="min-w-0 h-full overflow-hidden">
+                <div data-pane={secondaryWs?.id} className="min-w-0 h-full overflow-hidden">
                   {renderWorkspacePane(secondaryWs)}
                 </div>
               </div>
             ) : (
-              renderWorkspacePane(activeWs)
+              <div data-pane={activeWs?.id} className="h-full">
+                {renderWorkspacePane(activeWs)}
+              </div>
             )}
           </main>
 

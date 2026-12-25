@@ -40,11 +40,12 @@ describe("ApprovalPrompt", () => {
   });
 
   it("sends a plan back with feedback and never renders its HTML unsanitized", () => {
-    const approval: PendingApproval = { ...base, toolName: "ExitPlanMode", kind: "plan", plan: "# Plan\n<img src=x onerror=alert(1)>\n\n![Chart](https://example.com/c.png)" };
+    const approval: PendingApproval = { ...base, toolName: "ExitPlanMode", kind: "plan", plan: "# Plan\n<img src=x onerror=alert(1)>\n<p data-pane=\"w2\">Details</p>\n\n![Chart](https://example.com/c.png)" };
     const { container } = render(<ApprovalPrompt workspaceId="w1" approval={approval} />);
     expect(container.querySelector("h1")?.textContent).toBe("Plan");
     expect(container.innerHTML).not.toContain("onerror");
     expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText("Details").hasAttribute("data-pane")).toBe(false);
     expect(screen.getByText("Chart").getAttribute("href")).toBe("https://example.com/c.png");
 
     fireEvent.change(screen.getByLabelText("Feedback for sending the plan back"), { target: { value: "split step 2" } });
