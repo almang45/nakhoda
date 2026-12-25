@@ -14,7 +14,7 @@ import { renderMarkdown } from "../markdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
-import { isDesktop, isPlainClick } from "../updater";
+import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 
 interface Props {
@@ -65,24 +65,10 @@ export function ChatPane({ workspace, onDelete }: Props) {
     }
   };
 
-  // Agent links must never navigate the app's own webview away: open them beside the chat instead.
-  // Delegated natively: the links live in sanitized HTML, not in React elements.
-  useEffect(() => {
-    const el = transcriptRef.current;
-    if (!el) return;
-    const onClick = (e: MouseEvent) => {
-      const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
-      // In a browser tab, Cmd/Ctrl-click keeps its usual "open in new tab".
-      if (!link || (!isDesktop() && !isPlainClick(e))) return;
-      const href = link.getAttribute("href") ?? "";
-      if (href.startsWith("#")) return;
-      e.preventDefault();
-      const view = sideViewFor(href);
-      if (view) setSide(view);
-    };
-    el.addEventListener("click", onClick);
-    return () => el.removeEventListener("click", onClick);
-  }, []);
+  useAgentLinks(transcriptRef, (href) => {
+    const view = sideViewFor(href);
+    if (view) setSide(view);
+  });
 
   return (
     <div className="flex h-full bg-[#0b0e14]">
