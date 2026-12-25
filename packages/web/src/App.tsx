@@ -723,7 +723,7 @@ export function App() {
 
     const onDelete = () => api.deleteWorkspace(ws.id);
     return ws.backend === "chat" ? (
-      <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} onDelete={onDelete} />
+      <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} workspaces={workspaces} onOpenWorkspace={openWorkspace} onDelete={onDelete} />
     ) : (
       <TerminalPane
         key={ws.id}

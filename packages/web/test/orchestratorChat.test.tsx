@@ -1,6 +1,6 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessage, Workspace } from "@nakhoda/shared";
+import type { ChatMessage, ChildNoteKind, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({ api: { sendMessage: vi.fn(async () => undefined) } }));
 
@@ -60,5 +60,66 @@ describe("commands in the Orchestrator chat", () => {
     expect(answers).toHaveLength(1);
     expect(answers[0].querySelector("strong")?.textContent).toBe("Needs you");
     expect(container.innerHTML).not.toContain("onerror");
+  });
+});
+
+describe("notes from children", () => {
+  const content = '[from kid] Job ready for review: Ship (job-1)\n\nApprove <img src=x onerror=alert(1)>\n[from gone] <b data-pane="x">hi</b>';
+  const second = content.indexOf("<b data-pane");
+  const message = {
+    role: "user" as const,
+    content,
+    notes: [
+      { kind: "review" as const, from: "kid", workspaceId: "ws-kid", jobTitle: "Ship", start: content.indexOf("Approve"), end: content.indexOf("\n[from gone]") },
+      { kind: "report" as const, from: "gone", workspaceId: "ws-gone", start: second, end: content.length },
+    ],
+  };
+  const kid = chat([], { id: "ws-kid", name: "kid" });
+
+  it("shows one card per note with its status and a link to an open child", () => {
+    const open = vi.fn();
+    const { container } = render(<ChatPane workspace={chat([message])} orchestrator workspaces={[kid]} onOpenWorkspace={open} />);
+    const card = within(screen.getByLabelText("Ready for review: kid"));
+    expect(card.getByText("Ship")).toBeTruthy();
+    expect(card.getByText(/^Approve/)).toBeTruthy();
+    fireEvent.click(card.getByRole("button", { name: "Open kid" }));
+    expect(open).toHaveBeenCalledWith("ws-kid");
+    expect(within(screen.getByLabelText("Report: gone")).queryByRole("button")).toBeNull();
+    expect(screen.getByText("hi").hasAttribute("data-pane")).toBe(false);
+    expect(container.innerHTML).not.toContain("onerror");
+    expect(screen.queryByText(/\[from kid\]/)).toBeNull();
+  });
+
+  const noteChat = (note: { kind: ChildNoteKind; from: string; jobTitle?: string }, text: string) =>
+    chat([{ role: "user", content: text, notes: [{ ...note, start: 0, end: text.length }] }]);
+
+  it.each(["failed", "blocked", "done", "error", "exited"] as const)("shows the text of a %s note as it was written", (kind) => {
+    const text = "# not a heading\nPromise<Foo> in <name>\n  - a_b_c **x** www.example.com";
+    const { container } = render(<ChatPane workspace={noteChat({ kind, from: "kid" }, text)} orchestrator />);
+    const body = container.querySelector("section .whitespace-pre-wrap");
+    expect(body?.textContent).toBe(text);
+    expect(body?.children).toHaveLength(0);
+  });
+
+  it.each(["review", "report"] as const)("renders the markdown of a %s note", (kind) => {
+    render(<ChatPane workspace={noteChat({ kind, from: "kid" }, "**bold**")} orchestrator />);
+    expect(screen.getByText("bold").tagName).toBe("STRONG");
+  });
+
+  it("shows the sender beside the job title only when they differ", () => {
+    render(<ChatPane workspace={noteChat({ kind: "failed", from: "Ship", jobTitle: "Ship" }, "lost")} orchestrator />);
+    expect(screen.getAllByText("Ship")).toHaveLength(1);
+    cleanup();
+    render(<ChatPane workspace={noteChat({ kind: "failed", from: "kid", jobTitle: "Ship" }, "lost")} orchestrator />);
+    expect(screen.getByText("kid")).toBeTruthy();
+  });
+
+  it("leaves text without the daemon's mark, and every other chat, as it was", () => {
+    render(<ChatPane workspace={chat([{ role: "user", content }])} orchestrator workspaces={[kid]} />);
+    expect(screen.queryByLabelText("Ready for review: kid")).toBeNull();
+    cleanup();
+    render(<ChatPane workspace={chat([message])} workspaces={[kid]} />);
+    expect(screen.queryByLabelText("Ready for review: kid")).toBeNull();
+    expect(screen.getByText(/\[from kid\] Job ready/)).toBeTruthy();
   });
 });

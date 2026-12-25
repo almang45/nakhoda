@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
+import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
 import {
   Bot,
   Send,
@@ -19,8 +19,11 @@ import { ApprovalPrompt } from "./ApprovalPrompt";
 
 interface Props {
   workspace: Workspace;
-  /** The pinned Orchestrator: the daemon answers its commands, also during a turn. */
+  /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are cards. */
   orchestrator?: boolean;
+  /** The open workspaces, for the links on those cards. */
+  workspaces?: Workspace[];
+  onOpenWorkspace?: (id: string) => void;
   onDelete?: () => void;
 }
 
@@ -34,7 +37,44 @@ function AgentMarkdown({ source }: { source: string }) {
   );
 }
 
-export function ChatPane({ workspace, orchestrator = false, onDelete }: Props) {
+const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
+  review: ["Ready for review", "text-amber-300"],
+  failed: ["Job failed", "text-rose-300"],
+  report: ["Report", "text-sky-300"],
+  blocked: ["Blocked", "text-orange-300"],
+  done: ["Done", "text-emerald-300"],
+  error: ["Error", "text-rose-300"],
+  exited: ["Exited", "text-slate-400"],
+};
+
+/** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */
+const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"]);
+
+/** One note from a child. Label, child and link come from the daemon; `text` is what the child wrote. */
+function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
+  const [label, color] = NOTE_LABELS[note.kind];
+  return (
+    <section aria-label={`${label}: ${note.from}`} className="max-w-[85%] rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
+      <div className="flex items-center gap-2">
+        <span className={`shrink-0 font-semibold ${color}`}>{label}</span>
+        <span className="truncate text-slate-100">{note.jobTitle ?? note.from}</span>
+        {note.jobTitle && note.jobTitle !== note.from && <span className="truncate text-slate-500">{note.from}</span>}
+        {onOpen && (
+          <button onClick={onOpen} aria-label={`Open ${note.from}`} className="ml-auto shrink-0 text-indigo-300 hover:underline">
+            Open
+          </button>
+        )}
+      </div>
+      {text.trim() && (
+        <div className="mt-1 max-h-40 overflow-y-auto">
+          {MARKDOWN_NOTES.has(note.kind) ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ChatPane({ workspace, orchestrator = false, workspaces = [], onOpenWorkspace, onDelete }: Props) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -189,6 +229,13 @@ export function ChatPane({ workspace, orchestrator = false, onDelete }: Props) {
                   <AgentMarkdown source={m.content} />
                 </section>
               );
+            }
+
+            if (orchestrator && m.notes) {
+              return m.notes.map((n) => {
+                const child = workspaces.find((w) => w.id === n.workspaceId);
+                return <NoteCard key={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />;
+              });
             }
 
             const isUser = m.role === "user";
