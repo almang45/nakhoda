@@ -191,6 +191,8 @@ export interface HierarchyHost {
 /** What the chat shows of a note; `head` is how much of its text only repeats the other fields. */
 export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle"> & { head: number };
 
+const REPORT_CARD: NoteCard = { kind: "report", head: 0 };
+
 interface QueuedNote {
   text: string;
   fromName: string;
@@ -292,7 +294,7 @@ export class AgentHierarchy {
   // ---- Notes to parents ----
 
   /** `to` names another receiver than the child's parent: a job's later round may come from another workspace. */
-  async report(childRef: string, message: string, to?: string, card: NoteCard = { kind: "report", head: 0 }): Promise<ReportResult> {
+  async report(childRef: string, message: string, to?: string, card = REPORT_CARD): Promise<ReportResult> {
     const child = this.host.findWorkspace(childRef);
     if (!child) throw new ValidationError(`Workspace not found: ${childRef}`);
     const text = message.trim();
