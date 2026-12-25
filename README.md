@@ -141,7 +141,7 @@ nakhoda new --template orchestrator --no-parent --name orchestrator   # pinned a
 nakhoda orchestrator [show] | pin <workspace> | unpin
 ```
 
-- In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the open one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
+- In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
 - The pin is the setting `orchestrator.workspaceId` (`PATCH /api/settings` with `{"orchestrator": {"workspaceId": "ws-…"}}`, or `null` to unpin). It survives restarts and ends when the workspace is closed.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 

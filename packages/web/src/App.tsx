@@ -616,14 +616,17 @@ export function App() {
     if (palette === null) paletteReturn.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPalette({ mode, actions: mode === "actions" ? actions : [] });
   };
+  const focusedWs = nav === "workspace" ? workspaces.find((w) => w.id === focusTargetId) : undefined;
   useEffect(() => {
     actionCtx.current = {
       moveWorkspace,
       jumpToUrgent,
       newWorkspace: openNewWorkspace,
       closeWorkspace: closeActive,
-      canOrchestrate: () => activeWs !== null && canOrchestrate(activeWs),
-      toggleOrchestrator: () => setOrchestrator(activeWs?.id === orchestratorId ? null : activeWs),
+      canOrchestrate: () => focusedWs !== undefined && canOrchestrate(focusedWs),
+      toggleOrchestrator: () => {
+        if (focusedWs) setOrchestrator(focusedWs.id === orchestratorId ? null : focusedWs);
+      },
       canSelectSpace: (digit) => filterForDigit(digit, spaces) !== null,
       selectSpace,
       toggleSplit,

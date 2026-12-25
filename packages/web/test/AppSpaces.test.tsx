@@ -459,11 +459,34 @@ describe("App spaces", () => {
     expect(await screen.findByText("Could not change the Orchestrator")).toBeTruthy();
   });
 
+  /** Opens the command palette; null when it does not list the pin action. */
+  const offered = () => {
+    fireEvent.keyDown(window, { key: "P", code: "KeyP", altKey: true, shiftKey: true });
+    // Settings lists the same titles in its keymap.
+    const palette = within(screen.getByRole("listbox", { name: "Command palette" }));
+    expect(palette.getByText("Next workspace")).toBeTruthy();
+    return palette.queryByText("Pin or unpin this workspace as the Orchestrator");
+  };
+
+  it("pins the focused pane of a split view from the command palette", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" }), ws("b", { engine: "claude" })], []));
+    fireEvent.click(screen.getByText("toggle split"));
+    fireEvent.click(within(sidebar()).getByText("b"), { shiftKey: true });
+    expect(focusOf()).toEqual(["a:null", "b:1"]);
+    fireEvent.click(offered()!);
+    expect(api.setOrchestrator).toHaveBeenLastCalledWith("b");
+  });
+
+  it("does not offer the pin action while Settings is open", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" })], []));
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
+    expect(offered()).toBeNull();
+  });
+
   it("pins and unpins the open workspace from the command palette, but offers it for no shell", () => {
-    const offered = () => {
-      fireEvent.keyDown(window, { key: "P", code: "KeyP", altKey: true, shiftKey: true });
-      return screen.queryByText("Pin or unpin this workspace as the Orchestrator");
-    };
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a", { engine: "claude" }), ws("sh", { engine: "shell" })], [work]));
     fireEvent.click(within(sidebar()).getByText("a"));
