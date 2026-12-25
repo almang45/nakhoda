@@ -3286,7 +3286,7 @@ export class NakhodaHarness {
    * Over cap is a wait, not a failure: a todo job stays todo, visibly, and can be started again (no auto-retry).
    * startJob's pre-check already unparents on HierarchyError, so only a child/depth cap race at createWorkspace reaches that branch.
    */
-  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
+  private releaseJobClaim(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId" | "updatedAt">, err: unknown): void {
     Object.assign(job, prev);
     if (err instanceof OverCapError && prev.status === "todo") {
       job.resultSummary = err.message.slice(0, 800);
@@ -3301,7 +3301,7 @@ export class NakhodaHarness {
     this.emitJobs();
   }
 
-  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId">, err: unknown): void {
+  private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId" | "updatedAt">, err: unknown): void {
     // Refused for its space: a job that never ran fails with the reason, a later round leaves the job as it was.
     const refusedRound = err instanceof EngineSpaceError && prev.status !== "todo";
     if (err instanceof HierarchyError || err instanceof OverCapError || refusedRound) return this.releaseJobClaim(job, prev, err);
@@ -3356,7 +3356,7 @@ export class NakhodaHarness {
     // An interrupted chat can still write files until its process has closed, also when its workspace is gone.
     if (job.workspaceId && this.chat.isRunning(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
-    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId };
+    const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId, updatedAt: job.updatedAt };
     job.status = "in_progress";
     job.resultSummary = undefined;
     job.waitingReason = undefined;
