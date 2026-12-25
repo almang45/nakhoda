@@ -350,7 +350,7 @@ describe("App spaces", () => {
     await waitFor(() => expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true"));
   });
 
-  it("launches the Orchestrator role as a chat, and other roles in a terminal", async () => {
+  it("launches the Orchestrator role as a chat, and keeps the backend picked for other roles", async () => {
     const role = (slug: string) => ({ slug, name: slug, description: "", engine: "claude", skills: [], body: "", updatedAt: 0 }) as const;
     vi.mocked(api.listTemplates).mockResolvedValue([role("orchestrator"), role("reviewer")].map((r) => ({ ...r, skills: [] })));
     render(<App />);
@@ -361,8 +361,13 @@ describe("App spaces", () => {
     pick("orchestrator");
     expect(screen.getByDisplayValue("Structured Chat Stream")).toBeTruthy();
     pick("reviewer");
-    expect(screen.getByDisplayValue(/^Tmux/)).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue(/^Tmux/), { target: { value: "chat" } });
     pick("orchestrator");
+    fireEvent.change(screen.getByDisplayValue("Structured Chat Stream"), { target: { value: "tmux" } });
+    pick("reviewer");
+    expect(screen.getByDisplayValue("Structured Chat Stream")).toBeTruthy();
+    pick("orchestrator");
+    fireEvent.change(screen.getByDisplayValue(/^Tmux/), { target: { value: "chat" } });
     fireEvent.click(screen.getByText("Launch"));
     await waitFor(() => expect(api.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ templateSlug: "orchestrator", backend: "chat" })));
   });

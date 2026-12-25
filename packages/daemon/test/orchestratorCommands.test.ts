@@ -61,6 +61,24 @@ describe("answerCommand", () => {
     expect(await ask("/status")).toMatch(/Nothing\.[^]*None\./);
   });
 
+  it("/status asks for jobs with a waiting round, and failed ones that no open workspace shows", async () => {
+    const pendingRound = { kind: "fix" as const };
+    const jobs = [
+      job({ id: "job-1", status: "review", pendingRound }),
+      job({ id: "job-2", status: "in_progress", pendingRound }),
+      job({ id: "job-3", status: "failed", resultSummary: "no such folder" }),
+      job({ id: "job-4", status: "failed", workspaceId: "ws-1" }),
+      job({ id: "job-5", status: "failed", workspaceId: "ws-closed" }),
+      job({ id: "job-6", status: "failed", pendingRound }),
+      job({ id: "job-7", status: "failed", archivedAt: 1 }),
+      job({ id: "job-8", status: "done" }),
+    ];
+    const text = await ask("/status", { jobs, workspaces: [{ id: "ws-1", name: "w", status: "idle", activity: "" } as Workspace] });
+    expect(text.match(/job-\d/g)).toEqual(["job-1", "job-6", "job-3", "job-5"]);
+    expect(text).toContain("(`job-1`), Ada, review; its next round waits to be started");
+    expect(text).toContain("no such folder");
+  });
+
   it("/reviews shows only jobs in review, with their result", async () => {
     const jobs = [job({}), job({ id: "job-2", title: "Check", status: "review", resultSummary: "Approve\n\nno findings" })];
     const text = await ask("/reviews", { jobs });

@@ -155,7 +155,7 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
   | `/request <id>` | one request: source, links, outcome, jobs |
   | `/usage [today\|month]` | turns, cost and tokens (UTC days) |
 
-  The answer is shown in the chat and is never sent to Claude. Any other `/x` goes to Claude as usual, and so does a message from another agent. `nakhoda send <orchestrator> /status` from a plain terminal prints the answer.
+  The answer is shown in the chat and is never sent to Claude. It is part of the stored chat, so `nakhoda read` and `nakhoda search` can return it to an agent that asks. Any other `/x` goes to Claude as usual, and so does a message from another agent. `nakhoda send <orchestrator> /status` from a plain terminal prints the answer.
 - Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
 
 ### Requests and job rounds

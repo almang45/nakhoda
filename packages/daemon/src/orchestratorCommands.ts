@@ -26,11 +26,21 @@ export interface CommandSource {
   usage: (range: { from: number; to: number }) => Promise<UsageReport>;
 }
 
-/** Text an agent may have written, as one line of literal markdown: it can add no heading, list item or link to the answer. */
+/**
+ * Text an agent may have written, as one line of literal markdown, also at the start of a line: it can add no heading,
+ * list item or link to the answer, and shows as it was written.
+ */
 export function literal(text: string, max = MAX_TEXT_CHARS): string {
   const chars = [...text.replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, " ").trim()];
   const line = chars.length > max ? `${chars.slice(0, max).join("")}…` : chars.join("");
-  return line.replace(/[\\`*_[\]<>&~|]/g, String.raw`\$&`).replaceAll("://", String.raw`\://`);
+  return line
+    .replace(/[\\`*_[\]<>&~|@]/g, String.raw`\$&`)
+    // What begins a heading, a list or a rule.
+    .replace(/^[#+=-]/, String.raw`\$&`)
+    .replace(/^(\d+)([.)])/, String.raw`$1\$2`)
+    // What makes a bare address a link; "@" is above.
+    .replaceAll("://", String.raw`\://`)
+    .replace(/www\./gi, (www) => `${www.slice(0, 3)}\\.`);
 }
 
 const words = (status: string): string => status.replaceAll("_", " ");
@@ -61,12 +71,16 @@ function jobRowWithResult(job: CrewJob, crew: CrewMember[]): string {
 }
 
 function needsYou({ requests, jobs, workspaces, crew }: CommandState): string[] {
-  // Nothing starts a waiting job by itself.
-  const waiting = jobs.filter((j) => j.status === "todo" && j.waitingReason && j.archivedAt === undefined);
+  const kept = jobs.filter((j) => j.archivedAt === undefined);
+  // Nothing starts a waiting job or round by itself.
+  const waiting = kept.filter((j) => (j.status === "todo" && j.waitingReason) || (j.pendingRound && j.status !== "in_progress"));
+  // One with an open workspace shows by that workspace's lamp until its error is seen.
+  const failed = kept.filter((j) => j.status === "failed" && !j.pendingRound && !workspaces.some((w) => w.id === j.workspaceId));
   return [
     ...rows(requests.filter((r) => r.status === "needs_decision"), (r) => `${named(r.title, r.id)} needs a decision`),
     ...rows(workspaces.filter((w) => andonLamp(w) === "red"), (w) => `${named(workspaceLabel(w), w.id)}, ${w.status}: ${literal(w.activity)}`),
-    ...rows(waiting, (j) => jobRow(j, crew)),
+    ...rows(waiting, (j) => `${jobRow(j, crew)}${j.pendingRound ? "; its next round waits to be started" : ""}`),
+    ...rows(failed, (j) => jobRowWithResult(j, crew)),
   ];
 }
 
