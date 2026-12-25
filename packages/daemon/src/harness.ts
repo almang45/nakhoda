@@ -103,7 +103,7 @@ import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
-import { answerCommand } from "./orchestratorCommands.js";
+import { INTERRUPTED, START_FAILED, answerCommand } from "./orchestratorCommands.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -134,7 +134,6 @@ const OPS_POLL_MS = 15_000;
 const ANDON_SYNC_MS = 250;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
-const INTERRUPTED = "Interrupted before completion.";
 // One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
@@ -3307,7 +3306,7 @@ export class NakhodaHarness {
     if (err instanceof HierarchyError || err instanceof OverCapError || refusedRound) return this.releaseJobClaim(job, prev, err);
     job.status = "failed";
     job.workspaceId ??= prev.workspaceId;
-    job.resultSummary = `Could not start: ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
+    job.resultSummary = `${START_FAILED} ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
     // Open only when the workspace came up and its first prompt failed.
     closeRound(job, { text: job.resultSummary, failed: true });
     job.updatedAt = Date.now();
@@ -3544,6 +3543,7 @@ export class NakhodaHarness {
   private keepRound(job: CrewJob, round: FollowUp): void {
     job.pendingRound = { kind: round.kind ?? this.followUpKind(job), ...(round.feedback === undefined ? {} : { feedback: round.feedback }) };
     job.feedback = round.feedback;
+    job.updatedAt = Date.now();
   }
 
   /** The round waits on the job until the user has moved it to a space where its account may run. */

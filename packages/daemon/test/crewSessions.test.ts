@@ -22,6 +22,7 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { answerCommand } = await import("../src/orchestratorCommands.js");
 const { ParentGoneError } = await import("../src/hierarchy.js");
 const { createCheckpoint, listCheckpoints } = await import("../src/git/checkpoints.js");
 const { withWorktreeLock } = await import("../src/git/worktree.js");
@@ -898,6 +899,19 @@ describe("on tmux", () => {
     await rt.harness.startWaitingJob(j.id);
     expect(wsOf(j).sessionId).toBe(session);
     expect(await rt.lastPrompt(wsOf(j))).toContain("FIX-AUTH");
+  });
+
+  it("counts a refused send-back as new work on an old job, also in a closed request", async () => {
+    const { j } = await exited("shell");
+    await rt.harness.reviewJob(j.id, "approve");
+    const request = rt.harness.requests.close(base.request ?? "", "done");
+    const month = 30 * 24 * 60 * 60_000;
+    j.updatedAt = request.updatedAt = Date.now() - 2 * month;
+    listAccountSessions.mockRejectedValueOnce(new Error("timeout"));
+    await expect(rt.harness.reviewJob(j.id, "send_back", "FIX-AUTH")).rejects.toThrow("The round is kept");
+    expect(rt.harness.pruneJobs(month)).toEqual([]);
+    const answer = await answerCommand({ name: "status", arg: "" }, { state: rt.harness.store.getState(), usage: vi.fn() });
+    expect(answer).toMatch(/, done; its next round waits to be started/);
   });
 
   describe("a Resume and a send-back at the same time", () => {

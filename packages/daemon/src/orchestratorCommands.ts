@@ -10,6 +10,10 @@ import {
 } from "@nakhoda/shared";
 import { andonLamp } from "./ops/andon.js";
 
+/** Results the harness gives a job that failed with no error in its workspace. */
+export const INTERRUPTED = "Interrupted before completion.";
+export const START_FAILED = "Could not start:";
+
 const MAX_ROWS = 20;
 const MAX_TEXT_CHARS = 200;
 const MAX_RESULT_CHARS = 400;
@@ -71,15 +75,18 @@ function jobRowWithResult(job: CrewJob, crew: CrewMember[]): string {
 }
 
 function needsYou({ requests, jobs, workspaces, crew }: CommandState): string[] {
-  // Closing a request settles its jobs. A synthetic one closes by itself, also when its last job failed.
-  const settled = new Set(requests.filter((r) => !r.synthetic && (r.status === "done" || r.status === "cancelled")).map((r) => r.id));
-  const kept = jobs.filter((j) => j.archivedAt === undefined && !(j.requestId && settled.has(j.requestId)));
+  // Closing a request settles its jobs as they are then. A synthetic one closes by itself, also when its last job failed.
+  const closedAt = new Map(requests.filter((r) => !r.synthetic && (r.status === "done" || r.status === "cancelled")).map((r) => [r.id, r.updatedAt]));
+  const kept = jobs.filter((j) => j.archivedAt === undefined && j.updatedAt > (closedAt.get(j.requestId ?? "") ?? -1));
   // Nothing starts a waiting job or round by itself.
   const waiting = kept.filter((j) => (j.status === "todo" && j.waitingReason) || (j.pendingRound && j.status !== "in_progress"));
-  // A red workspace has its own row; after that only a newer failure counts, such as a retry that could not start.
   const known = (j: CrewJob): boolean => {
+    if (j.resultSummary === INTERRUPTED) return true;
+    // No workspace shows this error, so opening one does not mean the user saw it.
+    if (j.resultSummary?.startsWith(START_FAILED)) return false;
+    // A red workspace has its own row.
     const ws = workspaces.find((w) => w.id === j.workspaceId);
-    return ws !== undefined && (andonLamp(ws) === "red" || j.updatedAt <= (ws.errorSeenAt ?? Infinity));
+    return ws !== undefined && (andonLamp(ws) === "red" || j.updatedAt <= (ws.errorSeenAt ?? 0));
   };
   const failed = kept.filter((j) => j.status === "failed" && !j.pendingRound && !known(j));
   return [
@@ -100,11 +107,13 @@ function statusAnswer(state: CommandState): string {
   const open = [...inState("needs_decision"), ...inState("active")];
   const closed = [...inState("done"), ...inState("failed"), ...inState("cancelled")];
   const waiting = needsYou(state);
+  const inReview = state.jobs.filter((j) => j.status === "review").length;
   return [
     ...heading("Needs you"),
     ...(waiting.length > 0 ? waiting : ["Nothing."]),
     ...heading("Open requests"),
     ...(open.length > 0 ? rows(open, (r) => requestRow(r, state.jobs)) : ["None."]),
+    ...(inReview > 0 ? ["", `In review: ${inReview}, see /reviews`] : []),
     ...(closed.length > 0 ? ["", `Closed: ${counts(closed.map((r) => r.status))}.`] : []),
   ].join("\n");
 }

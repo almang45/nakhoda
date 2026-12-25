@@ -56,12 +56,15 @@ describe("answerCommand", () => {
       "**Open requests**",
       "- **Pick a DB** (`req-2`), needs decision",
       "- **Login** (`req-1`), active; jobs: 1 in progress, 1 review, 1 todo",
+      "In review: 1, see /reviews",
       "Closed: 1 done.",
     ]);
-    expect(await ask("/status")).toMatch(/Nothing\.[^]*None\./);
+    const empty = await ask("/status");
+    expect(empty).toMatch(/Nothing\.[^]*None\./);
+    expect(empty).not.toContain("In review");
   });
 
-  it("/status asks for jobs with a waiting round, and failed ones that no open workspace shows", async () => {
+  it("/status asks for jobs with a waiting round, and failed ones the user has not seen", async () => {
     const pendingRound = { kind: "fix" as const };
     const jobs = [
       job({ id: "job-1", status: "review", pendingRound }),
@@ -74,35 +77,55 @@ describe("answerCommand", () => {
       job({ id: "job-8", status: "done" }),
     ];
     const text = await ask("/status", { jobs, workspaces: [{ id: "ws-1", name: "w", status: "idle", activity: "" } as Workspace] });
-    expect(text.match(/job-\d/g)).toEqual(["job-1", "job-6", "job-3", "job-5"]);
+    expect(text.match(/job-\d/g)).toEqual(["job-1", "job-6", "job-3", "job-4", "job-5"]);
     expect(text).toContain("(`job-1`), Ada, review; its next round waits to be started");
     expect(text).toContain("no such folder");
   });
 
-  it("/status asks for a failure newer than the last error the user saw in the job's workspace", async () => {
-    const workspaces = [
-      { id: "ws-1", name: "seen", status: "error", activity: "", errorSeenAt: 10 },
-      { id: "ws-2", name: "red", status: "error", activity: "boom", errorSeenAt: 10, statusSource: { kind: "runtime", detail: "", at: 11 } },
-    ] as Workspace[];
-    const jobs = [
-      job({ id: "job-1", status: "failed", workspaceId: "ws-1", updatedAt: 9 }),
-      job({ id: "job-2", status: "failed", workspaceId: "ws-1", updatedAt: 11, resultSummary: "Could not start: no such folder" }),
-      job({ id: "job-3", status: "failed", workspaceId: "ws-2", updatedAt: 11 }),
-    ];
-    const text = await ask("/status", { jobs, workspaces });
-    expect(text.match(/job-\d/g)).toEqual(["job-2"]);
-    expect(text).toContain("Could not start");
-    expect(text).toContain("(`ws-2`), error: boom");
-  });
+  describe("/status asks for what needs the user, and nothing else", () => {
+    // Times: the failure at 10, what the user did about it at 20, what happened after that at 30.
+    const at = (time: number) => ({ kind: "runtime" as const, detail: "", at: time });
+    const ws = (over: Partial<Workspace>): Workspace[] => [{ id: "ws-1", name: "w", status: "idle", activity: "", ...over } as Workspace];
+    const failed = (over: Partial<CrewJob> = {}): CrewJob[] => [job({ status: "failed", resultSummary: "Error: boom", workspaceId: "ws-1", updatedAt: 10, ...over })];
+    const round = { pendingRound: { kind: "fix" as const } };
+    const red = ws({ status: "error", statusSource: at(10) });
+    const seen = ws({ status: "error", statusSource: at(10), errorSeenAt: 20 });
+    const closed = (over: Partial<WorkRequest> = {}): WorkRequest[] => [request({ status: "done", updatedAt: 20, ...over })];
+    const noStart = "Could not start: no such folder";
+    const interrupted = "Interrupted before completion.";
 
-  it.each(["done", "cancelled"] as const)("/status leaves out the jobs of a %s request", async (status) => {
-    const jobs = [job({ status: "failed" }), job({ id: "job-2", status: "review", pendingRound: { kind: "fix" } })];
-    expect(await ask("/status", { requests: [request({ status })], jobs })).not.toContain("job-");
-  });
-
-  it("/status still lists a failure in a finished synthetic request, which closes by itself", async () => {
-    const text = await ask("/status", { requests: [request({ status: "done", synthetic: true })], jobs: [job({ status: "failed" })] });
-    expect(text).toContain("(`job-1`), Ada, failed");
+    it.each<[state: string, asked: string[], given: Partial<CommandSource["state"]>]>([
+      ["todo, queued on purpose", [], { jobs: [job({ status: "todo" })] }],
+      ["todo, over cap or child limit", ["job-1"], { jobs: [job({ status: "todo", waitingReason: "over cap" })] }],
+      ["in progress", [], { jobs: [job({ workspaceId: "ws-1" })], workspaces: ws({ status: "working" }) }],
+      ["in progress, agent asks something", ["ws-1"], { jobs: [job({ workspaceId: "ws-1" })], workspaces: ws({ status: "blocked" }) }],
+      ["review", [], { jobs: [job({ status: "review", workspaceId: "ws-1" })], workspaces: ws({}) }],
+      ["review with a kept round", ["job-1"], { jobs: [job({ status: "review", ...round })] }],
+      ["done", [], { jobs: [job({ status: "done" })] }],
+      ["failed, error not seen", ["ws-1"], { jobs: failed(), workspaces: red }],
+      ["failed again, new error not seen", ["ws-1"], { jobs: failed({ updatedAt: 30 }), workspaces: ws({ status: "error", statusSource: at(30), errorSeenAt: 20 }) }],
+      ["failed, error seen, workspace open", [], { jobs: failed(), workspaces: seen }],
+      ["failed, workspace closed", ["job-1"], { jobs: failed() }],
+      ["failed, archived", [], { jobs: failed({ archivedAt: 20 }) }],
+      ["failed by a daemon restart", ["ws-1"], { jobs: failed({ resultSummary: "Interrupted: the daemon restarted while this job was running." }), workspaces: red }],
+      ["interrupted by the user, workspace open", [], { jobs: failed({ resultSummary: interrupted }), workspaces: ws({}) }],
+      ["running workspace closed by the user", [], { jobs: failed({ resultSummary: interrupted }) }],
+      ["agent exited to its shell", ["job-1"], { jobs: failed({ resultSummary: "The agent exited before completing the job." }), workspaces: ws({}) }],
+      ["interrupted, then restart fails", ["job-1"], { jobs: failed({ resultSummary: noStart }), workspaces: ws({}) }],
+      ["error seen, then restart fails", ["job-1"], { jobs: failed({ resultSummary: noStart, updatedAt: 30 }), workspaces: seen }],
+      ["error not seen, restart fails, then workspace opened", ["job-1"], { jobs: failed({ resultSummary: noStart }), workspaces: seen }],
+      ["request needs a decision", ["req-1"], { requests: [request({ status: "needs_decision" })] }],
+      ["request active", [], { requests: [request({})] }],
+      ["request failed", [], { requests: [request({ status: "failed" })] }],
+      ["request closed after the job failed", [], { requests: closed(), jobs: failed() }],
+      ["request cancelled after a round was kept", [], { requests: closed({ status: "cancelled" }), jobs: [job({ status: "review", updatedAt: 10, ...round })] }],
+      ["request closed, then a send-back is refused", ["job-1"], { requests: closed(), jobs: [job({ status: "review", updatedAt: 30, ...round })] }],
+      ["request closed while the job runs, job fails later", ["job-1"], { requests: closed(), jobs: failed({ updatedAt: 30 }) }],
+      ["synthetic request, finished, with a failed job", ["job-1"], { requests: closed({ synthetic: true }), jobs: failed() }],
+    ])("%s: %j", async (_state, asked, given) => {
+      const [needsYou] = (await ask("/status", given)).split("**Open requests**");
+      expect(needsYou.match(/(?:job|ws|req)-\d/g) ?? []).toEqual(asked);
+    });
   });
 
   it("/reviews shows only jobs in review, with their result", async () => {
