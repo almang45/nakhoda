@@ -291,6 +291,19 @@ describe("the pane in use", () => {
     expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
   });
 
+  it("stays with a chat picked by chord when the window gets focus back, until the other pane is clicked", () => {
+    split({ backend: "chat" });
+    focus("a");
+    focusOther();
+    // What a browser sends for the element that kept the cursor.
+    fireEvent.focusIn(screen.getByLabelText("a input"));
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
+    fireEvent.pointerDown(screen.getByLabelText("a input"));
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+  });
+
   it("does not take the cursor from what was focused inside a terminal pane", () => {
     split();
     const before = screen.getAllByTestId("pane").map((p) => p.dataset.focus);

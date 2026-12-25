@@ -397,8 +397,14 @@ export function App() {
     const onFocusIn = (e: FocusEvent) => {
       if (e.target instanceof HTMLElement && e.target.matches(TERMINAL_INPUT)) lastTerminalInput.current = e.target;
     };
+    let lastFocused: EventTarget | null = null;
     // Both: a click on plain text in a chat focuses nothing, and Tab clicks nothing.
     const onUse = (e: Event) => {
+      if (e.type === "focusin") {
+        // The window itself got focus back: the cursor returns to where it was, nobody chose that pane again.
+        if (e.target === lastFocused) return;
+        lastFocused = e.target;
+      }
       const pane = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-pane]") : null;
       if (pane?.dataset.pane && !restoringFocus.current) setUsedPane(pane.dataset.pane);
     };

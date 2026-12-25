@@ -168,3 +168,14 @@ describe("ChatPane side panel", () => {
     expect(box.value).toBe("again");
   });
 });
+
+describe("chat messages", () => {
+  it("drop data attributes, so agent HTML cannot pose as another pane", () => {
+    const content = 'Some **text**\n\n<div data-pane="ws-other" title="t">Details</div>';
+    const messages = (["assistant", "system"] as const).map((role) => ({ id: role, role, content, timestamp: 0 }));
+    const workspace = { id: "ws-1", name: "bot", engine: "claude", backend: "chat", status: "idle", cwd: "/r", messages, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 } } as unknown as Workspace;
+    render(<ChatPane workspace={workspace} onDelete={vi.fn()} />);
+    const details = screen.getAllByText("Details");
+    expect(details.map((d) => [d.title, d.hasAttribute("data-pane")])).toEqual([["t", false], ["t", false]]);
+  });
+});

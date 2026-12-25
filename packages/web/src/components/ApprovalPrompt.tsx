@@ -144,6 +144,8 @@ function PlanReview({ approval, busy, decide }: FormProps) {
   const [feedback, setFeedback] = useState("");
   const html = DOMPurify.sanitize(marked.parse(approval.plan ?? "", { async: false }), {
     USE_PROFILES: { html: true },
+    // No data-*: the app finds its own elements by them (data-pane decides what Ctrl+C reaches).
+    ALLOW_DATA_ATTR: false,
   });
 
   return (

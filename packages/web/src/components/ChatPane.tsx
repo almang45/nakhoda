@@ -191,6 +191,8 @@ export function ChatPane({ workspace, onDelete }: Props) {
               ? null
               : DOMPurify.sanitize(marked.parse(m.content, { async: false }), {
                   USE_PROFILES: { html: true },
+                  // No data-*: the app finds its own elements by them (data-pane decides what Ctrl+C reaches).
+                  ALLOW_DATA_ATTR: false,
                 });
 
             return (
