@@ -177,6 +177,24 @@ describe("runJobCommand", () => {
     expect(help.lines[0]).toMatch(/^Usage: nakhoda job start/);
   });
 
+  it("approves one job", async () => {
+    const { call, lines, done } = run(["job", "approve", "job-1"]);
+    await expect(done).resolves.toBe(true);
+    expect(call).toHaveBeenCalledWith("job.approve", { jobId: "job-1" });
+    await runJobCommand(["job", "approve", "job-1"], call, { log: () => undefined }, "/repo", "ws-me");
+    expect(call).toHaveBeenLastCalledWith("job.approve", { jobId: "job-1", fromWorkspace: "ws-me" });
+    expect(lines[0]).toContain("job-1");
+    for (const argv of [["job", "approve"], ["job", "approve", "--all"], ["job", "approve", "a", "b"]]) {
+      const bad = run(argv);
+      await expect(bad.done).rejects.toThrow(/needs one <job-id>/);
+      expect(bad.call).not.toHaveBeenCalled();
+    }
+    const help = run(["job", "approve", "--help"]);
+    await help.done;
+    expect(help.lines[0]).toMatch(/^Usage: nakhoda job approve/);
+    expect(help.call).not.toHaveBeenCalled();
+  });
+
   it("prints send-back usage", async () => {
     const { call, lines, done } = run(["job", "send-back", "--help"]);
     await expect(done).resolves.toBe(true);

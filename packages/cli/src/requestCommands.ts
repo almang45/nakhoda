@@ -55,6 +55,16 @@ function printDetail(d: RequestDetail, io: CommandIo): void {
   if (d.summary) io.log(`\n${d.summary.split("\n").map(oneLine).join("\n")}`);
 }
 
+/** Closing a request leaves its jobs as they are, so whoever closes it is told which ones still need a decision. */
+function printOpenJobs(d: RequestDetail, io: CommandIo): void {
+  const open = d.jobs.filter((j) => j.status !== "done" && j.status !== "failed");
+  if (open.length === 0) return;
+  io.log("still open; closing the request did not approve or stop these jobs:");
+  for (const j of open) {
+    io.log(oneLine(`  ${j.id}  ${j.status.padEnd(11)} ${j.title}${j.status === "review" ? ` · nakhoda job approve ${j.id}` : ""}`));
+  }
+}
+
 async function newRequest(args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<void> {
   const [title, ...rest] = args;
   if (!title?.trim() || title.startsWith("-")) throw new Error(`Missing <title> for request new\n${REQUEST_USAGE}`);
@@ -114,5 +124,6 @@ export async function runRequestCommand(
   if (flag) throw new Error(`Unknown argument: ${flag}\n${REQUEST_USAGE}`);
   const summary = rest.join(" ").trim() || undefined;
   io.log(describe((await call(`request.${sub}`, { id, summary })) as WorkRequest));
+  if (sub === "done") printOpenJobs((await call("request.show", { id })) as RequestDetail, io);
   return true;
 }

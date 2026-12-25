@@ -459,7 +459,7 @@ export class NakhodaHarness {
     await this.agentStatus.prepare(this.store.dataDir);
     this.mapMcp = await prepareMapMcp(this.store.dataDir);
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
-    this.reconcileAfterRestart();
+    const lostJobs = this.reconcileAfterRestart();
     this.hierarchy.baseline();
     this.settleEndedTmuxJobs();
     await this.syncExternalTerminals();
@@ -469,6 +469,13 @@ export class NakhodaHarness {
     this.scheduleOpsPoll();
     this.scheduleStatusPoll();
     this.scheduleListingPoll();
+    // Last, as a report can start a turn in the parent.
+    for (const job of lostJobs) {
+      // A parent that lost its own job too is not woken: a turn there would hide that it needs a restart.
+      const parent = job.parentId ? this.findWorkspace(job.parentId) : undefined;
+      if (parent && lostItsJob(parent)) continue;
+      this.reportFailure(job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined, job);
+    }
   }
 
   private scheduleStatusPoll(): void {
@@ -655,9 +662,10 @@ export class NakhodaHarness {
     }
   }
 
-  /** Turns die with the daemon, so nothing persisted as running can still be running. */
-  private reconcileAfterRestart(): void {
+  /** Turns die with the daemon, so nothing persisted as running can still be running. Returns the jobs that failed by it. */
+  private reconcileAfterRestart(): CrewJob[] {
     const state = this.store.getState();
+    const lost: CrewJob[] = [];
     let changed = false;
     for (const ws of state.workspaces) {
       if (this.trimMessages(ws)) changed = true;
@@ -688,12 +696,14 @@ export class NakhodaHarness {
         if (ws) recordRoundUsage(job, ws);
         if (ws) this.agentStatus.runtimeTransition(ws, { status: "error", activity: "Interrupted (daemon restarted)" }, JOB_LOST);
         job.updatedAt = Date.now();
+        lost.push(job);
         changed = true;
       }
     }
     if (reconcileInterruptedRuns(state.schedules)) changed = true;
     if (this.syncScheduleSpaces()) changed = true;
     if (changed) this.store.scheduleSave();
+    return lost;
   }
 
   /** A turn end is settled from memory, so one that landed just before the old daemon stopped is settled here. */
@@ -1969,13 +1979,10 @@ export class NakhodaHarness {
           onInterrupted: (partialText) => {
             if (frozen) frozen.pending = undefined;
             this.notify(`${workspaceLabel(ws)} interrupted`, "Turn stopped before completion", "warning", ws.id);
-            // Ended by the daemon's own shutdown, not by the user.
-            if (this.stopped && this.runningJob(ws)) {
-              this.agentStatus.runtimeTransition(ws, { status: "error", activity: "Interrupted (daemon stopped)" }, JOB_LOST);
-            }
             this.emit({ type: "workspace_updated", workspace: ws });
             this.store.scheduleSave();
-            this.failJob(ws, INTERRUPTED);
+            // Ended by the daemon's own shutdown, not by the user: the next start fails the job and can still tell its parent.
+            if (!this.stopped) this.failJob(ws, INTERRUPTED);
             opts?.onTurnEnd?.({ status: "error", text: `${INTERRUPTED}\n${partialText}` });
             resolve(partialText ? `${partialText}\n[interrupted]` : "[interrupted]");
           },
@@ -2164,13 +2171,15 @@ export class NakhodaHarness {
   }
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
-  private reportJobToParent(ws: Workspace, job: CrewJob, text: string): void {
+  private reportJobToParent(ws: Workspace | undefined, job: CrewJob, text: string): void {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
-    const asker = job.parentId && job.parentId !== ws.id ? this.findWorkspace(job.parentId) : undefined;
-    const to = asker && acceptsNotes(asker) ? asker.id : ws.parentId;
+    const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
+    const to = asker && acceptsNotes(asker) ? asker.id : ws?.parentId;
     if (!to) return;
-    this.hierarchy.report(ws.id, text, to).catch((err) =>
-      logEvent("warn", "harness", "job_report_failed", { workspaceId: ws.id, parentId: to, error: errorMessage(err) })
+    // A job lost while it was being launched has no workspace to report from.
+    const sent = ws ? this.hierarchy.report(ws.id, text, to) : this.hierarchy.tell(to, text, job.title);
+    sent.catch((err) =>
+      logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: to, error: errorMessage(err) })
     );
   }
 
@@ -2185,6 +2194,10 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emitJobs();
     this.notify(`Job failed: ${job.title}`, "Open Crew Board to retry it.", "error", ws.id);
+    this.reportFailure(ws, job);
+  }
+
+  private reportFailure(ws: Workspace | undefined, job: CrewJob): void {
     this.reportJobToParent(ws, job, `Job failed: ${job.title} (${job.id})\n\n${job.resultSummary}`);
   }
 
@@ -3571,8 +3584,8 @@ export class NakhodaHarness {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (decision === "approve") {
+      if (job.pendingRound) throw new ValidationError(`Job ${job.id} has a round that has not run yet, and approving would drop it; run it first: ${startHint(job)}`);
       job.status = "done";
-      job.pendingRound = undefined;
       closeRound(job);
       job.updatedAt = Date.now();
       this.settleJobErrors(job);
@@ -3606,6 +3619,16 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emitJobs();
     return job;
+  }
+
+  /** `job approve`: only a finished round can be approved; approving a running job would lose its result. */
+  async approveJob(jobId: string, fromWorkspace?: string): Promise<CrewJob> {
+    const job = this.store.getState().jobs.find((j) => j.id === jobId);
+    if (job?.workspaceId && fromWorkspace && this.findWorkspace(fromWorkspace)?.id === job.workspaceId) {
+      throw new ValidationError(`Job ${job.id} runs in this workspace; whoever handed it out approves it`);
+    }
+    if (job && job.status !== "review") throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
+    return this.reviewJob(jobId, "approve");
   }
 
   /** All or nothing: one unknown or open job archives none of them. Workspaces are left alone. */
