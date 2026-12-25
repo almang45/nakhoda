@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessage, Workspace } from "@nakhoda/shared";
+import type { ChatMessage, ChildNoteKind, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({ api: { sendMessage: vi.fn(async () => undefined) } }));
 
@@ -88,6 +88,30 @@ describe("notes from children", () => {
     expect(screen.getByText("hi").hasAttribute("data-pane")).toBe(false);
     expect(container.innerHTML).not.toContain("onerror");
     expect(screen.queryByText(/\[from kid\]/)).toBeNull();
+  });
+
+  const noteChat = (note: { kind: ChildNoteKind; from: string; jobTitle?: string }, text: string) =>
+    chat([{ role: "user", content: text, notes: [{ ...note, start: 0, end: text.length }] }]);
+
+  it.each(["failed", "blocked", "done", "error", "exited"] as const)("shows the text of a %s note as it was written", (kind) => {
+    const text = "# not a heading\nPromise<Foo> in <name>\n  - a_b_c **x** www.example.com";
+    const { container } = render(<ChatPane workspace={noteChat({ kind, from: "kid" }, text)} orchestrator />);
+    const body = container.querySelector("section .whitespace-pre-wrap");
+    expect(body?.textContent).toBe(text);
+    expect(body?.children).toHaveLength(0);
+  });
+
+  it.each(["review", "report"] as const)("renders the markdown of a %s note", (kind) => {
+    render(<ChatPane workspace={noteChat({ kind, from: "kid" }, "**bold**")} orchestrator />);
+    expect(screen.getByText("bold").tagName).toBe("STRONG");
+  });
+
+  it("shows the sender beside the job title only when they differ", () => {
+    render(<ChatPane workspace={noteChat({ kind: "failed", from: "Ship", jobTitle: "Ship" }, "lost")} orchestrator />);
+    expect(screen.getAllByText("Ship")).toHaveLength(1);
+    cleanup();
+    render(<ChatPane workspace={noteChat({ kind: "failed", from: "kid", jobTitle: "Ship" }, "lost")} orchestrator />);
+    expect(screen.getByText("kid")).toBeTruthy();
   });
 
   it("leaves text without the daemon's mark, and every other chat, as it was", () => {
