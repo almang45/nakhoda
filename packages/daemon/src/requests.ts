@@ -420,7 +420,10 @@ export class RequestService {
     if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
     if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);
     request.links.push(link);
-    return this.touch(request);
+    if (isOpenRequest(request)) return this.touch(request);
+    // The time of a closed request is when it was closed: `/status` compares its jobs with it.
+    this.host.save();
+    return request;
   }
 
   private touch(request: WorkRequest): WorkRequest {
