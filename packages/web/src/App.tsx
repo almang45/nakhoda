@@ -234,7 +234,9 @@ export function App() {
   const [showBg, setShowBg] = useState(false);
   const [newName, setNewName] = useState("");
   const [newEngine, setNewEngine] = useEngineChoice(accounts, defaultAccount);
-  const [newBackend, setNewBackend] = useState<RuntimeBackend>("tmux");
+  const [pickedBackend, setPickedBackend] = useState<RuntimeBackend>("tmux");
+  // The Orchestrator is a chat unless picked otherwise; its commands and cards do not exist in a terminal.
+  const [orchestratorBackend, setOrchestratorBackend] = useState<RuntimeBackend>("chat");
   const [newCwd, setNewCwd] = useState("");
   const [newPrompt, setNewPrompt] = useState("");
   const [newWorktree, setNewWorktree] = useState(false);
@@ -242,6 +244,9 @@ export function App() {
   // One guard for every launcher, held here so it survives a launcher unmounting mid-launch.
   const launches = useInFlight();
   const [newTemplate, setNewTemplate] = useState("");
+  // Each keeps its own pick, so a look at the Orchestrator role does not change the backend of the others.
+  const [newBackend, setNewBackend] =
+    newTemplate === ORCHESTRATOR_SLUG ? [orchestratorBackend, setOrchestratorBackend] : [pickedBackend, setPickedBackend];
   const [pickedSpace, setNewSpace] = useState("");
   const newSpace = knownSpace(spaces, pickedSpace);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
@@ -1080,9 +1085,6 @@ export function App() {
                   setNewTemplate(e.target.value);
                   const t = templates.find((x) => x.slug === e.target.value);
                   if (t) setNewEngine(t.engine);
-                  // The Orchestrator is a chat; its commands and cards do not exist in a terminal.
-                  if (e.target.value === ORCHESTRATOR_SLUG) setNewBackend("chat");
-                  else if (newTemplate === ORCHESTRATOR_SLUG) setNewBackend("tmux");
                 }}
                 className="w-full rounded-lg border border-slate-700 bg-black/40 px-2.5 py-2 text-slate-100"
               >
