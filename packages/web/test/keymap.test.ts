@@ -17,6 +17,7 @@ function context(over: Partial<ActionContext> = {}): ActionContext {
     jumpToUrgent: vi.fn(),
     newWorkspace: vi.fn(),
     closeWorkspace: vi.fn(),
+    canReopen: () => true,
     canOrchestrate: () => true,
     toggleOrchestrator: vi.fn(),
     canSelectSpace: vi.fn(() => true),
@@ -280,7 +281,7 @@ describe("UI_ACTIONS", () => {
     expect(ctx.openFind).toHaveBeenCalledWith("ws-1");
     expect(ctx.interrupt).toHaveBeenCalledWith("ws-1");
     expect(vi.mocked(ctx.navigate).mock.calls.map((c) => c[0])).toEqual(["workspace", "crew", "schedules", "memory", "usage", "settings"]);
-    expect(vi.mocked(ctx.openPalette).mock.calls.map((c) => c[0])).toEqual(["workspaces", "actions"]);
+    expect(vi.mocked(ctx.openPalette).mock.calls.map((c) => c[0])).toEqual(["workspaces", "closed", "actions"]);
   });
 
   it("do nothing without a terminal to act on", () => {

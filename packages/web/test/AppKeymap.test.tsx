@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ServerEvent, Space, Workspace } from "@nakhoda/shared";
+import type { ClosedWorkspace, ServerEvent, Space, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   getWsBase: () => "ws://test",
@@ -14,6 +14,7 @@ vi.mock("../src/api", () => ({
     interruptWorkspace: vi.fn(async () => ({ ok: true })),
     saveKeymap: vi.fn(async () => ({ bindings: {}, issues: [] })),
     deleteWorkspace: vi.fn(async () => ({ ok: true })),
+    reopenWorkspace: vi.fn(async () => ({ workspace: {}, warnings: [] })),
   },
 }));
 vi.mock("../src/auth", () => ({
@@ -509,5 +510,153 @@ describe("App command palette (Linux defaults)", () => {
     expect(shown()).toEqual(["loose"]);
     expect(api.markRead).toHaveBeenCalledWith("loose");
     expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("reopening closed workspaces", () => {
+  const record = (id: string, over: Partial<ClosedWorkspace> = {}): ClosedWorkspace => ({ id, name: id, engine: "claude", backend: "chat", cwd: "/repo", closedAt: Date.now(), childIds: [], ...over });
+  const start = (closed?: ClosedWorkspace[]) => {
+    render(<App />);
+    FakeSocket.last?.emit({ ...snapshot([ws("a"), ws("b")], []), closed });
+  };
+  const closeActive = async () => {
+    const close = { altKey: true, shiftKey: true, key: "W", code: "KeyW" };
+    press(window, close);
+    press(window, close);
+    await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalled());
+  };
+  const back = { workspace: ws("a2", { name: "a again" }), warnings: [] as string[] };
+  const refuse = (message: string, code?: string) => vi.mocked(api.reopenWorkspace).mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+
+  it("takes one click right after a close, and shows the workspace", async () => {
+    start();
+    vi.mocked(api.deleteWorkspace).mockResolvedValueOnce({ ok: true, reopenable: true });
+    vi.mocked(api.reopenWorkspace).mockResolvedValueOnce({ ...back, warnings: ["Its chat history is missing here"] });
+    await closeActive();
+    const button = await screen.findByRole("button", { name: "Reopen" });
+    expect(screen.getByText("Closed a")).toBeTruthy();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    FakeSocket.last?.emit({ type: "workspace_updated", workspace: back.workspace });
+    await waitFor(() => expect(shown()).toEqual(["a again"]));
+    expect(vi.mocked(api.reopenWorkspace).mock.calls).toEqual([["a", false]]);
+    expect(screen.queryByText("Closed a")).toBeNull();
+    expect(screen.getByText("Its chat history is missing here").className).not.toContain("line-clamp");
+  });
+
+  it("sends one request for two clicks before the button is disabled", async () => {
+    start([record("lead")]);
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed (1)" }));
+    vi.mocked(api.reopenWorkspace).mockResolvedValueOnce(back);
+    const button = screen.getByRole("button", { name: "Reopen lead" });
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(api.reopenWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it("says how many agents closed with it", async () => {
+    render(<App />);
+    const tree = [ws("a"), ws("kid", { parentId: "a" }), ws("deep", { parentId: "kid" }), ws("stays", { parentId: "a", outliveParent: true })];
+    FakeSocket.last?.emit(snapshot(tree, []));
+    vi.mocked(api.deleteWorkspace).mockResolvedValueOnce({ ok: true, reopenable: true });
+    await closeActive();
+    expect(await screen.findByText(/2 agents under it closed too/)).toBeTruthy();
+  });
+
+  it("shows the reopened workspace when the space filter changed meanwhile", async () => {
+    render(<App />);
+    FakeSocket.last?.emit({ ...snapshot([ws("a"), ws("b", { spaceId: "sp-1" })], [work]), closed: [record("lead")] });
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed (1)" }));
+    let answer = (_: typeof back): void => undefined;
+    vi.mocked(api.reopenWorkspace).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Reopen lead" }));
+    press(window, { ctrlKey: true, key: "1", code: "Digit1" });
+    FakeSocket.last?.emit({ type: "workspace_updated", workspace: back.workspace });
+    expect(shown()).toEqual(["b"]);
+    await act(async () => answer(back));
+    expect(shown()).toEqual(["a again"]);
+  });
+
+  it("keeps the question of a refusal for its own time, not that of the close before it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      start();
+      vi.mocked(api.deleteWorkspace).mockResolvedValueOnce({ ok: true, reopenable: true });
+      const close = { altKey: true, shiftKey: true, key: "W", code: "KeyW" };
+      press(window, close);
+      press(window, close);
+      await act(async () => undefined);
+      act(() => void vi.advanceTimersByTime(12_000));
+      refuse("Could not check", "session_unchecked");
+      fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+      await act(async () => undefined);
+      act(() => void vi.advanceTimersByTime(14_000));
+      expect(screen.getByRole("button", { name: "Reopen anyway" })).toBeTruthy();
+      act(() => void vi.advanceTimersByTime(2_000));
+      expect(screen.queryByRole("button", { name: "Reopen anyway" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers nothing after closing what cannot be reopened", async () => {
+    start();
+    await closeActive();
+    await act(async () => undefined);
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+  });
+
+  it("lists the closed workspaces, follows changes, and shows why one is refused", async () => {
+    start([record("lead"), record("fixer", { worktreeGone: true })]);
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed (2)" }));
+    expect(screen.getByText("Worktree removed, cannot be reopened")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reopen fixer" })).toBeNull();
+    refuse("The session's folder is gone: /repo");
+    fireEvent.click(screen.getByRole("button", { name: "Reopen lead" }));
+    expect(await screen.findByText("The session's folder is gone: /repo")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reopen anyway" })).toBeNull();
+    FakeSocket.last?.emit({ type: "closed_updated", closed: [] });
+    expect(screen.queryByText(/Recently closed/)).toBeNull();
+  });
+
+  it("asks when nobody could say whether the session is open elsewhere", async () => {
+    start([record("lead")]);
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed (1)" }));
+    refuse("Could not check whether that Claude session is open elsewhere", "session_unchecked");
+    fireEvent.click(screen.getByRole("button", { name: "Reopen lead" }));
+    vi.mocked(api.reopenWorkspace).mockResolvedValueOnce(back);
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen anyway" }));
+    await waitFor(() => expect(vi.mocked(api.reopenWorkspace).mock.calls).toEqual([["lead", false], ["lead", true]]));
+  });
+
+  it("reopens from the command palette, which offers it only when there is one", async () => {
+    start([record("lead"), record("fixer", { worktreeGone: true })]);
+    const palette = () => press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+    palette();
+    fireEvent.click(screen.getByRole("option", { name: /Reopen a closed workspace/ }));
+    const options = within(screen.getByRole("dialog", { name: "Reopen a closed workspace" })).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([expect.stringMatching(/^lead\/repo · closed 0m ago$/)]);
+    vi.mocked(api.reopenWorkspace).mockResolvedValueOnce(back);
+    fireEvent.click(options[0]);
+    await waitFor(() => expect(api.reopenWorkspace).toHaveBeenCalledWith("lead", false));
+    FakeSocket.last?.emit({ type: "closed_updated", closed: [] });
+    palette();
+    expect(screen.queryByRole("option", { name: /Reopen a closed workspace/ })).toBeNull();
+  });
+
+  it("says so when one is picked in the palette while another is being reopened", async () => {
+    start([record("lead"), record("other")]);
+    const pick = (name: RegExp) => {
+      press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+      fireEvent.click(screen.getByRole("option", { name: /Reopen a closed workspace/ }));
+      fireEvent.click(screen.getByRole("option", { name }));
+    };
+    vi.mocked(api.reopenWorkspace).mockReturnValueOnce(new Promise(() => undefined));
+    pick(/^lead/);
+    pick(/^other/);
+    expect(await screen.findByText("Another workspace is still being reopened")).toBeTruthy();
+    expect(api.reopenWorkspace).toHaveBeenCalledTimes(1);
   });
 });

@@ -431,6 +431,8 @@ one (`POST /api/closed/<id>/reopen`). It opens a **new** workspace, with a new i
 folder and on the same account, with the checks of **Resume**. No Claude turn starts: a terminal waits at its prompt, a chat
 for your next message.
 
+- **In the web UI**: the message after a close has a **Reopen** button for 15 seconds. Later, use **Recently closed** below
+  the workspace list, or **Reopen a closed workspace…** in the command palette (action `workspace.reopen`, no default chord).
 - **Comes back**: name, space, crew member, role, parent, the chat as it was shown (command answers and note cards
   included), and the Orchestrator pin when nothing else is pinned. Children that stayed open and still have no parent go
   back under it; requests, jobs and schedules that still name it point to it again.
