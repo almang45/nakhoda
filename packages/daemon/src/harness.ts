@@ -80,7 +80,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, childrenOf, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit } from "./engineSpaces.js";
@@ -304,6 +304,8 @@ export class NakhodaHarness {
   private readonly backgroundAttaches = new Set<string>();
   /** Claude sessions a Resume or a job's round is about to run. */
   private readonly resuming = new Set<string>();
+  /** Removals under way by workspace id: nothing starts an agent there any more, and a second close waits for the first. */
+  private readonly closing = new Map<string, Promise<string | undefined>>();
   readonly agentStatus: AgentStatusService;
   readonly hierarchy: AgentHierarchy;
   readonly spaces: SpaceService;
@@ -1914,6 +1916,8 @@ export class NakhodaHarness {
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
     if (this.stopped) throw new Error("Nakhoda is shutting down");
+    // Closed during the awaits above: the turn would belong to no workspace, next to a reopened one on the same session.
+    this.assertNotClosed(ws);
     // Again: the space or the limit may have changed during the awaits above.
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
@@ -2369,8 +2373,7 @@ export class NakhodaHarness {
   }
 
   private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch, picked: string | undefined, unchecked: boolean, claimed?: string): Promise<TerminalSession> {
-    // Closed while this launch was waiting for its turn: a new session would belong to no workspace.
-    if (this.findWorkspace(ws.id) !== ws) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
+    this.assertNotClosed(ws);
     if (ws.backend === "chat") {
       throw new ValidationError("Chat workspaces have no terminal; open them in the chat view");
     }
@@ -2406,6 +2409,15 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
     }
     return { sessionName, created };
+  }
+
+  /** Also while it is closing: whatever starts after the close stopped its agent would belong to no workspace. */
+  private isClosed(ws: Workspace): boolean {
+    return this.closing.has(ws.id) || this.findWorkspace(ws.id) !== ws;
+  }
+
+  private assertNotClosed(ws: Workspace): void {
+    if (this.isClosed(ws)) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
   }
 
   /** (Re)creates the tmux session; false when tmux already had one. */
@@ -2450,12 +2462,18 @@ export class NakhodaHarness {
     // Set before its first hook arrives: a round sent meanwhile must not go into it.
     ws.sessionUnused = (launch === "agent" && isClaudeEngine(ws.engine) && Boolean(this.recordedSession(ws))) || undefined;
     this.keptAfterExit.delete(ws.id);
+    this.assertNotClosed(ws);
     const created = await this.tmux.ensureSession({
       sessionName,
       cwd,
       command,
       sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
     });
+    if (this.isClosed(ws)) {
+      // The close may have looked for the session before tmux had it.
+      await this.tmux.killSession(sessionName);
+      this.assertNotClosed(ws);
+    }
     if (!created) return false;
     // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
     if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
@@ -2494,14 +2512,16 @@ export class NakhodaHarness {
     const ws = this.orchestrator();
     if (confirmed || !ws || this.findWorkspace(idOrName) !== ws) return;
     const { workspaces, requests } = this.store.getState();
-    const children = childrenOf(ws.id, workspaces);
-    const running = children.filter((c) => c.status === "working" || c.status === "blocked").length;
-    const closing = children.filter((c) => !c.outliveParent).length;
+    const closing = closingTree(ws, workspaces).filter((w) => w !== ws);
+    const running = closing.filter((w) => w.status === "working" || w.status === "blocked").length;
+    // Those below a closing child lose their parent as well.
+    const staying = workspaces.filter((w) => w.outliveParent && w.parentId && (w.parentId === ws.id || closing.some((c) => c.id === w.parentId))).length;
     const open = requests.filter((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r)).length;
     throw new OrchestratorPinnedError(
       ws.id,
       `${workspaceLabel(ws)} is the pinned Orchestrator. Closing it removes the pin and leaves ${counted(open, "open request")} without it. ` +
-        `It has ${counted(running, "running child", "running children")}; ${closing} of its ${counted(children.length, "child", "children")} will close with it.`
+        `${counted(closing.length, "agent")} under it will close with it, ${running} of them running` +
+        (staying > 0 ? `; ${counted(staying, "other")} will stay open without a parent.` : ".")
     );
   }
 
@@ -2523,7 +2543,17 @@ export class NakhodaHarness {
   }
 
   /** Returns a warning when git cleanup left something behind (a dirty worktree that was kept). */
-  private async removeSingleWorkspace(ws: Workspace): Promise<string | undefined> {
+  private removeSingleWorkspace(ws: Workspace): Promise<string | undefined> {
+    const underWay = this.closing.get(ws.id);
+    if (underWay) return underWay;
+    // Closed on its own while the cascade that wanted it was busy with another one.
+    if (this.findWorkspace(ws.id) !== ws) return Promise.resolve(undefined);
+    const removal = this.closeWorkspace(ws).finally(() => this.closing.delete(ws.id));
+    this.closing.set(ws.id, removal);
+    return removal;
+  }
+
+  private async closeWorkspace(ws: Workspace): Promise<string | undefined> {
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     if (ws.backend === "tmux" && ws.externalRef) {
@@ -2548,8 +2578,9 @@ export class NakhodaHarness {
     this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
     const session = await this.sessionOf(ws);
+    const reopenable = canReopen(ws) && (await this.hasSavedSession(ws));
     // Before the state drops them: a daemon killed in between has them in one place or the other.
-    if (canReopen(ws)) await this.saveClosedChat(ws);
+    if (reopenable) await this.saveClosedChat(ws);
     const state = this.store.getState();
     const job = state.jobs.find((j) => j.workspaceId === ws.id);
     if (job) {
@@ -2561,7 +2592,7 @@ export class NakhodaHarness {
     const pinned = this.orchestrator() === ws;
     const childIds = this.hierarchy.orphanChildren(ws.id);
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
-    const record: ClosedWorkspace | undefined = canReopen(ws)
+    const record: ClosedWorkspace | undefined = reopenable
       ? { ...closedFields(ws), id: ws.id, closedAt: Date.now(), ...(pinned ? { pinned: true } : {}), childIds }
       : undefined;
     if (record) state.closed = [record, ...state.closed].slice(0, MAX_CLOSED_WORKSPACES);
@@ -2577,7 +2608,7 @@ export class NakhodaHarness {
     // Under the lock of a reopen, which has to see what is left; both are queued now, so none comes in between.
     const released = serialized(`closed:${ws.id}`, async () => {
       const left = await releaseWorkspaceGit(ws, { worktreeInUse });
-      if (record?.worktree && !(await isRegisteredWorktree(record.worktree))) {
+      if (record?.worktree && (await this.worktreeGone(record.worktree))) {
         record.worktreeGone = true;
         this.store.scheduleSave();
         this.emitClosed();
@@ -2593,6 +2624,23 @@ export class NakhodaHarness {
     if (warning) this.notify(`${workspaceLabel(ws)}: worktree kept`, warning, "warning");
     if (ws.worktree) this.refreshWorktreeBoard();
     return warning;
+  }
+
+  /** Claude writes a transcript with the first message; a session without one cannot be resumed. */
+  private async hasSavedSession(ws: Workspace): Promise<boolean> {
+    const { handSession: hand } = ws;
+    if (hand && (await hasClaudeTranscript(backgroundEngine(hand.account), hand.id))) return true;
+    return isResumableSessionId(ws.sessionId) && (await this.hasTranscript(ws, ws.sessionId));
+  }
+
+  /** False when git cannot say: the workspace is closed already, and a reopen asks again. */
+  private async worktreeGone(worktree: WorkspaceWorktree): Promise<boolean> {
+    try {
+      return !(await isRegisteredWorktree(worktree));
+    } catch (err) {
+      logEvent("warn", "harness", "closed_worktree_unchecked", { path: worktree.path, error: errorMessage(err) });
+      return false;
+    }
   }
 
   private emitClosed(): void {
@@ -2614,19 +2662,21 @@ export class NakhodaHarness {
     while (this.chat.isRunning(ws.id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
     if (this.stopped) return;
     if (busy) await this.saveClosedChat(ws);
-    // Only once the state on disk no longer names them.
-    await this.store.flush();
     await this.pruneChats();
   }
 
+  /** Only once the state on disk no longer names them: a failed save keeps them all. */
   private async pruneChats(): Promise<void> {
     const kept = (id: string): boolean => {
       const { closed, workspaces } = this.store.getState();
       return closed.some((c) => c.id === id) || workspaces.some((w) => w.id === id);
     };
-    await this.transcripts.pruneChats(kept).catch((err: unknown) => {
+    try {
+      await this.store.flush();
+      await this.transcripts.pruneChats(kept, await this.store.damagedStateAt());
+    } catch (err) {
       logEvent("warn", "harness", "closed_chats_prune_failed", { error: errorMessage(err) });
-    });
+    }
   }
 
   private closedWorkspace(ref: string): ClosedWorkspace {
@@ -2643,6 +2693,8 @@ export class NakhodaHarness {
   }
 
   private async reopenClosed(record: ClosedWorkspace, unchecked: boolean): Promise<ReopenResult> {
+    // A launch the close came in between of notices only at its next step, and holds the session until then.
+    await serialized(`terminal:${record.id}`, () => Promise.resolve());
     if (this.chat.isRunning(record.id)) throw new ValidationError(`${record.name} is still stopping; try again in a moment`);
     if (record.worktree && (record.worktreeGone || !(await isRegisteredWorktree(record.worktree)))) {
       throw new ValidationError(`The worktree of ${record.name} was removed and is not restored: ${record.worktree.path}`);
@@ -2672,7 +2724,7 @@ export class NakhodaHarness {
     const session = await this.claimClosed(ws, record, unchecked);
     try {
       // No await until it is in the state: from then on it is found by whoever wants the same session.
-      this.placeReopened(ws, record);
+      warnings.push(...this.placeReopened(ws, record));
       const { workspaces } = this.store.getState();
       const holder = workspaces.find((w) => this.recordedSession(w) === session);
       if (holder) throw new ValidationError(`The Claude session continues in "${workspaceLabel(holder)}"`);
@@ -2707,8 +2759,9 @@ export class NakhodaHarness {
     }
   }
 
-  /** Puts it where it was as far as that still exists, and throws when it may not run there. */
-  private placeReopened(ws: Workspace, record: ClosedWorkspace): void {
+  /** Puts it where it was as far as that still exists, and says what does not; throws when it may not run there. */
+  private placeReopened(ws: Workspace, record: ClosedWorkspace): string[] {
+    const lost: string[] = [];
     const { workspaces, jobs, crew } = this.store.getState();
     const used = record.worktree?.path;
     if (used && (workspaces.some((w) => w.worktree?.path === used) || jobs.some((j) => j.status === "in_progress" && j.worktreeInfo?.path === used))) {
@@ -2724,10 +2777,18 @@ export class NakhodaHarness {
       } catch (err) {
         if (!(err instanceof HierarchyError)) throw err;
         logEvent("info", "harness", "reopened_without_parent", { workspaceId: ws.id, error: err.message });
+        lost.push(err instanceof ParentGoneError ? "Its parent is closed, so it has none" : `It has no parent now: ${err.message}`);
       }
     }
-    if (!crew.some((c) => c.id === record.crewId)) ws.crewId = undefined;
+    if (record.spaceId && ws.spaceId !== record.spaceId) {
+      lost.push(ws.spaceId ? "It is in the space of its parent now" : "Its space was deleted, so it is in none");
+    }
+    if (record.crewId && !crew.some((c) => c.id === record.crewId)) {
+      ws.crewId = undefined;
+      lost.push("Its crew member was removed, so it has none");
+    }
     this.assertEngineAllowed(this.workspaceRefusal(ws), { closedId: record.id });
+    return lost;
   }
 
   /** Lists the reopened workspace in place of its record, with what pointed to it, in one step. */
@@ -2742,8 +2803,9 @@ export class NakhodaHarness {
       other.childIds = other.childIds.map((id) => (id === record.id ? ws.id : id));
     }
     this.emit({ type: "workspace_updated", workspace: ws });
-    // One with a parent was given it since.
-    for (const w of state.workspaces) if (record.childIds.includes(w.id) && !w.parentId) w.parentId = record.id;
+    // One with a parent was given it since, and the pinned Orchestrator has none.
+    const pinnedId = this.orchestrator()?.id;
+    for (const w of state.workspaces) if (record.childIds.includes(w.id) && !w.parentId && w.id !== pinnedId) w.parentId = record.id;
     this.moveReferences(record, ws);
     if (record.pinned && !state.settings.orchestrator && !ws.parentId) {
       state.settings.orchestrator = { workspaceId: ws.id };

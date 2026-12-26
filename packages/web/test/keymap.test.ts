@@ -32,6 +32,7 @@ function context(over: Partial<ActionContext> = {}): ActionContext {
     navigate: vi.fn(),
     openPalette: vi.fn(),
     paletteOpen: () => false,
+    confirmOpen: () => false,
     ...over,
   };
 }

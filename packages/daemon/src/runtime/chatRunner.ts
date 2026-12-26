@@ -32,7 +32,7 @@ export interface ChatTurnCallbacks {
   onMessage: (msg: ChatMessage) => void;
   onUpdateWorkspace: (patch: Partial<Workspace>) => void;
   onComplete: (finalText: string) => void;
-  /** The turn was stopped by a signal (user interrupt, shutdown); partialText may be empty. */
+  /** Nakhoda stopped the turn (interrupt, removal, shutdown); partialText may be empty. Any other signal is an error. */
   onInterrupted: (partialText: string) => void;
   onError: (err: string) => void;
   /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
@@ -412,7 +412,7 @@ export class ChatRunner {
       buffer += stdoutDecoder.end();
       if (buffer.trim()) handleLine(buffer.trim());
 
-      if (turn.interrupted || signal !== null) {
+      if (turn.interrupted) {
         cb.onUpdateWorkspace({
           status: "idle",
           activity: "Interrupted",
@@ -423,10 +423,11 @@ export class ChatRunner {
       } else if (code !== 0) {
         // Partial output does not make a failed run a success.
         const detail = stderrText.trim().slice(-2000);
-        const msg = detail ? `${bin} exited with code ${code}: ${detail}` : `${bin} exited with code ${code}`;
+        const end = signal ? `was stopped by ${signal}` : `exited with code ${code}`;
+        const msg = detail ? `${bin} ${end}: ${detail}` : `${bin} ${end}`;
         cb.onUpdateWorkspace({
           status: "error",
-          activity: `Exited (${code})`,
+          activity: `Exited (${signal ?? code})`,
           needsAttention: true,
           updatedAt: Date.now(),
         });

@@ -5,6 +5,7 @@ import type { ResolvedKeymap } from "./resolve";
 
 const REPEATABLE: ReadonlySet<string> = new Set(["workspace.next", "workspace.prev"]);
 const OVER_PALETTE: ReadonlySet<string> = new Set(["app.palette", "workspace.pick", "workspace.close"]);
+const OVER_CONFIRM: ReadonlySet<string> = new Set(["workspace.close"]);
 
 function isEditable(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
@@ -17,7 +18,8 @@ export function dispatchKey(e: KeyboardEvent, keymap: ResolvedKeymap, ctx: Actio
   const chord = chordOf(e, mac);
   const binding = chord === null ? undefined : keymap.byChord.get(chord);
   if (binding === undefined) return false;
-  if (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action)) {
+  const covered = (ctx.paletteOpen() && !OVER_PALETTE.has(binding.action)) || (ctx.confirmOpen() && !OVER_CONFIRM.has(binding.action));
+  if (covered) {
     // The browser would act on it instead: ⌘[ leaves the page, ⌘D adds a bookmark.
     if (e.ctrlKey || e.metaKey) e.preventDefault();
     return false;

@@ -171,7 +171,10 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
       (await sock("new", { engine: "claude", backend: "chat", cwd: repo, ...args })).data as Workspace;
     const lead = await make({ name: "lead" });
     const busy = await make({ name: "busy", parent: lead.id, outliveParent: true });
-    await make({ name: "quiet", parent: lead.id });
+    const quiet = await make({ name: "quiet", parent: lead.id });
+    // Closes too, although it is not a child of the Orchestrator itself.
+    const deep = await make({ name: "deep", parent: quiet.id });
+    server.harness.findWorkspace(deep.id)!.status = "working";
     await sock("orchestrator.pin", { target: "lead" });
     const state = server.harness.store.getState();
     server.harness.findWorkspace(busy.id)!.status = "working";
@@ -179,7 +182,7 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
       const request = server.harness.requests.create({ title: status, fromWorkspace: lead.id });
       state.requests.find((r) => r.id === request.id)!.status = status;
     }
-    const impact = /removes the pin and leaves 1 open request without it\. It has 1 running child; 1 of its 2 children will close with it\.$/;
+    const impact = /removes the pin and leaves 1 open request without it\. 2 agents under it will close with it, 1 of them running; 1 other will stay open without a parent\.$/;
 
     const refused = await sock("kill", { target: "lead" });
     expect(refused.ok).toBe(false);

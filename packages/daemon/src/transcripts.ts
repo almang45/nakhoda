@@ -164,15 +164,22 @@ export class TranscriptStore {
     }
   }
 
-  /** `keep` is asked right before each delete: a workspace may be closing meanwhile. */
-  async pruneChats(keep: (workspaceId: string) => boolean): Promise<void> {
+  /** `keep` is asked right before each delete: a workspace may be closing meanwhile. Files not newer than `keepUntil` stay. */
+  async pruneChats(keep: (workspaceId: string) => boolean, keepUntil: number): Promise<void> {
     const entries = await fs.readdir(this.dir).catch((err: unknown) => {
       if (errorCode(err) === "ENOENT") return [];
       throw err;
     });
     for (const entry of entries) {
       const id = CHAT_FILE_PATTERN.exec(entry)?.[1];
-      if (id && !keep(id)) await unlinkIfPresent(path.join(this.dir, entry));
+      if (!id || keep(id)) continue;
+      const file = path.join(this.dir, entry);
+      const { mtimeMs } = await fs.stat(file).catch((err: unknown) => {
+        // Deleted by another prune.
+        if (errorCode(err) === "ENOENT") return { mtimeMs: 0 };
+        throw err;
+      });
+      if (mtimeMs > keepUntil && !keep(id)) await unlinkIfPresent(file);
     }
   }
 

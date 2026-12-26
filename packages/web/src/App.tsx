@@ -723,6 +723,7 @@ export function App() {
       navigate,
       openPalette,
       paletteOpen: () => palette !== null,
+      confirmOpen: () => confirmClose !== null,
     };
   });
   useKeymap(keymap, actionCtx, IS_MAC);
@@ -795,7 +796,7 @@ export function App() {
         onDelete={onDelete}
         connection={connection}
         focusRequest={ws.id === focusTargetId ? focusPick.n : null}
-        holdFocus={palette !== null}
+        holdFocus={palette !== null || confirmClose !== null}
         findHint={chordHint(keymap, "terminal.find", IS_MAC)}
       />
     );

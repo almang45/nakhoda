@@ -143,7 +143,7 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 
 - In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
 - The pin is the setting `orchestrator.workspaceId` (`PATCH /api/settings` with `{"orchestrator": {"workspaceId": "ws-…"}}`, or `null` to unpin). It survives restarts and ends when the workspace is closed.
-- Closing the pinned Orchestrator asks first and says what it costs: the pin, its running children and its open requests. `nakhoda kill` refuses it without `--force`, and `DELETE /api/workspaces/<id>` answers 409 (`orchestrator_pinned`) without `?force=1`. Every other workspace closes at once.
+- Closing the pinned Orchestrator asks first and says what it costs: the pin, every agent under it that closes with it (and how many are running) and its open requests. `nakhoda kill` refuses it without `--force`, and `DELETE /api/workspaces/<id>` answers 409 (`orchestrator_pinned`) without `?force=1`. Every other workspace closes at once.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
 - In its chat the daemon answers these from its own state, with no Claude turn, also while a turn runs:
@@ -418,6 +418,11 @@ workspace or are open in another process; one is resumed only when you pick it. 
 another process is not resumed either. If Claude cannot say which sessions are open, the pane says so and leaves the
 choice to you (**Resume anyway**). A workspace attached to a background agent offers **Resume** once that agent's process is gone,
 and then runs the session itself (a workspace attached before this version can do so while Claude still lists the agent).
+Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
+their old behaviour until they are relaunched.
+
+Limitations: only the active pane of the active window is rendered (splits work; the view follows the
+focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.
 
 ### Reopening closed workspaces
 
@@ -431,20 +436,17 @@ for your next message.
 - **Comes back**: name, space, crew member, role, parent, the chat as it was shown (command answers and note cards
   included), and the Orchestrator pin when nothing else is pinned. Children that stayed open and still have no parent go
   back under it; requests, jobs and schedules that still name it point to it again.
+  A space, crew member or parent that is gone, a full parent and a pin taken meanwhile are named in the answer.
 - **Does not come back**: checkpoints, watches, scrollback and token totals (`nakhoda usage` keeps those).
 - **Refused, with the reason**: the session is open in another process or workspace, its transcript or folder is gone, its
   space no longer allows the engine, or its worktree was removed. A worktree with uncommitted changes is kept on close, so that one
   can be reopened. When Claude cannot say whether the session is open elsewhere, `--unchecked` (`{"unchecked": true}`) goes on anyway.
-- **Not listed**: job workspaces (use `nakhoda job send-back`), shells and agents without a Claude session, and terminals
+- **Not listed**: job workspaces (use `nakhoda job send-back`), shells, agents without a Claude session or with one that has no message yet, and terminals
   attached to a background agent or a Herdr terminal.
 - **Stored**: `state.json` holds what the list needs (name, folder, engine, account, space, session id, crew member, role, parent,
-  children, worktree) and no conversation text. A chat's messages are in `<data dir>/transcripts/<id>.chat.json` (`0600`) while its
-  workspace is in the list, and are deleted when it leaves the list or is reopened. An older version ignores both and loses only the list.
-Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
-their old behaviour until they are relaunched.
-
-Limitations: only the active pane of the active window is rendered (splits work; the view follows the
-focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.
+  children, worktree, linked ticket with its title) and no conversation text. A chat's messages are in `<data dir>/transcripts/<id>.chat.json` (`0600`) while its
+  workspace is in the list, and are deleted when it leaves the list or is reopened,
+  except those older than a damaged `state.json` that was set aside (`state.json.corrupt-*`). An older version ignores both and loses only the list.
 
 ### Agent status (hooks and screen rules)
 
