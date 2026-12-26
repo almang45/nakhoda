@@ -477,8 +477,11 @@ describe("reopening closed workspaces", () => {
     const [launching] = state().workspaces;
     await harness.removeWorkspace(launching.id);
     const again = harness.reopenWorkspace(launching.id);
+    // Time to fail on the session the launch still holds, if it did not wait for it.
+    await Promise.race([again.catch(() => undefined), new Promise((r) => setTimeout(r, 200))]);
+    const refused = expect(reopening).rejects.toThrow(/was closed/);
     held.go();
-    expect((await reopening).warnings).toEqual([expect.stringMatching(/was closed/)]);
+    await refused;
     const { workspace: back, warnings } = await again;
     expect(warnings).toEqual([]);
     expect(state().workspaces).toEqual([back]);
@@ -527,6 +530,55 @@ describe("reopening closed workspaces", () => {
     const [a, b] = [await open(sessionNo(2), { parent: top.id }), await open(sessionNo(3), { parent: top.id })];
     await Promise.all([harness.removeWorkspace(top.id), harness.removeWorkspace(a.id), harness.removeWorkspace(b.id)]);
     expect(closed().map((c) => c.id).sort()).toEqual([lead.id, top.id, a.id, b.id].sort());
+  });
+
+  it("records nothing for a child that is already gone when the close of its parent reaches it", async () => {
+    const top = await open(S1, { name: "top" });
+    const [a, b] = [await open(S2, { parent: top.id }), await open(sessionNo(1), { parent: top.id })];
+    const saveChat = harness.transcripts.saveChat.bind(harness.transcripts);
+    let other: Workspace | undefined;
+    vi.spyOn(harness.transcripts, "saveChat").mockImplementation(async (id, messages) => {
+      // While the cascade is at the first child, the other one is closed on its own.
+      if (!other) {
+        other = id === a.id ? b : a;
+        await harness.removeWorkspace(other.id);
+        closed()[0].closedAt = 1;
+      }
+      await saveChat(id, messages);
+    });
+    await harness.removeWorkspace(top.id);
+    expect(closed().map((c) => c.id).sort()).toEqual([top.id, a.id, b.id].sort());
+    expect(closed().find((c) => c.id === other?.id)?.closedAt).toBe(1);
+  });
+
+  it("offers a workspace whose transcript could not be looked up", async () => {
+    const ws = await open(S1);
+    ws.messages = [{ id: "m", role: "user", content: "hello", timestamp: 1 }];
+    const projects = path.join(dir, "claude", "projects");
+    await fs.rename(projects, `${projects}.away`);
+    await fs.writeFile(projects, "not a folder");
+    expect(await harness.removeWorkspace(ws.id)).toEqual({ ok: true, reopenable: true });
+    await expect(harness.reopenWorkspace(ws.id)).rejects.toThrow(/no transcript/);
+    await fs.rm(projects);
+    await fs.rename(`${projects}.away`, projects);
+    expect((await harness.reopenWorkspace(ws.id)).workspace.messages).toHaveLength(1);
+  });
+
+  it.each([true, false])("offers a chat closed in its first turn, before its transcript, only if Claude still writes one: %s", async (writes) => {
+    const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd });
+    await harness.sendMessage(ws.id, "hello");
+    const [turn] = (harness.chat as unknown as MockChat).turns;
+    turn.cb.onUpdateWorkspace({ sessionId: S1 });
+    expect(await harness.removeWorkspace(ws.id)).toEqual({ ok: true, reopenable: true });
+    const reopening = harness.reopenWorkspace(ws.id);
+    const result = writes
+      ? expect(reopening).resolves.toMatchObject({ warnings: [], workspace: { sessionId: S1, messages: [expect.objectContaining({ content: "hello" })] } })
+      : expect(reopening).rejects.toThrow(/Claude saved nothing to resume/);
+    if (writes) await transcript(S1);
+    turn.cb.onInterrupted("");
+    await result;
+    expect(closed()).toEqual([]);
+    await expect(fs.access(chatFile(ws.id))).rejects.toThrow();
   });
 
   it("does not offer a workspace whose session has no message yet", async () => {
@@ -585,6 +637,15 @@ describe("reopening closed workspaces", () => {
       expect.stringMatching(/space was deleted/),
       expect.stringMatching(/crew member was removed/),
     ]);
+  });
+
+  it("says that it left its space with its parent, not that the space was deleted", async () => {
+    await harness.spaces.create({ name: "Work" });
+    const top = await open(S1, { name: "top", space: "Work" });
+    const kid = await open(S2, { parent: top.id });
+    await harness.removeWorkspace(kid.id);
+    top.spaceId = null;
+    expect((await harness.reopenWorkspace(kid.id)).warnings).toEqual([expect.stringMatching(/parent is in no space now/)]);
   });
 
   it("keeps the chat file while the state on disk still lists the closed workspace", async () => {

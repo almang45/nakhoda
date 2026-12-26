@@ -562,7 +562,18 @@ describe("reopening closed workspaces", () => {
     FakeSocket.last?.emit(snapshot(tree, []));
     vi.mocked(api.deleteWorkspace).mockResolvedValueOnce({ ok: true, reopenable: true });
     await closeActive();
-    expect(await screen.findByText(/2 agents under it closed too/)).toBeTruthy();
+    expect(await screen.findByText(/2 workspaces under it closed too; those with a saved session are in Recently closed/)).toBeTruthy();
+  });
+
+  it("shows one message for two closes of the same workspace", async () => {
+    start();
+    vi.mocked(api.deleteWorkspace).mockResolvedValue({ ok: true, reopenable: true });
+    await closeActive();
+    await closeActive();
+    await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalledTimes(2));
+    await act(async () => undefined);
+    vi.mocked(api.deleteWorkspace).mockResolvedValue({ ok: true });
+    expect(screen.getAllByText("Closed a")).toHaveLength(1);
   });
 
   it("shows the reopened workspace when the space filter changed meanwhile", async () => {

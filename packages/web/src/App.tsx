@@ -588,7 +588,7 @@ export function App() {
 
   const pushToast = (toast: Omit<UiToast, "timestamp">, ttlMs = 5000) => {
     const added: UiToast = { ...toast, timestamp: Date.now() };
-    setToasts((prev) => [added, ...prev].slice(0, 4));
+    setToasts((prev) => [added, ...prev.filter((t) => t.id !== added.id)].slice(0, 4));
     // Not by id: a later toast may have taken it over, with its own time to live.
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t !== added)), ttlMs);
   };
@@ -634,7 +634,7 @@ export function App() {
     try {
       const { reopenable } = await api.deleteWorkspace(id, force);
       if (!reopenable) return;
-      const others = `${under} ${under === 1 ? "agent" : "agents"} under it closed too; reopen them one by one from Recently closed.`;
+      const others = `${under} ${under === 1 ? "workspace" : "workspaces"} under it closed too; those with a saved session are in Recently closed, to reopen one by one.`;
       const body = under > 0 ? `Its Claude session is kept. ${others}` : "Its Claude session is kept.";
       pushToast({ id: `closed-${id}`, title: `Closed ${ws ? workspaceLabel(ws) : id}`, body, level: "info", reopen: { id } }, REOPEN_TOAST_MS);
     } catch (err) {
