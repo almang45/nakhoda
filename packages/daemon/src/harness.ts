@@ -96,7 +96,7 @@ import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
-import { assertWorkdirsExist, dropLostOrchestrator, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
+import { assertWorkdirsExist, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
@@ -2578,7 +2578,7 @@ export class NakhodaHarness {
     this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
     const session = await this.sessionOf(ws);
-    const reopenable = canReopen(ws) && (await this.hasSavedSession(ws));
+    const reopenable = canReopen(ws) && (await this.maySavedSessionExist(ws));
     // Before the state drops them: a daemon killed in between has them in one place or the other.
     if (reopenable) await this.saveClosedChat(ws);
     const state = this.store.getState();
@@ -2626,11 +2626,29 @@ export class NakhodaHarness {
     return warning;
   }
 
-  /** Claude writes a transcript with the first message; a session without one cannot be resumed. */
-  private async hasSavedSession(ws: Workspace): Promise<boolean> {
+  /**
+   * Claude writes a transcript with the first message; a session without one cannot be resumed.
+   * True as well when its folder cannot be read: a reopen asks again.
+   * A first turn that was just cut may still write one, so its workspace stays open until that turn has stopped.
+   */
+  private async maySavedSessionExist(ws: Workspace): Promise<boolean> {
     const { handSession: hand } = ws;
-    if (hand && (await hasClaudeTranscript(backgroundEngine(hand.account), hand.id))) return true;
-    return isResumableSessionId(ws.sessionId) && (await this.hasTranscript(ws, ws.sessionId));
+    if (hand && (await findClaudeTranscript(backgroundEngine(hand.account), hand.id)) !== false) return true;
+    const { sessionId } = ws;
+    if (!isResumableSessionId(sessionId)) return false;
+    const mayExist = async (): Promise<boolean> =>
+      Boolean(otherConfigDir(ws.engine, sessionId, ws.transcriptPath)) || (await findClaudeTranscript(ws.engine, sessionId)) !== false;
+    if (await mayExist()) return true;
+    await this.cutTurnStopped(ws.id);
+    // Left open, and so on disk: the next daemon cannot tell what this turn still wrote.
+    if (this.stopped) throw new Error("Nakhoda is shutting down");
+    return mayExist();
+  }
+
+  /** Waits, for a limited time, until the turn of a closing chat has stopped. */
+  private async cutTurnStopped(id: string): Promise<void> {
+    const until = Date.now() + CLOSE_SETTLE_MS;
+    while (this.chat.isRunning(id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
   }
 
   /** False when git cannot say: the workspace is closed already, and a reopen asks again. */
@@ -2658,8 +2676,7 @@ export class NakhodaHarness {
   /** Waits for a turn that was cut to stop, and keeps what it still said. */
   private async settleClosed(ws: Workspace): Promise<void> {
     const busy = this.chat.isRunning(ws.id);
-    const until = Date.now() + CLOSE_SETTLE_MS;
-    while (this.chat.isRunning(ws.id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
+    await this.cutTurnStopped(ws.id);
     if (this.stopped) return;
     if (busy) await this.saveClosedChat(ws);
     await this.pruneChats();
@@ -2735,6 +2752,8 @@ export class NakhodaHarness {
         if (ws.backend === "tmux") await this.launchTerminalSession(ws, "resume", undefined, unchecked, session);
       });
       await launched.catch((err: unknown) => {
+        // Closed again meanwhile: it is not open, whatever else went wrong.
+        if (this.isClosed(ws)) throw err;
         logEvent("error", "harness", "reopened_not_started", { workspaceId: ws.id, error: errorMessage(err) });
         this.store.saveNow();
         warnings.push(`It is open again, but not everything worked: ${errorMessage(err)}`);
@@ -2743,6 +2762,8 @@ export class NakhodaHarness {
       this.resuming.delete(session);
     }
     await this.pruneChats();
+    // Closed again during one of the saves above.
+    this.assertNotClosed(ws);
     logEvent("info", "harness", "workspace_reopened", { workspaceId: ws.id, closedId: record.id, backend: ws.backend });
     return { workspace: ws, warnings };
   }
@@ -2781,7 +2802,8 @@ export class NakhodaHarness {
       }
     }
     if (record.spaceId && ws.spaceId !== record.spaceId) {
-      lost.push(ws.spaceId ? "It is in the space of its parent now" : "Its space was deleted, so it is in none");
+      const none = this.spaceById(record.spaceId) ? "Its parent is in no space now, so it is in none either" : "Its space was deleted, so it is in none";
+      lost.push(ws.spaceId ? "It is in the space of its parent now" : none);
     }
     if (record.crewId && !crew.some((c) => c.id === record.crewId)) {
       ws.crewId = undefined;

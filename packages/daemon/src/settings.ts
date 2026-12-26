@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { BUILTIN_MODS, type AgentEngine, type BuiltinModId, type NakhodaSettings, type Workspace } from "@nakhoda/shared";
 import { CLAUDE_PROFILE_PATTERN, ValidationError, claudeProfileFromEngine, parseEngine } from "./runtime/engines.js";
-import { errorMessage, logEvent } from "./log.js";
+import { errorCode, errorMessage, logEvent } from "./log.js";
 
 type EngineSpaces = NonNullable<NakhodaSettings["engineSpaces"]>;
 
@@ -253,16 +253,20 @@ export function otherConfigDir(engine: AgentEngine, sessionId: string | undefine
 
 /** Claude finds a session to resume by its transcript, `<config dir>/projects/<cwd slug>/<session id>.jsonl`. */
 export async function hasClaudeTranscript(engine: AgentEngine, sessionId: string): Promise<boolean> {
+  return (await findClaudeTranscript(engine, sessionId)) ?? false;
+}
+
+/** Undefined when the projects folder cannot be read, so nobody can say. */
+export async function findClaudeTranscript(engine: AgentEngine, sessionId: string): Promise<boolean | undefined> {
   const projects = path.join(claudeConfigDir(engine), "projects");
   try {
     // Claude's slug rule is its own, so every project folder is checked instead of guessing the name.
-    for (const dir of await fs.readdir(projects)) {
-      if (existsSync(path.join(projects, dir, `${sessionId}.jsonl`))) return true;
-    }
+    const dirs = await fs.readdir(projects);
+    return dirs.some((dir) => existsSync(path.join(projects, dir, `${sessionId}.jsonl`)));
   } catch (err) {
     logEvent("warn", "settings", "claude_projects_unreadable", { projects, error: errorMessage(err) });
+    return errorCode(err) === "ENOENT" ? false : undefined;
   }
-  return false;
 }
 
 /**
