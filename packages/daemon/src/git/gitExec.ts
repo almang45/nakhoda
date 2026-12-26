@@ -15,7 +15,9 @@ export class GitCommandError extends Error {
     readonly exitCode: number | string | null,
     cause: unknown
   ) {
-    super(`git ${args.join(" ")} failed: ${stderr.trim() || errorMessage(cause)}`);
+    // A -m value is a checkpoint label or commit message, which has no place in an error or a log.
+    const shown = args.map((arg, i) => (args[i - 1] === "-m" ? "…" : arg)).join(" ");
+    super(`git ${shown} failed: ${stderr.trim() || errorMessage(cause)}`);
   }
 }
 

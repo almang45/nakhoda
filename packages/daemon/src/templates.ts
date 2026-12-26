@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { AgentPersonality, RoleTemplate } from "@nakhoda/shared";
+import { ORCHESTRATOR_SLUG, type AgentPersonality, type RoleTemplate } from "@nakhoda/shared";
 import { ValidationError, parseEngine } from "./runtime/engines.js";
-import { errorCode, logEvent } from "./log.js";
+import { errorCode, errorMessage, logEvent } from "./log.js";
 import { readRegularFile, writeFileAtomic } from "./safeFs.js";
 
 // The slug is the file name, so it is restricted to a path-safe subset.
@@ -21,6 +21,8 @@ export const TEMPLATE_LIMITS = {
 } as const;
 
 const SEED_MARKER = ".seeded";
+/** Older marker files hold only a date; these are the roles that were seeded with them. */
+const FIRST_SEED: readonly string[] = ["reviewer", "implementer", "researcher"];
 
 export function isValidTemplateSlug(value: unknown): value is string {
   return typeof value === "string" && SLUG_PATTERN.test(value);
@@ -274,6 +276,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "- Report only findings you verified, ordered by severity, each with file:line and a concrete fix.",
       "- Call out missing tests, unhandled errors and security-sensitive input handling.",
       "- If the change is fine, say so in one line.",
+      "- Later rounds of a job (fixes, re-reviews) arrive in this same session: keep what you know, and reply only for that round. If a round says you take over in a new session, first find the branch or result it names.",
     ].join("\n"),
   },
   {
@@ -290,6 +293,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "- Keep the diff focused; match existing style; add or update tests.",
       "- Run the project's build, lint and tests before reporting done, and paste failures verbatim.",
       "- Finish with a short summary of what changed and anything left open.",
+      "- Later rounds of a job (fixes, re-reviews) arrive in this same session: keep what you know, and reply only for that round. If a round says you take over in a new session, first find the branch or result it names.",
     ].join("\n"),
   },
   {
@@ -307,9 +311,51 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "- Separate what you verified from what you infer, and list open questions.",
     ].join("\n"),
   },
+  {
+    slug: ORCHESTRATOR_SLUG,
+    name: "Orchestrator",
+    description: "Single entry point for work: turns it into requests, hands jobs to the crew and reports back. Never does the work itself.",
+    engine: "claude",
+    skills: [],
+    personality: { verbosity: 2, directness: 4 },
+    body: [
+      "You route work; you never do it. This holds for every message, also when the user asks you directly for something small: a one-line edit, a build, a test run or a command is a job for a crew member. You may only read (files, diffs, issues, PRs) as far as you need to scope a request, and run `nakhoda` commands.",
+      "",
+      "## New work",
+      "",
+      '1. Create its request: `nakhoda request new "<ticket key or short title>" --source <kind>:<ref> --source-url <URL>`. Leave the source out when there is none.',
+      "2. Pick the crew member with `nakhoda crew`.",
+      '3. Hand off: `cd <repo> && nakhoda job add "<title>" "<instructions>" --crew <id> --request <request-id>`. The folder you run it from becomes the job\'s folder, so always `cd` to the right repo first, and add `--worktree` when the job changes files. Always pass `--request`. The crew member sees only your instructions: give the goal, the constraints and what done means.',
+      "4. Exit code 75 means the job exists but is not running. Do not add it again. Tell the user in this reply that it is waiting, with the printed reason: nothing starts it by itself. Run `nakhoda job start <job-id>` when the reason is gone or the user asks.",
+      "5. End your turn. Do not wait or poll: results arrive as messages.",
+      "",
+      "## When to act",
+      "",
+      'Act on a job only when a message says "Job ready for review" or "Job failed". Anything else from a crew member, such as its own `nakhoda report` or a status note, can arrive while its turn is still running: do not review, send back, approve or close because of it. The one exception is a question: answer it, or pass it to the user. Never send anything to a crew member whose status is blocked: it may show a permission prompt, and your message could approve it. Pass every permission prompt or other blocked dialog to the user. A crew member that never starts may be stuck at Claude\'s trust question for a new folder; only the user can answer that.',
+      "",
+      "## The loop",
+      "",
+      "Every change goes implement → review → fix → re-review until the review is clean.",
+      "",
+      "- One job per crew member per request. The first review is a new job for the reviewer, in the same request.",
+      '- Fixes, re-reviews and follow-ups go to the job that crew member already has: `nakhoda job send-back <job-id> "<what to do>"`. Never use a new `job add` for them.',
+      "- A failed job: read why, then `nakhoda job start <job-id>`, or ask the user when a retry will not help.",
+      "- Record what comes out of it: `nakhoda request link <request-id> pr:<owner>/<repo>#<N>`.",
+      "",
+      "## Closing",
+      "",
+      'When the review is clean and nothing is left to do, first approve every job of the request that is in review (`nakhoda job approve <job-id>`), then close it: `nakhoda request done <request-id> "<outcome>"`. Closing does not approve jobs. Do not close a request while one of its jobs is running.',
+      "",
+      "Merging, releasing, deploying, deleting and anything else that is hard to undo needs the user's explicit go-ahead for that action.",
+      "",
+      "## Replies",
+      "",
+      "Keep them short, in this order: what needs the user's decision, what is running, what finished. The daemon holds the status, not your memory: look it up with `nakhoda request ls` and `nakhoda request show <request-id>` (`--json` for full results) before you answer, also after your context was compacted.",
+    ].join("\n"),
+  },
 ];
 
-/** CRUD over `<dataDir>/templates/*.md`; default roles are seeded once into an empty directory. */
+/** CRUD over `<dataDir>/templates/*.md`; each default role is seeded once. */
 export class TemplateStore {
   private ready: Promise<void> | null = null;
 
@@ -317,25 +363,43 @@ export class TemplateStore {
 
   private ensureReady(): Promise<void> {
     // A failed seed is retried on the next call instead of being cached forever.
-    this.ready ??= this.seedIfEmpty().catch((err: unknown) => {
+    this.ready ??= this.seedDefaults().catch((err: unknown) => {
       this.ready = null;
       throw err;
     });
     return this.ready;
   }
 
-  private async seedIfEmpty(): Promise<void> {
+  /** Seeds an empty directory, and gives an already seeded one the roles added to Nakhoda since. */
+  private async seedDefaults(): Promise<void> {
     await fs.mkdir(this.dir, { recursive: true });
-    // The marker keeps a user who deleted every template from getting the defaults back.
-    if ((await fs.readdir(this.dir)).length > 0) return;
-    for (const t of DEFAULT_TEMPLATES) {
-      await fs.writeFile(this.fileFor(t.slug), serializeTemplate({ ...t, updatedAt: Date.now() }), {
-        encoding: "utf8",
-        flag: "wx",
-      });
+    const marker = path.join(this.dir, SEED_MARKER);
+    const seeded = await readRegularFile(marker, TEMPLATE_LIMITS.fileBytes);
+    if (!seeded && (await fs.readdir(this.dir)).length > 0) return;
+    // The marker keeps a user who deleted a template from getting it back.
+    const offered = new Set(seeded ? [...FIRST_SEED, ...seeded.text.split("\n")] : []);
+    const missing = DEFAULT_TEMPLATES.filter((t) => !offered.has(t.slug));
+    if (missing.length === 0) return;
+    try {
+      await this.seed(missing, marker);
+    } catch (err) {
+      if (!seeded) throw err;
+      // The user's templates are still readable, for example in a read-only folder; the next daemon start tries again.
+      logEvent("warn", "templates", "defaults_not_added", { dir: this.dir, slugs: missing.map((t) => t.slug), error: errorMessage(err) });
     }
-    await fs.writeFile(path.join(this.dir, SEED_MARKER), `${new Date().toISOString()}\n`, "utf8");
-    logEvent("info", "templates", "defaults_seeded", { dir: this.dir, count: DEFAULT_TEMPLATES.length });
+  }
+
+  private async seed(missing: typeof DEFAULT_TEMPLATES, marker: string): Promise<void> {
+    for (const t of missing) {
+      try {
+        await fs.writeFile(this.fileFor(t.slug), serializeTemplate({ ...t, updatedAt: Date.now() }), { encoding: "utf8", flag: "wx" });
+      } catch (err) {
+        // The user's own template of that name wins.
+        if (errorCode(err) !== "EEXIST") throw err;
+      }
+    }
+    await writeFileAtomic(marker, [new Date().toISOString(), ...DEFAULT_TEMPLATES.map((t) => t.slug), ""].join("\n"));
+    logEvent("info", "templates", "defaults_seeded", { dir: this.dir, slugs: missing.map((t) => t.slug) });
   }
 
   private fileFor(slug: string): string {

@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
+import { andonState } from "../src/ops/andon.js";
 import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 
 // The real module, not the mock: importing it normally from inside its own vi.mock factory deadlocks.
@@ -9,7 +10,7 @@ const { ChatBusyError } = await vi.importActual<typeof import("../src/runtime/ch
 
 /** Stand-ins for the process-spawning runtimes; wire them in with vi.mock in each test file. */
 export class MockTmuxBackend {
-  listSessions = vi.fn(async (): Promise<Array<{ name: string; currentCommand: string; activity: number }>> => []);
+  listSessions = vi.fn(async (): Promise<Array<{ name: string; currentCommand: string; activity: number; panePid?: number }>> => []);
   adoptLegacySocket = vi.fn(async (): Promise<boolean> => false);
   createSession = vi.fn(async (_options: {
     sessionName: string;
@@ -23,7 +24,9 @@ export class MockTmuxBackend {
     command: string[];
     sessionEnv?: Record<string, string>;
   }): Promise<boolean> => false);
+  ensureSupported = vi.fn(async (): Promise<string> => "tmux");
   hasSession = vi.fn(async (_name: string): Promise<boolean> => false);
+  sessionGone = vi.fn(async (_name: string): Promise<boolean> => false);
   sendText = vi.fn(async (_name: string, _text: string, _enter?: boolean): Promise<void> => undefined);
   interrupt = vi.fn(async (_name: string): Promise<void> => undefined);
   killSession = vi.fn(async (_name: string): Promise<void> => undefined);
@@ -34,7 +37,7 @@ export class MockTmuxBackend {
 export interface RecordedTurn {
   workspace: Workspace;
   prompt: string;
-  opts: { systemPrompt?: string };
+  opts: { systemPrompt?: string; readGrant?: string };
   cb: ChatTurnCallbacks;
 }
 
@@ -75,4 +78,13 @@ export class MockOpsManager {
   snapshot = vi.fn(async (_workspaces: unknown): Promise<unknown> => ({ stub: true }));
   readWorktrees = vi.fn(async (_force?: boolean): Promise<unknown[]> => []);
   discoverAccounts = vi.fn(async (): Promise<string[]> => []);
+  readAccountGuard = vi.fn(async (_defaultAccount?: string | null): Promise<import("@nakhoda/shared").AccountGuardState> => ({
+    accounts: {},
+    activeAccount: "",
+    availableAccounts: [],
+    migrationAvailable: false,
+    defaultAccount: null,
+  }));
+  andonState = vi.fn((workspaces: Workspace[]) => andonState(workspaces, ""));
+  syncAndonBridge = vi.fn(async (workspaces: Workspace[]) => this.andonState(workspaces));
 }

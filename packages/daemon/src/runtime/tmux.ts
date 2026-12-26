@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
+import { AGENT_EXITED_OPTION } from "./paneLifecycle.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
 import { errorMessage, logEvent } from "../log.js";
 
@@ -13,6 +14,9 @@ const MIN_TMUX_VERSION: readonly [number, number] = [3, 2];
 
 /** tmux is missing or too old; the message is safe to show the user as-is. */
 export class TmuxUnsupportedError extends Error {}
+
+/** The Enter's tmux command timed out: it may or may not have submitted the note, so nothing is cleared or retried. */
+export class TmuxDeliveryUnknownError extends Error {}
 
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
 export function parseTmuxVersion(output: string): [number, number] | null {
@@ -29,6 +33,18 @@ export function sanitizeSessionName(raw: string): string {
   return raw.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
 }
 
+const SEND_REFUSED = "nakhoda-send-refused";
+const PASTE_SETTLE_MS = 200;
+const GRAPHEMES = new Intl.Segmenter();
+
+/**
+ * Literal string for tmux's command parser. Besides the quote itself, a raw newline is special even inside single
+ * quotes (the parser drops the next line's indentation and "# " lines), so newlines go in as "\n" escapes.
+ */
+export function tmuxQuote(text: string): string {
+  return `'${text.replaceAll("'", `'"'"'`).replaceAll("\n", `'"\\n"'`)}'`;
+}
+
 export interface TmuxSessionInfo {
   name: string;
   windows: number;
@@ -36,8 +52,17 @@ export interface TmuxSessionInfo {
   activity: number;
   cwd: string;
   currentCommand: string;
+  /** Process of the active pane; what the user started in it descends from this one. */
+  panePid?: number;
   /** Title the program set with an OSC 0/2 escape; tmux defaults it to the host name. */
   title?: string;
+}
+
+/** Masks every `KEY=value` of `env` in `text` (the form execFile puts in "Command failed: …"), keys kept. */
+export function redactEnvValues(text: string, env: Record<string, string> | undefined): string {
+  let out = text;
+  for (const [key, value] of Object.entries(env ?? {})) out = out.replaceAll(`${key}=${value}`, `${key}=***`);
+  return out;
 }
 
 /** Env for every tmux client we spawn, control-mode attaches included. */
@@ -53,7 +78,7 @@ export class TmuxBackend {
 
   private async run(args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
     const tmux = await this.ensureSupported();
-    const { stdout } = await execFileAsync(tmux, ["-L", this.socket, ...args], {
+    const { stdout } = await execFileAsync(tmux, ["-u", "-L", this.socket, ...args], {
       // The first command starts the nakhoda tmux server, whose global env every pane inherits.
       env: tmuxClientEnv(),
       timeout: TMUX_TIMEOUT_MS,
@@ -111,6 +136,16 @@ export class TmuxBackend {
     }
   }
 
+  /** True only when tmux says the session (or its whole server) is gone; a timeout or other failure proves nothing. */
+  async sessionGone(sessionName: string): Promise<boolean> {
+    try {
+      await this.run(["has-session", "-t", `=${sessionName}`]);
+      return false;
+    } catch (err) {
+      return /can't find session|no server running|error connecting to .*No such file/.test(errorMessage(err));
+    }
+  }
+
   /** Creates the session unless it already exists; returns true when it was created. */
   async ensureSession(options: Parameters<TmuxBackend["createSession"]>[0]): Promise<boolean> {
     if (await this.hasSession(options.sessionName)) return false;
@@ -131,8 +166,20 @@ export class TmuxBackend {
       args.push("-e", `${key}=${value}`);
     }
     // An already-running tmux server may hold the API key in its global env; env -u strips it.
-    args.push(...wrapCommandEnv(options.command, { unset }));
-    await this.run(args);
+    // tmux gives a new session's first process the client's PATH (the daemon's, minimal under launchd),
+    // overriding -e PATH, so the agent PATH is set again on the command itself.
+    const path = options.sessionEnv?.PATH;
+    // tmux reads a trailing ";" of any argument as its command separator, e.g. in a session name ending in one.
+    const command = wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} });
+    args.push(...command.map((arg) => (arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg)));
+    try {
+      await this.run(args);
+    } catch (err) {
+      // execFile's "Command failed: tmux … -e KEY=value" would carry crew env values into logs and job summaries;
+      // the original error is dropped on purpose, since a cause would carry them too.
+      // eslint-disable-next-line preserve-caught-error
+      throw new Error(redactEnvValues(errorMessage(err), options.sessionEnv));
+    }
     // -r removes the vars for panes created later (split-window) as well.
     for (const key of unset) {
       await this.runBestEffort(["set-environment", "-t", options.sessionName, "-r", key]);
@@ -149,20 +196,111 @@ export class TmuxBackend {
     await this.run(args);
   }
 
-  async sendText(sessionName: string, text: string, pressEnter = true): Promise<void> {
-    await this.run(["send-keys", "-t", sessionName, "-l", text]);
-    if (pressEnter) {
-      await this.run(["send-keys", "-t", sessionName, "Enter"]);
+  /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
+  async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
+    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter));
+  }
+
+  /** The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them. */
+  private chained<T>(sessionName: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.sendChains.get(sessionName) ?? Promise.resolve();
+    const run = prev.then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.sendChains.set(sessionName, tail);
+    void tail.then(() => {
+      if (this.sendChains.get(sessionName) === tail) this.sendChains.delete(sessionName);
+    });
+    return run;
+  }
+
+  private readonly sendChains = new Map<string, Promise<void>>();
+
+  /** Runs `command` in the pane unless its agent has exited, in one tmux step; false when refused. */
+  private async guardedSend(sessionName: string, command: string): Promise<boolean> {
+    const out = await this.run([
+      "if-shell",
+      "-F",
+      "-t",
+      sessionName,
+      `#{${AGENT_EXITED_OPTION}}`,
+      `display-message -p ${SEND_REFUSED}`,
+      command,
+    ]);
+    return !out.includes(SEND_REFUSED);
+  }
+
+  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
+    const target = tmuxQuote(sessionName);
+    const interruptsBefore = this.interrupts.get(sessionName);
+    if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}`))) return false;
+    if (!pressEnter) return true;
+    // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.
+    await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
+    const interrupted = () => this.interrupts.get(sessionName) !== interruptsBefore;
+    if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
+    // The agent may have exited during the settle; Enter must not reach the shell either.
+    const enter = `send-keys -t ${target} Enter`;
+    try {
+      return await this.guardedSend(sessionName, enter);
+    } catch (err) {
+      // A timeout kill may come after tmux already ran the Enter; spawn errors and tmux's own failures never did.
+      if ((err as { killed?: boolean }).killed) return this.failEnter(sessionName, text, err);
+      logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
+    }
+    if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
+    try {
+      return await this.guardedSend(sessionName, enter);
+    } catch (err) {
+      return this.failEnter(sessionName, text, err);
+    }
+  }
+
+  /** Stop came between the paste and its Enter (a C-c can even reach tmux before the paste): submit nothing, clear the text. */
+  // Returns true on purpose: losing the note after Stop is accepted (it is in the transcript and send_enter_dropped is logged).
+  private async dropEnter(sessionName: string, text: string, reason: string): Promise<true> {
+    logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason });
+    await this.clearTyped(sessionName, text);
+    return true;
+  }
+
+  private async failEnter(sessionName: string, text: string, err: unknown): Promise<never> {
+    // The Enter may have submitted the note: backspaces could then eat the user's next input.
+    if ((err as { killed?: boolean }).killed) {
+      throw new TmuxDeliveryUnknownError(`tmux Enter timed out, delivery unknown: ${errorMessage(err)}`, { cause: err });
+    }
+    await this.clearTyped(sessionName, text);
+    throw err;
+  }
+
+  /**
+   * Clears unsubmitted text so it does not merge into the next note. C-u clears only the current line of a multi-line
+   * input and Esc would interrupt a working agent, so backspace once per grapheme (extra ones are no-ops).
+   * shortcut: a grapheme is assumed to be one backspace, and Claude Code folds input chunks of roughly 1000+ chars into
+   * "[Pasted text]" tokens (one backspace each; which chunks fold varies), so a long note can also eat the user's draft;
+   * upgrade by pasting with tmux paste-buffer -p (one fold per note, one backspace) or a safe clear-input key.
+   */
+  private async clearTyped(sessionName: string, text: string): Promise<void> {
+    try {
+      await this.guardedSend(sessionName, `send-keys -t ${tmuxQuote(sessionName)} -N ${[...GRAPHEMES.segment(text)].length} BSpace`);
+    } catch (err) {
+      logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(err) });
     }
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {
-    await this.run(["send-keys", "-t", sessionName, ...keys]);
+    await this.chained(sessionName, () => this.run(["send-keys", "-t", sessionName, ...keys]));
   }
 
+  /** Stays outside the send chain so Stop is immediate; a pending delayed Enter sees the count change and is dropped. */
   async interrupt(sessionName: string): Promise<void> {
+    this.interrupts.set(sessionName, (this.interrupts.get(sessionName) ?? 0) + 1);
     await this.run(["send-keys", "-t", sessionName, "C-c"]);
   }
+
+  private readonly interrupts = new Map<string, number>();
 
   async captureScreen(sessionName: string, lines = 200): Promise<string> {
     return this.run([
@@ -182,6 +320,7 @@ export class TmuxBackend {
   }
 
   async killSession(sessionName: string): Promise<void> {
+    this.interrupts.delete(sessionName);
     await this.runBestEffort(["kill-session", "-t", `=${sessionName}`]);
   }
 
@@ -190,14 +329,14 @@ export class TmuxBackend {
       const out = await this.run([
         "list-sessions",
         "-F",
-        "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_title}",
+        "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_pid}\t#{pane_title}",
       ]);
       return out
         .split("\n")
         .filter(Boolean)
         .map((line) => {
           // The title goes last and may itself hold tabs.
-          const [name, windows, attached, activity, cwd, currentCommand, ...title] = line.split("\t");
+          const [name, windows, attached, activity, cwd, currentCommand, panePid, ...title] = line.split("\t");
           return {
             name,
             windows: Number(windows) || 1,
@@ -205,6 +344,7 @@ export class TmuxBackend {
             activity: (Number(activity) || 0) * 1000,
             cwd: cwd || "",
             currentCommand: currentCommand || "",
+            panePid: Number(panePid) || undefined,
             title: title.join("\t"),
           };
         });

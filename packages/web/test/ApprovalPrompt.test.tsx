@@ -40,13 +40,29 @@ describe("ApprovalPrompt", () => {
   });
 
   it("sends a plan back with feedback and never renders its HTML unsanitized", () => {
-    const approval: PendingApproval = { ...base, toolName: "ExitPlanMode", kind: "plan", plan: "# Plan\n<img src=x onerror=alert(1)>" };
+    const approval: PendingApproval = { ...base, toolName: "ExitPlanMode", kind: "plan", plan: "# Plan\n<img src=x onerror=alert(1)>\n<p data-pane=\"w2\">Details</p>\n\n![Chart](https://example.com/c.png)" };
     const { container } = render(<ApprovalPrompt workspaceId="w1" approval={approval} />);
     expect(container.querySelector("h1")?.textContent).toBe("Plan");
-    expect(container.querySelector("img")?.getAttribute("onerror")).toBeNull();
+    expect(container.innerHTML).not.toContain("onerror");
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText("Details").hasAttribute("data-pane")).toBe(false);
+    expect(screen.getByText("Chart").getAttribute("href")).toBe("https://example.com/c.png");
 
     fireEvent.change(screen.getByLabelText("Feedback for sending the plan back"), { target: { value: "split step 2" } });
     fireEvent.click(screen.getByRole("button", { name: "Send back" }));
     expect(decideApproval).toHaveBeenCalledWith("w1", "ap1", "deny", { message: "split step 2" });
+  });
+
+  it("opens plan links in a new tab, never in place of the app", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const plan = "[docs](https://example.com/docs) ![Chart](https://example.com/c.png) [file](src/a.ts)";
+    render(<ApprovalPrompt workspaceId="w1" approval={{ ...base, toolName: "ExitPlanMode", kind: "plan", plan }} />);
+    // fireEvent.click is false when the page's own navigation was prevented.
+    expect(["docs", "Chart", "file"].map((text) => fireEvent.click(screen.getByText(text)))).toEqual([false, false, false]);
+    expect(open.mock.calls).toEqual([
+      ["https://example.com/docs", "_blank", "noopener,noreferrer"],
+      ["https://example.com/c.png", "_blank", "noopener,noreferrer"],
+    ]);
+    expect(fireEvent.click(screen.getByText("docs"), { metaKey: true })).toBe(true);
   });
 });

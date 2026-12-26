@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -174,6 +175,18 @@ describe("agent context assembly", () => {
     expect(wrapped.slice(3)).toEqual(["nakhoda-context", "/c.md", "env", "CLAUDE_CONFIG_DIR=/x", "claude"]);
     expect(contextPointer("/c.md")).not.toContain("\n");
     expect(prependContext("CTX", "do it")).toBe("CTX\n\n---\n\ndo it");
+  });
+
+  it("starts Claude on a prompt file, passed through verbatim after `--`", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-ctx-"));
+    try {
+      const files = new ContextFiles(dir);
+      const prompt = "--help is \"quoted\" $HOME `id`\nline 2";
+      const [bin, ...args] = withContextFile("claude", ["printf", "<%s>"], await files.write("ws-a", "CTX"), await files.write("ws-a-prompt", prompt));
+      expect(execFileSync(bin, args, { encoding: "utf8" })).toBe(`<--append-system-prompt><CTX><--><${prompt}>`);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("writes context files owner-only and validates ids", async () => {

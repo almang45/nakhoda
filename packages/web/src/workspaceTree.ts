@@ -1,10 +1,14 @@
 import type { Workspace, WorkspaceStatus } from "@nakhoda/shared";
 
+export { workspaceLabel } from "@nakhoda/shared";
+
 export interface WorkspaceTreeRow {
   workspace: Workspace;
   depth: number;
   /** Direct children only; empty for leaves. */
   children: Workspace[];
+  /** Every descendant folded away under this row, so what needs the user still shows on it. */
+  hidden: Workspace[];
 }
 
 const SUMMARY_ORDER: WorkspaceStatus[] = ["blocked", "error", "working", "done", "idle"];
@@ -23,13 +27,45 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
     if (seen.has(w.id)) return;
     seen.add(w.id);
     const children = byParent.get(w.id) ?? [];
-    rows.push({ workspace: w, depth, children });
+    rows.push({ workspace: w, depth, children, hidden: [] });
     for (const c of children) visit(c, depth + 1);
   };
   for (const w of list) if (!w.parentId || !ids.has(w.parentId)) visit(w, 0);
   // The daemon repairs cycles on load, but never hide a workspace if one slips through.
   for (const w of list) visit(w, 0);
   return rows;
+}
+
+/** What the daemon accepts as the Orchestrator: an agent that stands on its own. */
+export const canOrchestrate = (w: Workspace): boolean => w.engine !== "shell" && !w.parentId && !w.jobId;
+
+/** Takes the row of `id` out with the child rows shown under it, for the top of the sidebar. */
+export function splitPinned(rows: WorkspaceTreeRow[], id: string | undefined): { pinned: WorkspaceTreeRow[]; rest: WorkspaceTreeRow[] } {
+  const start = rows.findIndex((r) => r.workspace.id === id);
+  if (start < 0) return { pinned: [], rest: rows };
+  const next = rows.findIndex((r, i) => i > start && r.depth <= rows[start].depth);
+  const end = next < 0 ? rows.length : next;
+  return { pinned: rows.slice(start, end), rest: [...rows.slice(0, start), ...rows.slice(end)] };
+}
+
+/** The workspace to show when none was picked: child agents are hidden by default, so a root comes first. */
+export function firstRoot(list: Workspace[]): Workspace | undefined {
+  return list.find((w) => !w.parentId) ?? list[0];
+}
+
+/** Child agents are hidden unless their parent is expanded; pre-order means a subtree is the run of deeper rows after its root. */
+export function foldWorkspaceTree(rows: WorkspaceTreeRow[], expanded: ReadonlySet<string>): WorkspaceTreeRow[] {
+  const out: WorkspaceTreeRow[] = [];
+  let foldDepth = Infinity;
+  for (const row of rows) {
+    if (row.depth > foldDepth) {
+      out[out.length - 1].hidden.push(row.workspace);
+      continue;
+    }
+    foldDepth = expanded.has(row.workspace.id) ? Infinity : row.depth;
+    out.push({ ...row, hidden: [] });
+  }
+  return out;
 }
 
 /** e.g. "3 children · 1 blocked · 2 done" */
@@ -39,9 +75,4 @@ export function childStatusSummary(children: Workspace[]): string {
   const parts = SUMMARY_ORDER.filter((s) => counts.has(s)).map((s) => `${counts.get(s)} ${s}`);
   const label = children.length === 1 ? "1 child" : `${children.length} children`;
   return [label, ...parts].join(" · ");
-}
-
-/** What the sidebar and pane header call a workspace: the session name its agent set, else its own name. */
-export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
-  return w.title ?? w.name;
 }

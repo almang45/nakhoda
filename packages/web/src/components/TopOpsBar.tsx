@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useEscape } from "../escape";
-import type { OpsSnapshot } from "@nakhoda/shared";
+import { workspaceLabel, type OpsSnapshot, type Space, type Workspace } from "@nakhoda/shared";
 import {
   Activity,
   Cloud,
@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { ago } from "./BackgroundAgentsDialog";
 
 interface Props {
   ops: OpsSnapshot | null;
@@ -22,7 +23,22 @@ interface Props {
   onOpsUpdated: (ops: OpsSnapshot) => void;
   /** The default account is set on the Settings page. */
   onOpenSettings: () => void;
+  /** Claude profiles in use on screen (both panes in split mode); empty when unknown. */
+  activeAccounts?: string[];
+  /** For the list behind "needs you". */
+  workspaces: Workspace[];
+  spaces: Space[];
+  onOpenWorkspace: (id: string) => void;
 }
+
+/** The Claude profile a workspace runs on, read from its engine since older saved workspaces lack `account`. */
+export function workspaceAccount(ws: Workspace, daemonAccount: string | null): string | null {
+  if (ws.engine.startsWith("claude:")) return ws.engine.slice("claude:".length);
+  // Plain claude inherits the daemon's CLAUDE_CONFIG_DIR; a herdr import runs on whatever herdr used.
+  return ws.engine === "claude" && !ws.herdr ? daemonAccount : null;
+}
+
+const ACCOUNT_COLORS = ["text-fuchsia-300", "text-sky-300"];
 
 export function TopOpsBar({
   ops,
@@ -32,10 +48,20 @@ export function TopOpsBar({
   onToggleOpsDrawer,
   onOpsUpdated,
   onOpenSettings,
+  activeAccounts = [],
+  workspaces,
+  spaces,
+  onOpenWorkspace,
 }: Props) {
   const [infraOpen, setInfraOpen] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [needsOpen, setNeedsOpen] = useState(false);
+  const waiting = (ops?.andon.needsYou ?? []).flatMap((id) => workspaces.find((w) => w.id === id) ?? []);
+  const showNeeds = needsOpen && waiting.length > 0;
+  // Closed for good once nothing is left to show, so that the next question does not open it.
+  if (needsOpen && !showNeeds) setNeedsOpen(false);
+  useEscape(showNeeds, () => setNeedsOpen(false));
   useEscape(acctOpen, () => setAcctOpen(false));
   useEscape(infraOpen, () => setInfraOpen(false));
 
@@ -56,6 +82,7 @@ export function TopOpsBar({
   const off = new Set(ops?.disabledMods ?? []);
   const drawerHasContent = !(off.has("worktrees") && off.has("bgJobs") && off.has("bots"));
   const defaultAccount = ops?.accountGuard.defaultAccount ?? null;
+  const active = accountNames.filter((a) => activeAccounts.includes(a));
 
   const handleSwitchKube = async (ctx: string) => {
     setBusy(true);
@@ -80,13 +107,21 @@ export function TopOpsBar({
   };
 
   return (
-    <header className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
+    <header data-tauri-drag-region className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
       {/* Left: Andon Lamp + Tool badges */}
       <div className="flex items-center gap-2.5 shrink-0">
         {!off.has("andon") && (
-          <div
+          <button
+            type="button"
+            disabled={lamp !== "red"}
+            aria-expanded={lamp === "red" ? showNeeds : undefined}
+            onClick={() => {
+              setNeedsOpen(!showNeeds);
+              setAcctOpen(false);
+              setInfraOpen(false);
+            }}
             title={`Andon Bridge (${ops?.andon.workingCount ?? 0} working, ${ops?.andon.blockedCount ?? 0} blocked)`}
-            className="flex items-center gap-2 whitespace-nowrap rounded-full border border-slate-800 bg-slate-900/90 px-2.5 py-1"
+            className="flex items-center gap-2 whitespace-nowrap rounded-full border border-slate-800 bg-slate-900/90 px-2.5 py-1 enabled:hover:bg-slate-800"
           >
             <span className={`h-2.5 w-2.5 rounded-full ${lampCls}`} />
             <span className="font-medium text-slate-200">
@@ -96,7 +131,7 @@ export function TopOpsBar({
                   ? `${ops?.andon.workingCount ?? 0} working`
                   : "All clear"}
             </span>
-          </div>
+          </button>
         )}
 
         {ops && (
@@ -130,20 +165,29 @@ export function TopOpsBar({
           onClick={() => {
             setAcctOpen((v) => !v);
             setInfraOpen(false);
+            setNeedsOpen(false);
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 hover:bg-slate-800"
         >
-          <UserCheck className="h-3.5 w-3.5 text-indigo-400" />
+          {active.length === 0 && <UserCheck aria-label="No active account" className="h-3.5 w-3.5 text-slate-400" />}
           <span className="font-mono text-[11px]">
             {accountNames.length === 0 ? (
               <span className="text-slate-400">accounts</span>
             ) : (
               accountNames.map((acc, idx) => {
                 const u = ops?.accountGuard.accounts[acc];
+                const color = ACCOUNT_COLORS[idx % ACCOUNT_COLORS.length];
                 return (
-                  <span key={acc}>
+                  <span key={acc} className={active.length > 0 && !active.includes(acc) ? "opacity-50" : undefined}>
                     {idx > 0 && <span className="mx-1.5 text-slate-600">|</span>}
-                    <span className={idx % 2 === 0 ? "text-fuchsia-300" : "text-sky-300"}>
+                    {/* The icon sits on the account it marks, not at the chip's start where it reads as the first one. */}
+                    {active.includes(acc) && (
+                      <UserCheck
+                        aria-label={`Active account: ${acc}`}
+                        className={`mr-1 inline h-3.5 w-3.5 align-[-3px] ${color}`}
+                      />
+                    )}
+                    <span className={color}>
                       {acc}
                     </span>{" "}
                     {pctStr(u?.h5)}/{pctStr(u?.d7)}
@@ -160,6 +204,7 @@ export function TopOpsBar({
             onClick={() => {
               setInfraOpen((v) => !v);
               setAcctOpen(false);
+              setNeedsOpen(false);
             }}
             className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] transition ${
               infra?.isProd
@@ -222,6 +267,30 @@ export function TopOpsBar({
       </div>
 
       {/* Account Guard Popup */}
+      {showNeeds && (
+        <section
+          aria-label="Needs you"
+          className="absolute left-3 top-12 z-50 max-h-96 w-80 overflow-y-auto rounded-xl border border-slate-700 bg-[#111622] p-1.5 shadow-2xl"
+        >
+          {waiting.map((w) => (
+            <button
+              key={w.id}
+              type="button"
+              onClick={() => {
+                setNeedsOpen(false);
+                onOpenWorkspace(w.id);
+              }}
+              className="block w-full rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-800"
+            >
+              <span className="block truncate font-medium text-slate-100">{workspaceLabel(w)}</span>
+              <span className="block truncate text-[11px] text-slate-400">
+                {spaces.find((s) => s.id === w.spaceId)?.name ?? "No space"} · {w.activity} · {ago(w.statusSource?.at ?? w.updatedAt)}
+              </span>
+            </button>
+          ))}
+        </section>
+      )}
+
       {acctOpen && (
         <div className="absolute right-3 top-12 z-50 w-80 rounded-xl border border-slate-700 bg-[#111622] p-3.5 shadow-2xl">
           <div className="flex items-center justify-between mb-2.5">

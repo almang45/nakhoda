@@ -86,6 +86,10 @@ describe("runSpaceCommand", () => {
     expect(mv.call).toHaveBeenCalledWith("space.move", { workspace: "boss", space: "Work" });
     expect(mv.lines).toEqual(["Moved boss, kid to Work"]);
 
+    const job = run(["space", "move", "job-1", "Work"], [{ id: "job-1", title: "Fix" }]);
+    await job.done;
+    expect(job.lines).toEqual(["Moved Fix to Work"]);
+
     const none = run(["space", "mv", "boss", "none"], []);
     await none.done;
     expect(none.call).toHaveBeenCalledWith("space.move", { workspace: "boss", space: null });

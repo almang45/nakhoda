@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import type { NotificationToast } from "@nakhoda/shared";
-import { NakhodaHarness } from "./harness.js";
+import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
+import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
+import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { errorCode, errorMessage, logEvent } from "./log.js";
+import { SessionUncheckedError } from "./closedWorkspaces.js";
 import { ValidationError, parseBackend, parseEngine } from "./runtime/engines.js";
 import { discoverSkills } from "./ops/skills.js";
 import { SkillNotFoundError, SkillshareCommandError, SkillshareUnavailableError } from "./ops/skillManager.js";
@@ -32,11 +34,20 @@ import { DeliveryError } from "./delivery/transport.js";
 import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
+import { handleRequestRoute, handleRequestSocketCommand, isRequestCommandHandled, optionalRequestId } from "./requestRoutes.js";
+import { parseSource, withoutRounds } from "./requests.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
+import { parseWatchRequest } from "./watch.js";
+import { parseUsageRange } from "./usage.js";
+import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
+import { KeymapInvalidError } from "./keymap.js";
+import { isPathString } from "./safeFs.js";
+import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
   Authenticator,
   WS_SUBPROTOCOL,
   buildAllowedOrigins,
+  isLocalRequest,
   isLoopbackHost,
   logAuthRejection,
   loginUrl,
@@ -57,6 +68,21 @@ const MIME: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+// Keep close to app.security.csp in src-tauri/tauri.conf.json. 'self' also covers the same-origin WebSocket under any
+// host name; style-src needs inline styles for xterm; frame-src is the side panel's browser, which only the web UI frames.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "frame-src http: https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 // Bodies are small JSON commands; memory files are the largest legitimate payload.
 const MAX_BODY_BYTES = 1024 * 1024;
 // A control-socket request is one JSON line; anything larger is a misbehaving or hostile client.
@@ -75,7 +101,7 @@ class HttpError extends Error {
   }
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readBody(req: http.IncomingMessage, required = false): Promise<Record<string, unknown>> {
   const declared = Number(req.headers["content-length"] ?? 0);
   if (declared > MAX_BODY_BYTES) throw new HttpError(413, "Request body too large");
 
@@ -91,7 +117,10 @@ async function readBody(req: http.IncomingMessage): Promise<Record<string, unkno
     chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
-  if (!raw) return {};
+  if (!raw) {
+    if (required) throw new HttpError(400, "Request body is required");
+    return {};
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -116,11 +145,9 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
-const MAX_PATH_LENGTH = 4096;
-
 /** A repo-relative path, kept verbatim: file names may start or end with spaces. */
 function parseDiffPath(value: unknown): string {
-  if (typeof value !== "string" || value === "" || value.length > MAX_PATH_LENGTH || value.includes("\0")) {
+  if (!isPathString(value)) {
     throw new ValidationError("path must be a non-empty repository-relative path");
   }
   return value;
@@ -148,9 +175,28 @@ function applyCors(res: http.ServerResponse, origin: string): void {
   res.setHeader("Access-Control-Max-Age", "600");
 }
 
-function rejectUpgrade(socket: Duplex, status: 401 | 403 | 404): void {
-  const text = { 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
-  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+/** `?launch=` of a terminal socket; absent means "auto", anything unknown is null (rejected). */
+export function parseTerminalLaunch(value: string | null): TerminalLaunch | null {
+  if (value === null) return "auto";
+  return (TERMINAL_LAUNCHES as readonly string[]).includes(value) ? (value as TerminalLaunch) : null;
+}
+
+function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
+  const text = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
+  // Node hands the socket over without an error listener, and the client may already be gone.
+  socket.on("error", (err) => logEvent("debug", "ws", "rejected_socket_error", { error: err.message }));
+  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`);
+}
+
+/** The request URL, or null when it cannot be parsed or percent-decoded. A path that decodes as a whole does so in each segment. */
+function parseRequestUrl(req: http.IncomingMessage, base: string): URL | null {
+  try {
+    const url = new URL(req.url || "/", base);
+    decodeURIComponent(url.pathname);
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 /** Resolve a URL path inside WEB_DIST_DIR, or null when it would escape the bundle directory. */
@@ -261,7 +307,16 @@ export async function startServer(options: {
   };
 
   const httpServer = http.createServer(async (req, res) => {
-    const url = new URL(req.url || "/", serverUrl);
+    // First, so that refused requests carry them too. Same-origin requests and the SPA both depend on Origin, so
+    // caches must key on it.
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Content-Security-Policy", CONTENT_SECURITY_POLICY);
+
+    const url = parseRequestUrl(req, serverUrl);
+    if (!url) {
+      sendJson(res, 400, { error: "Malformed request path" });
+      return;
+    }
     const pathname = url.pathname;
     const origin = req.headers.origin;
     const isApi = pathname.startsWith("/api/");
@@ -273,8 +328,6 @@ export async function startServer(options: {
       }
       applyCors(res, origin);
     }
-    // Same-origin requests and the SPA both depend on Origin, so caches must key on it.
-    res.setHeader("Vary", "Origin");
 
     if (req.method === "OPTIONS") {
       sendJson(res, isApi ? 204 : 404, {});
@@ -307,6 +360,18 @@ export async function startServer(options: {
         return;
       }
 
+      if (pathname === "/api/github/pull" && req.method === "GET") {
+        const ref = parsePullRequestUrl(url.searchParams.get("url") ?? "");
+        if (!ref) throw new ValidationError("url must be a https://github.com/<owner>/<repo>/pull/<number> link");
+        sendJson(res, 200, await fetchPullRequest(ref));
+        return;
+      }
+
+      if (pathname === "/api/usage" && req.method === "GET") {
+        sendJson(res, 200, await harness.usageReport(parseUsageRange(url.searchParams.get("from"), url.searchParams.get("to"))));
+        return;
+      }
+
       if (pathname === "/api/workspaces" && req.method === "GET") {
         sendJson(res, 200, harness.store.getState().workspaces);
         return;
@@ -325,6 +390,8 @@ export async function startServer(options: {
           worktree: parseOptionalBool(body.worktree, "worktree"),
           templateSlug: optionalTemplateSlug(body.templateSlug),
           space: optionalSpaceRef(body.space),
+          request: optionalRequestId(body.request),
+          source: parseSource(body),
         });
         sendJson(res, 201, ws);
         return;
@@ -343,12 +410,20 @@ export async function startServer(options: {
         return;
       }
 
+      const reopenMatch = pathname.match(/^\/api\/closed\/([^/]+)\/reopen$/);
+      if (reopenMatch && req.method === "POST") {
+        const body = await readBody(req);
+        sendJson(res, 201, await harness.reopenWorkspace(decodeURIComponent(reopenMatch[1]), parseOptionalBool(body.unchecked, "unchecked")));
+        return;
+      }
+
       const wsMatch = pathname.match(/^\/api\/workspaces\/([^/]+)(?:\/([^/]+))?$/);
       if (wsMatch) {
         const id = decodeURIComponent(wsMatch[1]);
         const action = wsMatch[2];
 
         if (!action && req.method === "DELETE") {
+          harness.assertCloseConfirmed(id, url.searchParams.get("force") === "1");
           sendJson(res, 200, await harness.removeWorkspace(id));
           return;
         }
@@ -396,6 +471,10 @@ export async function startServer(options: {
           sendJson(res, 200, await harness.readWorkspace(id, { screen, lastN }));
           return;
         }
+        if (action === "resume" && req.method === "GET") {
+          sendJson(res, 200, await harness.resumeInfo(id));
+          return;
+        }
         if (action === "explain" && req.method === "GET") {
           sendJson(res, 200, harness.explainWorkspace(id));
           return;
@@ -408,6 +487,28 @@ export async function startServer(options: {
         if (action === "interrupt" && req.method === "POST") {
           await harness.interruptWorkspace(id);
           sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (action === "open-path" && req.method === "POST") {
+          // It opens on the daemon host, so a click from another device (Tailscale bind or a local proxy) must not reach an unattended screen.
+          if (!isLocalRequest(req)) throw new HttpError(403, "Opening files is only allowed from this machine");
+          const ws = harness.findWorkspace(id);
+          if (!ws) throw new HttpError(404, `Workspace not found: ${id}`);
+          const body = await readBody(req);
+          const reveal = parseOptionalBool(body.reveal, "reveal");
+          try {
+            const result = await openPath(resolveOpenTargets(body.path, ws.cwd), reveal);
+            logEvent("info", "open-path", "opened", { workspace: id, ...result, requestedReveal: reveal });
+            sendJson(res, 200, result);
+          } catch (err) {
+            logEvent("warn", "open-path", "open_failed", {
+              workspace: id,
+              path: typeof body.path === "string" ? body.path.slice(0, 256) : typeof body.path,
+              reveal,
+              error: errorMessage(err),
+            });
+            throw err;
+          }
           return;
         }
         if (action === "mark-read" && req.method === "POST") {
@@ -444,12 +545,30 @@ export async function startServer(options: {
           name: String(body.name || "Crew"),
           role: typeof body.role === "string" ? body.role : undefined,
           engine: optionalEngine(body.engine),
+          engines: body.engines !== undefined ? parseCrewEngines(body.engines) : undefined,
           templateSlug: optionalTemplateSlug(body.templateSlug),
           defaultCwd: typeof body.defaultCwd === "string" ? body.defaultCwd : undefined,
           avatarColor: typeof body.avatarColor === "string" ? body.avatarColor : undefined,
           personality: (body.personality as Record<string, number>) || undefined,
+          env: body.env !== undefined ? parseCrewEnv(body.env) : undefined,
+          allowedTools: body.allowedTools !== undefined ? parseCrewTools(body.allowedTools, "allowedTools") : undefined,
+          disallowedTools: body.disallowedTools !== undefined ? parseCrewTools(body.disallowedTools, "disallowedTools") : undefined,
         });
         sendJson(res, 201, member);
+        return;
+      }
+
+      const crewMatch = pathname.match(/^\/api\/crew\/([^/]+)$/);
+      if (crewMatch && (req.method === "PATCH" || req.method === "DELETE")) {
+        const crewId = decodeURIComponent(crewMatch[1]);
+        if (req.method === "DELETE") {
+          if (!harness.removeCrew(crewId)) throw new HttpError(404, `Crew member not found: ${crewId}`);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        const member = await harness.updateCrew(crewId, parseCrewPatch(await readBody(req)));
+        if (!member) throw new HttpError(404, `Crew member not found: ${crewId}`);
+        sendJson(res, 200, member);
         return;
       }
 
@@ -475,7 +594,7 @@ export async function startServer(options: {
       }
 
       if (pathname === "/api/jobs" && req.method === "GET") {
-        sendJson(res, 200, harness.store.getState().jobs);
+        sendJson(res, 200, harness.store.getState().jobs.map(withoutRounds));
         return;
       }
 
@@ -488,8 +607,21 @@ export async function startServer(options: {
           cwd: typeof body.cwd === "string" ? body.cwd : undefined,
           autoStart: body.autoStart !== false,
           worktree: parseOptionalBool(body.worktree, "worktree"),
+          parent: optionalString(body.parent),
+          parentImplicit: body.parentImplicit === true,
+          request: optionalRequestId(body.request),
+          source: parseSource(body),
+          space: optionalSpaceRef(body.space),
         });
-        sendJson(res, 201, job);
+        sendJson(res, 201, withoutRounds(job));
+        return;
+      }
+
+      const jobIdMatch = pathname.match(/^\/api\/jobs\/([^/]+)$/);
+      if (jobIdMatch && req.method === "DELETE") {
+        const jobId = decodeURIComponent(jobIdMatch[1]);
+        if (!harness.store.getState().jobs.some((j) => j.id === jobId)) throw new HttpError(404, `Job not found: ${jobId}`);
+        sendJson(res, 200, harness.archiveJobs([jobId])[0]);
         return;
       }
 
@@ -498,7 +630,8 @@ export async function startServer(options: {
         const jobId = decodeURIComponent(jobMatch[1]);
         const action = jobMatch[2];
         if (action === "start") {
-          sendJson(res, 200, await harness.startJob(jobId));
+          const body = await readBody(req);
+          sendJson(res, 200, withoutRounds(await harness.startWaitingJob(jobId, parseOptionalBool(body.fresh, "fresh"))));
           return;
         }
         if (action === "review") {
@@ -507,10 +640,8 @@ export async function startServer(options: {
           sendJson(
             res,
             200,
-            await harness.reviewJob(
-              jobId,
-              decision,
-              typeof body.feedback === "string" ? body.feedback : undefined
+            withoutRounds(
+              await harness.reviewJob(jobId, decision, typeof body.feedback === "string" ? body.feedback : undefined)
             )
           );
           return;
@@ -537,6 +668,7 @@ export async function startServer(options: {
             typeof body.targetCrewId === "string" ? body.targetCrewId : undefined,
           deliver: parseDeliverList(body.deliver),
           notifyOn: parseNotifyOn(body.notifyOn),
+          space: optionalSpaceRef(body.space),
         });
         sendJson(res, 201, sched);
         return;
@@ -600,6 +732,24 @@ export async function startServer(options: {
         return;
       }
 
+      if (pathname === "/api/keymap" && req.method === "GET") {
+        sendJson(res, 200, url.searchParams.get("reload") === "1" ? await harness.keymap.load() : harness.keymap.current());
+        return;
+      }
+
+      if (pathname === "/api/keymap" && req.method === "PUT") {
+        // Required: an empty body would read as {} and drop every override.
+        sendJson(res, 200, await harness.keymap.save(await readBody(req, true)));
+        return;
+      }
+
+      if (pathname === "/api/keymap/reveal" && req.method === "POST") {
+        // Same rule as open-path: the file manager opens on the daemon host.
+        if (!isLocalRequest(req)) throw new HttpError(403, "Opening files is only allowed from this machine");
+        sendJson(res, 200, await openPath([harness.keymap.file, harness.store.dataDir], true));
+        return;
+      }
+
       if (pathname === "/api/herdr/terminals" && req.method === "GET") {
         sendJson(res, 200, await harness.listHerdrTerminals());
         return;
@@ -608,6 +758,17 @@ export async function startServer(options: {
       if (pathname === "/api/herdr/import" && req.method === "POST") {
         const body = await readBody(req);
         sendJson(res, 201, await harness.importHerdrTerminal(body.address));
+        return;
+      }
+
+      if (pathname === "/api/claude-bg" && req.method === "GET") {
+        sendJson(res, 200, await harness.listBackgroundAgents());
+        return;
+      }
+
+      if (pathname === "/api/claude-bg/attach" && req.method === "POST") {
+        const body = await readBody(req);
+        sendJson(res, 201, await harness.attachBackgroundAgent(body.account, body.id, optionalSpaceRef(body.space)));
         return;
       }
 
@@ -643,6 +804,12 @@ export async function startServer(options: {
       const spaceRoute = await handleSpaceRoute(harness, req.method ?? "GET", pathname, () => readBody(req));
       if (spaceRoute) {
         sendJson(res, spaceRoute.status, spaceRoute.data);
+        return;
+      }
+
+      const requestRoute = await handleRequestRoute(harness, req.method ?? "GET", url, () => readBody(req));
+      if (requestRoute) {
+        sendJson(res, requestRoute.status, requestRoute.data);
         return;
       }
 
@@ -744,8 +911,28 @@ export async function startServer(options: {
         sendJson(res, 404, { error: err.message });
         return;
       }
+      if (err instanceof GitHubError) {
+        sendJson(res, err.status, { error: err.message });
+        return;
+      }
       if (err instanceof HerdrUnavailableError) {
         sendJson(res, 503, { error: err.message, code: "herdr_unavailable" });
+        return;
+      }
+      if (err instanceof KeymapInvalidError) {
+        sendJson(res, err.status, { error: err.message, issues: err.issues });
+        return;
+      }
+      if (err instanceof JobOpenError) {
+        sendJson(res, 409, { error: err.message, code: "job_open" });
+        return;
+      }
+      if (err instanceof SessionUncheckedError) {
+        sendJson(res, 409, { error: err.message, code: "session_unchecked" });
+        return;
+      }
+      if (err instanceof OrchestratorPinnedError) {
+        sendJson(res, 409, { error: err.impact, code: "orchestrator_pinned" });
         return;
       }
       if (err instanceof HttpError || err instanceof ValidationError) {
@@ -760,23 +947,13 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "workspace_busy" });
         return;
       }
-      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError) {
+      if (err instanceof NotFoundError || err instanceof TemplateNotFoundError || err instanceof PathNotFoundError) {
         sendJson(res, 404, { error: err.message });
         return;
       }
       // Never echo a non-Error throwable: String() of an arbitrary value may carry a stack trace.
-      const message = err instanceof Error ? err.message : "Internal server error";
-      process.stderr.write(
-        `${JSON.stringify({
-          ts: new Date().toISOString(),
-          level: "error",
-          component: "http",
-          event: "request_failed",
-          method: req.method,
-          path: pathname,
-          error: errorMessage(err),
-        })}\n`
-      );
+      const message = err instanceof Error ? errorMessage(err) : "Internal server error";
+      logEvent("error", "http", "request_failed", { method: req.method, path: pathname, error: errorMessage(err) });
       if (!res.headersSent) sendJson(res, 500, { error: message });
       else res.end();
     }
@@ -805,8 +982,15 @@ export async function startServer(options: {
 
   const attachTerminal = async (
     ws: WebSocket,
-    wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>
+    wsModel: NonNullable<ReturnType<NakhodaHarness["findWorkspace"]>>,
+    launch: TerminalLaunch,
+    sessionId: string | undefined,
+    unchecked: boolean
   ): Promise<void> => {
+    // The bridge listens only once the session is ready; a bad frame before that must not go unhandled.
+    ws.on("error", (err) => {
+      logEvent("warn", "ws", "terminal_socket_error", { workspaceId: wsModel.id, error: err.message });
+    });
     // The browser sends its size the moment the socket opens; hold frames until the bridge listens.
     const early: RawData[] = [];
     const hold = (data: RawData): void => {
@@ -815,15 +999,21 @@ export async function startServer(options: {
     ws.on("message", hold);
     try {
       const tmuxBin = await harness.tmux.ensureSupported();
-      const { sessionName } = await harness.ensureTerminalSession(wsModel);
+      const { sessionName, ended } = await harness.ensureTerminalSession(wsModel, launch, sessionId, unchecked);
 
       // The client may have gone away while the session was being prepared.
       if (ws.readyState !== ws.OPEN) return;
+      if (ended) {
+        ws.send(JSON.stringify({ type: "exit", code: 0, reason: "session ended" }));
+        ws.close(1000, "session ended");
+        return;
+      }
       const bridge = attachTmuxControl(ws, {
         tmuxBin,
         socketName: harness.tmux.getSocketName(),
         sessionName,
         env: tmuxClientEnv(),
+        onEnter: () => harness.agentStatus.noteEnter(wsModel.id),
       });
       terminals.add(bridge);
       ws.once("close", () => terminals.delete(bridge));
@@ -835,7 +1025,11 @@ export async function startServer(options: {
   };
 
   httpServer.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url || "/", serverUrl);
+    const url = parseRequestUrl(req, serverUrl);
+    if (!url) {
+      rejectUpgrade(socket, 400);
+      return;
+    }
     const failure = auth.checkWebSocket(req);
     if (failure) {
       logAuthRejection({
@@ -878,9 +1072,20 @@ export async function startServer(options: {
         rejectUpgrade(socket, 404);
         return;
       }
+      // Only consulted when the session is dead: picks how it is relaunched (agent, resume, shell).
+      const launch = parseTerminalLaunch(url.searchParams.get("launch"));
+      if (!launch) {
+        rejectUpgrade(socket, 400);
+        return;
+      }
+
+      // With launch=resume: the session the user picked from the candidates; the harness checks that it is one.
+      const session = url.searchParams.get("session") ?? undefined;
+      // The user was told that the session may be open elsewhere.
+      const unchecked = url.searchParams.get("unchecked") === "1";
 
       wss.handleUpgrade(req, socket, head, (ws) => {
-        attachTerminal(ws, wsModel).catch((err: unknown) => {
+        attachTerminal(ws, wsModel, launch, session, unchecked).catch((err: unknown) => {
           const reason =
             err instanceof TmuxUnsupportedError
               ? "tmux_unsupported"
@@ -997,18 +1202,11 @@ export async function startServer(options: {
   });
 
   if (!isLoopbackHost(options.host)) {
-    process.stderr.write(
-      `${JSON.stringify({
-        ts: new Date().toISOString(),
-        level: "warn",
-        component: "http",
-        event: "non_loopback_bind",
-        host: options.host,
-        port: options.port,
-        message:
-          "API is reachable from the network; every request requires the bearer token. Keep the login URL secret.",
-      })}\n`
-    );
+    logEvent("warn", "http", "non_loopback_bind", {
+      host: options.host,
+      port: options.port,
+      message: "API is reachable from the network; every request requires the bearer token. Keep the login URL secret.",
+    });
   }
 
   const close = async (): Promise<void> => {
@@ -1020,7 +1218,7 @@ export async function startServer(options: {
     httpServer.close();
     // Upgraded and keep-alive sockets would otherwise keep close() pending forever.
     httpServer.closeAllConnections();
-    await harness.store.flush();
+    await harness.flushAfterStop();
   };
 
   return { harness, httpServer, unixServer, loginUrl: login, close };
@@ -1054,6 +1252,9 @@ async function handleSocketCommand(
         worktree: parseOptionalBool(args.worktree, "worktree"),
         templateSlug: optionalTemplateSlug(args.templateSlug),
         space: optionalSpaceRef(args.space),
+        creator: optionalString(args.fromWorkspace),
+        request: optionalRequestId(args.request),
+        source: parseSource(args),
       });
     case "report": {
       const from = optionalString(args.fromWorkspace);
@@ -1082,8 +1283,15 @@ async function handleSocketCommand(
     case "interrupt":
       await harness.interruptWorkspace(String(args.target || ""));
       return { ok: true };
-    case "kill":
-      return harness.removeWorkspace(String(args.target || ""));
+    case "kill": {
+      const target = String(args.target || "");
+      harness.assertCloseConfirmed(target, parseOptionalBool(args.force, "force"));
+      return harness.removeWorkspace(target);
+    }
+    case "closed.list":
+      return harness.store.getState().closed;
+    case "closed.reopen":
+      return harness.reopenWorkspace(String(args.target || ""), parseOptionalBool(args.unchecked, "unchecked"));
     case "checkpoint":
       return harness.checkpointWorkspace(String(args.target || ""), normalizeLabel(args.label, "manual"));
     case "checkpoints":
@@ -1106,17 +1314,41 @@ async function handleSocketCommand(
       return { ok: true };
     case "crew":
       return {
-        crew: harness.store.getState().crew,
-        jobs: harness.store.getState().jobs,
+        crew: crewForSocket(harness.store.getState().crew),
+        jobs: harness.store.getState().jobs.filter((j) => args.all === true || j.archivedAt === undefined).map(withoutRounds),
       };
     case "job.add":
-      return harness.addJob({
+      return withoutRounds(await harness.addJob({
         title: String(args.title || "Untitled Job"),
         instructions: String(args.instructions || ""),
         crewId: String(args.crewId || harness.store.getState().crew[0]?.id || ""),
         cwd: typeof args.cwd === "string" ? args.cwd : undefined,
         worktree: parseOptionalBool(args.worktree, "worktree"),
-      });
+        parent: optionalString(args.parent),
+        parentImplicit: args.parentImplicit === true,
+        request: optionalRequestId(args.request),
+        source: parseSource(args),
+        space: optionalSpaceRef(args.space),
+      }));
+    case "job.send_back":
+      return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));
+    case "job.approve":
+      return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace)));
+    case "job.start":
+      return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh")));
+    case "job_archive":
+      if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
+      return harness.archiveJobs(args.jobIds.map(String));
+    case "job_prune":
+      return harness.pruneJobs(parseOlderThan(args.olderThan), parseOptionalBool(args.dryRun, "dryRun"));
+    case "orchestrator.show":
+      return harness.orchestrator();
+    case "orchestrator.pin": {
+      // Only a missing target unpins; anything else is checked with the setting.
+      const target = args.target ?? null;
+      await harness.updateSettings({ orchestrator: target === null ? null : { workspaceId: target } });
+      return harness.orchestrator();
+    }
     case "schedule.list":
       return harness.store.getState().schedules;
     case "schedule.pause":
@@ -1128,12 +1360,30 @@ async function handleSocketCommand(
     }
     case "schedule.run":
       return harness.triggerSchedule(typeof args.target === "string" ? args.target : "");
+    case "watch.add": {
+      // Advisory, as for send: fromWorkspace comes from the client, and watch.list/watch.stop check no owner.
+      const from = optionalString(args.fromWorkspace);
+      const target = optionalString(args.target) ?? from;
+      if (!target) throw new ValidationError("watch needs --target outside a Nakhoda workspace");
+      return harness.addWatch(target, parseWatchRequest(args), from);
+    }
+    case "usage":
+      return harness.usageReport(parseUsageRange(args.from, args.to));
+    case "watch.list":
+      return harness.watches.list();
+    case "watch.stop": {
+      const id = optionalString(args.id) ?? "";
+      if (!harness.watches.stop(id)) throw new Error(`Watch not found: ${id}`);
+      return { ok: true };
+    }
     case "ops":
       return harness.refreshOps();
     case "login-url":
       // The control socket is 0600-gated, so handing the login URL to the local user is safe.
       return { url: login };
     default: {
+      const requestResult = handleRequestSocketCommand(harness, cmd, args);
+      if (isRequestCommandHandled(requestResult)) return requestResult;
       const spaceResult = await handleSpaceSocketCommand(harness, cmd, args);
       if (isSpaceCommandHandled(spaceResult)) return spaceResult;
       const result = await handleKnowledgeSocketCommand(harness, cmd, args);

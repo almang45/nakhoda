@@ -3,7 +3,7 @@ import { useEscape } from "../escape";
 import type { ChangedFile, ChangeStatus, FileDiff, Workspace, WorkspaceChanges } from "@nakhoda/shared";
 import { FileDiff as FileDiffIcon, GitCompare, RefreshCw, X } from "lucide-react";
 import { api } from "../api";
-import { parseDiffLines, type DiffLineKind } from "../diffView";
+import { parseDiffLines, type DiffLine, type DiffLineKind } from "../diffView";
 
 interface Props {
   workspace: Workspace;
@@ -54,16 +54,21 @@ function DiffBody({ diff }: { diff: FileDiff }) {
   }
   return (
     <div className="min-w-full w-max font-mono text-[11.5px] leading-5">
-      {lines.map((l) => (
-        <div key={l.id} className={`flex ${LINE_STYLE[l.kind]}`}>
-          <span className="w-10 shrink-0 select-none pr-1 text-right text-slate-600">{l.oldNo ?? ""}</span>
-          <span className="w-10 shrink-0 select-none pr-2 text-right text-slate-600">{l.newNo ?? ""}</span>
-          <span className="whitespace-pre pr-4">{l.text}</span>
-        </div>
-      ))}
+      <DiffLines lines={lines} />
       {diff.truncated && <p className="px-4 py-2 text-amber-300">Diff truncated.</p>}
     </div>
   );
+}
+
+/** Numbered, coloured unified-diff lines; shared with the PR diff view. */
+export function DiffLines({ lines }: { lines: DiffLine[] }) {
+  return lines.map((l) => (
+    <div key={l.id} className={`flex ${LINE_STYLE[l.kind]}`}>
+      <span className="w-10 shrink-0 select-none pr-1 text-right text-slate-600">{l.oldNo ?? ""}</span>
+      <span className="w-10 shrink-0 select-none pr-2 text-right text-slate-600">{l.newNo ?? ""}</span>
+      <span className="whitespace-pre pr-4">{l.text}</span>
+    </div>
+  ));
 }
 
 /** Header button + drawer listing uncommitted changes (against HEAD) with a per-file diff. */

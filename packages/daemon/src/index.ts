@@ -1,6 +1,6 @@
 import "./legacyEnv.js";
 import { startServer } from "./server.js";
-import { errorMessage, logEvent } from "./log.js";
+import { enableLogFile, errorCode, errorFrames, errorMessage, logEvent } from "./log.js";
 
 // Backstop for a child or socket that ignores close: a supervisor must see the process exit.
 const SHUTDOWN_TIMEOUT_MS = 5000;
@@ -26,6 +26,11 @@ function parseArgs(argv: string[]): { host: string; port: number; dataDir?: stri
 }
 
 async function main(): Promise<void> {
+  enableLogFile();
+  // Logs why the daemon died without changing that it dies; unhandled rejections end up here too.
+  process.on("uncaughtExceptionMonitor", (err) => {
+    logEvent("error", "daemon", "uncaught_exception", { error: errorMessage(err), frames: errorFrames(err) });
+  });
   const opts = parseArgs(process.argv.slice(2));
   const { harness, loginUrl, close } = await startServer(opts);
 
@@ -34,6 +39,9 @@ async function main(): Promise<void> {
   // Jupyter-style: the URL carries the bearer token once; the web UI moves it to sessionStorage.
   console.log(`   Open the Web UI (contains your access token — keep it private):`);
   console.log(`   NAKHODA_LOGIN_URL=${loginUrl}`);
+
+  // A "started" line without a "shutdown_started" before it means the previous daemon was killed or crashed.
+  logEvent("info", "daemon", "started", { pid: process.pid, node: process.version, host: opts.host, port: opts.port });
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals): void => {
@@ -60,6 +68,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Fatal daemon error:", err);
+  logEvent("error", "daemon", "fatal", { error: errorMessage(err), code: errorCode(err), frames: errorFrames(err) });
   process.exit(1);
 });

@@ -5,9 +5,17 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:window:allow-start-dragging",
+    "core:webview:allow-create-webview",
+    "core:webview:allow-set-webview-position",
+    "core:webview:allow-set-webview-size",
+    "core:webview:allow-webview-close",
+    "core:webview:allow-webview-hide",
+    "core:webview:allow-webview-show",
     "notification:default",
     "process:default",
     "updater:default",
+    "shell:allow-open",
     {
       "identifier": "shell:allow-spawn",
       "allow": [

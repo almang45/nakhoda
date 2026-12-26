@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { marked } from "marked";
-import DOMPurify from "dompurify";
-import { CHAT_PERMISSION_MODES, type ChatPermissionMode, type Workspace } from "@nakhoda/shared";
+import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
 import {
   Bot,
   Send,
@@ -12,22 +10,79 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { api } from "../api";
+import { renderMarkdown } from "../markdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
+import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
+import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 
 interface Props {
   workspace: Workspace;
+  /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are cards. */
+  orchestrator?: boolean;
+  /** The open workspaces, for the links on those cards. */
+  workspaces?: Workspace[];
+  onOpenWorkspace?: (id: string) => void;
   onDelete?: () => void;
 }
 
-export function ChatPane({ workspace, onDelete }: Props) {
+/** Agent output is untrusted (it echoes repo files, web pages, tool results): sanitized before injecting. */
+function AgentMarkdown({ source }: { source: string }) {
+  return (
+    <div
+      className="prose prose-invert prose-sm max-w-none [&_pre]:bg-black/60 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_code]:text-indigo-300"
+      dangerouslySetInnerHTML={{ __html: renderMarkdown(source) }}
+    />
+  );
+}
+
+const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
+  review: ["Ready for review", "text-amber-300"],
+  failed: ["Job failed", "text-rose-300"],
+  report: ["Report", "text-sky-300"],
+  blocked: ["Blocked", "text-orange-300"],
+  done: ["Done", "text-emerald-300"],
+  error: ["Error", "text-rose-300"],
+  exited: ["Exited", "text-slate-400"],
+};
+
+/** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */
+const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"]);
+
+/** One note from a child. Label, child and link come from the daemon; `text` is what the child wrote. */
+function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
+  const [label, color] = NOTE_LABELS[note.kind];
+  return (
+    <section aria-label={`${label}: ${note.from}`} className="max-w-[85%] rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
+      <div className="flex items-center gap-2">
+        <span className={`shrink-0 font-semibold ${color}`}>{label}</span>
+        <span className="truncate text-slate-100">{note.jobTitle ?? note.from}</span>
+        {note.jobTitle && note.jobTitle !== note.from && <span className="truncate text-slate-500">{note.from}</span>}
+        {onOpen && (
+          <button onClick={onOpen} aria-label={`Open ${note.from}`} className="ml-auto shrink-0 text-indigo-300 hover:underline">
+            Open
+          </button>
+        )}
+      </div>
+      {text.trim() && (
+        <div className="mt-1 max-h-40 overflow-y-auto">
+          {MARKDOWN_NOTES.has(note.kind) ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function ChatPane({ workspace, orchestrator = false, workspaces = [], onOpenWorkspace, onDelete }: Props) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [side, setSide] = useState<SideView | null>(null);
   // The daemon runs one turn per workspace and answers 409 to a second send.
   // A turn waiting on an approval is still running, so it counts as busy too.
   const running = workspace.backend === "chat" && (workspace.status === "working" || workspace.status === "blocked");
+  const mustWait = running && !(orchestrator && parseOrchestratorCommand(input));
   const isClaude = workspace.engine === "claude" || workspace.engine.startsWith("claude:");
   const [modeError, setModeError] = useState<string | null>(null);
 
@@ -40,6 +95,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
     }
   };
   const endRef = useRef<HTMLDivElement | null>(null);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -47,7 +103,7 @@ export function ChatPane({ workspace, onDelete }: Props) {
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || sending || running) return;
+    if (!text || sending || mustWait) return;
     setSending(true);
     setSendError(null);
     setInput("");
@@ -62,177 +118,198 @@ export function ChatPane({ workspace, onDelete }: Props) {
     }
   };
 
+  useAgentLinks(transcriptRef, (href) => {
+    const view = sideViewFor(href);
+    if (view) setSide(view);
+  });
+
   return (
-    <div className="flex h-full flex-col bg-[#0b0e14]">
-      {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Bot className="h-4 w-4 text-indigo-400 shrink-0" />
-          <span className="font-semibold text-slate-100 truncate">{workspace.name}</span>
-          <span className="rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-            {workspace.engine}
-          </span>
-          <span className="hidden sm:flex items-center gap-1 text-slate-500 font-mono text-[11px] truncate">
-            <FolderOpen className="h-3 w-3" /> {workspace.cwd}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {isClaude && (
-            <select
-              aria-label="Permission mode"
-              title={modeError ?? "Permission mode for the next turn"}
-              value={workspace.permissionMode ?? "default"}
-              onChange={(e) => void changeMode(e.target.value as ChatPermissionMode)}
-              className={`rounded border bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 ${modeError ? "border-rose-500" : "border-slate-700"}`}
-            >
-              {CHAT_PERMISSION_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {m === "default" ? "Default" : m === "acceptEdits" ? "Accept edits" : "Plan"}
-                </option>
-              ))}
-            </select>
-          )}
-          <ChangesPanel workspace={workspace} />
-          <CheckpointsButton workspace={workspace} />
-          <span className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono">
-            <Coins className="h-3 w-3 text-emerald-400" />
-            {(workspace.usage.inputTokens + workspace.usage.outputTokens).toLocaleString()} tok
-            {workspace.usage.costUsd > 0 ? ` · $${workspace.usage.costUsd.toFixed(4)}` : ""}
-          </span>
-          {(running || workspace.status === "working") && (
-            <button
-              onClick={() => api.interruptWorkspace(workspace.id)}
-              className="flex items-center gap-1 rounded bg-rose-500/20 border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/30"
-            >
-              <Square className="h-3 w-3" /> Stop
-            </button>
-          )}
-          {onDelete && (
-            <button
-              onClick={onDelete}
-              title="Close workspace"
-              className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Transcript */}
-      <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-        {workspace.messages.length === 0 && (
-          <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
-            <Bot className="h-10 w-10 mb-3 text-slate-700" />
-            <p className="text-sm font-medium text-slate-300">
-              {workspace.name} ({workspace.engine})
-            </p>
-            <p className="text-xs text-slate-500 mt-1 max-w-sm">
-              Send a prompt below. This agent has access to the <code className="text-indigo-300">nakhoda</code> CLI to spawn and talk to sibling agents.
-            </p>
+    <div className="flex h-full bg-[#0b0e14]">
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bot className="h-4 w-4 text-indigo-400 shrink-0" />
+            <span className="font-semibold text-slate-100 truncate">{workspace.name}</span>
+            <span className="rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+              {workspace.engine}
+            </span>
+            <span className="hidden sm:flex items-center gap-1 text-slate-500 font-mono text-[11px] truncate">
+              <FolderOpen className="h-3 w-3" /> {workspace.cwd}
+            </span>
           </div>
-        )}
 
-        {workspace.messages.map((m) => {
-          if (m.role === "tool") {
-            return (
-              <details
-                key={m.id}
-                className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs"
+          <div className="flex items-center gap-2 shrink-0">
+            {isClaude && (
+              <select
+                aria-label="Permission mode"
+                title={modeError ?? "Permission mode for the next turn"}
+                value={workspace.permissionMode ?? "default"}
+                onChange={(e) => void changeMode(e.target.value as ChatPermissionMode)}
+                className={`rounded border bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 ${modeError ? "border-rose-500" : "border-slate-700"}`}
               >
-                <summary className="flex cursor-pointer items-center gap-2 text-slate-300 font-mono">
-                  <Wrench className="h-3.5 w-3.5 text-amber-400" />
-                  <span>{m.toolName || "tool"}</span>
-                </summary>
-                {m.toolInput && (
-                  <pre className="mt-2 overflow-x-auto rounded bg-black/50 p-2 text-[11px] text-slate-400">
-                    {m.toolInput}
-                  </pre>
-                )}
-              </details>
-            );
-          }
-
-          const isUser = m.role === "user";
-          const isSystem = m.role === "system";
-          // Agent output is untrusted (it echoes repo files, web pages, tool results): sanitize before injecting.
-          const html = isUser
-            ? null
-            : DOMPurify.sanitize(marked.parse(m.content, { async: false }), {
-                USE_PROFILES: { html: true },
-              });
-
-          return (
-            <div
-              key={m.id}
-              className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                {CHAT_PERMISSION_MODES.map((m) => (
+                  <option key={m} value={m}>
+                    {m === "default" ? "Default" : m === "acceptEdits" ? "Accept edits" : "Plan"}
+                  </option>
+                ))}
+              </select>
+            )}
+            <ChangesPanel workspace={workspace} />
+            <CheckpointsButton workspace={workspace} />
+            <span
+              className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono"
+              title="Tokens in + out. Cache read: prompt reused from Claude's cache (cheap). Cache write: prompt newly cached (1.25x input); it should stay small after the first turn."
             >
-              <div
-                className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                  isUser
-                    ? "bg-indigo-600/90 text-white"
-                    : isSystem
-                      ? "bg-rose-500/10 border border-rose-500/30 text-rose-200 font-mono text-xs"
-                      : "bg-[#121722] border border-slate-800/90 text-slate-200"
-                }`}
+              <Coins className="h-3 w-3 text-emerald-400" />
+              {(workspace.usage.inputTokens + workspace.usage.outputTokens).toLocaleString()} tok
+              {(workspace.usage.cacheReadTokens ?? 0) + (workspace.usage.cacheWriteTokens ?? 0) > 0
+                ? ` · cache r ${(workspace.usage.cacheReadTokens ?? 0).toLocaleString()} / w ${(workspace.usage.cacheWriteTokens ?? 0).toLocaleString()}`
+                : ""}
+              {workspace.usage.costUsd > 0 ? ` · $${workspace.usage.costUsd.toFixed(4)}` : ""}
+            </span>
+            {(running || workspace.status === "working") && (
+              <button
+                onClick={() => api.interruptWorkspace(workspace.id)}
+                className="flex items-center gap-1 rounded bg-rose-500/20 border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/30"
               >
-                {isUser ? (
-                  <div className="whitespace-pre-wrap">{m.content}</div>
-                ) : (
-                  <div
-                    className="prose prose-invert prose-sm max-w-none [&_pre]:bg-black/60 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_code]:text-indigo-300"
-                    dangerouslySetInnerHTML={{ __html: html || "" }}
-                  />
-                )}
-              </div>
+                <Square className="h-3 w-3" /> Stop
+              </button>
+            )}
+            {onDelete && (
+              <button
+                onClick={onDelete}
+                title="Close workspace"
+                className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Transcript */}
+        <div ref={transcriptRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+          {workspace.messages.length === 0 && (
+            <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
+              <Bot className="h-10 w-10 mb-3 text-slate-700" />
+              <p className="text-sm font-medium text-slate-300">
+                {workspace.name} ({workspace.engine})
+              </p>
+              <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                Send a prompt below. This agent has access to the <code className="text-indigo-300">nakhoda</code> CLI to spawn and talk to sibling agents.
+              </p>
             </div>
-          );
-        })}
-        <div ref={endRef} />
-      </div>
+          )}
 
-      {/* Composer */}
-      <div className="border-t border-slate-800/80 bg-[#0e121a] p-3">
-        {(workspace.pendingApprovals ?? []).map((ap) => (
-          <div key={ap.id} className="mb-2">
-            <ApprovalPrompt workspaceId={workspace.id} approval={ap} />
-          </div>
-        ))}
-        {sendError && (
-          <div role="alert" className="mb-2 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
-            {sendError}
-          </div>
-        )}
-        <div className="flex items-end gap-2">
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-            rows={2}
-            placeholder={
-              running
-                ? `${workspace.name} is working… (Stop it or wait to send)`
-                : `Message ${workspace.name}… (Enter to send, Shift+Enter newline)`
+          {workspace.messages.map((m) => {
+            if (m.role === "tool") {
+              return (
+                <details
+                  key={m.id}
+                  className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs"
+                >
+                  <summary className="flex cursor-pointer items-center gap-2 text-slate-300 font-mono">
+                    <Wrench className="h-3.5 w-3.5 text-amber-400" />
+                    <span>{m.toolName || "tool"}</span>
+                  </summary>
+                  {m.toolInput && (
+                    <pre className="mt-2 overflow-x-auto rounded bg-black/50 p-2 text-[11px] text-slate-400">
+                      {m.toolInput}
+                    </pre>
+                  )}
+                </details>
+              );
             }
-            className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-          />
-          <button
-            onClick={handleSend}
-            disabled={sending || running || !input.trim()}
-            title={running ? "Wait for the current turn to finish or press Stop" : undefined}
-            className="flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
-          >
-            <Send className="h-3.5 w-3.5" />
-            Send
-          </button>
+
+            if (m.commandAnswer) {
+              return (
+                <section key={m.id} aria-label="Answer from Nakhoda" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-sm text-slate-200">
+                  <div className="mb-1 text-[10px] font-semibold uppercase text-emerald-300">Nakhoda · no Claude turn</div>
+                  <AgentMarkdown source={m.content} />
+                </section>
+              );
+            }
+
+            if (orchestrator && m.notes) {
+              return m.notes.map((n) => {
+                const child = workspaces.find((w) => w.id === n.workspaceId);
+                return <NoteCard key={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />;
+              });
+            }
+
+            const isUser = m.role === "user";
+            const isSystem = m.role === "system";
+
+            return (
+              <div
+                key={m.id}
+                className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                    isUser
+                      ? "bg-indigo-600/90 text-white"
+                      : isSystem
+                        ? "bg-rose-500/10 border border-rose-500/30 text-rose-200 font-mono text-xs"
+                        : "bg-[#121722] border border-slate-800/90 text-slate-200"
+                  }`}
+                >
+                  {isUser ? (
+                    <div className="whitespace-pre-wrap">{m.content}</div>
+                  ) : (
+                    <AgentMarkdown source={m.content} />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          <div ref={endRef} />
+        </div>
+
+        {/* Composer */}
+        <div className="border-t border-slate-800/80 bg-[#0e121a] p-3">
+          {(workspace.pendingApprovals ?? []).map((ap) => (
+            <div key={ap.id} className="mb-2">
+              <ApprovalPrompt workspaceId={workspace.id} approval={ap} />
+            </div>
+          ))}
+          {sendError && (
+            <div role="alert" className="mb-2 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+              {sendError}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <textarea
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              rows={2}
+              placeholder={
+                running
+                  ? `${workspace.name} is working… (Stop it or wait to send${orchestrator ? "; /status and /reviews work now" : ""})`
+                  : `Message ${workspace.name}… (Enter to send, Shift+Enter newline)`
+              }
+              className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+            />
+            <button
+              onClick={handleSend}
+              disabled={sending || mustWait || !input.trim()}
+              title={mustWait ? "Wait for the current turn to finish or press Stop" : undefined}
+              className="flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+            >
+              <Send className="h-3.5 w-3.5" />
+              Send
+            </button>
+          </div>
         </div>
       </div>
+      {side && <SidePanel view={side} onChange={setSide} onClose={() => setSide(null)} />}
     </div>
   );
 }

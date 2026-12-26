@@ -1,13 +1,15 @@
 import { createHash } from "node:crypto";
-import type {
-  NotificationToast,
-  StatusExplanation,
-  StatusSource,
-  Workspace,
-  WorkspaceStatus,
+import {
+  type NotificationToast,
+  type StatusExplanation,
+  type StatusSource,
+  type Workspace,
+  type WorkspaceStatus,
+  workspaceLabel,
 } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { ValidationError, isClaudeEngine } from "../runtime/engines.js";
+import { foregroundProgram } from "../runtime/paneTitle.js";
 import type { TmuxSessionInfo } from "../runtime/tmux.js";
 import { ApprovalBroker, approvalKey, type ApprovalOutcome } from "./approvals.js";
 import { describeChatRequest, validateDecisionExtras } from "./chatApprovals.js";
@@ -15,24 +17,56 @@ import { PROMPT_WITHDRAWN, chatPromptsViaStdio } from "../runtime/chatRunner.js"
 import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
-import { mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { lostItsJob, mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { readFlushedTurn } from "./turnTranscript.js";
 
 /** What `nakhoda hook PermissionRequest` prints back to Claude; an empty object means "no decision". */
 export interface HookReply {
   decision?: { behavior: "allow" } | { behavior: "deny"; message: string };
 }
 
+// Claude session ids are UUIDs; anything else (e.g. "--dangerously-skip-permissions") must never reach `--resume`.
+const RESUMABLE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isResumableSessionId(id: string | undefined): id is string {
+  return id !== undefined && RESUMABLE_SESSION_ID.test(id);
+}
+
+/** A tmux agent's turn is over: `done`, or `error` after an API failure. */
+export interface TurnEnd {
+  status: "done" | "error";
+  /** Claude's final reply, or the error text; absent when the end was noticed without a Stop hook. */
+  reply?: string;
+  fromHook: boolean;
+}
+
 export interface AgentStatusDeps {
   findWorkspace: (id: string) => Workspace | undefined;
   /** Broadcast the workspace and schedule a state save. */
   publish: (ws: Workspace) => void;
+  /** The workspace runs another Claude session now; losing its id would lose the way back to the conversation. */
+  onSessionChange?: (ws: Workspace) => void;
   notify: (title: string, body: string, level: NotificationToast["level"], workspaceId: string) => void;
+  onTmuxTurnEnd?: (ws: Workspace, end: TurnEnd) => void;
 }
 
 // A pane must be quiet this long before its screen is judged, so rules never see a half-drawn frame.
 export const SCREEN_QUIET_MS = 2000;
 // A hook-driven pane this quiet while working/blocked most likely missed its Stop hook; re-judge the screen.
 export const HOOK_STALE_MS = 5 * 60 * 1000;
+// A listing taken this soon after another source set the status may still show what was before it.
+const LISTING_SETTLE_MS = 2000;
+/** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
+const QUIET_GUESS = "claude:quiet";
+/** `state` values of `claude agents --json`. */
+const LISTED: ReadonlyMap<string, StatusChange> = new Map<string, StatusChange>([
+  ["working", { status: "working", activity: "Working" }],
+  ["blocked", { status: "blocked", activity: "Needs you: Claude waits for an answer" }],
+  ["done", { status: "done", activity: "Turn finished" }],
+  ["idle", { status: "idle", activity: "Waiting for input" }],
+  ["stopped", { status: "idle", activity: "Stopped" }],
+  ["failed", { status: "error", activity: "Error: the session failed" }],
+]);
 const DENY_MESSAGE = "Denied by the user from the Nakhoda web UI.";
 // How long a chat question or plan card waits for the user; a permission uses the approval timeout.
 const ANSWER_TIMEOUT_MS = 30 * 60 * 1000;
@@ -49,6 +83,7 @@ export class AgentStatusService {
   // Workspace id -> when its last hook arrived.
   private readonly lastHookAt = new Map<string, number>();
   private readonly screenJudgedAt = new Map<string, number>();
+  private readonly enteredAt = new Map<string, number>();
 
   constructor(
     private readonly deps: AgentStatusDeps,
@@ -79,12 +114,21 @@ export class AgentStatusService {
 
   /** Hook-driven once a hook has actually arrived, so a Claude without hook support still gets screen rules. */
   usesHooks(ws: Workspace): boolean {
-    return isClaudeEngine(ws.engine) && (this.lastHookAt.has(ws.id) || ws.statusSource?.kind === "hook");
+    // Claude started by hand has none; earlier hooks came from the agent before it.
+    return isClaudeEngine(ws.engine) && !ws.byHand && (this.lastHookAt.has(ws.id) || ws.statusSource?.kind === "hook");
   }
 
-  transition(ws: Workspace, change: StatusChange, source: StatusSource): void {
+  transition(ws: Workspace, change: StatusChange, source: StatusSource, reply?: string): void {
+    const wasBusy = ws.status === "working" || ws.status === "blocked";
     this.apply(ws, change, source);
     this.deps.publish(ws);
+    if (ws.backend !== "tmux") return;
+    if (change.status === "done" || change.status === "error") {
+      this.deps.onTmuxTurnEnd?.(ws, { status: change.status, reply, fromHook: source.kind === "hook" });
+    } else if (wasBusy && change.status === "idle" && source.kind === "hook" && source.event === "Notification") {
+      // Claude waits at its prompt, but its Stop never came (lost, or the user pressed Esc): the transcript decides.
+      this.deps.onTmuxTurnEnd?.(ws, { status: "done", fromHook: false });
+    }
   }
 
   /**
@@ -106,7 +150,7 @@ export class AgentStatusService {
         workspaceId: ws.id,
         from: previous,
         to: change.status,
-        source: source.kind === "hook" ? `hook:${source.event}` : source.kind === "screen" ? source.rule : "runtime",
+        source: sourceName(source),
       });
       this.onTransition(ws, previous, change);
     }
@@ -115,14 +159,14 @@ export class AgentStatusService {
   private onTransition(ws: Workspace, previous: WorkspaceStatus, change: StatusChange): void {
     if (change.status === "blocked") {
       ws.needsAttention = true;
-      this.deps.notify(`${ws.name} needs you`, change.detail ?? change.activity, "warning", ws.id);
+      this.deps.notify(`${workspaceLabel(ws)} needs you`, change.detail ?? change.activity, "warning", ws.id);
       return;
     }
     if (previous === "blocked") ws.needsAttention = false;
     // Chat turns already announce completion from the runner; a second toast would be noise.
     if (change.status === "done" && ws.backend !== "chat") {
       ws.unread += 1;
-      this.deps.notify(`${ws.name} finished`, change.activity, "success", ws.id);
+      this.deps.notify(`${workspaceLabel(ws)} finished`, change.activity, "success", ws.id);
     }
   }
 
@@ -135,8 +179,27 @@ export class AgentStatusService {
     // A chat turn is its own `claude -p --resume` process, so its SessionEnd is not the end of the session;
     // chat grants are dropped when the session id changes instead (rememberAlwaysAllow / isAlwaysAllowed).
     if (evt.event === "SessionEnd" && ws.backend !== "chat") this.approvals.forgetSession(ws.id);
+    // Remembered so an ended tmux session can be relaunched with `--resume`; chat turns set it from their stream.
+    // Not from SessionEnd: after /clear it can land after the new SessionStart and bring back the cleared id.
+    const namesSession = ws.backend === "tmux" && evt.event !== "SessionEnd" && isResumableSessionId(evt.sessionId);
+    const differs = namesSession && ws.sessionId !== evt.sessionId;
+    // A session nobody spoke in yet must not replace the conversation before it: Claude keeps no transcript of it.
+    const unused =
+      differs &&
+      Boolean(ws.handSession ?? ws.sessionId) &&
+      (evt.event === "Notification" || (evt.event === "SessionStart" && (evt.trigger === "startup" || evt.trigger === "clear")));
+    const sessionChanged = differs && !unused;
+    if (sessionChanged) ws.sessionId = evt.sessionId;
+    // The user speaks to a session of the agent's own again, so that is the one to continue; starting it is not enough.
+    const leavesHand = namesSession && evt.event !== "SessionStart" && evt.event !== "Notification" && ws.handSession !== undefined;
+    if (leavesHand) ws.handSession = undefined;
+    const unusedChanged = namesSession && Boolean(ws.sessionUnused) !== unused;
+    if (unusedChanged) ws.sessionUnused = unused || undefined;
+    if (evt.transcriptPath && ws.backend === "tmux" && ws.sessionId === evt.sessionId) ws.transcriptPath = evt.transcriptPath;
+    if (sessionChanged || leavesHand) this.deps.onSessionChange?.(ws);
 
-    const change = mapHookEvent(evt, ws.status);
+    // A killed Claude can report its end after the poll already found its job lost.
+    const change = evt.event === "SessionEnd" && lostItsJob(ws) ? null : mapHookEvent(evt, ws.status);
     const source: StatusSource = {
       kind: "hook",
       event: evt.event,
@@ -145,7 +208,8 @@ export class AgentStatusService {
     };
     if (evt.event === "PermissionRequest" && change) return this.awaitApproval(ws, evt, change, source, signal);
     // Informational events leave the status and its recorded source untouched.
-    if (change) this.transition(ws, change, source);
+    if (change) this.transition(ws, change, source, evt.reply);
+    else if (sessionChanged || unusedChanged) this.deps.publish(ws);
     return {};
   }
 
@@ -308,6 +372,44 @@ export class AgentStatusService {
     return outcome;
   }
 
+  /** The user pressed Enter in the workspace's terminal. */
+  noteEnter(workspaceId: string): void {
+    this.enteredAt.set(workspaceId, Date.now());
+  }
+
+  /**
+   * The state `claude agents` lists for a session that has no hooks, read from a call started at `startedAt`.
+   * undefined means Claude could not say: the last known status stays, marked as unknown.
+   */
+  applyListed(ws: Workspace, state: string | undefined, startedAt: number): void {
+    if (this.usesHooks(ws)) return;
+    const from = ws.statusSource;
+    // Also when Claude could not say: a session that ended meanwhile is not "unknown".
+    if (from && from.kind !== "listing" && from.at + LISTING_SETTLE_MS > startedAt) return;
+    const listed = state === undefined ? undefined : LISTED.get(state);
+    if (!listed || state === undefined) {
+      // What a rule recognised on the screen meanwhile is better than nothing.
+      if (from?.kind !== "screen" || from.rule === QUIET_GUESS) this.markUnknown(ws);
+      return;
+    }
+    let { status, activity } = listed;
+    // "done" means a turn ended; a session that was not seen working stays as it was.
+    if (status === "done" && ws.status !== "working" && ws.status !== "blocked" && ws.status !== "done") {
+      status = "idle";
+      activity = "Waiting for input";
+    }
+    if (from?.kind === "listing" && status === ws.status && activity === ws.activity) return;
+    // The same status keeps its time: it is not a new error or question.
+    this.transition(ws, { status, activity }, { kind: "listing", state, at: status === ws.status && from ? from.at : Date.now() });
+  }
+
+  private markUnknown(ws: Workspace): void {
+    const from = ws.statusSource;
+    if (from?.kind === "listing" && from.state === "unknown") return;
+    const activity = ws.status === "idle" ? "Status unknown" : `Status unknown (last known: ${ws.status})`;
+    this.transition(ws, { status: ws.status, activity }, { kind: "listing", state: "unknown", at: from?.at ?? Date.now() });
+  }
+
   /**
    * Screen-rule fallback for tmux panes without hooks: judge each pane once per burst of output,
    * after it has been quiet for SCREEN_QUIET_MS. Hook-driven panes are judged only when stale.
@@ -320,9 +422,16 @@ export class AgentStatusService {
   ): Promise<void> {
     const byName = new Map(sessions.map((s) => [s.name, s]));
     for (const ws of workspaces) {
-      if (ws.backend !== "tmux" || !ws.externalRef) continue;
+      // Screen rules describe the agent; they mean nothing for the shell it left behind.
+      if (ws.backend !== "tmux" || !ws.externalRef || (ws.agentExited && !ws.byHand)) continue;
+      // Claude's own listing knows better, as long as it answers.
+      if (ws.statusSource?.kind === "listing" && ws.statusSource.state !== "unknown") continue;
       const live = byName.get(ws.externalRef);
-      if (!live || live.activity <= 0 || now - live.activity < SCREEN_QUIET_MS) continue;
+      if (!live || live.activity <= 0) continue;
+      // Claude Code started by hand in a raw shell has no hooks, so its screen is judged like a Claude workspace's.
+      const claudeInShell = (ws.engine === "shell" || ws.byHand !== undefined) && foregroundProgram(live.currentCommand) === "claude";
+      const quiet = now - live.activity >= SCREEN_QUIET_MS;
+      if (!quiet && !claudeInShell) continue;
       const hookDriven = this.usesHooks(ws);
       if (hookDriven && !this.isHookStale(ws, live.activity, now)) continue;
       if (this.screenJudgedAt.get(ws.id) === live.activity) continue;
@@ -334,12 +443,26 @@ export class AgentStatusService {
         logEvent("warn", "status", "screen_capture_failed", { workspaceId: ws.id, error: errorMessage(err) });
         continue;
       }
-      this.screenJudgedAt.set(ws.id, live.activity);
-      const match = evaluateScreenRules(ws.engine, screen, live.currentCommand);
+      const match = evaluateScreenRules(claudeInShell ? "claude" : ws.engine, screen, live.currentCommand);
       let status = match.status;
+      // A running turn repaints constantly and is never quiet; a half-drawn frame can hide its hint, but not fake it.
+      if (!quiet && status !== "working") continue;
+      this.screenJudgedAt.set(ws.id, live.activity);
+      if ((ws.claudeBg || ws.byHand) && match.rule === QUIET_GUESS) {
+        this.markUnknown(ws);
+        continue;
+      }
       // "done" means a turn ended; a pane that was never working (fresh, or already idle) stays as it was.
       if (status === "done" && ws.status !== "working" && ws.status !== "blocked") status = ws.status;
-      if (status === ws.status && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
+      if (status === "done" && ws.status === "blocked" && hookDriven) {
+        // Either a question no rule knows, or one the user left with Esc, which runs no Stop hook.
+        if (!(await turnIsOver(ws))) continue;
+        // A hook that arrived during the read knows better.
+        if (!this.isHookStale(ws, live.activity, now)) continue;
+      }
+      // New output alone is no new error: opening the terminal redraws the old one. Enter means the user tried again.
+      const retried = match.status === "error" && (this.enteredAt.get(ws.id) ?? 0) > (ws.statusSource?.at ?? 0);
+      if (status === ws.status && !retried && ws.statusSource?.kind === "screen" && ws.statusSource.rule === match.rule) continue;
       // A stale hook pane whose screen agrees keeps its hook source; only a missed transition is corrected.
       if (hookDriven && status === ws.status) continue;
       if (hookDriven) {
@@ -349,7 +472,8 @@ export class AgentStatusService {
         kind: "screen",
         rule: match.rule,
         detail: match.detail,
-        at: now,
+        // The same error, now read from the screen, keeps its time.
+        at: status === "error" && ws.status === "error" && !retried ? (ws.statusSource?.at ?? now) : now,
       });
     }
   }
@@ -358,6 +482,8 @@ export class AgentStatusService {
   private isHookStale(ws: Workspace, paneActivity: number, now: number): boolean {
     if (ws.status !== "working" && ws.status !== "blocked") return false;
     if (this.approvals.pendingFor(ws.id).length > 0) return false;
+    // Stop left it working because background agents run; a quiet pane is expected until they wake it.
+    if (ws.statusSource?.kind === "hook" && ws.statusSource.event === "Stop") return false;
     const hookAt = Math.max(this.lastHookAt.get(ws.id) ?? 0, ws.statusSource?.kind === "hook" ? ws.statusSource.at : 0);
     return now - hookAt >= HOOK_STALE_MS && now - paneActivity >= HOOK_STALE_MS;
   }
@@ -382,11 +508,24 @@ export class AgentStatusService {
     this.approvals.forgetSession(workspaceId);
     this.lastHookAt.delete(workspaceId);
     this.screenJudgedAt.delete(workspaceId);
+    this.enteredAt.delete(workspaceId);
   }
 
   stop(): void {
     this.approvals.cancelAll();
   }
+}
+
+function sourceName(source: StatusSource): string {
+  if (source.kind === "hook") return `hook:${source.event}`;
+  if (source.kind === "screen") return source.rule;
+  return source.kind === "listing" ? `claude agents:${source.state}` : "runtime";
+}
+
+/** What the whole transcript ends on: an interrupt, an error or Claude's own text ends the turn, an open tool call does not. */
+async function turnIsOver(ws: Workspace): Promise<boolean> {
+  const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
+  return turn !== null && (turn.interrupted || turn.ended || turn.error !== undefined);
 }
 
 const SCREEN_ACTIVITY: Record<Exclude<WorkspaceStatus, "blocked" | "error">, string> = {

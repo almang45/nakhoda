@@ -6,11 +6,18 @@ import {
   filterFor,
   filterForDigit,
   groupRowsBySpace,
+  isQuietCrewJob,
   isSpaceFilter,
+  loadCollapsedSpaces,
+  loadExpandedTrees,
+  loadShowCrewJobs,
   loadSpaceFilter,
+  saveCollapsedSpaces,
+  saveExpandedTrees,
+  saveShowCrewJobs,
   saveSpaceFilter,
 } from "../src/spaceView";
-import { flattenWorkspaceTree } from "../src/workspaceTree";
+import { flattenWorkspaceTree, foldWorkspaceTree } from "../src/workspaceTree";
 
 const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 };
 const pro: Space = { id: "sp-2", name: "Pro", color: "#10b981", account: null, createdAt: 0 };
@@ -90,5 +97,74 @@ describe("filter persistence", () => {
     expect(loadSpaceFilter()).toBe("all");
     saveSpaceFilter("none");
     expect(warn).toHaveBeenCalled();
+  });
+});
+
+describe("sidebar folding and crew jobs", () => {
+  it("treats a crew job as quiet unless it waits on a decision", () => {
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done" }))).toBe(true);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done", unread: 1 }))).toBe(false);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "blocked" }))).toBe(false);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", needsAttention: true }))).toBe(false);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", pendingApprovals: [{ id: "p" } as never] }))).toBe(false);
+    expect(isQuietCrewJob(ws("plain"))).toBe(false);
+  });
+
+  it("round-trips collapsed sections and the crew job toggle, tolerating bad storage", () => {
+    expect(loadCollapsedSpaces()).toEqual(new Set());
+    saveCollapsedSpaces(new Set(["sp-1", "none"]));
+    expect(loadCollapsedSpaces()).toEqual(new Set(["sp-1", "none"]));
+    window.localStorage.setItem("nakhoda.collapsedSpaces", '{"x":1}');
+    expect(loadCollapsedSpaces()).toEqual(new Set());
+    window.localStorage.setItem("nakhoda.collapsedSpaces", "[1,\"sp-2\"]");
+    expect(loadCollapsedSpaces()).toEqual(new Set(["sp-2"]));
+    window.localStorage.setItem("nakhoda.collapsedSpaces", "{");
+    expect(loadCollapsedSpaces()).toEqual(new Set());
+
+    expect(loadShowCrewJobs()).toBe(false);
+    saveShowCrewJobs(true);
+    expect(loadShowCrewJobs()).toBe(true);
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    saveCollapsedSpaces(new Set(["sp-1"]));
+    saveShowCrewJobs(false);
+    expect(warn).toHaveBeenCalledTimes(2);
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    expect(loadShowCrewJobs()).toBe(false);
+  });
+});
+
+describe("folding child agents", () => {
+  const tree = [
+    ws("root"),
+    ws("kid", { parentId: "root" }),
+    ws("grandkid", { parentId: "kid" }),
+    ws("kid2", { parentId: "root" }),
+    ws("other"),
+  ];
+  const ids = (expanded: string[]) => foldWorkspaceTree(flattenWorkspaceTree(tree), new Set(expanded)).map((r) => r.workspace.id);
+
+  it("hides every subtree by default and shows only the levels that are expanded", () => {
+    expect(ids([])).toEqual(["root", "other"]);
+    expect(ids(["root"])).toEqual(["root", "kid", "kid2", "other"]);
+    expect(ids(["root", "kid"])).toEqual(["root", "kid", "grandkid", "kid2", "other"]);
+    expect(ids(["kid"])).toEqual(["root", "other"]);
+  });
+
+  it("keeps every folded descendant on the visible ancestor", () => {
+    const hidden = (expanded: string[]) =>
+      foldWorkspaceTree(flattenWorkspaceTree(tree), new Set(expanded)).map((r) => [r.workspace.id, r.hidden.map((w) => w.id)]);
+    expect(hidden([])).toEqual([["root", ["kid", "grandkid", "kid2"]], ["other", []]]);
+    expect(hidden(["root"])).toEqual([["root", []], ["kid", ["grandkid"]], ["kid2", []], ["other", []]]);
+  });
+
+  it("persists expanded parents", () => {
+    saveExpandedTrees(new Set(["ws-1"]));
+    expect(loadExpandedTrees()).toEqual(new Set(["ws-1"]));
   });
 });

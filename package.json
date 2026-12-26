@@ -1,6 +1,6 @@
 {
   "name": "nakhoda",
-  "version": "0.3.1",
+  "version": "0.3.11",
   "private": true,
   "description": "Unified tmux-only AI Agent Harness for Claude CLI and Antigravity CLI with a Cmux-style UI — inspired by havban/awak",
   "keywords": [
@@ -33,17 +33,17 @@
   "type": "module",
   "scripts": {
     "dev": "pnpm --parallel --filter @nakhoda/daemon --filter @nakhoda/web dev",
-    "build": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/web build && pnpm --filter @nakhoda/daemon build && pnpm --filter @nakhoda/cli build",
+    "build": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/map build && pnpm --filter @nakhoda/web build && pnpm --filter @nakhoda/daemon build && pnpm --filter @nakhoda/cli build",
     "start": "node packages/daemon/dist/index.js",
     "typecheck": "pnpm -r typecheck",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "lint": "pnpm --filter @nakhoda/shared build && eslint .",
-    "lint:fix": "pnpm --filter @nakhoda/shared build && eslint . --fix",
-    "test": "pnpm -r --if-present test"
+    "lint": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/map build && eslint .",
+    "lint:fix": "pnpm --filter @nakhoda/shared build && pnpm --filter @nakhoda/map build && eslint . --fix",
+    "test": "pnpm -r --if-present test && node --test scripts/bench/summarize.test.mjs scripts/bench/map-ab/summarize.test.mjs scripts/bench/map-ab/run.test.mjs"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.13.0"
   },
   "packageManager": "pnpm@10.29.3",
   "devDependencies": {

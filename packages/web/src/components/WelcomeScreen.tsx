@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { AgentEngine, RuntimeBackend } from "@nakhoda/shared";
+import { LoaderCircle } from "lucide-react";
+import type { InFlight } from "../inFlight";
 
 interface Props {
   /** Claude profiles the daemon discovered. */
@@ -7,8 +9,12 @@ interface Props {
   /** Profile plain `claude` resolves to (settings); shown on the "default" choice. */
   defaultAccount?: string | null;
   onCreate: (engine: AgentEngine, backend: RuntimeBackend) => Promise<void>;
+  /** App-owned launch guard, shared with the other launchers. */
+  inFlight: InFlight;
   /** Opens the Herdr import dialog; the button is hidden when absent. */
   onImportHerdr?: () => void;
+  /** Opens the Claude background sessions dialog; the button is hidden when absent. */
+  onAttachBackground?: () => void;
 }
 
 interface Launcher {
@@ -42,21 +48,30 @@ export function welcomeLaunchers(account: string): Launcher[] {
   ];
 }
 
-export function WelcomeScreen({ accounts, defaultAccount = null, onCreate, onImportHerdr }: Readonly<Props>) {
+export function WelcomeScreen({
+  accounts,
+  defaultAccount = null,
+  onCreate,
+  inFlight,
+  onImportHerdr,
+  onAttachBackground,
+}: Readonly<Props>) {
   const [picked, setPicked] = useState("");
   // Unpicked, or a profile that dropped out of discovery: the default account, else the first profile ("" without any).
   const fallback = defaultAccount && accounts.includes(defaultAccount) ? defaultAccount : (accounts[0] ?? "");
   const account = accounts.includes(picked) ? picked : fallback;
   const [error, setError] = useState<string | null>(null);
+  const { pending, run } = inFlight;
 
-  const launch = async (engine: AgentEngine, backend: RuntimeBackend) => {
-    setError(null);
-    try {
-      await onCreate(engine, backend);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const launch = (label: string, engine: AgentEngine, backend: RuntimeBackend) =>
+    run(label, async () => {
+      setError(null);
+      try {
+        await onCreate(engine, backend);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    });
 
   return (
     <div className="flex h-full flex-col items-center justify-center bg-[#0b0e14] p-6 text-center">
@@ -89,11 +104,20 @@ export function WelcomeScreen({ accounts, defaultAccount = null, onCreate, onImp
           <button
             key={l.label}
             title={l.hint}
-            onClick={() => void launch(l.engine, l.backend)}
-            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-800"
+            onClick={() => void launch(l.label, l.engine, l.backend)}
+            disabled={pending !== null}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-800 disabled:cursor-wait disabled:opacity-60"
           >
-            + {l.label}
-            {l.claude && account ? ` (${account})` : ""}
+            {pending === l.label ? (
+              <>
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden /> Launching…
+              </>
+            ) : (
+              <>
+                + {l.label}
+                {l.claude && account ? ` (${account})` : ""}
+              </>
+            )}
           </button>
         ))}
         {onImportHerdr && (
@@ -103,6 +127,15 @@ export function WelcomeScreen({ accounts, defaultAccount = null, onCreate, onImp
             className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-800"
           >
             Import from Herdr…
+          </button>
+        )}
+        {onAttachBackground && (
+          <button
+            onClick={onAttachBackground}
+            title="Open a Claude Code background session (claude --bg) in a tmux workspace"
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500 hover:bg-slate-800"
+          >
+            Attach background session…
           </button>
         )}
       </div>

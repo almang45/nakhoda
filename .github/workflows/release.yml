@@ -90,6 +90,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: src-tauri/tauri.conf.json
           sparse-checkout-cone-mode: false
+          # Full history and tags, without blobs, so the changelog can find the previous release tag.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Resolve version and verify tag
         id: version
@@ -133,6 +136,20 @@ jobs:
           - macOS: if this build is not signed and notarized, Gatekeeper blocks the first launch. Right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/Nakhoda.app`.
           - Linux: AppImage needs FUSE 2 (`libfuse2` / `libfuse2t64`), or run it with `--appimage-extract-and-run`. Linux builds have not yet been smoke-tested on real hardware.
           BODY
+            # The changelog goes in before the draft exists: assemble-updater-manifest copies this body into latest.json.
+            # First parent of the release commit, so the tag on GITHUB_SHA itself is never its own previous tag.
+            previous_tag="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2> /dev/null || true)"
+            if [ -n "${previous_tag}" ]; then
+              printf '\n' >> "${body_file}"
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+                -f tag_name="${TAG}" \
+                -f target_commitish="${GITHUB_SHA}" \
+                -f previous_tag_name="${previous_tag}" \
+                --jq '.body' >> "${body_file}"
+              echo "Changelog generated since ${previous_tag}"
+            else
+              echo "::warning title=No changelog::No v* tag before ${GITHUB_SHA}; the release body has no changelog."
+            fi
             release_id="$(gh api -X POST "repos/${GITHUB_REPOSITORY}/releases" \
               -f tag_name="${TAG}" \
               -f target_commitish="${GITHUB_SHA}" \
@@ -215,6 +232,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      # Bundled as a Tauri resource (tauri.conf.json): the compiled sidecars have no node_modules to load them from.
+      - name: Stage tree-sitter grammars for the project map
+        run: ./scripts/stage-map-wasm.sh
+
       - name: Compile nakhoda-daemon and nakhoda-cli sidecars
         env:
           TARGET: ${{ matrix.target }}
@@ -247,6 +268,35 @@ jobs:
             file "${out}"
           done
 
+      # A compiled sidecar must open node:sqlite and load the grammars, or the release ships a dead project map.
+      - name: Probe the compiled CLI on this runner (project map)
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m)" in
+            Darwin-arm64) triple=aarch64-apple-darwin ;;
+            Darwin-x86_64) triple=x86_64-apple-darwin ;;
+            Linux-x86_64) triple=x86_64-unknown-linux-gnu ;;
+            Linux-aarch64) triple=aarch64-unknown-linux-gnu ;;
+            *) echo "no probe for $(uname -s)-$(uname -m)"; exit 0 ;;
+          esac
+          probe() {
+            local label="$1"
+            shift
+            report="$(NAKHODA_DATA="${RUNNER_TEMP}/map-probe-${label}" NAKHODA_MAP_WASM_DIR="${PWD}/src-tauri/map-wasm" "$@" map build --json)" \
+              || { echo "::error::map probe (${label}): the compiled CLI could not build the project map"; exit 1; }
+            echo "${report}"
+            echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0' > /dev/null \
+              || { echo "::error::map probe (${label}): no symbols or parse errors in the build report"; exit 1; }
+          }
+          bin="src-tauri/binaries/nakhoda-cli-${triple}"
+          [ -x "${bin}" ] || { echo "no ${triple} binary to probe"; exit 0; }
+          probe "${triple}" "${bin}"
+          # The universal build also ships an Intel slice this arm64 runner would never run: probe it under Rosetta.
+          if [ "${triple}" = aarch64-apple-darwin ]; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+            probe x86_64-apple-darwin arch -x86_64 "src-tauri/binaries/nakhoda-cli-x86_64-apple-darwin"
+          fi
+
       - name: Write release config override (updater pubkey)
         env:
           TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
@@ -255,6 +305,21 @@ jobs:
           override="${RUNNER_TEMP}/tauri.release.conf.json"
           jq -n --arg pubkey "${TAURI_UPDATER_PUBKEY}" '{plugins: {updater: {pubkey: $pubkey}}}' > "${override}"
           echo "TAURI_RELEASE_OVERRIDE=${override}" >> "${GITHUB_ENV}"
+
+      # A self-signed certificate goes in a keychain here; the bundler then signs by APPLE_SIGNING_IDENTITY alone.
+      - name: Import a self-signed macOS signing certificate
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          KEYCHAIN_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          [ -n "${APPLE_CERTIFICATE}" ] || exit 0
+          kind="$(.github/scripts/import-self-signed-cert.sh)"
+          echo "macOS signing certificate: ${kind}"
+          [ "${kind}" != self-signed ] || echo "NAKHODA_SELF_SIGNED_CERT=1" >> "${GITHUB_ENV}"
 
       # Unset secrets expand to empty strings, which the bundler can mistake for configured signing;
       # export only the optional secrets that are actually set so unsigned builds stay unsigned.
@@ -271,6 +336,9 @@ jobs:
           set -euo pipefail
           for name in TAURI_SIGNING_PRIVATE_KEY_PASSWORD APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD \
                       APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${NAKHODA_SELF_SIGNED_CERT:-}" ] && [[ "${name}" == APPLE_CERTIFICATE* ]]; then
+              continue
+            fi
             value="${!name}"
             if [ -n "${value}" ]; then
               delimiter="EOF_$(openssl rand -hex 16)"
@@ -295,6 +363,29 @@ jobs:
           # latest.json is assembled once after all builds; per-job read-modify-write merges race.
           uploadUpdaterJson: false
           args: --verbose --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config ${{ env.TAURI_RELEASE_OVERRIDE }}
+
+      # The probe above pins the grammar folder. A CLI started from a plain shell has to find the bundled one itself,
+      # through the symlink the daemon leaves in <data dir>/bin, so this runs the CLI from the layout users install.
+      - name: Probe the bundled CLI without NAKHODA_MAP_WASM_DIR (project map)
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle_dir="src-tauri/target/${TARGET}/release/bundle"
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            cli="${PWD}/${bundle_dir}/macos/Nakhoda.app/Contents/MacOS/nakhoda-cli"
+          else
+            root="${RUNNER_TEMP}/deb-root"
+            dpkg-deb -x "${bundle_dir}"/deb/*.deb "${root}"
+            cli="${root}/usr/bin/nakhoda-cli"
+          fi
+          [ -x "${cli}" ] || { echo "::error::no bundled CLI at ${cli}"; exit 1; }
+          ln -sf "${cli}" "${RUNNER_TEMP}/nakhoda"
+          report="$(env -u NAKHODA_MAP_WASM_DIR NAKHODA_DATA="${RUNNER_TEMP}/map-probe-bundle" "${RUNNER_TEMP}/nakhoda" map build --json)" \
+            || { echo "::error::map probe (bundle): the bundled CLI could not build the project map"; exit 1; }
+          echo "${report}"
+          echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0' > /dev/null \
+            || { echo "::error::map probe (bundle): no symbols or parse errors in the build report"; exit 1; }
 
   # Built in one place from the uploaded .sig assets so concurrent build jobs cannot clobber each
   # other's platforms (tauri-action's own latest.json merge is read-modify-write).

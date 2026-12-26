@@ -105,7 +105,7 @@ describe("DataStore", () => {
   it("loads existing state and defaults missing collections", async () => {
     await fs.writeFile(
       path.join(dir, "state.json"),
-      JSON.stringify({ jobs: [{ id: "job-1" }] }),
+      JSON.stringify({ jobs: [{ id: "job-1", requestId: "req-1", rounds: [] }], requests: [{ id: "req-1" }] }),
       "utf8"
     );
     const store = new DataStore(dir);
@@ -114,10 +114,29 @@ describe("DataStore", () => {
       workspaces: [],
       spaces: [],
       crew: [],
-      jobs: [{ id: "job-1" }],
+      jobs: [{ id: "job-1", requestId: "req-1", rounds: [] }],
       schedules: [],
-      settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [] },
+      settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true },
+      watches: [],
+      requests: [{ id: "req-1" }],
+      closed: [],
+      errorsTracked: true,
     });
+  });
+
+  it("takes the errors of an older version as seen, once", async () => {
+    const failed = { id: "w1", name: "k", engine: "shell", backend: "tmux", messages: [], status: "error", needsAttention: true };
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ workspaces: [failed, { ...failed, id: "w2", status: "blocked" }] }), "utf8");
+    await new DataStore(dir).init();
+    const persisted = await readState();
+    expect(persisted.workspaces.map((w) => typeof w.errorSeenAt)).toEqual(["number", "undefined"]);
+    expect(persisted.workspaces.map((w) => w.needsAttention)).toEqual([false, true]);
+
+    delete persisted.workspaces[0].errorSeenAt;
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify(persisted), "utf8");
+    const store = new DataStore(dir);
+    await store.init();
+    expect(store.getState().workspaces[0].errorSeenAt).toBeUndefined();
   });
 
   it("migrates legacy herdr state once and persists the result", async () => {
@@ -252,16 +271,34 @@ describe("DataStore", () => {
     expect(flushSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("logs, rather than throws, when a debounced save fails", async () => {
+  it("logs a failed save and tries again without waiting for another change", async () => {
     vi.useFakeTimers();
     const store = new DataStore(dir);
     await store.init();
-    vi.spyOn(store, "flush").mockRejectedValue(new Error("disk full"));
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     store.scheduleSave();
     await vi.advanceTimersByTimeAsync(250);
-    expect(errSpy).toHaveBeenCalledWith("[store] failed to save state:", expect.any(Error));
+    expect(String(errSpy.mock.calls[0][0])).toContain('"event":"state_save_failed","error":"disk full"');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(flush).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hold a new change back until the retry of a failed save", async () => {
+    vi.useFakeTimers();
+    const store = new DataStore(dir);
+    await store.init();
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(flush).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(flush).toHaveBeenCalledTimes(2);
   });
 
   describe("corrupt state.json", () => {

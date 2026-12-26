@@ -46,7 +46,7 @@ export const SCREEN_RULES: readonly ScreenRule[] = [
     engines: ["claude"],
     status: "blocked",
     description: "Claude asks whether to trust the working folder",
-    screen: { pattern: /Yes, I trust this folder|Do you trust the files/i, scope: "tail" },
+    screen: { pattern: /Yes, I trust this (?:folder|repository)|Do you trust the files/i, scope: "tail" },
   },
   {
     id: "agy:confirmation",

@@ -39,6 +39,22 @@ jobs:
       - run: pnpm --filter @nakhoda/shared build
       - run: pnpm test
 
+  # The engines floor: node:sqlite error codes (db.ts isCorrupt) and the unflagged module must hold there too.
+  map-node-floor:
+    name: Map tests (Node 22.13.0)
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+        with:
+          node-version: "22.13.0"
+      - run: pnpm --filter @nakhoda/shared build
+      - run: pnpm --filter @nakhoda/map test
+
   build:
     name: Build and typecheck
     needs: test
@@ -85,6 +101,8 @@ jobs:
         run: |
           mkdir -p packages/web/dist
           printf '<!doctype html><title>stub</title>\n' > packages/web/dist/index.html
+          mkdir -p src-tauri/map-wasm
+          touch src-tauri/map-wasm/stub.wasm
           for sidecar in nakhoda-daemon nakhoda-cli; do
             touch "src-tauri/binaries/${sidecar}-x86_64-unknown-linux-gnu"
             chmod +x "src-tauri/binaries/${sidecar}-x86_64-unknown-linux-gnu"
@@ -150,8 +168,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-workspace
-      # Produces packages/{daemon,cli,web}/coverage/lcov.info, which sonar-project.properties points Sonar at.
-      - run: pnpm --filter ./packages/daemon --filter ./packages/cli --filter ./packages/web test:coverage
+      # Produces packages/{daemon,cli,map,web}/coverage/lcov.info, which sonar-project.properties points Sonar at.
+      - run: pnpm --filter ./packages/daemon --filter ./packages/cli --filter ./packages/map --filter ./packages/web test:coverage
       - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

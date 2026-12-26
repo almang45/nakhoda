@@ -3,6 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,6 +38,18 @@ function socketCommand(socketPath: string, payload: unknown): Promise<Record<str
         resolve(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>);
       }
     });
+  });
+}
+
+/** Sends raw bytes and resolves with the start of the answer; fetch would normalize the path first. */
+function rawRequest(port: number, head: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const conn = net.createConnection(port, "127.0.0.1", () => conn.write(`${head.join("\r\n")}\r\n\r\n`));
+    conn.once("data", (chunk) => {
+      conn.destroy();
+      resolve(chunk.toString("utf8"));
+    });
+    conn.once("error", reject);
   });
 }
 
@@ -84,6 +97,93 @@ describe("server error mapping", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
+  it("answers an unexpected failure without the command line it ran", async () => {
+    const err = Object.assign(new Error("Command failed: tmux -e KEY=abc123\nno server"), { cmd: "tmux -e KEY=abc123", code: 1 });
+    vi.spyOn(server.harness, "listBackgroundAgents").mockRejectedValueOnce(err);
+    const res = await api("/api/claude-bg");
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "tmux failed (exit 1): no server" });
+  });
+
+  it.each(["/", "/some/client/route", "/icon.png", "/%2e%2e%2f%2e%2e%2fpackage.json"])("sends the content security policy with %s", async (pathname) => {
+    const policy = (await fetch(`${baseUrl}${pathname}`)).headers.get("content-security-policy") ?? "";
+    const directives = Object.fromEntries(policy.split("; ").map((d) => [d.split(" ")[0], d.split(" ").slice(1).join(" ")]));
+    expect(directives).toEqual({
+      "default-src": "'self'",
+      "script-src": "'self'",
+      "style-src": "'self' 'unsafe-inline'",
+      "img-src": "'self' data:",
+      "connect-src": "'self'",
+      "frame-src": "http: https:",
+      "object-src": "'none'",
+      "base-uri": "'self'",
+      "form-action": "'self'",
+      "frame-ancestors": "'none'",
+    });
+  });
+
+  const port = (): number => (server.httpServer.address() as AddressInfo).port;
+  const upgradeHeaders = (): string[] => [
+    "Host: localhost",
+    "Connection: Upgrade",
+    "Upgrade: websocket",
+    "Sec-WebSocket-Version: 13",
+    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+    `Sec-WebSocket-Protocol: nakhoda.v1, token.${server.harness.store.getToken()}`,
+  ];
+
+  it.each(["//", "/%zz", "/api/workspaces/%zz"])("answers 400 to the malformed request path %s", async (target) => {
+    const answer = await rawRequest(port(), [`GET ${target} HTTP/1.1`, "Host: localhost"]);
+    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    expect(answer).toMatch(/^content-security-policy: default-src 'self'/im);
+  });
+
+  it.each(["//", "/ws/terminal/%zz"])("answers 400 to an upgrade with the malformed path %s", async (target) => {
+    const answer = await rawRequest(port(), [`GET ${target} HTTP/1.1`, ...upgradeHeaders()]);
+    expect(answer).toMatch(/^HTTP\/1\.1 400 /);
+    expect(answer).toMatch(/^content-security-policy: default-src 'self'/im);
+  });
+
+  it("sends the content security policy with a refused origin", async () => {
+    const res = await api("/api/snapshot", { headers: { origin: "https://other.example.com" } });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("content-security-policy")).toContain("default-src 'self'");
+  });
+
+  it("handles a connection error on a refused upgrade", () => {
+    const socket = new PassThrough();
+    server.httpServer.emit("upgrade", { url: "/ws/events", headers: {}, socket: {} }, socket, Buffer.alloc(0));
+    expect(() => socket.emit("error", new Error("reset"))).not.toThrow();
+  });
+
+  it("handles a bad frame while the terminal is still being prepared", async () => {
+    const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
+    let prepared = (): void => undefined;
+    const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockImplementation(async () => {
+      await new Promise<void>((resolve) => (prepared = resolve));
+      return { sessionName: "s", created: false, ended: true };
+    });
+    const conn = net.createConnection(port(), "127.0.0.1");
+    conn.on("error", () => undefined);
+    conn.write(`${[`GET /ws/terminal/${ws.id} HTTP/1.1`, ...upgradeHeaders()].join("\r\n")}\r\n\r\n`);
+    await vi.waitFor(() => expect(ensure).toHaveBeenCalled());
+    // An unmasked client frame is a protocol error.
+    conn.write(Buffer.from([0x81, 0x01, 0x61]));
+    await vi.waitFor(() => expect(JSON.stringify(vi.mocked(process.stderr.write).mock.calls)).toContain("terminal_socket_error"));
+    prepared();
+    conn.destroy();
+  });
+
+  it("passes the picked session and the accepted risk of a resume to the harness", async () => {
+    const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
+    const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockResolvedValue({ sessionName: "s", created: false, ended: true });
+    for (const query of ["launch=resume&session=id-1&unchecked=1", "launch=resume"]) {
+      const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/ws/terminal/${ws.id}?${query}`, ["nakhoda.v1", `token.${server.harness.store.getToken()}`]);
+      await new Promise((resolve) => socket.addEventListener("close", resolve));
+    }
+    expect(ensure.mock.calls.map((c) => c.slice(1))).toEqual([["resume", "id-1", true], ["resume", undefined, false]]);
+  });
+
   it("CORS preflight from an allowed origin permits PUT (memory and template saves)", async () => {
     const res = await fetch(`${baseUrl}/api/memory/MEMORY`, {
       method: "OPTIONS",
@@ -119,6 +219,20 @@ describe("server error mapping", () => {
     });
     expect(res.status).toBe(201);
     expect(await res.json()).toMatchObject({ cron: "0 9 * * mon-fri", enabled: true });
+  });
+
+  it("PATCH and DELETE /api/crew/:id edit, validate and remove crew", async () => {
+    const patch = (id: string, body: unknown) => api(`/api/crew/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+    const renamed = await patch("crew-concierge", { name: "Simaris", engine: "agy" });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ id: "crew-concierge", name: "Simaris", engine: "agy" });
+    expect((await patch("crew-concierge", { memoryPath: "/etc/passwd" })).status).toBe(400);
+    expect((await patch("crew-concierge", { templateSlug: "no-such-role" })).status).toBe(404);
+    expect((await patch("crew-missing", { name: "X" })).status).toBe(404);
+
+    expect((await api("/api/crew/crew-concierge", { method: "DELETE" })).status).toBe(200);
+    expect(server.harness.store.getState().crew).toEqual([]);
+    expect((await api("/api/crew/crew-concierge", { method: "DELETE" })).status).toBe(404);
   });
 
   it("toggling a stored schedule with a legacy invalid cron answers 400, not 500", async () => {
@@ -427,6 +541,14 @@ describe("server error mapping", () => {
       expect(await set.json()).toMatchObject({ id: ws.id, permissionMode: "acceptEdits" });
     });
 
+    it("says over HTTP whether an ended terminal can be resumed", async () => {
+      const ws = await server.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+      const res = await api(`/api/workspaces/${ws.id}/resume`);
+      expect(await res.json()).toEqual({ live: false, resumable: false, reason: "This workspace has no Claude session to resume" });
+      const chat = await server.harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      expect((await api(`/api/workspaces/${chat.id}/resume`)).status).toBe(400);
+    });
+
     it("requires the bearer token for approvals", async () => {
       const res = await fetch(`${baseUrl}/api/workspaces/ws-00000000/approvals/ap-1`, {
         method: "POST",
@@ -434,5 +556,16 @@ describe("server error mapping", () => {
       });
       expect(res.status).toBe(401);
     });
+  });
+});
+
+describe("parseTerminalLaunch", () => {
+  it("defaults to the agent, accepts known launches and rejects anything else", async () => {
+    const { parseTerminalLaunch } = await import("../src/server.js");
+    expect(parseTerminalLaunch(null)).toBe("auto");
+    expect(parseTerminalLaunch("agent")).toBe("agent");
+    expect(parseTerminalLaunch("resume")).toBe("resume");
+    expect(parseTerminalLaunch("shell")).toBe("shell");
+    expect(parseTerminalLaunch("rm -rf")).toBeNull();
   });
 });

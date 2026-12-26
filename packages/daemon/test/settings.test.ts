@@ -41,15 +41,42 @@ afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
 });
 
+describe("engineSpaces", () => {
+  const patch = (engineSpaces: unknown, stored?: Record<string, string[]>) =>
+    parseSettingsPatch({ engineSpaces }, ["work"], ["sp-1"], stored).engineSpaces;
+
+  it("takes known engines and spaces only", () => {
+    expect(patch({ "claude:work": ["sp-1", "sp-1"], agy: [], claude: ["sp-1"] })).toEqual({ "claude:work": ["sp-1"], agy: [], claude: ["sp-1"] });
+    expect(patch({})).toEqual({});
+    for (const bad of [null, [], "x", { shell: ["sp-1"] }, { "": [] }, { "claude:gone": [] }, { "claude:../x": [] }, { agy: "sp-1" }, { agy: ["sp-2"] }, { agy: [7] }]) {
+      expect(() => patch(bad)).toThrow(ValidationError);
+    }
+  });
+
+  it("keeps a stored account and space that are gone since", () => {
+    const stored = { "claude:gone": ["sp-old"] };
+    expect(patch(stored, stored)).toEqual(stored);
+  });
+
+  it("reads a damaged list as allowed nowhere, never as unlimited", () => {
+    expect(normalizeSettings({ engineSpaces: { "claude:work": "sp-1", agy: ["sp-1", 3], shell: ["sp-1"], bad: [] } }).engineSpaces).toEqual({
+      "claude:work": [],
+      agy: ["sp-1"],
+    });
+    expect(normalizeSettings({ engineSpaces: [] }).engineSpaces).toEqual({});
+    expect(normalizeSettings({})).not.toHaveProperty("engineSpaces");
+  });
+});
+
 describe("normalizeSettings", () => {
   it.each([undefined, null, "x", 42])("defaults %j", (raw) => {
     expect(normalizeSettings(raw)).toEqual(defaultSettings());
   });
 
   it("keeps a valid profile and drops an invalid one", () => {
-    expect(normalizeSettings({ defaultClaudeAccount: "personal" })).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [] });
-    expect(normalizeSettings({ defaultClaudeAccount: "../etc" })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
-    expect(normalizeSettings({ defaultClaudeAccount: 7 })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+    expect(normalizeSettings({ defaultClaudeAccount: "personal" })).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
+    expect(normalizeSettings({ defaultClaudeAccount: "../etc" })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
+    expect(normalizeSettings({ defaultClaudeAccount: 7 })).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
   });
 
   it("keeps valid workdirs, normalized and unique, and drops the rest", () => {
@@ -172,12 +199,12 @@ describe("settings persistence", () => {
     try {
       const store = new DataStore(dir);
       await store.init();
-      expect(store.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+      expect(store.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
       store.getState().settings.defaultClaudeAccount = "personal";
       await store.flush();
       const reloaded = new DataStore(dir);
       await reloaded.init();
-      expect(reloaded.getState().settings).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [] });
+      expect(reloaded.getState().settings).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
 
       const file = path.join(dir, "state.json");
       const raw = JSON.parse(await fs.readFile(file, "utf8")) as Record<string, unknown>;
@@ -185,7 +212,7 @@ describe("settings persistence", () => {
       await fs.writeFile(file, JSON.stringify(raw));
       const sanitized = new DataStore(dir);
       await sanitized.init();
-      expect(sanitized.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+      expect(sanitized.getState().settings).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -223,7 +250,7 @@ describe("settings API", () => {
   });
 
   it("GET returns defaults; PATCH validates, persists and refreshes ops with the default", async () => {
-    expect(await (await api("/api/settings")).json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+    expect(await (await api("/api/settings")).json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
 
     const bad = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: "other" }) });
     expect(bad.status).toBe(400);
@@ -231,12 +258,12 @@ describe("settings API", () => {
 
     const ok = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: "personal" }) });
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [] });
+    expect(await ok.json()).toEqual({ defaultClaudeAccount: "personal", workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
     expect(server.harness.store.getState().settings.defaultClaudeAccount).toBe("personal");
     expect(ops().snapshot).toHaveBeenLastCalledWith(expect.any(Array), { defaultAccount: "personal", disabledMods: [] });
 
     const cleared = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ defaultClaudeAccount: null }) });
-    expect(await cleared.json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] });
+    expect(await cleared.json()).toEqual({ defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true });
   });
 
   it("PATCH disabledMods persists and passes them to the ops snapshot", async () => {

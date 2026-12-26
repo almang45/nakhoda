@@ -1,0 +1,2 @@
+# Raw terminal bytes (CR LF, escapes): never let eol conversion rewrite them.
+docs/bench/fixtures/** -text

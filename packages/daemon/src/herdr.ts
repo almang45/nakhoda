@@ -109,7 +109,7 @@ export class HerdrClient {
     try {
       stdout = await this.run(bin, ["ls", "--json"]);
     } catch (err) {
-      throw new HerdrUnavailableError(`hc ls failed: ${err instanceof Error ? err.message : String(err)}`);
+      throw new HerdrUnavailableError(`hc ls failed: ${errorMessage(err)}`);
     }
     return parseHerdrList(stdout);
   }

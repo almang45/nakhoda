@@ -1,4 +1,4 @@
-import type { WorkspaceStatus } from "@nakhoda/shared";
+import type { Workspace, WorkspaceStatus } from "@nakhoda/shared";
 import type { HookEvent } from "./hookPayload.js";
 
 export interface StatusChange {
@@ -6,6 +6,14 @@ export interface StatusChange {
   activity: string;
   /** Short, human-readable reason stored with the status source (shown by `nakhoda explain`). */
   detail?: string;
+}
+
+/** Status source of a workspace whose job failed because its session or the daemon died. */
+export const JOB_LOST = "job lost";
+
+/** Its error stays until it is dealt with, although nothing runs there any more. */
+export function lostItsJob(ws: Workspace): boolean {
+  return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail === JOB_LOST;
 }
 
 // Notification types that mean Claude is waiting on the human, not on itself.
@@ -43,7 +51,10 @@ export function mapHookEvent(evt: HookEvent, current: WorkspaceStatus): StatusCh
       }
       return null;
     case "Stop":
+      if (evt.agentsRunning) return { status: "working", activity: "Waiting for background agents" };
       return { status: "done", activity: "Turn finished" };
+    case "StopFailure":
+      return { status: "error", activity: `Error: ${(evt.reply ?? "API error").slice(0, 200)}`, detail: "Claude API error" };
     case "SessionEnd":
       // `claude -p` ends its session after every chat turn; keep "done" so the finished turn stays unread.
       if (current === "done") return null;

@@ -81,9 +81,9 @@ describe("role templates, memory and transcripts", () => {
       expect(ws.name).toMatch(/^reviewer-/);
 
       const { command } = tmux().createSession.mock.calls[0][0];
-      expect(command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-      expect(command[5]).toBe("claude");
-      const contextFile = command[4];
+      const agent = command.slice(command.indexOf("nakhoda-context"));
+      expect(agent[2]).toBe("claude");
+      const contextFile = agent[1];
       const context = await fs.readFile(contextFile, "utf8");
       expect(context).toContain("## Role: Reviewer");
       expect(context).toContain("Skills relevant to this role: code-review, security-review");
@@ -99,7 +99,7 @@ describe("role templates, memory and transcripts", () => {
       const [, sent] = tmux().sendText.mock.calls[0];
       expect(sent).toMatch(/^\[nakhoda\] Before you start, read .*\.md and follow it\. fix the bug$/);
       expect(ws.messages.at(-1)?.content).toBe("fix the bug");
-      expect(tmux().createSession.mock.calls[0][0].command).toEqual(["agy"]);
+      expect(tmux().createSession.mock.calls[0][0].command.at(-1)).toBe("agy");
     });
 
     it("leaves shell prompts untouched", async () => {
@@ -213,6 +213,7 @@ describe("role templates, memory and transcripts", () => {
     it("serves template CRUD with validation and 404s", async () => {
       expect(((await (await api("/api/templates")).json()) as Array<{ slug: string }>).map((t) => t.slug)).toEqual([
         "implementer",
+        "orchestrator",
         "researcher",
         "reviewer",
       ]);
@@ -281,7 +282,7 @@ describe("role templates, memory and transcripts", () => {
     it("handles template, memory and search commands", async () => {
       const sock = harness().store.socketPath;
       const list = await socketCommand(sock, { cmd: "template.list" });
-      expect((list.data as unknown[]).length).toBe(3);
+      expect((list.data as unknown[]).length).toBe(4);
       expect(await socketCommand(sock, { cmd: "template.show", args: { slug: "ghost" } })).toEqual({
         ok: false,
         error: "Template not found: ghost",

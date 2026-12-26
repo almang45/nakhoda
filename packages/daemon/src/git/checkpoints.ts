@@ -266,6 +266,31 @@ export async function deleteAllCheckpoints(dir: string, workspaceKey: string): P
   return pruneAt(top, await adoptedPrefix(top, workspaceKey), 0);
 }
 
+/**
+ * Hands all checkpoints of one workspace to the one that replaces it, in one ref transaction: all move or none do.
+ * They keep their ids and come before the new workspace's own, which are renumbered, because pruning drops the lowest ids.
+ */
+export async function moveCheckpoints(dir: string, fromKey: string, toKey: string): Promise<void> {
+  const top = await requireGitTopLevel(dir);
+  await serialized(top, async () => {
+    const older = await listAt(top, await adoptedPrefix(top, fromKey));
+    const last = older.at(-1);
+    if (!last) return;
+    const prefix = refPrefix(toKey);
+    const own = await listAt(top, prefix);
+    const target = new Map([...older.map((c) => [c.id, c.commit] as const), ...own.map((c) => [last.id + c.id, c.commit] as const)]);
+    const current = new Map(own.map((c) => [c.id, c.commit]));
+    const lines = older.map((c) => `delete ${c.ref} ${c.commit}`);
+    for (const [id, commit] of target) {
+      const was = current.get(id);
+      lines.push(was ? `update ${prefix}/${id} ${commit} ${was}` : `create ${prefix}/${id} ${commit}`);
+    }
+    for (const c of own) if (!target.has(c.id)) lines.push(`delete ${c.ref} ${c.commit}`);
+    await runGit(["update-ref", "--stdin"], { cwd: top, input: `start\n${lines.join("\n")}\nprepare\ncommit\n` });
+    logEvent("info", "git", "checkpoints_moved", { from: fromKey, to: toKey, count: older.length });
+  });
+}
+
 function insideTop(top: string, rel: string): string {
   const abs = path.resolve(top, rel);
   if (abs === top || !abs.startsWith(`${top}${path.sep}`)) {

@@ -11,11 +11,11 @@ export interface BoundedRead {
 }
 
 /**
- * Reads at most maxBytes of a regular file through one handle, so the type/size check and the read
+ * Reads at most maxBytes from the start (or the end) of a regular file through one handle, so the type/size check and the read
  * cannot race a swap of the path. O_NOFOLLOW refuses symlinks; O_NONBLOCK keeps a FIFO from hanging
  * the open. Returns null when the path is missing or not a regular file.
  */
-export async function readRegularFile(file: string, maxBytes: number): Promise<BoundedRead | null> {
+export async function readRegularFile(file: string, maxBytes: number, from: "start" | "end" = "start"): Promise<BoundedRead | null> {
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -30,7 +30,7 @@ export async function readRegularFile(file: string, maxBytes: number): Promise<B
     if (!stat.isFile()) return null;
     const length = Math.min(stat.size, maxBytes);
     const buf = Buffer.alloc(length);
-    const { bytesRead } = await handle.read(buf, 0, length, 0);
+    const { bytesRead } = await handle.read(buf, 0, length, from === "end" ? stat.size - length : 0);
     return { text: buf.subarray(0, bytesRead).toString("utf8"), size: stat.size, mtimeMs: stat.mtimeMs };
   } finally {
     await handle.close();
@@ -53,4 +53,11 @@ export async function writeFileAtomic(file: string, content: string, opts: { mod
     });
     throw err;
   }
+}
+
+export const MAX_PATH_LENGTH = 4096;
+
+/** A non-empty path string a request may carry: bounded, without NUL. */
+export function isPathString(value: unknown): value is string {
+  return typeof value === "string" && value !== "" && value.length <= MAX_PATH_LENGTH && !value.includes("\0");
 }

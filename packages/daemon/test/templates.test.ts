@@ -112,10 +112,58 @@ describe("TemplateStore", () => {
 
   it("seeds defaults once into an empty directory", async () => {
     const slugs = (await store.list()).map((t) => t.slug);
-    expect(slugs).toEqual(["implementer", "researcher", "reviewer"]);
+    expect(slugs).toEqual(["implementer", "orchestrator", "researcher", "reviewer"]);
     for (const slug of slugs) await store.remove(slug);
     // A fresh store over the same directory must not bring the defaults back.
     expect(await new TemplateStore(store.dir).list()).toEqual([]);
+  });
+
+  /** A directory as an older version left it: the first three roles and a marker with only a date. */
+  const olderDir = async () => {
+    await store.list();
+    await store.remove("orchestrator");
+    await fs.writeFile(path.join(store.dir, ".seeded"), "2026-01-01T00:00:00.000Z\n");
+  };
+
+  it("adds the orchestrator to a directory seeded by an older version, once, and brings no deleted role back", async () => {
+    await olderDir();
+    await store.remove("researcher");
+    const upgraded = new TemplateStore(store.dir);
+    expect((await upgraded.list()).map((t) => t.slug)).toEqual(["implementer", "orchestrator", "reviewer"]);
+    await upgraded.remove("orchestrator");
+    expect((await new TemplateStore(store.dir).list()).map((t) => t.slug)).toEqual(["implementer", "reviewer"]);
+  });
+
+  it("still serves an older directory it cannot write to, but fails on a first seed it cannot write", async () => {
+    await olderDir();
+    const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    vi.spyOn(fs, "writeFile").mockRejectedValue(denied);
+    try {
+      expect((await new TemplateStore(store.dir).list()).map((t) => t.slug)).toEqual(["implementer", "researcher", "reviewer"]);
+      await expect(new TemplateStore(path.join(dir, "new")).list()).rejects.toThrow(/EACCES/);
+    } finally {
+      vi.mocked(fs.writeFile).mockRestore();
+    }
+  });
+
+  it("keeps the user's own orchestrator template", async () => {
+    await olderDir();
+    await fs.writeFile(path.join(store.dir, "orchestrator.md"), "---\nname: Mine\n---\nmy way\n");
+    expect(await new TemplateStore(store.dir).get("orchestrator")).toMatchObject({ name: "Mine", body: "my way" });
+  });
+
+  it("the orchestrator role covers routing, when to act, rounds and the closing order", async () => {
+    const { body, engine } = await store.require("orchestrator");
+    expect(engine).toBe("claude");
+    expect(body).toContain("you never do it");
+    expect(body).toContain('Act on a job only when a message says "Job ready for review" or "Job failed"');
+    expect(body).toContain("`cd` to the right repo first");
+    expect(body).toMatch(/job send-back <job-id>.*Never use a new `job add`/);
+    expect(body).toContain("Never send anything to a crew member whose status is blocked");
+    expect(body).toContain("Pass every permission prompt or other blocked dialog to the user");
+    expect(body).toMatch(/Exit code 75.*Tell the user in this reply that it is waiting, with the printed reason/);
+    expect(body.indexOf("nakhoda job approve")).toBeGreaterThan(0);
+    expect(body.indexOf("nakhoda job approve")).toBeLessThan(body.indexOf("nakhoda request done"));
   });
 
   it("does not seed a directory that already has content", async () => {

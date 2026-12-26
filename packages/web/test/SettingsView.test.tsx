@@ -22,6 +22,10 @@ const settings = (over: Partial<NakhodaSettings> = {}): NakhodaSettings => ({
   defaultClaudeAccount: null,
   workdirs: ["/a", "/b"],
   disabledMods: [],
+  projectMap: true,
+  projectBrief: true,
+  childrenBackend: "chat",
+  childrenRemoteControl: true,
   ...over,
 });
 
@@ -56,6 +60,67 @@ describe("SettingsView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     expect((await screen.findByRole("alert")).textContent).toMatch(/is not accessible/);
     expect(screen.getByLabelText<HTMLInputElement>("Folder to register").value).toBe("/x");
+  });
+
+  it("switches the backend of crew jobs and child agents", async () => {
+    render(<SettingsView ops={null} />);
+    const select = await screen.findByLabelText<HTMLSelectElement>("Backend for crew jobs and child agents");
+    expect(select.value).toBe("chat");
+    fireEvent.change(select, { target: { value: "tmux" } });
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenBackend: "tmux" }));
+    await waitFor(() => expect(select.value).toBe("tmux"));
+  });
+
+  it("switches Remote Control for child agents", async () => {
+    render(<SettingsView ops={null} />);
+    const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: /Remote Control/ });
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenRemoteControl: false }));
+  });
+
+  it("limits an engine to ticked spaces and lifts the limit again", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(settings({ engineSpaces: { "claude:old": ["sp-1"] } }));
+    const spaces = ["Work", "Home"].map((name, i) => ({ id: `sp-${i + 1}`, name, color: "#6366f1", account: null, createdAt: 0 }));
+    render(<SettingsView ops={ops(["work"])} spaces={spaces} />);
+    const box = (engine: string, name: string) =>
+      within(screen.getByRole("group", { name: engine })).getByRole<HTMLInputElement>("checkbox", { name });
+    await screen.findByRole("group", { name: "Claude (work)" });
+    // An engine that is limited but no longer detected stays visible.
+    expect(box("Claude (old)", "Work").checked).toBe(true);
+    expect(box("Claude (work)", "All spaces").checked).toBe(true);
+
+    fireEvent.click(box("Claude (work)", "Home"));
+    await waitFor(() =>
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ engineSpaces: { "claude:old": ["sp-1"], "claude:work": ["sp-2"] } })
+    );
+    await waitFor(() => expect(box("Claude (work)", "All spaces").checked).toBe(false));
+    fireEvent.click(box("Claude (work)", "Home"));
+    expect(await screen.findByText(/Not allowed in any space/)).toBeTruthy();
+    fireEvent.click(box("Claude (work)", "All spaces"));
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ engineSpaces: { "claude:old": ["sp-1"] } }));
+  });
+
+  it("builds on a limit that another window set while the page was open", async () => {
+    const spaces = [{ id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 }];
+    const { rerender } = render(<SettingsView ops={ops(["work"])} spaces={spaces} />);
+    await screen.findByRole("group", { name: "Claude (work)" });
+    rerender(<SettingsView ops={{ ...ops(["work"]), engineSpaces: { "claude:work": ["sp-1"] } }} spaces={spaces} />);
+    const box = (engine: string) => within(screen.getByRole("group", { name: engine })).getByRole<HTMLInputElement>("checkbox", { name: "Work" });
+    expect(box("Claude (work)").checked).toBe(true);
+    fireEvent.click(box("Antigravity CLI (agy)"));
+    await waitFor(() =>
+      expect(api.updateSettings).toHaveBeenLastCalledWith({ engineSpaces: { "claude:work": ["sp-1"], agy: ["sp-1"] } })
+    );
+  });
+
+  it("drops a deleted space from the list it changes", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(settings({ engineSpaces: { agy: ["sp-gone"] } }));
+    render(<SettingsView ops={ops([])} spaces={[{ id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 }]} />);
+    const row = await screen.findByRole("group", { name: "Antigravity CLI (agy)" });
+    expect(within(row).getByText(/Not allowed in any space/)).toBeTruthy();
+    fireEvent.click(within(row).getByRole("checkbox", { name: "Work" }));
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ engineSpaces: { agy: ["sp-1"] } }));
   });
 
   it("switches a mod off", async () => {

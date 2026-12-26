@@ -4,6 +4,20 @@ import type { Workspace } from "@nakhoda/shared";
 const MAX_TITLE_CHARS = 120;
 // Titles that say nothing about the session: tmux's default (the host name) and Claude Code before it names one.
 const PLACEHOLDER_TITLES = new Set(["claude code", "claude"]);
+// A raw shell sitting at its prompt: its workspace keeps its own name.
+const SHELLS = new Set(["bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh", "nu", "login"]);
+
+/** The foreground command as people know it: Claude Code sets its process title to its version ("2.1.348"). */
+export function foregroundProgram(command: string): string {
+  return /^\d+\.\d+\.\d+$/.test(command) ? "claude" : command;
+}
+
+/** What a raw shell's tab shows: the program running in its foreground (like Herdr), or null at the prompt. */
+export function shellForegroundTitle(command: string | undefined): string | null {
+  const name = command?.trim().replace(/^-/, "").split("/").pop();
+  if (!name || SHELLS.has(name)) return null;
+  return cleanPaneTitle(name, new Set());
+}
 
 function hostNames(): Set<string> {
   const full = os.hostname().toLowerCase();
@@ -35,16 +49,31 @@ export function cleanPaneTitle(raw: string | undefined, hosts: Set<string> = hos
  */
 export function applyPaneTitles(
   workspaces: Workspace[],
-  sessions: ReadonlyArray<{ name: string; title?: string }>,
+  sessions: ReadonlyArray<{ name: string; title?: string; currentCommand?: string }>,
   hosts: Set<string> = hostNames()
 ): Workspace[] {
-  const titles = new Map(sessions.map((s) => [s.name, cleanPaneTitle(s.title, hosts)]));
+  const byName = new Map(sessions.map((s) => [s.name, s]));
   const changed: Workspace[] = [];
   for (const ws of workspaces) {
     if (ws.backend !== "tmux" || !ws.externalRef) continue;
-    // A shell's prompt sets titles like "user@host: ~/dir"; a Herdr import of an agent carries the agent's title.
-    if (ws.engine === "shell" && (!ws.herdr || ws.herdr.shell)) continue;
-    const title = titles.get(ws.externalRef);
+    const session = byName.get(ws.externalRef);
+    // A shell's prompt sets titles like "user@host: ~/dir", so a raw shell is named by its foreground program
+    // instead, and back at the prompt by its own name. A Herdr import runs `hc attach`, so that says nothing:
+    // a shell import keeps its name, an agent import carries the agent's title.
+    if (ws.engine === "shell" && ws.herdr?.shell) continue;
+    if (ws.engine === "shell" && !ws.herdr) {
+      if (!session) continue;
+      // Claude Code started by hand names its session in the pane title, like a Claude workspace does.
+      const title =
+        foregroundProgram(session.currentCommand ?? "") === "claude"
+          ? (cleanPaneTitle(session.title, hosts) ?? ws.title ?? "claude")
+          : (shellForegroundTitle(session.currentCommand) ?? undefined);
+      if (title === ws.title) continue;
+      ws.title = title;
+      changed.push(ws);
+      continue;
+    }
+    const title = cleanPaneTitle(session?.title, hosts);
     if (!title || title === ws.title) continue;
     ws.title = title;
     changed.push(ws);

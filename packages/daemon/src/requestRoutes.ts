@@ -1,0 +1,67 @@
+import type { NakhodaHarness } from "./harness.js";
+import type { RouteResult } from "./knowledgeRoutes.js";
+import { parseRequestStatus, parseSource } from "./requests.js";
+import { ValidationError } from "./runtime/engines.js";
+
+/** An explicit request id; absent means "the caller's active request". */
+export function optionalRequestId(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string") throw new ValidationError("request must be a request id");
+  return value;
+}
+
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/** REST routes under /api/requests; null when the path is not one of ours. */
+export async function handleRequestRoute(
+  harness: NakhodaHarness,
+  method: string,
+  url: URL,
+  readBody: () => Promise<Record<string, unknown>>
+): Promise<RouteResult | null> {
+  const { requests } = harness;
+  if (url.pathname === "/api/requests") {
+    if (method === "GET") return { status: 200, data: requests.list(parseRequestStatus(url.searchParams.get("status"))) };
+    if (method !== "POST") return null;
+    const body = await readBody();
+    const fromWorkspace = textOf(body.fromWorkspace) || undefined;
+    return { status: 201, data: requests.create({ title: body.title, source: parseSource(body), fromWorkspace }) };
+  }
+
+  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links))?$/.exec(url.pathname);
+  if (!match) return null;
+  const id = decodeURIComponent(match[1]);
+  const action = match[2];
+  if (!action) return method === "GET" ? { status: 200, data: requests.detail(id) } : null;
+  if (method !== "POST") return null;
+  const body = await readBody();
+  if (action === "links") return { status: 200, data: requests.link(id, body.link) };
+  return { status: 200, data: requests.close(id, action === "done" ? "done" : "cancelled", body.summary) };
+}
+
+const NOT_HANDLED = Symbol("not-handled");
+
+/** Control-socket counterparts used by `nakhoda request ...`. */
+export function handleRequestSocketCommand(harness: NakhodaHarness, cmd: string, args: Record<string, unknown>): unknown {
+  const { requests } = harness;
+  switch (cmd) {
+    case "request.new":
+      return requests.create({ title: args.title, source: parseSource(args), fromWorkspace: textOf(args.fromWorkspace) || undefined });
+    case "request.list":
+      return requests.list(parseRequestStatus(args.status));
+    case "request.show":
+      return requests.detail(textOf(args.id));
+    case "request.done":
+      return requests.close(textOf(args.id), "done", args.summary);
+    case "request.cancel":
+      return requests.close(textOf(args.id), "cancelled", args.summary);
+    case "request.link":
+      return requests.link(textOf(args.id), args.link);
+    default:
+      return NOT_HANDLED;
+  }
+}
+
+export function isRequestCommandHandled(result: unknown): boolean {
+  return result !== NOT_HANDLED;
+}

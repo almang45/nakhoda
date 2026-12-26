@@ -1,11 +1,23 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { BUILTIN_MODS, type BuiltinModId, type NakhodaSettings, type OpsSnapshot } from "@nakhoda/shared";
+import {
+  BUILTIN_MODS,
+  type AgentEngine,
+  type BuiltinModId,
+  type NakhodaSettings,
+  type OpsSnapshot,
+  type RuntimeBackend,
+  type Space,
+} from "@nakhoda/shared";
 import { ArrowDown, ArrowUp, Download, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { desktopVersion, isDesktop, requestUpdateCheck } from "../updater";
+import { engineLabel } from "./EngineSelect";
+import { KeyboardSection, type KeyboardProps } from "./KeyboardSection";
 
 interface Props {
   ops: OpsSnapshot | null;
+  spaces?: Space[];
+  keyboard?: KeyboardProps;
 }
 
 export const MOD_INFO: Record<BuiltinModId, { name: string; description: string }> = {
@@ -109,6 +121,120 @@ function AccountSection({
           </option>
         ))}
       </select>
+    </Section>
+  );
+}
+
+function EngineSpacesSection({
+  accounts,
+  defaultAccount,
+  spaces,
+  current,
+  busy,
+  save,
+}: Readonly<{
+  accounts: string[];
+  defaultAccount: string | null;
+  spaces: Space[];
+  current: NonNullable<NakhodaSettings["engineSpaces"]>;
+  busy: boolean;
+  save: Save;
+}>) {
+  // Plain `claude` is its own account only while no default account stands behind it.
+  const engines = new Set<AgentEngine>([
+    ...accounts.map((a): AgentEngine => `claude:${a}`),
+    ...(defaultAccount ? [] : (["claude"] as const)),
+    "agy",
+    ...(Object.keys(current) as AgentEngine[]),
+  ]);
+  const allowEverywhere = (engine: AgentEngine) =>
+    save({ engineSpaces: Object.fromEntries(Object.entries(current).filter(([key]) => key !== engine)) });
+  const toggle = (engine: AgentEngine, spaceId: string, on: boolean) => {
+    // Rebuilt from the spaces that exist, so ids of deleted ones drop out.
+    const ids = spaces.map((s) => s.id).filter((id) => (id === spaceId ? on : current[engine]?.includes(id)));
+    void save({ engineSpaces: { ...current, [engine]: ids } });
+  };
+
+  return (
+    <Section
+      title="Engines and spaces"
+      description="Tick a space to limit an engine or account to the ticked spaces; it then no longer runs without a space. Crew members then use their next allowed engine; messages and schedules for the limited one are refused. Running agents are not stopped."
+    >
+      {spaces.length === 0 && <p className="mb-2 text-xs text-slate-500">Create a space first to limit an engine to it.</p>}
+      <div className="space-y-2">
+        {[...engines].map((engine) => {
+          const allowed = current[engine];
+          return (
+            <fieldset key={engine} disabled={busy} className="rounded-lg bg-black/30 px-2.5 py-1.5 text-xs text-slate-200">
+              <legend className="float-left mr-3 font-medium text-slate-100">{engineLabel(engine)}</legend>
+              <div className="flex flex-wrap gap-x-3 gap-y-1">
+                <label className="flex items-center gap-1.5">
+                  {/* Turned off by ticking a space: unticking it alone would leave the engine nowhere to run. */}
+                  <input
+                    type="checkbox"
+                    checked={!allowed}
+                    disabled={!allowed}
+                    onChange={() => void allowEverywhere(engine)}
+                  />
+                  All spaces
+                </label>
+                {spaces.map((s) => (
+                  <label key={s.id} className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={allowed?.includes(s.id) ?? false}
+                      onChange={(e) => toggle(engine, s.id, e.target.checked)}
+                    />
+                    {s.name}
+                  </label>
+                ))}
+              </div>
+              {allowed && !spaces.some((s) => allowed.includes(s.id)) && (
+                <p className="mt-1 text-[11px] text-amber-300">Not allowed in any space, so it cannot run.</p>
+              )}
+            </fieldset>
+          );
+        })}
+      </div>
+    </Section>
+  );
+}
+
+function ChildrenBackendSection({
+  current,
+  remoteControl,
+  busy,
+  save,
+}: Readonly<{ current: RuntimeBackend; remoteControl: boolean; busy: boolean; save: Save }>) {
+  return (
+    <Section
+      title="Crew jobs and child agents"
+      description="Where they run when nobody picks a backend. Applies to Claude engines; running agents stay as they are."
+    >
+      <select
+        aria-label="Backend for crew jobs and child agents"
+        value={current}
+        disabled={busy}
+        onChange={(e) => void save({ childrenBackend: e.target.value as RuntimeBackend })}
+        className="w-full rounded-lg border border-slate-700 bg-black/40 px-2.5 py-2 text-xs text-slate-100"
+      >
+        <option value="chat">Chat (one Claude process per turn)</option>
+        <option value="tmux">tmux (a live Claude terminal you can attach to)</option>
+      </select>
+      <label className="mt-3 flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-100">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-describedby="children-remote-control-hint"
+          checked={remoteControl}
+          disabled={busy}
+          onChange={(e) => void save({ childrenRemoteControl: e.target.checked })}
+        />
+        Remote Control for child agents on tmux
+      </label>
+      <p id="children-remote-control-hint" className="mt-0.5 text-[11px] text-slate-500">
+        Reach them from the Claude apps. While connected, Anthropic stores their transcript.
+      </p>
     </Section>
   );
 }
@@ -239,8 +365,8 @@ function ModsSection({ disabled, busy, save }: Readonly<{ disabled: BuiltinModId
   );
 }
 
-/** Settings page: app updates, default Claude account, registered working directories and mods. */
-export function SettingsView({ ops }: Readonly<Props>) {
+/** Settings page: app updates, default Claude account, registered working directories, mods and the keymap. */
+export function SettingsView({ ops, spaces = [], keyboard }: Readonly<Props>) {
   const [settings, setSettings] = useState<NakhodaSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Every change sends a whole list built from what is shown, so a second one must wait for the first.
@@ -249,6 +375,14 @@ export function SettingsView({ ops }: Readonly<Props>) {
   useEffect(() => {
     api.getSettings().then(setSettings, (err: unknown) => setError(`Could not load settings: ${errorText(err)}`));
   }, []);
+
+  // Limits set in another window arrive with ops; the next tick must build on them, not undo them.
+  const liveLimits = ops?.engineSpaces;
+  const [seenLimits, setSeenLimits] = useState(liveLimits);
+  if (seenLimits !== liveLimits) {
+    setSeenLimits(liveLimits);
+    if (settings) setSettings({ ...settings, engineSpaces: liveLimits });
+  }
 
   /** Sends one change; the daemon validates it, stores it and pushes fresh ops to every window itself. */
   const save: Save = async (patch) => {
@@ -283,10 +417,25 @@ export function SettingsView({ ops }: Readonly<Props>) {
               busy={busy}
               save={save}
             />
+            <EngineSpacesSection
+              accounts={ops?.accountGuard.availableAccounts ?? []}
+              defaultAccount={settings.defaultClaudeAccount}
+              spaces={spaces}
+              current={settings.engineSpaces ?? {}}
+              busy={busy}
+              save={save}
+            />
+            <ChildrenBackendSection
+              current={settings.childrenBackend}
+              remoteControl={settings.childrenRemoteControl}
+              busy={busy}
+              save={save}
+            />
             <WorkdirsSection workdirs={settings.workdirs} busy={busy} save={save} />
             <ModsSection disabled={settings.disabledMods} busy={busy} save={save} />
           </>
         )}
+        {keyboard && <KeyboardSection {...keyboard} />}
       </div>
     </div>
   );

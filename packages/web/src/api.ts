@@ -5,15 +5,21 @@ import type {
   ChatPermissionMode,
   Checkpoint,
   FileDiff,
+  PullRequestDiff,
   WorkspaceChanges,
+  ArchivedJob,
   CrewJob,
   CrewMember,
   DeliveryChannelsState,
   HerdrTerminalList,
+  KeymapFile,
+  KeymapState,
+  BackgroundAgentList,
   NakhodaSettings,
   MemoryFile,
   MemoryKind,
   OpsSnapshot,
+  ResumeInfo,
   RoleTemplate,
   RollbackResult,
   RuntimeBackend,
@@ -26,10 +32,28 @@ import type {
   Space,
   StatusExplanation,
   TranscriptSearchHit,
+  UsageReport,
   Workspace,
+  ReopenResult,
   WorkspaceRemovalResult,
 } from "@nakhoda/shared";
 import { UnauthorizedError, authHeaders, markAuthorized, markUnauthorized } from "./auth";
+
+/** Fields editable via PATCH /api/crew/:id; templateSlug null detaches the template. */
+export interface CrewPatch {
+  name?: string;
+  role?: string;
+  engine?: AgentEngine;
+  engines?: AgentEngine[];
+  defaultCwd?: string;
+  templateSlug?: string | null;
+  /** Empty clears the setting. */
+  env?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+}
+
+export type TemplateDraft = Omit<RoleTemplate, "updatedAt">;
 
 /** Fields editable via PATCH /api/schedules/:id; the daemon validates them like create. */
 export interface SchedulePatch {
@@ -77,7 +101,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error((body as { error?: string }).error || res.statusText);
+    const { error, code } = body as { error?: string; code?: string };
+    throw Object.assign(new Error(error || res.statusText), { code });
   }
   return res.json() as Promise<T>;
 }
@@ -89,8 +114,19 @@ export const api = {
     markAuthorized();
   },
 
+  getUsage: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    const qs = q.toString();
+    return req<UsageReport>(`/api/usage${qs ? `?${qs}` : ""}`);
+  },
+
   listHerdrTerminals: () => req<HerdrTerminalList>("/api/herdr/terminals"),
 
+  listBackgroundAgents: () => req<BackgroundAgentList>("/api/claude-bg"),
+  attachBackgroundAgent: (account: string, id: string, space?: string) =>
+    req<Workspace>("/api/claude-bg/attach", { method: "POST", body: JSON.stringify({ account, id, space }) }),
   importHerdrTerminal: (address: string) =>
     req<Workspace>("/api/herdr/import", { method: "POST", body: JSON.stringify({ address }) }),
 
@@ -111,10 +147,15 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteWorkspace: (id: string) =>
-    req<WorkspaceRemovalResult>(`/api/workspaces/${encodeURIComponent(id)}`, {
+  /** Rejects with code "orchestrator_pinned" for the pinned Orchestrator unless `force` is set. */
+  deleteWorkspace: (id: string, force = false) =>
+    req<WorkspaceRemovalResult>(`/api/workspaces/${encodeURIComponent(id)}${force ? "?force=1" : ""}`, {
       method: "DELETE",
     }),
+
+  /** Rejects with code "session_unchecked" when nobody could say whether its session is open elsewhere, unless `unchecked` is set. */
+  reopenWorkspace: (id: string, unchecked = false) =>
+    req<ReopenResult>(`/api/closed/${encodeURIComponent(id)}/reopen`, { method: "POST", body: JSON.stringify({ unchecked }) }),
 
   listCheckpoints: (id: string) =>
     req<Checkpoint[]>(`/api/workspaces/${encodeURIComponent(id)}/checkpoints`),
@@ -131,6 +172,8 @@ export const api = {
   getFileDiff: (id: string, path: string) =>
     req<FileDiff>(`/api/workspaces/${encodeURIComponent(id)}/diff?path=${encodeURIComponent(path)}`),
 
+  getPullRequest: (url: string) => req<PullRequestDiff>(`/api/github/pull?url=${encodeURIComponent(url)}`),
+
   rollback: (id: string, checkpoint: number, force = false) =>
     req<RollbackResult>(`/api/workspaces/${encodeURIComponent(id)}/rollback`, {
       method: "POST",
@@ -146,6 +189,12 @@ export const api = {
   interruptWorkspace: (id: string) =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/interrupt`, {
       method: "POST",
+    }),
+
+  openPath: (id: string, path: string, reveal: boolean) =>
+    req<{ target: string; revealed: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/open-path`, {
+      method: "POST",
+      body: JSON.stringify({ path, reveal }),
     }),
 
   markRead: (id: string) =>
@@ -173,6 +222,8 @@ export const api = {
       body: JSON.stringify({ mode }),
     }),
 
+  getResumeInfo: (id: string) => req<ResumeInfo>(`/api/workspaces/${encodeURIComponent(id)}/resume`),
+
   splitTmux: (id: string, direction: "h" | "v") =>
     req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/split`, {
       method: "POST",
@@ -193,7 +244,28 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateCrew: (id: string, patch: CrewPatch) =>
+    req<CrewMember>(`/api/crew/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  removeCrew: (id: string) =>
+    req<{ ok: boolean }>(`/api/crew/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
   listTemplates: () => req<RoleTemplate[]>("/api/templates"),
+
+  /** `create` POSTs a new slug; otherwise PUT replaces the whole template, so send every field. */
+  saveTemplate: (t: TemplateDraft, create: boolean) =>
+    create
+      ? req<RoleTemplate>("/api/templates", { method: "POST", body: JSON.stringify(t) })
+      : req<RoleTemplate>(`/api/templates/${encodeURIComponent(t.slug)}`, {
+          method: "PUT",
+          body: JSON.stringify(t),
+        }),
+
+  removeTemplate: (slug: string) =>
+    req<{ ok: boolean }>(`/api/templates/${encodeURIComponent(slug)}`, { method: "DELETE" }),
 
   getMemory: () => req<{ memory: MemoryFile; user: MemoryFile }>("/api/memory"),
 
@@ -223,21 +295,28 @@ export const api = {
     crewId: string;
     cwd?: string;
     worktree?: boolean;
+    space?: string;
   }) =>
     req<CrewJob>("/api/jobs", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  startJob: (id: string) =>
+  startJob: (id: string, fresh = false) =>
     req<CrewJob>(`/api/jobs/${encodeURIComponent(id)}/start`, {
       method: "POST",
+      body: JSON.stringify({ fresh }),
     }),
 
   reviewJob: (id: string, decision: "approve" | "send_back", feedback?: string) =>
     req<CrewJob>(`/api/jobs/${encodeURIComponent(id)}/review`, {
       method: "POST",
       body: JSON.stringify({ decision, feedback }),
+    }),
+
+  archiveJob: (id: string) =>
+    req<ArchivedJob>(`/api/jobs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     }),
 
   addSchedule: (payload: {
@@ -248,6 +327,7 @@ export const api = {
     cwd?: string;
     deliver?: string[];
     notifyOn?: ScheduleNotifyOn;
+    space?: string;
   }) =>
     req<ScheduledPrompt>("/api/schedules", {
       method: "POST",
@@ -311,17 +391,26 @@ export const api = {
   deleteSpace: (id: string) =>
     req<{ ok: true; moved: number }>(`/api/spaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
-  /** Moves a root workspace and its children; null means "No space". */
+  /** Moves a root workspace and its children, a job or a schedule; null means "No space". */
   moveWorkspaceToSpace: (workspaceId: string, spaceId: string | null) =>
     req<Workspace[]>(`/api/workspaces/${encodeURIComponent(workspaceId)}/space`, {
       method: "POST",
       body: JSON.stringify({ space: spaceId }),
     }),
 
+  /** reload re-reads keymap.json, for filesystems where the daemon's file watch does not fire. */
+  getKeymap: (reload = false) => req<KeymapState>(`/api/keymap${reload ? "?reload=1" : ""}`),
+  saveKeymap: (bindings: KeymapFile) => req<KeymapState>("/api/keymap", { method: "PUT", body: JSON.stringify(bindings) }),
+  revealKeymap: () => req<{ target: string; revealed: boolean }>("/api/keymap/reveal", { method: "POST" }),
+
   getSettings: () => req<NakhodaSettings>("/api/settings"),
 
   updateSettings: (patch: Partial<NakhodaSettings>) =>
     req<NakhodaSettings>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
+
+  /** Pins a workspace as the Orchestrator; null unpins it. */
+  setOrchestrator: (workspaceId: string | null) =>
+    req<NakhodaSettings>("/api/settings", { method: "PATCH", body: JSON.stringify({ orchestrator: workspaceId === null ? null : { workspaceId } }) }),
 
   refreshOps: (force = false) =>
     req<OpsSnapshot>(`/api/ops${force ? "?refresh=1" : ""}`),

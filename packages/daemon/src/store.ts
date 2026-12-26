@@ -5,20 +5,28 @@ import crypto from "node:crypto";
 import { resolveLegacyDataDir, resolveLegacySocketPath, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { adoptLegacyDataDir, rewriteLegacyPaths } from "./legacyDataDir.js";
 import { assertValidToken } from "./auth.js";
-import { logEvent } from "./log.js";
+import { addLogSecret, errorMessage, logEvent, openLogFile } from "./log.js";
 import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
 import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
-import { defaultSettings, normalizeSettings } from "./settings.js";
+import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
+import { normalizeClosed } from "./closedWorkspaces.js";
+import { migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
 import type {
+  ClosedWorkspace,
   CrewJob,
   CrewMember,
   NakhodaSettings,
   ScheduledPrompt,
   Space,
+  WatchInfo,
+  WorkRequest,
   Workspace,
 } from "@nakhoda/shared";
+
+const SAVE_DEBOUNCE_MS = 250;
+const SAVE_RETRY_MS = 5000;
 
 export interface PersistedState {
   workspaces: Workspace[];
@@ -27,6 +35,25 @@ export interface PersistedState {
   jobs: CrewJob[];
   schedules: ScheduledPrompt[];
   settings: NakhodaSettings;
+  watches: WatchInfo[];
+  requests: WorkRequest[];
+  /** Recently closed workspaces, newest first. */
+  closed: ClosedWorkspace[];
+  /** Set once errors carry `errorSeenAt`; false for a state from a version that never cleared them. */
+  errorsTracked: boolean;
+}
+
+/** Errors from before they could be acknowledged would otherwise all light the lamp on the first start. */
+function settleOldErrors(state: PersistedState): boolean {
+  if (state.errorsTracked) return false;
+  state.errorsTracked = true;
+  const old = state.workspaces.filter((w) => w.status === "error");
+  for (const ws of old) {
+    ws.errorSeenAt = Date.now();
+    ws.needsAttention = false;
+  }
+  if (old.length > 0) logEvent("info", "store", "old_errors_settled", { count: old.length });
+  return true;
 }
 
 export class DataStore {
@@ -45,9 +72,14 @@ export class DataStore {
     jobs: [],
     schedules: [],
     settings: defaultSettings(),
+    watches: [],
+    requests: [],
+    closed: [],
+    errorsTracked: true,
   };
   private token = "";
   private saveTimer: NodeJS.Timeout | null = null;
+  private saveDue = 0;
   private flushChain: Promise<void> = Promise.resolve();
 
   constructor(dataDir?: string) {
@@ -63,9 +95,11 @@ export class DataStore {
   async init(): Promise<void> {
     const movedFrom = await adoptLegacyDataDir(this.legacyDataDir, this.dataDir);
     await fs.mkdir(this.dataDir, { recursive: true });
+    openLogFile(this.dataDir);
     await fs.mkdir(this.memoryDir, { recursive: true });
 
     this.token = await this.loadToken();
+    addLogSecret(this.token);
 
     const stateFile = path.join(this.dataDir, "state.json");
     const loaded = await this.loadState(stateFile);
@@ -75,10 +109,13 @@ export class DataStore {
       if (moved && moved.rewritten > 0) this.state = moved.value;
       // Persist right away so the migration (and its warning) runs once, not on every start.
       const legacyChanged = migrationChanged(migrateLegacyState(this.state));
+      const requestsChanged = requestsMigrated(migrateRequests(this.state));
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
       const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces);
-      if (legacyChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      const unpinned = dropLostOrchestrator(this.state.settings, this.state.workspaces);
+      const errorsSeen = settleOldErrors(this.state);
+      if (errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";
@@ -175,6 +212,11 @@ export class DataStore {
       jobs: state.jobs ?? [],
       schedules: state.schedules ?? [],
       settings: normalizeSettings(state.settings),
+      // Entries are validated when the harness resumes them.
+      watches: Array.isArray(state.watches) ? state.watches : [],
+      requests: Array.isArray(state.requests) ? state.requests : [],
+      closed: normalizeClosed(state.closed),
+      errorsTracked: state.errorsTracked === true,
     };
   }
 
@@ -186,14 +228,24 @@ export class DataStore {
     return this.state;
   }
 
-  scheduleSave(): void {
-    if (this.saveTimer) return;
+  scheduleSave(delayMs = SAVE_DEBOUNCE_MS): void {
+    const due = Date.now() + delayMs;
+    // An earlier save covers this one; a pending retry of a failed save must not hold it back.
+    if (this.saveTimer && this.saveDue <= due) return;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveDue = due;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.flush().catch((err) => {
-        console.error("[store] failed to save state:", err);
-      });
-    }, 250);
+      this.saveNow();
+    }, delayMs);
+  }
+
+  /** For changes a kill within the debounce must not lose. A failed save is retried: nothing else may change for hours. */
+  saveNow(): void {
+    this.flush().catch((err: unknown) => {
+      logEvent("error", "store", "state_save_failed", { error: errorMessage(err) });
+      this.scheduleSave(SAVE_RETRY_MS);
+    });
   }
 
   /**
@@ -210,6 +262,13 @@ export class DataStore {
     // A failed write rejects its own caller's promise; the chain only waits for it to settle.
     this.flushChain = Promise.allSettled([run]).then(() => undefined);
     return run;
+  }
+
+  /** When an unreadable state was last moved aside, in epoch ms; 0 for never. What is older may belong to that state. */
+  async damagedStateAt(): Promise<number> {
+    const backups = (await fs.readdir(this.dataDir)).filter((f) => f.startsWith("state.json.corrupt-"));
+    const times = await Promise.all(backups.map(async (f) => (await fs.stat(path.join(this.dataDir, f))).ctimeMs));
+    return Math.max(0, ...times);
   }
 
   private async writeState(): Promise<void> {

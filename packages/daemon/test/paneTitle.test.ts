@@ -55,6 +55,31 @@ describe("applyPaneTitles", () => {
     expect(chat.title).toBeUndefined();
   });
 
+  it("names a raw shell after its foreground program and by its own name back at the prompt", () => {
+    const shell = ws("s", { engine: "shell" });
+    expect(applyPaneTitles([shell], [{ name: "jd-s", currentCommand: "caffeinate" }], hosts)).toEqual([shell]);
+    expect(shell.title).toBe("caffeinate");
+
+    expect(applyPaneTitles([shell], [{ name: "jd-s", currentCommand: "caffeinate" }], hosts)).toEqual([]);
+
+    expect(applyPaneTitles([shell], [{ name: "jd-s", currentCommand: "-bash" }], hosts)).toEqual([shell]);
+    expect(shell.title).toBeUndefined();
+  });
+
+  it("names a raw shell running Claude Code after its session, not its version", () => {
+    const shell = ws("s", { engine: "shell" });
+    const poll = (title: string, currentCommand = "2.1.348") =>
+      applyPaneTitles([shell], [{ name: "jd-s", title, currentCommand }], hosts);
+    poll("✳ Claude Code");
+    expect(shell.title).toBe("claude");
+    poll("✳ Fix login");
+    expect(shell.title).toBe("Fix login");
+    // A placeholder between turns keeps the last real name.
+    expect(poll("✳ Claude Code")).toEqual([]);
+    poll("✳ Fix login", "bash");
+    expect(shell.title).toBeUndefined();
+  });
+
   it("keeps a raw shell's own name but titles a Herdr import of an agent", () => {
     const shell = ws("s", { engine: "shell" });
     const herdrShell = ws("z", { engine: "shell", herdr: { address: "t5", shell: true } });
@@ -62,8 +87,8 @@ describe("applyPaneTitles", () => {
     const changed = applyPaneTitles(
       [shell, herdrShell, herdr],
       [
-        { name: "jd-s", title: "me@box: ~/repo" },
-        { name: "jd-z", title: "me@box: ~/repo" },
+        { name: "jd-s", title: "me@box: ~/repo", currentCommand: "zsh" },
+        { name: "jd-z", title: "me@box: ~/repo", currentCommand: "bash" },
         { name: "jd-h", title: "✳ Orchestrator plugin" },
       ],
       hosts

@@ -1,4 +1,5 @@
 import type {
+  ChildNote,
   ChildOutcome,
   ChildWaitEntry,
   ChildWaitMode,
@@ -8,8 +9,11 @@ import type {
   Workspace,
   WorkspaceStatus,
 } from "@nakhoda/shared";
+import { lostItsJob } from "./agentStatus/statusMapping.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
+import { EngineSpaceError } from "./engineSpaces.js";
+import { AgentExitedError } from "./runtime/paneLifecycle.js";
 import { errorMessage, logEvent } from "./log.js";
 
 export const DEFAULT_MAX_CHILDREN = 10;
@@ -19,16 +23,16 @@ export const DEFAULT_MAX_TREE_DEPTH = 4;
 export const NOTE_DEBOUNCE_MS = 1500;
 // A parent stuck mid-turn must not accumulate unbounded notes in daemon memory.
 const MAX_QUEUED_NOTES = 50;
-const MAX_REPORT_CHARS = 16 * 1024;
+export const MAX_REPORT_CHARS = 16 * 1024;
 const MAX_NOTE_DETAIL_CHARS = 120;
 const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 type NotableStatus = Extract<WorkspaceStatus, "blocked" | "done" | "error">;
 const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked", "done", "error"]);
 
-/** A shell parent would run a note as a command, so only agent engines receive notes and reports. */
-function acceptsNotes(parent: Workspace): boolean {
-  return parent.engine !== "shell";
+/** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
+export function acceptsNotes(parent: Workspace): boolean {
+  return parent.engine !== "shell" && !parent.agentExited;
 }
 
 function isNotable(status: WorkspaceStatus): status is NotableStatus {
@@ -36,6 +40,17 @@ function isNotable(status: WorkspaceStatus): status is NotableStatus {
 }
 
 export class HierarchyError extends ValidationError {}
+
+/** The parent no longer exists (or is going away); caps and depth are plain HierarchyErrors. */
+export class ParentGoneError extends HierarchyError {}
+
+/**
+ * A tmux agent has no ChatBusy signal: text typed while it works is pasted into its input box and never
+ * submitted, and while it is blocked the note's Enter could answer a permission prompt.
+ */
+function tmuxCannotTakeNotes(ws: Workspace): boolean {
+  return ws.backend === "tmux" && ws.status !== "done" && ws.status !== "idle";
+}
 
 /** The waiting client went away; nobody is left to receive the result. */
 export class WaitAbortedError extends Error {
@@ -85,6 +100,19 @@ function indexById(list: readonly Workspace[]): Map<string, Workspace> {
 
 export function childrenOf(parentId: string, list: readonly Workspace[]): Workspace[] {
   return list.filter((w) => w.parentId === parentId);
+}
+
+/** Every workspace that closes with `root`, children first: the descendants not under an --outlive-parent child, then root. */
+export function closingTree(root: Workspace, list: readonly Workspace[]): Workspace[] {
+  const doomed: Workspace[] = [];
+  const visited = new Set<string>();
+  const visit = (ws: Workspace): void => {
+    visited.add(ws.id);
+    for (const child of childrenOf(ws.id, list)) if (!visited.has(child.id) && !child.outliveParent) visit(child);
+    doomed.push(ws);
+  };
+  visit(root);
+  return doomed;
 }
 
 /** Ancestor ids nearest-first; throws on a cycle so a corrupt tree never loops forever. */
@@ -163,17 +191,38 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId">): string {
 }
 
 export interface HierarchyHost {
+  /** The workspace belongs to an archived job, so its parent gets no more automatic notes. */
+  isArchived(ws: Workspace): boolean;
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
   /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
-  deliver(parentId: string, text: string, fromName?: string): Promise<void>;
+  deliver(parentId: string, text: string, fromName: string | undefined, notes: ChildNote[]): Promise<void>;
   /** Persist and broadcast a workspace whose tree fields changed. */
   touch(ws: Workspace): void;
 }
 
+/** What the chat shows of a note; `head` is how much of its text only repeats the other fields. */
+export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle"> & { head: number };
+
+const REPORT_CARD: NoteCard = { kind: "report", head: 0 };
+
 interface QueuedNote {
   text: string;
   fromName: string;
+  card: NoteCard;
+}
+
+const senderPrefix = (fromName: string): string => `[from ${fromName}] `;
+
+/** Finds each note in the message they are delivered as: one per line block, each behind its sender. */
+function childNotes(queue: QueuedNote[]): ChildNote[] {
+  let at = 0;
+  return queue.map(({ text, fromName, card: { head, ...card } }) => {
+    const start = at + senderPrefix(fromName).length;
+    const end = start + text.length;
+    at = end + 1;
+    return { ...card, from: fromName, start: Math.min(start + head, end), end };
+  });
 }
 
 interface Waiter {
@@ -193,6 +242,8 @@ export class AgentHierarchy {
   private readonly lastNotified = new Map<string, NotableStatus>();
   private readonly pendingNotes = new Map<string, { status: NotableStatus; timer: NodeJS.Timeout }>();
   private readonly outbox = new Map<string, QueuedNote[]>();
+  /** Parents with a queued batch in flight: a direct note must not overtake it. */
+  private readonly flushing = new Set<string>();
   private readonly liveness = new Map<string, boolean>();
   private readonly dying = new Set<string>();
   /** Parents the user interrupted: their notes are held so a note cannot restart what the user just stopped. */
@@ -233,12 +284,12 @@ export class AgentHierarchy {
 
   // ---- Tree validation ----
 
-  /** Resolves and validates the parent for a workspace about to be created. */
-  resolveParent(ref: string): Workspace {
+  /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given. */
+  resolveParent(ref: string, replaces?: string): Workspace {
     const list = this.host.workspaces();
     const parent = this.host.findWorkspace(ref);
-    if (!parent) throw new HierarchyError(`Parent workspace not found: ${ref}`);
-    if (this.dying.has(parent.id)) throw new HierarchyError(`Parent ${parent.name} is being removed`);
+    if (!parent) throw new ParentGoneError(`Parent workspace not found: ${ref}`);
+    if (this.dying.has(parent.id)) throw new ParentGoneError(`Parent ${parent.name} is being removed`);
     const levels = ancestorIds(parent, list).length + 2;
     const maxDepth = maxTreeDepth();
     if (levels > maxDepth) {
@@ -247,7 +298,7 @@ export class AgentHierarchy {
       );
     }
     const maxChildren = maxChildrenPerParent();
-    if (childrenOf(parent.id, list).length >= maxChildren) {
+    if (childrenOf(parent.id, list).filter((c) => c.id !== replaces).length >= maxChildren) {
       throw new HierarchyError(`${parent.name} already has ${maxChildren} children (max, NAKHODA_MAX_CHILDREN)`);
     }
     return parent;
@@ -255,13 +306,15 @@ export class AgentHierarchy {
 
   // ---- Notes to parents ----
 
-  async report(childRef: string, message: string): Promise<ReportResult> {
+  /** `to` names another receiver than the child's parent: a job's later round may come from another workspace. */
+  async report(childRef: string, message: string, to?: string, card = REPORT_CARD): Promise<ReportResult> {
     const child = this.host.findWorkspace(childRef);
     if (!child) throw new ValidationError(`Workspace not found: ${childRef}`);
     const text = message.trim();
     if (!text) throw new ValidationError("Missing report message");
     if (text.length > MAX_REPORT_CHARS) throw new ValidationError(`Report exceeds ${MAX_REPORT_CHARS} characters`);
-    const parent = child.parentId ? this.byId(child.parentId) : undefined;
+    const target = to ?? child.parentId;
+    const parent = target ? this.byId(target) : undefined;
     if (!parent) throw new ValidationError(`${child.name} has no parent to report to`);
     if (!acceptsNotes(parent)) {
       throw new ValidationError(
@@ -269,9 +322,14 @@ export class AgentHierarchy {
       );
     }
     // An explicit report ignores --no-notify: that flag only silences automatic notes.
-    const queued = await this.deliverTo(parent.id, { text, fromName: child.name });
+    const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { ...card, workspaceId: child.id } });
     logEvent("info", "hierarchy", "report_sent", { childId: child.id, parentId: parent.id, queued });
     return { parentId: parent.id, queued };
+  }
+
+  /** A message about work that has no workspace of its own; the caller picks a receiver that accepts notes. */
+  async tell(to: string, text: string, fromName: string, card: NoteCard): Promise<void> {
+    await this.deliverTo(to, { text, fromName, card });
   }
 
   private observeStatus(ws: Workspace): void {
@@ -284,7 +342,9 @@ export class AgentHierarchy {
       this.lastNotified.delete(ws.id);
       return;
     }
-    if (!ws.parentId || ws.notifyParent === false) return;
+    // The parent was told that its agent exited; a Claude the user started there since is the user's own.
+    // A lost job is reported by its failure.
+    if (!ws.parentId || ws.notifyParent === false || ws.agentExited || lostItsJob(ws)) return;
     this.cancelPendingNote(ws.id);
     const status = ws.status;
     const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);
@@ -303,26 +363,26 @@ export class AgentHierarchy {
     const ws = this.byId(id);
     if (ws?.status !== status || this.lastNotified.get(id) === status) return;
     this.lastNotified.set(id, status);
-    const detail = ws.activity ? ` · ${ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS)}` : "";
-    this.sendAutomaticNote(ws, `status: ${status}${detail}`);
+    this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
   private noteExited(ws: Workspace, reason: string): void {
     this.cancelPendingNote(ws.id);
-    this.sendAutomaticNote(ws, `status: exited · ${reason}`);
+    this.sendAutomaticNote(ws, "exited", reason);
   }
 
-  private sendAutomaticNote(child: Workspace, text: string): void {
+  private sendAutomaticNote(child: Workspace, kind: NotableStatus | "exited", detail: string): void {
     const parentId = child.parentId;
-    if (!parentId || child.notifyParent === false || this.dying.has(parentId)) return;
+    if (!parentId || child.notifyParent === false || this.dying.has(parentId) || this.host.isArchived(child)) return;
     const parent = this.byId(parentId);
     if (!parent) return;
     if (!acceptsNotes(parent)) {
       logEvent("debug", "hierarchy", "parent_note_skipped", { childId: child.id, parentId, reason: "shell parent" });
       return;
     }
-    this.deliverTo(parentId, { text, fromName: child.name }).then(
-      (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, text, queued }),
+    const head = `status: ${kind}${detail ? " · " : ""}`;
+    this.deliverTo(parentId, { text: head + detail, fromName: child.name, card: { kind, workspaceId: child.id, head: head.length } }).then(
+      (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
         logEvent("warn", "hierarchy", "parent_note_failed", { childId: child.id, parentId, error: errorMessage(err) })
     );
@@ -331,15 +391,18 @@ export class AgentHierarchy {
   /** Resolves true when the note was queued because the parent is mid-turn. */
   private async deliverTo(parentId: string, note: QueuedNote): Promise<boolean> {
     // Keep order: once anything is queued (or held) for this parent, later notes wait behind it.
-    if (this.outbox.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
+    const parent = this.byId(parentId);
+    const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
+    if (tmuxBusy || this.outbox.has(parentId) || this.flushing.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
     }
     try {
-      await this.host.deliver(parentId, note.text, note.fromName);
+      await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
       return false;
     } catch (err) {
-      if (!(err instanceof ChatBusyError)) throw err;
+      // Refused for its space: moving it there, or a changed limit, sends the queue.
+      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) throw err;
       this.enqueue(parentId, [note]);
       return true;
     }
@@ -367,6 +430,14 @@ export class AgentHierarchy {
     logEvent("debug", "hierarchy", "parent_notes_held", { parentId, reason: "interrupted" });
   }
 
+  /** Tries every queue again, for parents that were refused until a setting changed. */
+  flushQueued(): void {
+    for (const id of [...this.outbox.keys()]) {
+      const parent = this.byId(id);
+      if (parent) this.flushOutbox(parent, parent.status);
+    }
+  }
+
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
   private flushOutbox(parent: Workspace, prevStatus?: WorkspaceStatus): void {
     if (this.heldAfterInterrupt.has(parent.id)) {
@@ -376,37 +447,50 @@ export class AgentHierarchy {
       logEvent("debug", "hierarchy", "parent_notes_released", { parentId: parent.id });
     }
     const queue = this.outbox.get(parent.id);
-    if (!queue || parent.status === "working") return;
+    if (!queue || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     if (!acceptsNotes(parent)) {
       this.outbox.delete(parent.id);
       logEvent("info", "hierarchy", "parent_notes_dropped", { parentId: parent.id, dropped: queue.length, reason: "shell parent" });
       return;
     }
     this.outbox.delete(parent.id);
+    this.flushing.add(parent.id);
     const [first] = queue;
     const delivery =
       queue.length === 1
-        ? this.host.deliver(parent.id, first.text, first.fromName)
-        : this.host.deliver(parent.id, queue.map((n) => `[from ${n.fromName}] ${n.text}`).join("\n"));
-    delivery.then(
-      () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),
-      (err: unknown) => {
-        if (err instanceof ChatBusyError) {
+        ? this.host.deliver(parent.id, first.text, first.fromName, childNotes(queue))
+        : this.host.deliver(parent.id, queue.map((n) => senderPrefix(n.fromName) + n.text).join("\n"), undefined, childNotes(queue));
+    delivery
+      .then(
+        () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),
+        (err: unknown) => {
+          // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
+          if (err instanceof AgentExitedError) {
+            logEvent("error", "hierarchy", "queued_notes_dropped", { parentId: parent.id, count: queue.length, reason: "parent agent exited" });
+            return;
+          }
+          // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
           this.enqueue(parent.id, queue, true);
-          return;
+          if (err instanceof ChatBusyError) return;
+          logEvent("error", "hierarchy", "queued_notes_failed", {
+            parentId: parent.id,
+            count: queue.length,
+            error: errorMessage(err),
+          });
         }
-        logEvent("warn", "hierarchy", "queued_notes_failed", {
-          parentId: parent.id,
-          count: queue.length,
-          error: errorMessage(err),
-        });
-      }
-    );
+      )
+      .finally(() => this.flushing.delete(parent.id));
   }
 
   /** The session exists now, so the next poll that misses it is an exit rather than a first observation. */
   markSessionStarted(id: string): void {
     this.liveness.set(id, true);
+  }
+
+  /** The agent is gone although its pane lives on as a shell. */
+  agentExited(ws: Workspace): void {
+    this.noteExited(ws, "agent exited");
+    this.evaluateWaiters();
   }
 
   /** tmux sessions can die without Nakhoda removing the workspace; treat that as the child exiting. */
@@ -420,7 +504,8 @@ export class AgentHierarchy {
       this.liveness.set(ws.id, alive);
       changed = true;
       // Workspaces loaded from disk have no record yet: their first observation is a baseline, not an exit.
-      if (prev === true && !alive) this.noteExited(ws, "session ended");
+      // An agent that left a shell behind was already reported when it exited.
+      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended");
     }
     if (changed) this.evaluateWaiters();
   }
@@ -476,7 +561,7 @@ export class AgentHierarchy {
 
   private outcomeOf(id: string): ChildOutcome | null {
     const ws = this.byId(id);
-    if (!ws || this.liveness.get(id) === false) return "exited";
+    if (!ws || ws.agentExited || this.liveness.get(id) === false) return "exited";
     if (ws.status === "done" || ws.status === "error") return ws.status;
     return null;
   }
@@ -509,22 +594,11 @@ export class AgentHierarchy {
   // ---- Lifecycle ----
 
   /**
-   * Removes ws and, depth-first, every descendant not started with --outlive-parent; those are
-   * re-parented to null instead. Exit notes to parents removed in the same cascade are skipped.
+   * Removes ws and, depth-first, every descendant not started with --outlive-parent; those become
+   * roots when `removeOne` calls orphanChildren. Exit notes to parents removed in the same cascade are skipped.
    */
   async removeTree(root: Workspace, removeOne: (ws: Workspace) => Promise<void>): Promise<void> {
-    const doomed: Workspace[] = [];
-    const visited = new Set<string>();
-    const visit = (ws: Workspace): void => {
-      visited.add(ws.id);
-      for (const child of childrenOf(ws.id, this.host.workspaces())) {
-        if (visited.has(child.id)) continue;
-        if (child.outliveParent) this.orphan(child);
-        else visit(child);
-      }
-      doomed.push(ws);
-    };
-    visit(root);
+    const doomed = closingTree(root, this.host.workspaces());
     for (const ws of doomed) this.dying.add(ws.id);
     this.evaluateWaiters();
 
@@ -548,11 +622,15 @@ export class AgentHierarchy {
     if (failures.length > 0) throw new Error(`Failed to remove ${failures.join("; ")}`);
   }
 
-  private orphan(child: Workspace): void {
-    const formerParentId = child.parentId;
-    child.parentId = null;
-    logEvent("info", "hierarchy", "orphan_reparented", { workspaceId: child.id, name: child.name, formerParentId });
-    this.host.touch(child);
+  /** For the step that removes the parent from the state, so that no saved state has one without the other. */
+  orphanChildren(parentId: string): string[] {
+    const children = childrenOf(parentId, this.host.workspaces());
+    for (const child of children) {
+      child.parentId = null;
+      logEvent("info", "hierarchy", "orphan_reparented", { workspaceId: child.id, name: child.name, formerParentId: parentId });
+      this.host.touch(child);
+    }
+    return children.map((c) => c.id);
   }
 
   private forget(id: string): void {
