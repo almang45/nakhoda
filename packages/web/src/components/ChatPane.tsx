@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
 import {
+  ArrowDown,
   Bot,
   Send,
   Square,
   Trash2,
-  Wrench,
   Coins,
   FolderOpen,
 } from "lucide-react";
@@ -16,6 +16,8 @@ import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
 import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
+import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
+import { useStickToEnd } from "../stickToEnd";
 
 interface Props {
   workspace: Workspace;
@@ -94,12 +96,9 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
       setModeError(err instanceof Error ? err.message : String(err));
     }
   };
-  const endRef = useRef<HTMLDivElement | null>(null);
-  const transcriptRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [workspace.messages.length]);
+  const { ref: transcriptRef, measure, toEnd, hasNew } = useStickToEnd(workspace.messages, workspace);
+  const items = groupToolCalls(workspace.messages);
+  const growing = workspace.status === "working" ? lastOfTurn(items) : -1;
 
   const handleSend = async () => {
     const text = input.trim();
@@ -107,6 +106,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
     setSending(true);
     setSendError(null);
     setInput("");
+    toEnd();
     try {
       await api.sendMessage(workspace.id, text);
     } catch (err) {
@@ -189,82 +189,89 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
         </div>
 
         {/* Transcript */}
-        <div ref={transcriptRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-          {workspace.messages.length === 0 && (
-            <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
-              <Bot className="h-10 w-10 mb-3 text-slate-700" />
-              <p className="text-sm font-medium text-slate-300">
-                {workspace.name} ({workspace.engine})
-              </p>
-              <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                Send a prompt below. This agent has access to the <code className="text-indigo-300">nakhoda</code> CLI to spawn and talk to sibling agents.
-              </p>
-            </div>
-          )}
-
-          {workspace.messages.map((m) => {
-            if (m.role === "tool") {
-              return (
-                <details
-                  key={m.id}
-                  className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs"
-                >
-                  <summary className="flex cursor-pointer items-center gap-2 text-slate-300 font-mono">
-                    <Wrench className="h-3.5 w-3.5 text-amber-400" />
-                    <span>{m.toolName || "tool"}</span>
-                  </summary>
-                  {m.toolInput && (
-                    <pre className="mt-2 overflow-x-auto rounded bg-black/50 p-2 text-[11px] text-slate-400">
-                      {m.toolInput}
-                    </pre>
-                  )}
-                </details>
-              );
-            }
-
-            if (m.commandAnswer) {
-              return (
-                <section key={m.id} aria-label="Answer from Nakhoda" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-sm text-slate-200">
-                  <div className="mb-1 text-[10px] font-semibold uppercase text-emerald-300">Nakhoda · no Claude turn</div>
-                  <AgentMarkdown source={m.content} />
-                </section>
-              );
-            }
-
-            if (orchestrator && m.notes) {
-              return m.notes.map((n) => {
-                const child = workspaces.find((w) => w.id === n.workspaceId);
-                return <NoteCard key={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />;
-              });
-            }
-
-            const isUser = m.role === "user";
-            const isSystem = m.role === "system";
-
-            return (
-              <div
-                key={m.id}
-                className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                    isUser
-                      ? "bg-indigo-600/90 text-white"
-                      : isSystem
-                        ? "bg-rose-500/10 border border-rose-500/30 text-rose-200 font-mono text-xs"
-                        : "bg-[#121722] border border-slate-800/90 text-slate-200"
-                  }`}
-                >
-                  {isUser ? (
-                    <div className="whitespace-pre-wrap">{m.content}</div>
-                  ) : (
-                    <AgentMarkdown source={m.content} />
-                  )}
-                </div>
+        <div className="relative min-h-0 flex-1">
+          <section
+            ref={transcriptRef}
+            aria-label="Messages"
+            // The keyboard scrolls it; a scroller with buttons or links in it gets no tab stop of its own.
+            tabIndex={0}
+            onScroll={measure}
+            // Toggle events do not bubble; captured, this also sees the <details> in an agent's answer. React has it, its types do not.
+            {...{ onToggleCapture: measure }}
+            className="h-full overflow-y-auto px-4 py-4 space-y-3 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500"
+          >
+            {workspace.messages.length === 0 && (
+              <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
+                <Bot className="h-10 w-10 mb-3 text-slate-700" />
+                <p className="text-sm font-medium text-slate-300">
+                  {workspace.name} ({workspace.engine})
+                </p>
+                <p className="text-xs text-slate-500 mt-1 max-w-sm">
+                  Send a prompt below. This agent has access to the <code className="text-indigo-300">nakhoda</code> CLI to spawn and talk to sibling agents.
+                </p>
               </div>
-            );
-          })}
-          <div ref={endRef} />
+            )}
+
+            {items.map((m, i) => {
+              if (Array.isArray(m)) {
+                return <ToolCalls key={toolGroupKey(items, i)} calls={m} running={i === growing} />;
+              }
+
+              if (m.commandAnswer) {
+                return (
+                  <section key={m.id} aria-label="Answer from Nakhoda" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-sm text-slate-200">
+                    <div className="mb-1 text-[10px] font-semibold uppercase text-emerald-300">Nakhoda · no Claude turn</div>
+                    <AgentMarkdown source={m.content} />
+                  </section>
+                );
+              }
+
+              if (orchestrator && m.notes) {
+                return m.notes.map((n) => {
+                  const child = workspaces.find((w) => w.id === n.workspaceId);
+                  return <NoteCard key={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />;
+                });
+              }
+
+              const isUser = m.role === "user";
+              const isSystem = m.role === "system";
+
+              return (
+                <div
+                  key={m.id}
+                  className={`flex ${isUser ? "justify-end" : "justify-start"}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                      isUser
+                        ? "bg-indigo-600/90 text-white"
+                        : isSystem
+                          ? "bg-rose-500/10 border border-rose-500/30 text-rose-200 font-mono text-xs"
+                          : "bg-[#121722] border border-slate-800/90 text-slate-200"
+                    }`}
+                  >
+                    {isUser ? (
+                      <div className="whitespace-pre-wrap">{m.content}</div>
+                    ) : (
+                      <AgentMarkdown source={m.content} />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+          {hasNew && (
+            <button
+              onClick={() => {
+                toEnd();
+                // This button goes away with the click; the keyboard stays in the transcript.
+                transcriptRef.current?.focus({ preventScroll: true });
+              }}
+              className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-slate-700 bg-slate-800 px-3 py-1 text-[11px] text-slate-200 shadow-lg hover:bg-slate-700"
+            >
+              <ArrowDown className="h-3 w-3" /> New messages
+            </button>
+          )}
         </div>
 
         {/* Composer */}

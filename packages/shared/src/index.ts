@@ -64,6 +64,8 @@ export interface ChatMessage {
   commandAnswer?: true;
   /** The notes from children that `content` is made of. Only the daemon sets them, so text that looks like a note has none. */
   notes?: ChildNote[];
+  /** A tool call after which the user was asked for an approval, an answer or a plan review. */
+  asked?: true;
 }
 
 /** "review" and "failed" are the daemon's word on a job, "report" is the child's own; the rest is its status. */

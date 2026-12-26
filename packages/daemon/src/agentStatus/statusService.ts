@@ -337,6 +337,8 @@ export class AgentStatusService {
     }
     const what = details.kind === "question" ? "Question" : details.kind === "plan" ? "Plan ready for review" : `Needs approval: ${details.toolName}`;
     ws.pendingApprovals = this.approvals.pendingFor(ws.id);
+    const last = ws.messages.at(-1);
+    if (last?.role === "tool") last.asked = true;
     this.transition(ws, { status: "blocked", activity: what }, { kind: "runtime", detail: `chat prompt: ${details.toolName}`, at: Date.now() });
     logEvent("info", "approvals", "requested", { workspaceId: ws.id, approvalId: request.approval.id, tool: details.toolName, kind: details.kind });
 
