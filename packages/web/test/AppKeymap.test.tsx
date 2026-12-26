@@ -230,6 +230,8 @@ describe("App keymap (Linux defaults)", () => {
     closeChord();
     closeChord();
     const cancel = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" });
+    // The dialog can be found before its effects have run, which is when the shortcuts learn of it.
+    await act(async () => undefined);
 
     press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" });
     press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
