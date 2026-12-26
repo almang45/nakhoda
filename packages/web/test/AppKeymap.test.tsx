@@ -191,9 +191,57 @@ describe("App keymap (Linux defaults)", () => {
     press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
     expect(screen.getByText("Press Alt+Shift+W again to close a")).toBeTruthy();
     press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
-    await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalledWith("a"));
+    await waitFor(() => expect(api.deleteWorkspace).toHaveBeenCalledWith("a", false));
     press(window, { altKey: true, shiftKey: true, key: "T", code: "KeyT" });
     expect(screen.getByText("Launch Agent / Terminal")).toBeTruthy();
+  });
+
+  it("asks before it closes the pinned Orchestrator, and shows any other refusal", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    const close = () => {
+      for (let i = 0; i < 2; i++) press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    };
+    const pinned = Object.assign(new Error("It has 2 running children."), { code: "orchestrator_pinned" });
+    vi.mocked(api.deleteWorkspace).mockRejectedValueOnce(pinned).mockRejectedValueOnce(pinned).mockRejectedValueOnce(new Error("tmux gone"));
+
+    close();
+    const dialog = await screen.findByRole("alertdialog", { name: "Close the Orchestrator?" });
+    expect(dialog.textContent).toContain("It has 2 running children.");
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(api.deleteWorkspace).toHaveBeenCalledTimes(1);
+
+    close();
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Close it" }));
+    expect(api.deleteWorkspace).toHaveBeenLastCalledWith("a", true);
+    expect(await screen.findByText("tmux gone")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("keeps shortcuts and the cursor away from the workspaces behind the close confirmation", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    vi.mocked(api.deleteWorkspace).mockRejectedValueOnce(Object.assign(new Error("It costs."), { code: "orchestrator_pinned" }));
+    const closeChord = () => press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    closeChord();
+    closeChord();
+    const cancel = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" });
+
+    press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" });
+    press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+    expect(shown()).toEqual(["a"]);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    // The workspace behind it is removed elsewhere: the next one shown does not take the cursor either.
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "a" });
+    expect(shown()).toEqual(["b"]);
+    expect(document.activeElement).toBe(cancel);
+
+    closeChord();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(api.deleteWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it("applies keymap.json from the snapshot and live updates without a restart", () => {

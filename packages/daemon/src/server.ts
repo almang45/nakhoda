@@ -8,7 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
-import { JobOpenError, NakhodaHarness, parseOlderThan } from "./harness.js";
+import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
@@ -415,6 +415,7 @@ export async function startServer(options: {
         const action = wsMatch[2];
 
         if (!action && req.method === "DELETE") {
+          harness.assertCloseConfirmed(id, url.searchParams.get("force") === "1");
           sendJson(res, 200, await harness.removeWorkspace(id));
           return;
         }
@@ -918,6 +919,10 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "job_open" });
         return;
       }
+      if (err instanceof OrchestratorPinnedError) {
+        sendJson(res, 409, { error: err.impact, code: "orchestrator_pinned" });
+        return;
+      }
       if (err instanceof HttpError || err instanceof ValidationError) {
         sendJson(res, err instanceof HttpError ? err.status : 400, { error: err.message });
         return;
@@ -1266,8 +1271,11 @@ async function handleSocketCommand(
     case "interrupt":
       await harness.interruptWorkspace(String(args.target || ""));
       return { ok: true };
-    case "kill":
-      return harness.removeWorkspace(String(args.target || ""));
+    case "kill": {
+      const target = String(args.target || "");
+      harness.assertCloseConfirmed(target, parseOptionalBool(args.force, "force"));
+      return harness.removeWorkspace(target);
+    }
     case "checkpoint":
       return harness.checkpointWorkspace(String(args.target || ""), normalizeLabel(args.label, "manual"));
     case "checkpoints":

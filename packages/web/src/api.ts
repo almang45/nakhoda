@@ -100,7 +100,8 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error((body as { error?: string }).error || res.statusText);
+    const { error, code } = body as { error?: string; code?: string };
+    throw Object.assign(new Error(error || res.statusText), { code });
   }
   return res.json() as Promise<T>;
 }
@@ -145,8 +146,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deleteWorkspace: (id: string) =>
-    req<WorkspaceRemovalResult>(`/api/workspaces/${encodeURIComponent(id)}`, {
+  /** Rejects with code "orchestrator_pinned" for the pinned Orchestrator unless `force` is set. */
+  deleteWorkspace: (id: string, force = false) =>
+    req<WorkspaceRemovalResult>(`/api/workspaces/${encodeURIComponent(id)}${force ? "?force=1" : ""}`, {
       method: "DELETE",
     }),
 

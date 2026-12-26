@@ -24,6 +24,8 @@ export interface ActionContext {
   openPalette(mode: PaletteMode): void;
   /** While it is open only the palette chords and close act; the rest stay with its filter field. */
   paletteOpen(): boolean;
+  /** While a confirmation is open only the close chord acts, which cancels it. */
+  confirmOpen(): boolean;
 }
 
 export type PaletteMode = "actions" | "workspaces";

@@ -102,6 +102,19 @@ export function childrenOf(parentId: string, list: readonly Workspace[]): Worksp
   return list.filter((w) => w.parentId === parentId);
 }
 
+/** Every workspace that closes with `root`, children first: the descendants not under an --outlive-parent child, then root. */
+export function closingTree(root: Workspace, list: readonly Workspace[]): Workspace[] {
+  const doomed: Workspace[] = [];
+  const visited = new Set<string>();
+  const visit = (ws: Workspace): void => {
+    visited.add(ws.id);
+    for (const child of childrenOf(ws.id, list)) if (!visited.has(child.id) && !child.outliveParent) visit(child);
+    doomed.push(ws);
+  };
+  visit(root);
+  return doomed;
+}
+
 /** Ancestor ids nearest-first; throws on a cycle so a corrupt tree never loops forever. */
 export function ancestorIds(ws: Workspace, list: readonly Workspace[]): string[] {
   const byId = indexById(list);
@@ -585,18 +598,10 @@ export class AgentHierarchy {
    * re-parented to null instead. Exit notes to parents removed in the same cascade are skipped.
    */
   async removeTree(root: Workspace, removeOne: (ws: Workspace) => Promise<void>): Promise<void> {
-    const doomed: Workspace[] = [];
-    const visited = new Set<string>();
-    const visit = (ws: Workspace): void => {
-      visited.add(ws.id);
-      for (const child of childrenOf(ws.id, this.host.workspaces())) {
-        if (visited.has(child.id)) continue;
-        if (child.outliveParent) this.orphan(child);
-        else visit(child);
-      }
-      doomed.push(ws);
-    };
-    visit(root);
+    const doomed = closingTree(root, this.host.workspaces());
+    for (const ws of doomed) {
+      for (const child of childrenOf(ws.id, this.host.workspaces())) if (child.outliveParent) this.orphan(child);
+    }
     for (const ws of doomed) this.dying.add(ws.id);
     this.evaluateWaiters();
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import "./legacyEnv.js";
 import path from "node:path";
-import type { ScheduledPrompt, Space, StatusExplanation, StatusSource, Workspace, WorkspaceRemovalResult } from "@nakhoda/shared";
+import type { ScheduledPrompt, Space, StatusExplanation, StatusSource, Workspace } from "@nakhoda/shared";
 import { runKnowledgeCommand } from "./knowledge.js";
 import { formatSpaceGroups, runSpaceCommand } from "./spaceCommands.js";
 import { runJobCommand } from "./jobCommands.js";
@@ -11,10 +11,11 @@ import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
+import { runKill } from "./closeCommands.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
 import { runWatch } from "./watchCommands.js";
 import { runUsage } from "./usageCommands.js";
-import { GIT_COMMANDS, reportRemoval, reportWorktree, runGitCommand } from "./gitCommands.js";
+import { GIT_COMMANDS, reportWorktree, runGitCommand } from "./gitCommands.js";
 
 // Same resolver as the daemon's DataStore, so both agree on NAKHODA_DATA and the XDG rules.
 const SOCKET_PATHS = resolveCliSocketPaths();
@@ -50,7 +51,7 @@ Usage:
   nakhoda read <target> [--screen] [-n N]
   nakhoda explain <target>   why a workspace has its status (hook event or screen rule, and when)
   nakhoda interrupt <target>
-  nakhoda kill <target>
+  nakhoda kill <target> [--force]   the pinned Orchestrator closes only with --force
   nakhoda notify <message>
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
   nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
@@ -314,9 +315,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "kill") {
-    const res = (await callSocket("kill", { target: argv[1] })) as WorkspaceRemovalResult;
-    console.log(`Removed ${argv[1]}`);
-    reportRemoval(res, console);
+    await runKill(argv, callSocket, console);
     return;
   }
 

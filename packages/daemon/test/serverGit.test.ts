@@ -166,6 +166,41 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((await sock("orchestrator.pin", { target: null })).data).toBeNull();
   });
 
+  it("closes the pinned Orchestrator only when that is confirmed, and says what it costs", async () => {
+    const make = async (args: Record<string, unknown>) =>
+      (await sock("new", { engine: "claude", backend: "chat", cwd: repo, ...args })).data as Workspace;
+    const lead = await make({ name: "lead" });
+    const busy = await make({ name: "busy", parent: lead.id, outliveParent: true });
+    const quiet = await make({ name: "quiet", parent: lead.id });
+    // Closes too, although it is not a child of the Orchestrator itself.
+    const deep = await make({ name: "deep", parent: quiet.id });
+    server.harness.findWorkspace(deep.id)!.status = "working";
+    await sock("orchestrator.pin", { target: "lead" });
+    const state = server.harness.store.getState();
+    server.harness.findWorkspace(busy.id)!.status = "working";
+    for (const status of ["active", "done"] as const) {
+      const request = server.harness.requests.create({ title: status, fromWorkspace: lead.id });
+      state.requests.find((r) => r.id === request.id)!.status = status;
+    }
+    const impact = /removes the pin and leaves 1 open request without it\. 2 agents under it will close with it, 1 of them running; 1 other will stay open without a parent\.$/;
+
+    const refused = await sock("kill", { target: "lead" });
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain(`nakhoda kill ${lead.id} --force`);
+    const http = await api<{ error: string; code: string }>(`/api/workspaces/${lead.id}`, { method: "DELETE" });
+    expect(http).toMatchObject({ status: 409, body: { code: "orchestrator_pinned", error: expect.stringMatching(impact) } });
+    expect(server.harness.orchestrator()?.id).toBe(lead.id);
+
+    // Any other workspace closes at once.
+    expect((await sock("kill", { target: "quiet" })).ok).toBe(true);
+    expect((await sock("kill", { target: "lead", force: true })).ok).toBe(true);
+    expect(server.harness.findWorkspace(lead.id)).toBeUndefined();
+
+    const next = await make({ name: "next" });
+    await sock("orchestrator.pin", { target: "next" });
+    expect((await api(`/api/workspaces/${next.id}?force=1`, { method: "DELETE" })).status).toBe(200);
+  });
+
   it("exposes new/checkpoint/checkpoints/rollback/kill/job.add on the control socket", async () => {
     const created = await sock("new", { name: "sock", engine: "shell", backend: "tmux", cwd: repo, worktree: true });
     expect(created.ok).toBe(true);

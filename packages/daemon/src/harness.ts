@@ -76,7 +76,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit } from "./engineSpaces.js";
@@ -125,7 +125,7 @@ import {
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
-import { RequestService, closeRound, firstRoundKind, followUpKind, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
+import { RequestService, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
 import { KeymapStore } from "./keymap.js";
 
 export type EventListener = (event: ServerEvent) => void;
@@ -261,6 +261,15 @@ const startHint = (job: CrewJob, fresh = false): string => `nakhoda job start ${
 export class JobOpenError extends ValidationError {
   constructor(job: CrewJob) {
     super(`Job ${job.id} is ${job.status}; only done or failed jobs can be archived`);
+  }
+}
+
+const counted = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/** Maps to 409: the user has to confirm that the pinned Orchestrator closes. `impact` says what that costs. */
+export class OrchestratorPinnedError extends ValidationError {
+  constructor(id: string, readonly impact: string) {
+    super(`${impact} Close it anyway with: nakhoda kill ${id} --force`);
   }
 }
 
@@ -2468,6 +2477,24 @@ export class NakhodaHarness {
     ws.transcriptPath = undefined;
     ws.claudeBg = undefined;
     this.store.saveNow();
+  }
+
+  /** Refuses to close the pinned Orchestrator until the user confirms; every other workspace closes at once. */
+  assertCloseConfirmed(idOrName: string, confirmed = false): void {
+    const ws = this.orchestrator();
+    if (confirmed || !ws || this.findWorkspace(idOrName) !== ws) return;
+    const { workspaces, requests } = this.store.getState();
+    const closing = closingTree(ws, workspaces).filter((w) => w !== ws);
+    const running = closing.filter((w) => w.status === "working" || w.status === "blocked").length;
+    // Those below a closing child lose their parent as well.
+    const staying = workspaces.filter((w) => w.outliveParent && w.parentId && (w.parentId === ws.id || closing.some((c) => c.id === w.parentId))).length;
+    const open = requests.filter((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r)).length;
+    throw new OrchestratorPinnedError(
+      ws.id,
+      `${workspaceLabel(ws)} is the pinned Orchestrator. Closing it removes the pin and leaves ${counted(open, "open request")} without it. ` +
+        `${counted(closing.length, "agent")} under it will close with it, ${running} of them running` +
+        (staying > 0 ? `; ${counted(staying, "other")} will stay open without a parent.` : ".")
+    );
   }
 
   /** Kills ws and its descendants (except --outlive-parent children, which become roots). */
