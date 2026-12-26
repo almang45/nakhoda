@@ -2578,8 +2578,7 @@ export class NakhodaHarness {
     this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
     const session = await this.sessionOf(ws);
-    // A turn that was just cut may still write the first transcript; settleClosed looks again once it has stopped.
-    const reopenable = canReopen(ws) && (this.chat.isRunning(ws.id) || (await this.maySavedSessionExist(ws)));
+    const reopenable = canReopen(ws) && (await this.maySavedSessionExist(ws));
     // Before the state drops them: a daemon killed in between has them in one place or the other.
     if (reopenable) await this.saveClosedChat(ws);
     const state = this.store.getState();
@@ -2630,12 +2629,26 @@ export class NakhodaHarness {
   /**
    * Claude writes a transcript with the first message; a session without one cannot be resumed.
    * True as well when its folder cannot be read: a reopen asks again.
+   * A first turn that was just cut may still write one, so its workspace stays open until that turn has stopped.
    */
   private async maySavedSessionExist(ws: Workspace): Promise<boolean> {
     const { handSession: hand } = ws;
     if (hand && (await findClaudeTranscript(backgroundEngine(hand.account), hand.id)) !== false) return true;
-    if (!isResumableSessionId(ws.sessionId)) return false;
-    return Boolean(otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath)) || (await findClaudeTranscript(ws.engine, ws.sessionId)) !== false;
+    const { sessionId } = ws;
+    if (!isResumableSessionId(sessionId)) return false;
+    const mayExist = async (): Promise<boolean> =>
+      Boolean(otherConfigDir(ws.engine, sessionId, ws.transcriptPath)) || (await findClaudeTranscript(ws.engine, sessionId)) !== false;
+    if (await mayExist()) return true;
+    await this.cutTurnStopped(ws.id);
+    // Left open, and so on disk: the next daemon cannot tell what this turn still wrote.
+    if (this.stopped) throw new Error("Nakhoda is shutting down");
+    return mayExist();
+  }
+
+  /** Waits, for a limited time, until the turn of a closing chat has stopped. */
+  private async cutTurnStopped(id: string): Promise<void> {
+    const until = Date.now() + CLOSE_SETTLE_MS;
+    while (this.chat.isRunning(id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
   }
 
   /** False when git cannot say: the workspace is closed already, and a reopen asks again. */
@@ -2660,18 +2673,12 @@ export class NakhodaHarness {
     });
   }
 
-  /** Waits for a turn that was cut to stop, and keeps what it still said; drops the record when Claude saved nothing to resume. */
+  /** Waits for a turn that was cut to stop, and keeps what it still said. */
   private async settleClosed(ws: Workspace): Promise<void> {
     const busy = this.chat.isRunning(ws.id);
-    const until = Date.now() + CLOSE_SETTLE_MS;
-    while (this.chat.isRunning(ws.id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
+    await this.cutTurnStopped(ws.id);
     if (this.stopped) return;
     if (busy) await this.saveClosedChat(ws);
-    if (!this.chat.isRunning(ws.id) && !(await this.maySavedSessionExist(ws))) {
-      const state = this.store.getState();
-      state.closed = state.closed.filter((c) => c.id !== ws.id);
-      this.emitClosed();
-    }
     await this.pruneChats();
   }
 
@@ -2692,7 +2699,7 @@ export class NakhodaHarness {
   private closedWorkspace(ref: string): ClosedWorkspace {
     const { closed } = this.store.getState();
     const record = closed.find((c) => c.id === ref) ?? closed.find((c) => c.name.toLowerCase() === ref.toLowerCase());
-    if (!record) throw new ValidationError(`Not in the recently closed list (already reopened, or Claude saved nothing to resume?): ${ref}`);
+    if (!record) throw new ValidationError(`Not in the recently closed list (already reopened?): ${ref}`);
     return record;
   }
 
@@ -2755,6 +2762,8 @@ export class NakhodaHarness {
       this.resuming.delete(session);
     }
     await this.pruneChats();
+    // Closed again during one of the saves above.
+    this.assertNotClosed(ws);
     logEvent("info", "harness", "workspace_reopened", { workspaceId: ws.id, closedId: record.id, backend: ws.backend });
     return { workspace: ws, warnings };
   }
