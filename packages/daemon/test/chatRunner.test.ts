@@ -142,3 +142,52 @@ describe("ChatRunner stdio permission prompts", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 });
+
+describe("ChatRunner turns ended by a signal", () => {
+  let dir: string;
+  const runner = new ChatRunner();
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-chat-"));
+  });
+
+  afterEach(async () => {
+    runner.killAll();
+    vi.unstubAllEnvs();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  /** The stub runs as the shell engine, which starts it by full path: no real agent can be found instead. */
+  const run = async (script: string) => {
+    const stub = path.join(dir, "agent");
+    await fs.writeFile(stub, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    vi.stubEnv("SHELL", stub);
+    const patches: Array<Partial<Workspace>> = [];
+    const ended = new Promise<string>((resolve) =>
+      runner.runTurn({ ...workspace(), engine: "shell" }, "x", { socketPath: "/tmp/x.sock", serverUrl: "http://127.0.0.1:1" }, {
+        onMessage: () => undefined,
+        onUpdateWorkspace: (patch) => patches.push(patch),
+        onComplete: () => resolve("complete"),
+        onInterrupted: () => resolve("interrupted"),
+        onError: (err) => resolve(err),
+      })
+    );
+    return { ended, patches };
+  };
+
+  it("reports a signal Nakhoda did not send as an error", async () => {
+    const { ended, patches } = await run("kill -KILL $$");
+    expect(await ended).toMatch(/agent was stopped by SIGKILL$/);
+    expect(patches.at(-1)).toMatchObject({ status: "error", activity: "Exited (SIGKILL)", needsAttention: true });
+  });
+
+  it.each([
+    ["interrupt", () => runner.interrupt("ws-0000dddd")],
+    ["killAll", () => runner.killAll()],
+  ])("reports a turn stopped by %s as interrupted", async (_how, stop) => {
+    const { ended, patches } = await run("exec sleep 30");
+    stop();
+    expect(await ended).toBe("interrupted");
+    expect(patches.at(-1)).toMatchObject({ status: "idle", activity: "Interrupted" });
+  });
+});

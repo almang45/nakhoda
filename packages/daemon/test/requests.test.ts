@@ -285,6 +285,19 @@ describe.each(["chat", "tmux"] as const)("requests with jobs on %s", (backend) =
     await expect(add({ request: "req-nope" })).rejects.toBeInstanceOf(NotFoundError);
   });
 
+  it("adds a link to a closed request without moving the time it was closed", () => {
+    const req = rt.harness.requests.create({ title: "r" });
+    req.updatedAt = 5;
+    rt.harness.requests.link(req.id, "pr:acme/app#7");
+    expect(req.updatedAt).toBeGreaterThan(5);
+    rt.harness.requests.close(req.id, "done");
+    req.updatedAt = 5;
+    const save = vi.spyOn(rt.harness.store, "scheduleSave");
+    rt.harness.requests.link(req.id, "pr:acme/app#8");
+    expect(req).toMatchObject({ updatedAt: 5, links: [{ ref: "acme/app#7" }, { ref: "acme/app#8" }] });
+    expect(save).toHaveBeenCalled();
+  });
+
   it("gives work in a request without a source no other ticket", async () => {
     boss.source = { kind: "jira", ref: "PROJ-1" };
     const req = rt.harness.requests.create({ title: "Upgrade CI", fromWorkspace: boss.id });
