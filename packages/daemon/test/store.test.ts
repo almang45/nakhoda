@@ -119,6 +119,7 @@ describe("DataStore", () => {
       settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true },
       watches: [],
       requests: [{ id: "req-1" }],
+      closed: [],
       errorsTracked: true,
     });
   });

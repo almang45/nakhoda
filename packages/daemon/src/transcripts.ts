@@ -17,6 +17,7 @@ const MAX_SNIPPETS = 3;
 const MAX_COUNTED_OCCURRENCES = 50;
 
 const FILE_PATTERN = /^([A-Za-z0-9_-]{1,64})\.txt$/;
+const CHAT_FILE_PATTERN = /^([A-Za-z0-9_-]{1,64})\.chat\.json$/;
 const HEADER_PREFIX = "# nakhoda-transcript ";
 
 // CSI (incl. private modes), OSC (BEL or ST terminated), DCS/PM/APC strings, and two-byte ESC sequences (Fp/Fe, e.g. ESC = or ESC 7).
@@ -139,6 +140,47 @@ export class TranscriptStore {
     await writeFileAtomic(file, `${HEADER_PREFIX}${JSON.stringify(header)}\n${body}\n`, { mode: 0o600 });
     await this.prune();
     return file;
+  }
+
+  private chatFileFor(workspaceId: string): string {
+    return this.fileFor(workspaceId).replace(/\.txt$/, ".chat.json");
+  }
+
+  /** The chat as the UI showed it, kept while its closed workspace can be reopened. */
+  async saveChat(workspaceId: string, messages: ChatMessage[]): Promise<void> {
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    await writeFileAtomic(this.chatFileFor(workspaceId), JSON.stringify(messages), { mode: 0o600 });
+  }
+
+  /** Null when there is none, or none that can be read. */
+  async loadChat(workspaceId: string): Promise<ChatMessage[] | null> {
+    try {
+      const read = await readRegularFile(this.chatFileFor(workspaceId), Number.MAX_SAFE_INTEGER);
+      const messages: unknown = read && JSON.parse(read.text);
+      return Array.isArray(messages) ? messages : null;
+    } catch (err) {
+      logEvent("warn", "transcripts", "chat_unreadable", { workspaceId, error: errorMessage(err) });
+      return null;
+    }
+  }
+
+  /** `keep` is asked right before each delete: a workspace may be closing meanwhile. Files not newer than `keepUntil` stay. */
+  async pruneChats(keep: (workspaceId: string) => boolean, keepUntil: number): Promise<void> {
+    const entries = await fs.readdir(this.dir).catch((err: unknown) => {
+      if (errorCode(err) === "ENOENT") return [];
+      throw err;
+    });
+    for (const entry of entries) {
+      const id = CHAT_FILE_PATTERN.exec(entry)?.[1];
+      if (!id || keep(id)) continue;
+      const file = path.join(this.dir, entry);
+      const { mtimeMs } = await fs.stat(file).catch((err: unknown) => {
+        // Deleted by another prune.
+        if (errorCode(err) === "ENOENT") return { mtimeMs: 0 };
+        throw err;
+      });
+      if (mtimeMs > keepUntil && !keep(id)) await unlinkIfPresent(file);
+    }
   }
 
   /** Serialized so concurrent saves never race each other's deletes. */

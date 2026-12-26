@@ -594,14 +594,11 @@ export class AgentHierarchy {
   // ---- Lifecycle ----
 
   /**
-   * Removes ws and, depth-first, every descendant not started with --outlive-parent; those are
-   * re-parented to null instead. Exit notes to parents removed in the same cascade are skipped.
+   * Removes ws and, depth-first, every descendant not started with --outlive-parent; those become
+   * roots when `removeOne` calls orphanChildren. Exit notes to parents removed in the same cascade are skipped.
    */
   async removeTree(root: Workspace, removeOne: (ws: Workspace) => Promise<void>): Promise<void> {
     const doomed = closingTree(root, this.host.workspaces());
-    for (const ws of doomed) {
-      for (const child of childrenOf(ws.id, this.host.workspaces())) if (child.outliveParent) this.orphan(child);
-    }
     for (const ws of doomed) this.dying.add(ws.id);
     this.evaluateWaiters();
 
@@ -625,11 +622,15 @@ export class AgentHierarchy {
     if (failures.length > 0) throw new Error(`Failed to remove ${failures.join("; ")}`);
   }
 
-  private orphan(child: Workspace): void {
-    const formerParentId = child.parentId;
-    child.parentId = null;
-    logEvent("info", "hierarchy", "orphan_reparented", { workspaceId: child.id, name: child.name, formerParentId });
-    this.host.touch(child);
+  /** For the step that removes the parent from the state, so that no saved state has one without the other. */
+  orphanChildren(parentId: string): string[] {
+    const children = childrenOf(parentId, this.host.workspaces());
+    for (const child of children) {
+      child.parentId = null;
+      logEvent("info", "hierarchy", "orphan_reparented", { workspaceId: child.id, name: child.name, formerParentId: parentId });
+      this.host.touch(child);
+    }
+    return children.map((c) => c.id);
   }
 
   private forget(id: string): void {

@@ -13,6 +13,7 @@ import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
 import {
   type AgentEngine,
@@ -52,6 +53,8 @@ import {
   type JobSession,
   type ResumeInfo,
   type ClaudeBgLink,
+  type ClosedWorkspace,
+  type ReopenResult,
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
@@ -61,6 +64,7 @@ import {
   parseOrchestratorCommand,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
+import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
@@ -95,7 +99,7 @@ import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, p
 import { assertWorkdirsExist, dropLostOrchestrator, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
-import { gitTopLevel, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
+import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
 import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
@@ -161,6 +165,8 @@ function skippedNote(result: RollbackResult): string {
 
 // Live tmux scrollback is snapshotted at most this often, so a session that dies still leaves a transcript.
 const TRANSCRIPT_SNAPSHOT_MS = 120_000;
+// A closed workspace's Claude gets this long to stop before its session counts as open elsewhere.
+const CLOSE_SETTLE_MS = 10_000;
 
 function tmuxSessionNameFor(workspaceId: string): string {
   return `jd-${workspaceId.slice(-6)}`;
@@ -298,6 +304,8 @@ export class NakhodaHarness {
   private readonly backgroundAttaches = new Set<string>();
   /** Claude sessions a Resume or a job's round is about to run. */
   private readonly resuming = new Set<string>();
+  /** Removals under way by workspace id: nothing starts an agent there any more, and a second close waits for the first. */
+  private readonly closing = new Map<string, Promise<string | undefined>>();
   readonly agentStatus: AgentStatusService;
   readonly hierarchy: AgentHierarchy;
   readonly spaces: SpaceService;
@@ -465,6 +473,7 @@ export class NakhodaHarness {
 
   async init(): Promise<void> {
     await this.store.init();
+    await this.pruneChats();
     await this.keymap.load();
     this.keymap.watch();
     const legacySessions = await this.tmux.adoptLegacySocket();
@@ -832,6 +841,7 @@ export class NakhodaHarness {
       schedules: s.schedules,
       ops: this.opsCache,
       keymap: this.keymap.current(),
+      closed: s.closed,
     };
   }
 
@@ -1012,7 +1022,7 @@ export class NakhodaHarness {
     let blind: boolean | undefined;
     if (id === undefined) {
       const target = await this.resumeTarget(ws);
-      if (!("id" in target)) throw new ValidationError(target.reason);
+      if (!("id" in target)) throw target.open ? new SessionOpenError(target.reason) : new ValidationError(target.reason);
       id = target.id;
       blind = target.unchecked;
     } else {
@@ -1020,7 +1030,7 @@ export class NakhodaHarness {
       if (!found.candidates?.some((c) => c.id === id)) throw new ValidationError("That Claude session is not one this workspace can resume");
       blind = found.unchecked;
     }
-    if (blind && !unchecked) throw new ValidationError("Could not check whether that Claude session is open elsewhere");
+    if (blind && !unchecked) throw new SessionUncheckedError();
     // No await from here to the claim: a launch checked at the same time may have started or recorded it meanwhile.
     // An older workspace may still name the recorded session: a job's next round continues it in a newer one.
     const recorded = this.store
@@ -1061,7 +1071,7 @@ export class NakhodaHarness {
   }
 
   /** The recorded session `--resume` can continue, or why it cannot; `unchecked` when it may be open elsewhere, `reason` when it is not the last one. */
-  private async resumeTarget(ws: Workspace): Promise<{ id: string; unchecked?: true; reason?: string } | { reason: string }> {
+  private async resumeTarget(ws: Workspace): Promise<{ id: string; unchecked?: true; reason?: string } | { reason: string; open?: true }> {
     if (ws.herdr) return { reason: "This terminal is attached to a session that runs elsewhere" };
     const hand = await this.usableHand(ws);
     const target = resumedByHand(ws, hand);
@@ -1084,7 +1094,7 @@ export class NakhodaHarness {
     if (!isResumableSessionId(id)) return none;
     const reason = await this.resumeBlocked(target, id);
     if (reason) return { reason };
-    if (listed?.running.has(id)) return { reason: "The Claude session is open in another terminal or in the background" };
+    if (listed?.running.has(id)) return { reason: "The Claude session is open in another terminal or in the background", open: true };
     return { id, ...refused, ...(listed ? {} : { unchecked: true }) };
   }
 
@@ -1285,17 +1295,18 @@ export class NakhodaHarness {
 
   /**
    * Why an engine may not run in a space, by `settings.engineSpaces`; undefined when it may. The one decision behind every
-   * launch, message, resume and move. `moveId` is what the user can move to the right space.
+   * launch, message, resume and move. `moveId` is what the user can move to the right space, null when there is nothing to move.
    * Plain `claude` counts as the account it really runs on, so resolve the default account first.
    */
-  private engineRefusal(engine: AgentEngine, spaceId: string | null | undefined, opts: { moveId?: string; configDir?: string } = {}): EngineSpaceError | undefined {
+  private engineRefusal(engine: AgentEngine, spaceId: string | null | undefined, opts: { moveId?: string | null; configDir?: string } = {}): EngineSpaceError | undefined {
     const limit = engineLimit(engine, this.store.getState().settings.engineSpaces, opts.configDir);
     if (!limit || (spaceId && limit.spaceIds.includes(spaceId))) return undefined;
     const space = this.spaceById(spaceId);
     const allowed = limit.spaceIds.flatMap((id) => this.spaceById(id)?.name ?? []);
     const what = limit.name === engine ? engine : `${engine} (the account of ${limit.name})`;
     const where = space ? `in space "${space.name}"` : "without a space";
-    const move = opts.moveId ? `move it with: nakhoda space move ${opts.moveId} "${allowed[0]}"` : "choose that space instead";
+    const choose = opts.moveId === null ? "allow it there in Settings first" : "choose that space instead";
+    const move = opts.moveId ? `move it with: nakhoda space move ${opts.moveId} "${allowed[0]}"` : choose;
     return new EngineSpaceError(
       allowed.length > 0
         ? `${what} may not run ${where}, only in ${allowed.map((n) => `"${n}"`).join(", ")}; ${move}`
@@ -1309,9 +1320,10 @@ export class NakhodaHarness {
     return this.engineRefusal(ws.engine, spaceId, { configDir, moveId: this.treeRoot(ws) });
   }
 
-  /** Only the root of a tree can be moved to another space. */
-  private treeRoot(ws: Workspace): string {
-    return ancestorIds(ws, this.store.getState().workspaces).at(-1) ?? ws.id;
+  /** Only the root of a tree can be moved to another space; null for a workspace that is not open yet. */
+  private treeRoot(ws: Workspace): string | null {
+    const { workspaces } = this.store.getState();
+    return ancestorIds(ws, workspaces).at(-1) ?? (workspaces.includes(ws) ? ws.id : null);
   }
 
   /**
@@ -1701,7 +1713,7 @@ export class NakhodaHarness {
     // A request without a source is work of its own: the parent's ticket is not its ticket.
     const source = opts.source ?? (request ?? parent)?.source;
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
-    const moveId = opts.jobId ?? opts.scheduleId ?? (parent ? this.treeRoot(parent) : undefined);
+    const moveId = opts.jobId ?? opts.scheduleId ?? (parent ? (this.treeRoot(parent) ?? undefined) : undefined);
     if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space, moveId)) };
     // An attach or resume must keep the config dir that holds the session, so the default-account pin is skipped.
     const engine =
@@ -1904,6 +1916,8 @@ export class NakhodaHarness {
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
     if (this.stopped) throw new Error("Nakhoda is shutting down");
+    // Closed during the awaits above: the turn would belong to no workspace, next to a reopened one on the same session.
+    this.assertNotClosed(ws);
     // Again: the space or the limit may have changed during the awaits above.
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
@@ -2358,9 +2372,8 @@ export class NakhodaHarness {
     return serialized(`terminal:${ws.id}`, () => this.launchTerminalSession(ws, launch, picked, unchecked));
   }
 
-  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch, picked: string | undefined, unchecked: boolean): Promise<TerminalSession> {
-    // Closed while this launch was waiting for its turn: a new session would belong to no workspace.
-    if (this.findWorkspace(ws.id) !== ws) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
+  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch, picked: string | undefined, unchecked: boolean, claimed?: string): Promise<TerminalSession> {
+    this.assertNotClosed(ws);
     if (ws.backend === "chat") {
       throw new ValidationError("Chat workspaces have no terminal; open them in the chat view");
     }
@@ -2379,7 +2392,7 @@ export class NakhodaHarness {
     const replacesShell = alive && Boolean(phase) && ws.engine !== "shell" && (launch === "agent" || launch === "resume");
     let created = false;
     if (!alive || replacesShell) {
-      const sessionId = launch === "resume" && !ws.herdr ? await this.claimSession(ws, picked, unchecked) : undefined;
+      const sessionId = claimed ?? (launch === "resume" && !ws.herdr ? await this.claimSession(ws, picked, unchecked) : undefined);
       try {
         created = await this.startTerminalSession(ws, { sessionName, launch, sessionId, replacesShell });
       } finally {
@@ -2396,6 +2409,15 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
     }
     return { sessionName, created };
+  }
+
+  /** Also while it is closing: whatever starts after the close stopped its agent would belong to no workspace. */
+  private isClosed(ws: Workspace): boolean {
+    return this.closing.has(ws.id) || this.findWorkspace(ws.id) !== ws;
+  }
+
+  private assertNotClosed(ws: Workspace): void {
+    if (this.isClosed(ws)) throw new ValidationError(`${workspaceLabel(ws)} was closed`);
   }
 
   /** (Re)creates the tmux session; false when tmux already had one. */
@@ -2440,12 +2462,18 @@ export class NakhodaHarness {
     // Set before its first hook arrives: a round sent meanwhile must not go into it.
     ws.sessionUnused = (launch === "agent" && isClaudeEngine(ws.engine) && Boolean(this.recordedSession(ws))) || undefined;
     this.keptAfterExit.delete(ws.id);
+    this.assertNotClosed(ws);
     const created = await this.tmux.ensureSession({
       sessionName,
       cwd,
       command,
       sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
     });
+    if (this.isClosed(ws)) {
+      // The close may have looked for the session before tmux had it.
+      await this.tmux.killSession(sessionName);
+      this.assertNotClosed(ws);
+    }
     if (!created) return false;
     // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
     if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
@@ -2506,11 +2534,26 @@ export class NakhodaHarness {
       const warning = await this.removeSingleWorkspace(w);
       if (warning) warnings.push(w.id === ws.id ? warning : `${workspaceLabel(w)}: ${warning}`);
     });
-    return warnings.length > 0 ? { ok: true, warning: warnings.join("; ") } : { ok: true };
+    const record = this.store.getState().closed.find((c) => c.id === ws.id);
+    return {
+      ok: true,
+      ...(record && !record.worktreeGone ? { reopenable: true } : {}),
+      ...(warnings.length > 0 ? { warning: warnings.join("; ") } : {}),
+    };
   }
 
   /** Returns a warning when git cleanup left something behind (a dirty worktree that was kept). */
-  private async removeSingleWorkspace(ws: Workspace): Promise<string | undefined> {
+  private removeSingleWorkspace(ws: Workspace): Promise<string | undefined> {
+    const underWay = this.closing.get(ws.id);
+    if (underWay) return underWay;
+    // Closed on its own while the cascade that wanted it was busy with another one.
+    if (this.findWorkspace(ws.id) !== ws) return Promise.resolve(undefined);
+    const removal = this.closeWorkspace(ws).finally(() => this.closing.delete(ws.id));
+    this.closing.set(ws.id, removal);
+    return removal;
+  }
+
+  private async closeWorkspace(ws: Workspace): Promise<string | undefined> {
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     if (ws.backend === "tmux" && ws.externalRef) {
@@ -2535,6 +2578,9 @@ export class NakhodaHarness {
     this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
     const session = await this.sessionOf(ws);
+    const reopenable = canReopen(ws) && (await this.hasSavedSession(ws));
+    // Before the state drops them: a daemon killed in between has them in one place or the other.
+    if (reopenable) await this.saveClosedChat(ws);
     const state = this.store.getState();
     const job = state.jobs.find((j) => j.workspaceId === ws.id);
     if (job) {
@@ -2543,19 +2589,232 @@ export class NakhodaHarness {
     }
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
+    const pinned = this.orchestrator() === ws;
+    const childIds = this.hierarchy.orphanChildren(ws.id);
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
+    const record: ClosedWorkspace | undefined = reopenable
+      ? { ...closedFields(ws), id: ws.id, closedAt: Date.now(), ...(pinned ? { pinned: true } : {}), childIds }
+      : undefined;
+    if (record) state.closed = [record, ...state.closed].slice(0, MAX_CLOSED_WORKSPACES);
     if (dropLostOrchestrator(state.settings, state.workspaces)) this.emitOrchestrator();
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
+    if (record) this.emitClosed();
 
     const worktreeInUse = (): boolean =>
       state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path) ||
       // A round being launched has no workspace yet.
       state.jobs.some((j) => j.status === "in_progress" && j.workspaceId !== ws.id && j.worktreeInfo?.path === ws.worktree?.path);
-    const warning = await releaseWorkspaceGit(ws, { worktreeInUse });
+    // Under the lock of a reopen, which has to see what is left; both are queued now, so none comes in between.
+    const released = serialized(`closed:${ws.id}`, async () => {
+      const left = await releaseWorkspaceGit(ws, { worktreeInUse });
+      if (record?.worktree && (await this.worktreeGone(record.worktree))) {
+        record.worktreeGone = true;
+        this.store.scheduleSave();
+        this.emitClosed();
+      }
+      return left;
+    });
+    if (record) {
+      serialized(`closed:${ws.id}`, () => this.settleClosed(ws)).catch((err: unknown) => {
+        logEvent("warn", "harness", "closed_not_settled", { workspaceId: ws.id, error: errorMessage(err) });
+      });
+    }
+    const warning = await released;
     if (warning) this.notify(`${workspaceLabel(ws)}: worktree kept`, warning, "warning");
     if (ws.worktree) this.refreshWorktreeBoard();
     return warning;
+  }
+
+  /** Claude writes a transcript with the first message; a session without one cannot be resumed. */
+  private async hasSavedSession(ws: Workspace): Promise<boolean> {
+    const { handSession: hand } = ws;
+    if (hand && (await hasClaudeTranscript(backgroundEngine(hand.account), hand.id))) return true;
+    return isResumableSessionId(ws.sessionId) && (await this.hasTranscript(ws, ws.sessionId));
+  }
+
+  /** False when git cannot say: the workspace is closed already, and a reopen asks again. */
+  private async worktreeGone(worktree: WorkspaceWorktree): Promise<boolean> {
+    try {
+      return !(await isRegisteredWorktree(worktree));
+    } catch (err) {
+      logEvent("warn", "harness", "closed_worktree_unchecked", { path: worktree.path, error: errorMessage(err) });
+      return false;
+    }
+  }
+
+  private emitClosed(): void {
+    this.emit({ type: "closed_updated", closed: this.store.getState().closed });
+  }
+
+  /** The state keeps no conversation of a closed workspace; a failed save must not block the removal. */
+  private async saveClosedChat(ws: Workspace): Promise<void> {
+    if (ws.backend !== "chat") return;
+    await this.transcripts.saveChat(ws.id, ws.messages).catch((err: unknown) => {
+      logEvent("warn", "harness", "closed_chat_save_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    });
+  }
+
+  /** Waits for a turn that was cut to stop, and keeps what it still said. */
+  private async settleClosed(ws: Workspace): Promise<void> {
+    const busy = this.chat.isRunning(ws.id);
+    const until = Date.now() + CLOSE_SETTLE_MS;
+    while (this.chat.isRunning(ws.id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
+    if (this.stopped) return;
+    if (busy) await this.saveClosedChat(ws);
+    await this.pruneChats();
+  }
+
+  /** Only once the state on disk no longer names them: a failed save keeps them all. */
+  private async pruneChats(): Promise<void> {
+    const kept = (id: string): boolean => {
+      const { closed, workspaces } = this.store.getState();
+      return closed.some((c) => c.id === id) || workspaces.some((w) => w.id === id);
+    };
+    try {
+      await this.store.flush();
+      await this.transcripts.pruneChats(kept, await this.store.damagedStateAt());
+    } catch (err) {
+      logEvent("warn", "harness", "closed_chats_prune_failed", { error: errorMessage(err) });
+    }
+  }
+
+  private closedWorkspace(ref: string): ClosedWorkspace {
+    const { closed } = this.store.getState();
+    const record = closed.find((c) => c.id === ref) ?? closed.find((c) => c.name.toLowerCase() === ref.toLowerCase());
+    if (!record) throw new ValidationError(`Not in the recently closed list (already reopened?): ${ref}`);
+    return record;
+  }
+
+  /** Opens a closed workspace again as a new one that continues its Claude session. Starts no Claude turn. */
+  async reopenWorkspace(ref: string, unchecked = false): Promise<ReopenResult> {
+    const { id } = this.closedWorkspace(ref);
+    return serialized(`closed:${id}`, () => this.reopenClosed(this.closedWorkspace(id), unchecked));
+  }
+
+  private async reopenClosed(record: ClosedWorkspace, unchecked: boolean): Promise<ReopenResult> {
+    // A launch the close came in between of notices only at its next step, and holds the session until then.
+    await serialized(`terminal:${record.id}`, () => Promise.resolve());
+    if (this.chat.isRunning(record.id)) throw new ValidationError(`${record.name} is still stopping; try again in a moment`);
+    if (record.worktree && (record.worktreeGone || !(await isRegisteredWorktree(record.worktree)))) {
+      throw new ValidationError(`The worktree of ${record.name} was removed and is not restored: ${record.worktree.path}`);
+    }
+    const now = Date.now();
+    const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
+    const ws: Workspace = {
+      ...closedFields(record),
+      id,
+      ...(record.backend === "tmux" ? { externalRef: tmuxSessionNameFor(id) } : {}),
+      status: "idle",
+      activity: "Ready",
+      unread: 0,
+      needsAttention: false,
+      createdAt: now,
+      updatedAt: now,
+      usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+      messages: [],
+    };
+    this.placeReopened(ws, record);
+    const warnings: string[] = [];
+    if (record.backend === "chat") {
+      const messages = await this.transcripts.loadChat(record.id);
+      if (messages) ws.messages = messages;
+      else warnings.push("Its chat history is missing here; Claude still has the conversation");
+    }
+    const session = await this.claimClosed(ws, record, unchecked);
+    try {
+      // No await until it is in the state: from then on it is found by whoever wants the same session.
+      warnings.push(...this.placeReopened(ws, record));
+      const { workspaces } = this.store.getState();
+      const holder = workspaces.find((w) => this.recordedSession(w) === session);
+      if (holder) throw new ValidationError(`The Claude session continues in "${workspaceLabel(holder)}"`);
+      this.takeBack(record, ws, warnings);
+      const launched = serialized(`terminal:${ws.id}`, async () => {
+        // On disk before the terminal starts, so that a killed daemon knows whose it is.
+        await this.store.flush();
+        if (ws.backend === "tmux") await this.launchTerminalSession(ws, "resume", undefined, unchecked, session);
+      });
+      await launched.catch((err: unknown) => {
+        logEvent("error", "harness", "reopened_not_started", { workspaceId: ws.id, error: errorMessage(err) });
+        this.store.saveNow();
+        warnings.push(`It is open again, but not everything worked: ${errorMessage(err)}`);
+      });
+    } finally {
+      this.resuming.delete(session);
+    }
+    await this.pruneChats();
+    logEvent("info", "harness", "workspace_reopened", { workspaceId: ws.id, closedId: record.id, backend: ws.backend });
+    return { workspace: ws, warnings };
+  }
+
+  /** Right after a close its own Claude may still be stopping, which is no reason to refuse. */
+  private async claimClosed(ws: Workspace, record: ClosedWorkspace, unchecked: boolean): Promise<string> {
+    for (;;) {
+      try {
+        return await this.claimSession(ws, undefined, unchecked);
+      } catch (err) {
+        if (!(err instanceof SessionOpenError) || this.stopped || Date.now() - record.closedAt > CLOSE_SETTLE_MS) throw err;
+      }
+      await delay(500, undefined, { ref: false });
+    }
+  }
+
+  /** Puts it where it was as far as that still exists, and says what does not; throws when it may not run there. */
+  private placeReopened(ws: Workspace, record: ClosedWorkspace): string[] {
+    const lost: string[] = [];
+    const { workspaces, jobs, crew } = this.store.getState();
+    const used = record.worktree?.path;
+    if (used && (workspaces.some((w) => w.worktree?.path === used) || jobs.some((j) => j.status === "in_progress" && j.worktreeInfo?.path === used))) {
+      throw new ValidationError(`The worktree of ${record.name} is used by another agent now: ${used}`);
+    }
+    ws.parentId = null;
+    ws.spaceId = this.spaceById(record.spaceId)?.id ?? null;
+    if (record.parentId) {
+      try {
+        const parent = this.hierarchy.resolveParent(record.parentId);
+        ws.parentId = parent.id;
+        ws.spaceId = parent.spaceId ?? null;
+      } catch (err) {
+        if (!(err instanceof HierarchyError)) throw err;
+        logEvent("info", "harness", "reopened_without_parent", { workspaceId: ws.id, error: err.message });
+        lost.push(err instanceof ParentGoneError ? "Its parent is closed, so it has none" : `It has no parent now: ${err.message}`);
+      }
+    }
+    if (record.spaceId && ws.spaceId !== record.spaceId) {
+      lost.push(ws.spaceId ? "It is in the space of its parent now" : "Its space was deleted, so it is in none");
+    }
+    if (record.crewId && !crew.some((c) => c.id === record.crewId)) {
+      ws.crewId = undefined;
+      lost.push("Its crew member was removed, so it has none");
+    }
+    this.assertEngineAllowed(this.workspaceRefusal(ws), { closedId: record.id });
+    return lost;
+  }
+
+  /** Lists the reopened workspace in place of its record, with what pointed to it, in one step. */
+  private takeBack(record: ClosedWorkspace, ws: Workspace, warnings: string[]): void {
+    const state = this.store.getState();
+    state.workspaces.unshift(ws);
+    state.closed = state.closed.filter((c) => c !== record);
+    for (const other of state.closed) {
+      // Reopened before its parent, which takes it back once it is open again.
+      if (other.id === record.parentId && !other.childIds.includes(record.id)) other.childIds.push(record.id);
+      if (other.parentId === record.id) other.parentId = ws.id;
+      other.childIds = other.childIds.map((id) => (id === record.id ? ws.id : id));
+    }
+    this.emit({ type: "workspace_updated", workspace: ws });
+    // One with a parent was given it since, and the pinned Orchestrator has none.
+    const pinnedId = this.orchestrator()?.id;
+    for (const w of state.workspaces) if (record.childIds.includes(w.id) && !w.parentId && w.id !== pinnedId) w.parentId = record.id;
+    this.moveReferences(record, ws);
+    if (record.pinned && !state.settings.orchestrator && !ws.parentId) {
+      state.settings.orchestrator = { workspaceId: ws.id };
+      this.emitOrchestrator();
+    } else if (record.pinned) {
+      warnings.push("Another workspace is the pinned Orchestrator now, so this one is not pinned");
+    }
+    this.emitClosed();
+    if (ws.worktree) this.refreshWorktreeBoard();
   }
 
   /** What a later workspace needs to continue this one's conversation. */
@@ -2601,7 +2860,7 @@ export class NakhodaHarness {
   }
 
   /** Points everything that names the old workspace at the new one, in one step so nothing is routed to neither. */
-  private moveReferences(old: Workspace, ws: Workspace): void {
+  private moveReferences(old: Pick<Workspace, "id">, ws: Workspace): void {
     const { workspaces, requests, schedules, jobs } = this.store.getState();
     // A child that asked for the round is now the new workspace's parent; it cannot be its child too.
     const above = ancestorIds(ws, workspaces);
@@ -2612,7 +2871,10 @@ export class NakhodaHarness {
     }
     for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
     for (const j of jobs) if (j.parentId === old.id) j.parentId = ws.id;
-    for (const s of schedules) if (s.targetWorkspaceId && this.findWorkspace(s.targetWorkspaceId)?.id === old.id) s.targetWorkspaceId = ws.id;
+    for (const s of schedules) {
+      if (s.targetWorkspaceId && (s.targetWorkspaceId === old.id || this.findWorkspace(s.targetWorkspaceId)?.id === old.id)) s.targetWorkspaceId = ws.id;
+      if (s.runWorkspaceId === old.id) s.runWorkspaceId = ws.id;
+    }
     this.emitJobs();
     this.emitSchedules();
   }
