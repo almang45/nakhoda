@@ -541,7 +541,64 @@ describe("reopening closed workspaces", () => {
     await waitFor(() => expect(shown()).toEqual(["a again"]));
     expect(vi.mocked(api.reopenWorkspace).mock.calls).toEqual([["a", false]]);
     expect(screen.queryByText("Closed a")).toBeNull();
-    expect(screen.getByText("Its chat history is missing here")).toBeTruthy();
+    expect(screen.getByText("Its chat history is missing here").className).not.toContain("line-clamp");
+  });
+
+  it("sends one request for two clicks before the button is disabled", async () => {
+    start([record("lead")]);
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed (1)" }));
+    vi.mocked(api.reopenWorkspace).mockResolvedValueOnce(back);
+    const button = screen.getByRole("button", { name: "Reopen lead" });
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(api.reopenWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  it("says how many agents closed with it", async () => {
+    render(<App />);
+    const tree = [ws("a"), ws("kid", { parentId: "a" }), ws("deep", { parentId: "kid" }), ws("stays", { parentId: "a", outliveParent: true })];
+    FakeSocket.last?.emit(snapshot(tree, []));
+    vi.mocked(api.deleteWorkspace).mockResolvedValueOnce({ ok: true, reopenable: true });
+    await closeActive();
+    expect(await screen.findByText(/2 agents under it closed too/)).toBeTruthy();
+  });
+
+  it("shows the reopened workspace when the space filter changed meanwhile", async () => {
+    render(<App />);
+    FakeSocket.last?.emit({ ...snapshot([ws("a"), ws("b", { spaceId: "sp-1" })], [work]), closed: [record("lead")] });
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed (1)" }));
+    let answer = (_: typeof back): void => undefined;
+    vi.mocked(api.reopenWorkspace).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "Reopen lead" }));
+    press(window, { ctrlKey: true, key: "1", code: "Digit1" });
+    FakeSocket.last?.emit({ type: "workspace_updated", workspace: back.workspace });
+    expect(shown()).toEqual(["b"]);
+    await act(async () => answer(back));
+    expect(shown()).toEqual(["a again"]);
+  });
+
+  it("keeps the question of a refusal for its own time, not that of the close before it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      start();
+      vi.mocked(api.deleteWorkspace).mockResolvedValueOnce({ ok: true, reopenable: true });
+      const close = { altKey: true, shiftKey: true, key: "W", code: "KeyW" };
+      press(window, close);
+      press(window, close);
+      await act(async () => undefined);
+      act(() => void vi.advanceTimersByTime(12_000));
+      refuse("Could not check", "session_unchecked");
+      fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+      await act(async () => undefined);
+      act(() => void vi.advanceTimersByTime(14_000));
+      expect(screen.getByRole("button", { name: "Reopen anyway" })).toBeTruthy();
+      act(() => void vi.advanceTimersByTime(2_000));
+      expect(screen.queryByRole("button", { name: "Reopen anyway" })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers nothing after closing what cannot be reopened", async () => {
@@ -587,5 +644,19 @@ describe("reopening closed workspaces", () => {
     FakeSocket.last?.emit({ type: "closed_updated", closed: [] });
     palette();
     expect(screen.queryByRole("option", { name: /Reopen a closed workspace/ })).toBeNull();
+  });
+
+  it("says so when one is picked in the palette while another is being reopened", async () => {
+    start([record("lead"), record("other")]);
+    const pick = (name: RegExp) => {
+      press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+      fireEvent.click(screen.getByRole("option", { name: /Reopen a closed workspace/ }));
+      fireEvent.click(screen.getByRole("option", { name }));
+    };
+    vi.mocked(api.reopenWorkspace).mockReturnValueOnce(new Promise(() => undefined));
+    pick(/^lead/);
+    pick(/^other/);
+    expect(await screen.findByText("Another workspace is still being reopened")).toBeTruthy();
+    expect(api.reopenWorkspace).toHaveBeenCalledTimes(1);
   });
 });

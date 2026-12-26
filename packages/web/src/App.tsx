@@ -587,8 +587,10 @@ export function App() {
   };
 
   const pushToast = (toast: Omit<UiToast, "timestamp">, ttlMs = 5000) => {
-    setToasts((prev) => [{ ...toast, timestamp: Date.now() }, ...prev].slice(0, 4));
-    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== toast.id)), ttlMs);
+    const added: UiToast = { ...toast, timestamp: Date.now() };
+    setToasts((prev) => [added, ...prev].slice(0, 4));
+    // Not by id: a later toast may have taken it over, with its own time to live.
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t !== added)), ttlMs);
   };
 
   const setOrchestrator = (w: Workspace | null) => {
@@ -598,13 +600,20 @@ export function App() {
   };
 
   const reopens = useInFlight();
-  const reopenWorkspace = (id: string, unchecked = false) =>
-    reopens.run(id, async () => {
+  // A reopen can take seconds, in which the space filter may change.
+  const openLatest = useRef(openWorkspace);
+  const reopenWorkspace = async (id: string, unchecked = false) => {
+    // Only the palette gets here: the buttons are disabled meanwhile.
+    if (reopens.pending !== null) {
+      pushToast({ id: `reopen-busy-${Date.now()}`, title: "Another workspace is still being reopened", body: "Try again when it is open.", level: "warning" });
+      return;
+    }
+    await reopens.run(id, async () => {
       // The offer made on close, or the question below: answered now.
       setToasts((prev) => prev.filter((t) => t.id !== `closed-${id}`));
       try {
         const { workspace, warnings } = await api.reopenWorkspace(id, unchecked);
-        openWorkspace(workspace);
+        openLatest.current(workspace);
         if (warnings.length > 0) {
           pushToast({ id: `reopened-${workspace.id}`, title: `Reopened ${workspace.name}, with something missing`, body: warnings.join(". "), level: "warning" }, REOPEN_TOAST_MS);
         }
@@ -614,14 +623,20 @@ export function App() {
         pushToast({ id: `closed-${id}`, title: "Could not reopen workspace", body, level: "error", reopen }, REOPEN_TOAST_MS);
       }
     });
+  };
 
   const [confirmClose, setConfirmClose] = useState<{ id: string; impact: string } | null>(null);
+  const countClosingUnder = (id: string): number =>
+    workspaces.filter((w) => w.parentId === id && !w.outliveParent).reduce((n, w) => n + 1 + countClosingUnder(w.id), 0);
   const closeWorkspace = async (id: string, force = false) => {
     const ws = workspaces.find((w) => w.id === id);
+    const under = countClosingUnder(id);
     try {
       const { reopenable } = await api.deleteWorkspace(id, force);
       if (!reopenable) return;
-      pushToast({ id: `closed-${id}`, title: `Closed ${ws ? workspaceLabel(ws) : id}`, body: "Its Claude session is kept.", level: "info", reopen: { id } }, REOPEN_TOAST_MS);
+      const others = `${under} ${under === 1 ? "agent" : "agents"} under it closed too; reopen them one by one from Recently closed.`;
+      const body = under > 0 ? `Its Claude session is kept. ${others}` : "Its Claude session is kept.";
+      pushToast({ id: `closed-${id}`, title: `Closed ${ws ? workspaceLabel(ws) : id}`, body, level: "info", reopen: { id } }, REOPEN_TOAST_MS);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if ((err as { code?: string }).code === "orchestrator_pinned") setConfirmClose({ id, impact: message });
@@ -701,6 +716,7 @@ export function App() {
   const reopenable = closed.filter((c) => !c.worktreeGone);
   const focusedWs = nav === "workspace" ? workspaces.find((w) => w.id === focusedId) : undefined;
   useEffect(() => {
+    openLatest.current = openWorkspace;
     actionCtx.current = {
       moveWorkspace,
       jumpToUrgent,
@@ -1282,8 +1298,8 @@ export function App() {
               <Bell className="h-3.5 w-3.5 text-indigo-400" />
               {t.title}
             </div>
-            {/* The reason of a refusal has to be readable in full. */}
-            <p className={`mt-0.5 text-[11px] text-slate-400 ${t.id.startsWith("closed-") ? "" : "line-clamp-2"}`}>{t.body}</p>
+            {/* The reason of a refusal and what a reopen lost have to be readable in full. */}
+            <p className={`mt-0.5 text-[11px] text-slate-400 ${/^(closed|reopened)-/.test(t.id) ? "" : "line-clamp-2"}`}>{t.body}</p>
             {t.reopen && (
               <button
                 type="button"
