@@ -221,6 +221,29 @@ describe("App keymap (Linux defaults)", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
+  it("keeps shortcuts and the cursor away from the workspaces behind the close confirmation", async () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    vi.mocked(api.deleteWorkspace).mockRejectedValueOnce(Object.assign(new Error("It costs."), { code: "orchestrator_pinned" }));
+    const closeChord = () => press(window, { altKey: true, shiftKey: true, key: "W", code: "KeyW" });
+    closeChord();
+    closeChord();
+    const cancel = within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" });
+
+    press(window, { ctrlKey: true, shiftKey: true, key: "}", code: "BracketRight" });
+    press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+    expect(shown()).toEqual(["a"]);
+    expect(screen.queryByRole("combobox")).toBeNull();
+    // The workspace behind it is removed elsewhere: the next one shown does not take the cursor either.
+    FakeSocket.last?.emit({ type: "workspace_removed", id: "a" });
+    expect(shown()).toEqual(["b"]);
+    expect(document.activeElement).toBe(cancel);
+
+    closeChord();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(api.deleteWorkspace).toHaveBeenCalledTimes(1);
+  });
+
   it("applies keymap.json from the snapshot and live updates without a restart", () => {
     render(<App />);
     FakeSocket.last?.emit({ ...snapshot([ws("a"), ws("b")], []), keymap: { bindings: { "ctrl-j": "workspace.next", "alt-down": null }, issues: [] } });
