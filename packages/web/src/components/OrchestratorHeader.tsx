@@ -8,9 +8,9 @@ import { childStatusSummary, descendantsOf, workspaceLabel } from "../workspaceT
 function TeamSummary({ team, direct, onOpen }: Readonly<{ team: Workspace[]; direct: Workspace[]; onOpen?: (id: string) => void }>) {
   const waits = (w: Workspace) => w.needsAttention || w.status === "blocked";
   const waiting = team.filter(waits);
-  // Not the sidebar's one mark for both: unread text asks for no decision.
+  // Each of these once: a failed chat needs attention too. Unread text, unlike in the sidebar, asks for no decision.
   const unread = team.filter((w) => w.unread > 0 && !waits(w));
-  const failed = team.filter((w) => w.status === "error").length;
+  const failed = team.filter((w) => w.status === "error" && !waits(w)).length;
   const working = team.filter((w) => w.status === "working").length;
   const parts = [
     { text: `${waiting.length} ${waiting.length === 1 ? "needs" : "need"} you`, count: waiting.length, first: waiting[0], color: "font-medium text-orange-300" },
@@ -100,7 +100,8 @@ export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onC
             <section
               id={menuId}
               aria-label="Orchestrator menu"
-              className="absolute right-4 top-full z-30 -mt-1 flex w-64 max-w-[calc(100%-2rem)] flex-col items-start gap-2.5 rounded-lg border border-slate-700 bg-[#121826] p-3 shadow-2xl"
+              // Over the toasts (z-50), but under what is opened over the menu.
+              className={`${onTop ? "z-[60]" : "z-30"} absolute right-4 top-full -mt-1 flex w-64 max-w-[calc(100%-2rem)] flex-col items-start gap-2.5 rounded-lg border border-slate-700 bg-[#121826] p-3 shadow-2xl`}
             >
               <span className="max-w-full truncate rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
                 {workspace.engine}

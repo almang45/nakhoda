@@ -450,6 +450,23 @@ describe("App spaces", () => {
     expect(await screen.findByText("Could not move workspace")).toBeTruthy();
   });
 
+  it("takes the toast of a failed move away again", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(api.moveWorkspaceToSpace).mockRejectedValueOnce(new Error("child agent"));
+      render(<App />);
+      FakeSocket.last?.emit(snapshot([ws("a")], [work]));
+      fireEvent.contextMenu(within(sidebar()).getByText("a"));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.getByText("Could not move workspace")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(5000));
+      expect(screen.queryByText("Could not move workspace")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the pinned Orchestrator and its children on top, in the order Alt+Down walks", async () => {
     window.localStorage.setItem("nakhoda.expandedTrees", '["lead"]');
     window.localStorage.setItem("nakhoda.collapsedSpaces", '["none"]');

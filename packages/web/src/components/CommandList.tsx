@@ -4,6 +4,9 @@ import { useEscape } from "../escape";
 
 type Command = (typeof ORCHESTRATOR_COMMANDS)[number];
 
+/** Claude's own commands that one of ours starts with: their Enter is not ours to complete. */
+const CLAUDE_COMMANDS: ReadonlySet<string> = new Set(["/review"]);
+
 const usage = (c: Command): string => (c.args ? `/${c.name} ${c.args}` : `/${c.name}`);
 
 /** The Orchestrator's commands that match what is typed, as a list over the message box. Picking one fills it in. */
@@ -33,10 +36,10 @@ export function useCommandList(enabled: boolean, input: string, setInput: (text:
     if (!open || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return false;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       setActive((current + (e.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length);
-    } else if (e.key === "Tab" || (e.key === "Enter" && input !== `/${shown[current].name}`)) {
+    } else if (e.key === "Tab" || (e.key === "Enter" && input !== `/${shown[current].name}` && !CLAUDE_COMMANDS.has(input))) {
       pick(shown[current]);
     } else {
-      // Also Enter on a command typed in full: it is sent.
+      // Also Enter on a command typed in full, ours or Claude's: it is sent.
       return false;
     }
     e.preventDefault();
@@ -107,10 +110,11 @@ export function CommandButtons({ disabled, onSend }: Readonly<{ disabled: boolea
       {ORCHESTRATOR_COMMANDS.filter((c) => QUICK.has(c.name)).map((c) => (
         <button
           key={c.name}
-          disabled={disabled}
+          // Not `disabled`, which drops the keyboard focus. The pane ignores a click while it sends.
+          aria-disabled={disabled}
           onClick={() => onSend(`/${c.name}`)}
           title={c.description}
-          className="rounded border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
+          className="rounded border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 hover:bg-slate-700 aria-disabled:opacity-40"
         >
           /{c.name}
         </button>

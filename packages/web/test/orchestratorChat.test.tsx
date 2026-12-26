@@ -196,6 +196,20 @@ describe("the header of the Orchestrator chat", () => {
     expect(screen.getByTitle("1 error · 1 working").textContent).toBe("1 error · 1 working");
   });
 
+  it("counts a failed child that needs the user once", () => {
+    show([under("a", { status: "error", needsAttention: true }), under("b", { status: "working" })]);
+    expect(screen.getByTitle("1 needs you · 1 working")).toBeTruthy();
+  });
+
+  it("puts the open menu over the toasts, but not over what is opened on top of it", async () => {
+    show([]);
+    fireEvent.click(menuButton());
+    expect(menu()!.className).toContain("z-[60]");
+    fireEvent.click(screen.getByText("Changes"));
+    await screen.findByRole("region", { name: "Changes" });
+    expect(menu()!.className).not.toContain("z-[60]");
+  });
+
   it("sums up a team at rest, and says nothing without one", () => {
     show([under("a", { status: "done" }), under("b"), under("deep", { parentId: "b" })]);
     expect(screen.getByText("2 children · 1 done · 1 idle")).toBeTruthy();
@@ -365,7 +379,7 @@ describe("finding the commands", () => {
     expect(options()).toHaveLength(5);
   });
 
-  it.each(["hello", "/compact", "/status", "/statusline", "and /"])("leaves the Enter of %j alone", async (text) => {
+  it.each(["hello", "/compact", "/status", "/statusline", "/review", "and /"])("leaves the Enter of %j alone", async (text) => {
     render(<ChatPane workspace={chat([])} orchestrator />);
     type(text);
     press("Enter");
@@ -391,13 +405,18 @@ describe("finding the commands", () => {
     expect((await screen.findByRole("alert")).textContent).toBe("no daemon");
     let accept = (): void => undefined;
     vi.mocked(api.sendMessage).mockReturnValueOnce(new Promise((resolve) => (accept = () => resolve(undefined as never))));
-    const jobs = screen.getByRole<HTMLButtonElement>("button", { name: "/jobs" });
-    fireEvent.click(screen.getByRole("button", { name: "/reviews" }));
+    const jobs = screen.getByRole("button", { name: "/jobs" });
+    const reviews = screen.getByRole<HTMLButtonElement>("button", { name: "/reviews" });
+    fireEvent.click(reviews);
     expect(screen.queryByRole("alert")).toBeNull();
     // Only one is sent at a time, and the buttons say so.
-    expect(jobs.disabled).toBe(true);
+    expect(jobs.getAttribute("aria-disabled")).toBe("true");
+    // A disabled button would lose the keyboard focus.
+    expect(reviews.disabled).toBe(false);
+    fireEvent.click(jobs);
+    expect(sent()).toEqual(["/status", "/reviews"]);
     await act(async () => accept());
-    expect(jobs.disabled).toBe(false);
+    expect(jobs.getAttribute("aria-disabled")).toBe("false");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "/jobs" }));
     });
