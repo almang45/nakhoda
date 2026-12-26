@@ -11,20 +11,21 @@ export function useCommandList(enabled: boolean, input: string, setInput: (text:
   const listId = useId();
   const [active, setActive] = useState(0);
   const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  const [closedBy, setClosedBy] = useState<"escape" | "pick" | null>(null);
   // Closed until the next command is started.
-  if (dismissed && !input.startsWith("/")) setDismissed(false);
+  if (closedBy && !input.startsWith("/")) setClosedBy(null);
 
-  const typed = enabled && focused && !dismissed ? /^\/(\S*)$/.exec(input) : null;
+  const typed = enabled && focused && !closedBy ? /^\/(\S*)$/.exec(input) : null;
   // By their start only: a looser match would take the Enter of commands that are Claude's.
   const shown = typed ? ORCHESTRATOR_COMMANDS.filter((c) => c.name.startsWith(typed[1])) : [];
   const open = shown.length > 0;
   const current = Math.min(active, shown.length - 1);
-  useEscape(open, () => setDismissed(true));
+  // Passive: it lies over its own pane only, not over the web page in a side panel.
+  useEscape(open, () => setClosedBy("escape"), false, true);
 
   const pick = (c: Command) => {
     setInput(c.args ? `/${c.name} ` : `/${c.name}`);
-    setDismissed(true);
+    setClosedBy("pick");
   };
 
   /** True when the list took the key. */
@@ -69,7 +70,15 @@ export function useCommandList(enabled: boolean, input: string, setInput: (text:
   );
 
   return {
-    list,
+    list: enabled && (
+      <>
+        {/* A message box has no expanded state to tell a screen reader. */}
+        <span aria-live="polite" className="sr-only">
+          {open && `${shown.length} ${shown.length === 1 ? "command" : "commands"}, choose with the arrow keys`}
+        </span>
+        {list}
+      </>
+    ),
     onKeyDown,
     /** For the message box the list belongs to. */
     inputProps: enabled
@@ -81,22 +90,27 @@ export function useCommandList(enabled: boolean, input: string, setInput: (text:
           "aria-activedescendant": open ? `${listId}-${current}` : undefined,
         } as const)
       : {},
-    onInput: () => setActive(0),
+    onInput: () => {
+      setActive(0);
+      // Changing what was picked is looking for another one.
+      if (closedBy === "pick") setClosedBy(null);
+    },
   };
 }
 
 const QUICK: ReadonlySet<Command["name"]> = new Set(["status", "reviews", "jobs"]);
 
 /** One click for the commands that need no argument. */
-export function CommandButtons({ onSend }: Readonly<{ onSend: (text: string) => void }>) {
+export function CommandButtons({ disabled, onSend }: Readonly<{ disabled: boolean; onSend: (text: string) => void }>) {
   return (
     <div className="mb-2 flex flex-wrap gap-1.5">
       {ORCHESTRATOR_COMMANDS.filter((c) => QUICK.has(c.name)).map((c) => (
         <button
           key={c.name}
+          disabled={disabled}
           onClick={() => onSend(`/${c.name}`)}
           title={c.description}
-          className="rounded border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 hover:bg-slate-700"
+          className="rounded border border-slate-700/80 bg-slate-800/70 px-2 py-0.5 font-mono text-[11px] text-slate-300 hover:bg-slate-700 disabled:opacity-40"
         >
           /{c.name}
         </button>

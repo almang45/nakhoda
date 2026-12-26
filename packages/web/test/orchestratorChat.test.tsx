@@ -18,6 +18,12 @@ globalThis.ResizeObserver = class {
 
 const { api } = await import("../src/api");
 const { ChatPane } = await import("../src/components/ChatPane");
+const { useEscape } = await import("../src/escape");
+
+/** Stands for the web page of a side panel, which is hidden while something covers it. */
+function SidePage() {
+  return <div>{useEscape(true, () => undefined, false, true) ? "page shown" : "page hidden"}</div>;
+}
 
 afterEach(() => {
   cleanup();
@@ -39,7 +45,7 @@ const chat = (messages: Array<Partial<ChatMessage>>, over: Partial<Workspace> = 
 
 describe("commands in the Orchestrator chat", () => {
   const type = (text: string) => {
-    const box = screen.getByPlaceholderText(/lead/);
+    const box = screen.getByRole("textbox", { name: "Message lead" });
     fireEvent.change(box, { target: { value: text } });
     fireEvent.keyDown(box, { key: "Enter" });
   };
@@ -58,6 +64,13 @@ describe("commands in the Orchestrator chat", () => {
     type("/status");
     expect(api.sendMessage).not.toHaveBeenCalled();
     expect(screen.getByPlaceholderText("lead is working… (Stop it or wait to send)")).toBeTruthy();
+  });
+
+  it("does not let a long name push the hint about commands out of the box", () => {
+    const { rerender } = render(<ChatPane workspace={chat([], { status: "working" })} orchestrator />);
+    expect(screen.getByPlaceholderText("The Orchestrator is working… (Stop it or wait to send; / commands work now)")).toBeTruthy();
+    rerender(<ChatPane workspace={chat([])} orchestrator />);
+    expect(screen.getByPlaceholderText("Message the Orchestrator… (Enter to send, Shift+Enter newline, / for commands)")).toBeTruthy();
   });
 
   it("marks only the daemon's own answers, and renders them sanitized", () => {
@@ -143,7 +156,7 @@ describe("the header of the Orchestrator chat", () => {
   const menu = () => screen.queryByRole("region", { name: "Orchestrator menu" });
   const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
 
-  it("counts every workspace under it, and only those, as the sidebar does", () => {
+  it("counts every workspace under it, and only those", () => {
     const open = vi.fn();
     show(
       [
@@ -164,14 +177,27 @@ describe("the header of the Orchestrator chat", () => {
 
   it("opens the first of several that need the user", () => {
     const open = vi.fn();
-    show([under("a"), under("b", { unread: 1 }), under("c", { needsAttention: true })], {}, { onOpenWorkspace: open });
-    expect(screen.queryByText(/working/)).toBeNull();
+    show([under("a"), under("b", { status: "blocked", unread: 1 }), under("c", { needsAttention: true })], {}, { onOpenWorkspace: open });
+    expect(screen.queryByText(/working|unread/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "2 need you" }));
     expect(open).toHaveBeenCalledWith("b");
   });
 
+  it("counts children that only wrote something apart from those that wait", () => {
+    const open = vi.fn();
+    show([under("a", { unread: 3 }), under("b", { unread: 1 }), under("c", { needsAttention: true })], {}, { onOpenWorkspace: open });
+    expect(screen.getByRole("button", { name: "1 needs you" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "2 unread" }));
+    expect(open).toHaveBeenCalledWith("a");
+  });
+
+  it("shows a failed child also while others work", () => {
+    show([under("a", { status: "working" }), under("b", { status: "error" })]);
+    expect(screen.getByTitle("1 error · 1 working").textContent).toBe("1 error · 1 working");
+  });
+
   it("sums up a team at rest, and says nothing without one", () => {
-    show([under("a", { status: "done" }), under("b")]);
+    show([under("a", { status: "done" }), under("b"), under("deep", { parentId: "b" })]);
     expect(screen.getByText("2 children · 1 done · 1 idle")).toBeTruthy();
     cleanup();
     show([]);
@@ -204,6 +230,28 @@ describe("the header of the Orchestrator chat", () => {
     escape();
     expect(menu()).toBeNull();
     expect(document.activeElement).toBe(menuButton());
+  });
+
+  it("keeps a view opened from the menu on a click beside it", async () => {
+    show([]);
+    fireEvent.click(menuButton());
+    fireEvent.click(screen.getByText("Changes"));
+    await screen.findByRole("region", { name: "Changes" });
+    fireEvent.pointerDown(screen.getByRole("textbox"));
+    expect(screen.getByRole("region", { name: "Changes" })).toBeTruthy();
+    await act(async () => escape());
+    fireEvent.pointerDown(screen.getByRole("textbox"));
+    expect(menu()).toBeNull();
+  });
+
+  it("leaves the web page in a side panel visible under the menu, but not under a view opened from it", async () => {
+    render(<SidePage />);
+    show([]);
+    fireEvent.click(menuButton());
+    expect(screen.getByText("page shown")).toBeTruthy();
+    fireEvent.click(screen.getByText("Changes"));
+    await screen.findByRole("region", { name: "Changes" });
+    expect(screen.getByText("page hidden")).toBeTruthy();
   });
 
   it("closes the menu on a click elsewhere", () => {
@@ -245,7 +293,7 @@ describe("finding the commands", () => {
     expect(box().getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
     type("/re");
     expect(options()).toEqual(["/reviews", "/request <id>"]);
-    for (const text of ["", "see /", "/status now", "/compact"]) {
+    for (const text of ["", "see /", "/status now", "/compact", "/tatus"]) {
       type(text);
       expect(options()).toEqual([]);
     }
@@ -281,6 +329,27 @@ describe("finding the commands", () => {
     type("/");
     fireEvent.click(screen.getByText("/request <id>"));
     expect(box().value).toBe("/request ");
+  });
+
+  it("opens again when what was picked is changed", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    type("/rev");
+    press("Tab");
+    expect(options()).toEqual([]);
+    type("/");
+    expect(options()).toHaveLength(5);
+  });
+
+  it("tells a screen reader that it opened, and leaves the web page in a side panel visible", () => {
+    render(<SidePage />);
+    const { container } = render(<ChatPane workspace={chat([])} orchestrator />);
+    const said = container.querySelector("[aria-live=polite]")!;
+    expect(said.textContent).toBe("");
+    type("/re");
+    expect(said.textContent).toBe("2 commands, choose with the arrow keys");
+    expect(screen.getByText("page shown")).toBeTruthy();
+    type("/rev");
+    expect(said.textContent).toBe("1 command, choose with the arrow keys");
   });
 
   it("closes on Escape until the next command is started", () => {
@@ -320,8 +389,15 @@ describe("finding the commands", () => {
     vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error("no daemon"));
     fireEvent.click(screen.getByRole("button", { name: "/status" }));
     expect((await screen.findByRole("alert")).textContent).toBe("no daemon");
+    let accept = (): void => undefined;
+    vi.mocked(api.sendMessage).mockReturnValueOnce(new Promise((resolve) => (accept = () => resolve(undefined as never))));
+    const jobs = screen.getByRole<HTMLButtonElement>("button", { name: "/jobs" });
     fireEvent.click(screen.getByRole("button", { name: "/reviews" }));
-    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Only one is sent at a time, and the buttons say so.
+    expect(jobs.disabled).toBe(true);
+    await act(async () => accept());
+    expect(jobs.disabled).toBe(false);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "/jobs" }));
     });
@@ -355,7 +431,7 @@ describe("a running turn of the Orchestrator", () => {
     const { rerender } = render(<ChatPane workspace={chat(asked, { status: "working" })} orchestrator />);
     const region = screen.getByRole("status");
     expect(region.textContent).toBe("The Orchestrator is working");
-    expect(screen.getByText("42s")).toBeTruthy();
+    expect(screen.getByText("42s").textContent).toBe("Running for 42s");
     act(() => void vi.advanceTimersByTime(60_000));
     expect(screen.getByText("1m 42s")).toBeTruthy();
     expect(region.textContent).toBe("The Orchestrator is working");

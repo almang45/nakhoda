@@ -125,6 +125,8 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
   };
   const commands = useCommandList(orchestrator, input, setInput);
   const state = orchestrator ? turnState(workspace) : null;
+  // Its name is its title, which can be long enough to push the hints out of the box.
+  const shortName = orchestrator ? "The Orchestrator" : workspace.name;
 
   useAgentLinks(transcriptRef, (href) => {
     const view = sideViewFor(href);
@@ -315,7 +317,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
               {sendError}
             </div>
           )}
-          {orchestrator && <CommandButtons onSend={(text) => void send(text, false)} />}
+          {orchestrator && <CommandButtons disabled={sending} onSend={(text) => void send(text, false)} />}
           <div className="relative flex items-end gap-2">
             {commands.list}
             <textarea
@@ -339,8 +341,8 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
               rows={2}
               placeholder={
                 running
-                  ? `${workspace.name} is working… (Stop it or wait to send${orchestrator ? "; / commands work now" : ""})`
-                  : `Message ${workspace.name}… (Enter to send, Shift+Enter newline${orchestrator ? ", / for commands" : ""})`
+                  ? `${shortName} is working… (Stop it or wait to send${orchestrator ? "; / commands work now" : ""})`
+                  : `Message ${orchestrator ? "the Orchestrator" : workspace.name}… (Enter to send, Shift+Enter newline${orchestrator ? ", / for commands" : ""})`
               }
               className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />

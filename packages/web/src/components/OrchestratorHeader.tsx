@@ -1,29 +1,40 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { Workspace } from "@nakhoda/shared";
 import { Bot, FolderOpen, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEscape } from "../escape";
-import { needsYou } from "../spaceView";
 import { childStatusSummary, descendantsOf, workspaceLabel } from "../workspaceTree";
 
-/** What the workspaces under the Orchestrator do, counted as the sidebar counts them. */
-function TeamSummary({ team, onOpen }: Readonly<{ team: Workspace[]; onOpen?: (id: string) => void }>) {
+/** What the workspaces under the Orchestrator do; what waits for the user comes first, where a narrow pane still shows it. */
+function TeamSummary({ team, direct, onOpen }: Readonly<{ team: Workspace[]; direct: Workspace[]; onOpen?: (id: string) => void }>) {
+  const waits = (w: Workspace) => w.needsAttention || w.status === "blocked";
+  const waiting = team.filter(waits);
+  // Not the sidebar's one mark for both: unread text asks for no decision.
+  const unread = team.filter((w) => w.unread > 0 && !waits(w));
+  const failed = team.filter((w) => w.status === "error").length;
   const working = team.filter((w) => w.status === "working").length;
-  const waiting = team.filter(needsYou);
+  const parts = [
+    { text: `${waiting.length} ${waiting.length === 1 ? "needs" : "need"} you`, count: waiting.length, first: waiting[0], color: "font-medium text-orange-300" },
+    { text: `${unread.length} unread`, count: unread.length, first: unread[0], color: "font-medium text-sky-300" },
+    { text: `${failed} ${failed === 1 ? "error" : "errors"}`, count: failed, color: "text-rose-300" },
+    { text: `${working} working`, count: working, color: "" },
+  ].filter((p) => p.count > 0);
   if (team.length === 0) return null;
-  if (working === 0 && waiting.length === 0) return <span className="min-w-0 truncate text-[11px] text-slate-500">{childStatusSummary(team)}</span>;
+  const all = parts.length > 0 ? parts.map((p) => p.text).join(" · ") : childStatusSummary(direct);
   return (
-    <span className="flex shrink-0 items-center gap-1 text-[11px] text-slate-400">
-      {working > 0 && <span>{working} working</span>}
-      {working > 0 && waiting.length > 0 && <span>·</span>}
-      {waiting.length > 0 && (
-        <button
-          onClick={() => onOpen?.(waiting[0].id)}
-          title={`Open ${workspaceLabel(waiting[0])}`}
-          className="rounded font-medium text-orange-300 hover:underline"
-        >
-          {waiting.length} {waiting.length === 1 ? "needs" : "need"} you
-        </button>
-      )}
+    <span title={all} className="min-w-0 truncate text-[11px] text-slate-400">
+      {parts.length === 0 && all}
+      {parts.map(({ text, first, color }, i) => (
+        <Fragment key={text}>
+          {i > 0 && " · "}
+          {first ? (
+            <button onClick={() => onOpen?.(first.id)} title={`Open ${workspaceLabel(first)}`} className={`rounded hover:underline ${color}`}>
+              {text}
+            </button>
+          ) : (
+            <span className={color}>{text}</span>
+          )}
+        </Fragment>
+      ))}
     </span>
   );
 }
@@ -44,30 +55,36 @@ export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onC
   const menuId = useId();
   const menu = useRef<HTMLDivElement | null>(null);
   const button = useRef<HTMLButtonElement | null>(null);
-  useEscape(open, () => {
+  const close = () => {
     setOpen(false);
     button.current?.focus();
-  });
+  };
+  // Passive: the menu stays inside its pane, so the web page in a side panel need not make room for it.
+  const onTop = useEscape(open, close, false, true);
   useEffect(() => {
-    if (!open) return;
+    // The changes or checkpoints view opened from the menu closes with it, so a click beside that view must not close the menu.
+    if (!onTop) return;
     const onPointerDown = (e: PointerEvent) => {
-      // The changes and checkpoints views opened from the menu are inside it too.
       if (e.target instanceof Node && !menu.current?.contains(e.target)) setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+  }, [onTop]);
 
   return (
-    <div className="flex items-center gap-2.5 border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
+    <div className="relative flex items-center gap-2.5 border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
       <Bot className="h-4 w-4 shrink-0 text-indigo-400" />
-      <span title={workspaceLabel(workspace)} className="min-w-8 truncate font-semibold text-slate-100">
+      <span title={workspaceLabel(workspace)} className="min-w-8 shrink-[999] truncate font-semibold text-slate-100">
         {workspaceLabel(workspace)}
       </span>
-      <TeamSummary team={descendantsOf(workspaces, workspace.id)} onOpen={onOpenWorkspace} />
+      <TeamSummary
+        team={descendantsOf(workspaces, workspace.id)}
+        direct={workspaces.filter((w) => w.parentId === workspace.id)}
+        onOpen={onOpenWorkspace}
+      />
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {stop}
-        <div ref={menu} className="relative">
+        <div ref={menu}>
           <button
             ref={button}
             onClick={() => setOpen(!open)}
@@ -83,7 +100,7 @@ export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onC
             <section
               id={menuId}
               aria-label="Orchestrator menu"
-              className="absolute right-0 top-full z-30 mt-1.5 flex w-64 flex-col items-start gap-2.5 rounded-lg border border-slate-700 bg-[#121826] p-3 shadow-2xl"
+              className="absolute right-4 top-full z-30 -mt-1 flex w-64 max-w-[calc(100%-2rem)] flex-col items-start gap-2.5 rounded-lg border border-slate-700 bg-[#121826] p-3 shadow-2xl"
             >
               <span className="max-w-full truncate rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
                 {workspace.engine}

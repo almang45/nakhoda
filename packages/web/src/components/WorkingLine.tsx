@@ -30,7 +30,13 @@ function Elapsed({ since }: Readonly<{ since: number }>) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  return <span className="font-mono text-slate-500">{formatElapsed(now - since)}</span>;
+  // Relative: it holds the hidden text, which would otherwise stretch the page from inside the scrolled transcript.
+  return (
+    <span className="relative font-mono text-slate-500">
+      <span className="sr-only">Running for </span>
+      {formatElapsed(now - since)}
+    </span>
+  );
 }
 
 /** The end of the transcript while a turn runs. The pane announces `state` itself: the seconds here must not be read out. */
