@@ -48,6 +48,11 @@ export function splitPinned(rows: WorkspaceTreeRow[], id: string | undefined): {
   return { pinned: rows.slice(start, end), rest: [...rows.slice(0, start), ...rows.slice(end)] };
 }
 
+/** Every workspace below `id`, in sidebar order. */
+export function descendantsOf(list: Workspace[], id: string): Workspace[] {
+  return splitPinned(flattenWorkspaceTree(list), id).pinned.slice(1).map((r) => r.workspace);
+}
+
 /** The workspace to show when none was picked: child agents are hidden by default, so a root comes first. */
 export function firstRoot(list: Workspace[]): Workspace | undefined {
   return list.find((w) => !w.parentId) ?? list[0];

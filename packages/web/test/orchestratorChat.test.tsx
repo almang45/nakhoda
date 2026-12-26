@@ -1,8 +1,14 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChildNoteKind, Workspace } from "@nakhoda/shared";
 
-vi.mock("../src/api", () => ({ api: { sendMessage: vi.fn(async () => undefined) } }));
+vi.mock("../src/api", () => ({
+  api: {
+    sendMessage: vi.fn(async () => undefined),
+    interruptWorkspace: vi.fn(async () => undefined),
+    getChanges: vi.fn(async () => ({ isRepo: false, files: [] })),
+  },
+}));
 
 // jsdom has no layout; chatTranscript.test.tsx covers the scrolling.
 globalThis.ResizeObserver = class {
@@ -124,5 +130,255 @@ describe("notes from children", () => {
     render(<ChatPane workspace={chat([message])} workspaces={[kid]} />);
     expect(screen.queryByLabelText("Ready for review: kid")).toBeNull();
     expect(screen.getByText(/\[from kid\] Job ready/)).toBeTruthy();
+  });
+});
+
+describe("the header of the Orchestrator chat", () => {
+  const under = (id: string, over: Partial<Workspace> = {}) => chat([], { id, name: id, parentId: "ws-1", unread: 0, ...over });
+  const show = (workspaces: Workspace[], over: Partial<Workspace> = {}, props: { onOpenWorkspace?: (id: string) => void; onDelete?: () => void } = {}) => {
+    const lead = chat([], { title: "A lead with a long name", ...over });
+    return render(<ChatPane workspace={lead} orchestrator workspaces={[lead, ...workspaces]} {...props} />);
+  };
+  const menuButton = () => screen.getByRole("button", { name: "Orchestrator menu" });
+  const menu = () => screen.queryByRole("region", { name: "Orchestrator menu" });
+  const escape = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+  it("counts every workspace under it, and only those, as the sidebar does", () => {
+    const open = vi.fn();
+    show(
+      [
+        under("a", { status: "working" }),
+        under("b", { status: "working" }),
+        under("deep", { parentId: "b", status: "blocked" }),
+        under("read", { status: "done" }),
+        under("elsewhere", { parentId: null, status: "working", needsAttention: true }),
+      ],
+      { status: "working" },
+      { onOpenWorkspace: open }
+    );
+    expect(screen.getByText("A lead with a long name")).toBeTruthy();
+    expect(screen.getByText("2 working")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "1 needs you" }));
+    expect(open).toHaveBeenCalledWith("deep");
+  });
+
+  it("opens the first of several that need the user", () => {
+    const open = vi.fn();
+    show([under("a"), under("b", { unread: 1 }), under("c", { needsAttention: true })], {}, { onOpenWorkspace: open });
+    expect(screen.queryByText(/working/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 need you" }));
+    expect(open).toHaveBeenCalledWith("b");
+  });
+
+  it("sums up a team at rest, and says nothing without one", () => {
+    show([under("a", { status: "done" }), under("b")]);
+    expect(screen.getByText("2 children · 1 done · 1 idle")).toBeTruthy();
+    cleanup();
+    show([]);
+    expect(screen.queryByText(/child/)).toBeNull();
+  });
+
+  it("keeps the other controls in a menu, and Stop outside of it", () => {
+    show([], { status: "working", usage: { inputTokens: 10, outputTokens: 5, costUsd: 0 } });
+    expect(screen.queryByText("/repo")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(api.interruptWorkspace).toHaveBeenCalledWith("ws-1");
+    expect(menuButton().getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(menuButton());
+    expect(menuButton().getAttribute("aria-expanded")).toBe("true");
+    const inside = within(menu()!);
+    for (const text of ["claude", "/repo", "15 tok", "Changes", "Checkpoints"]) expect(inside.getByText(text)).toBeTruthy();
+    expect(inside.getByLabelText("Permission mode")).toBeTruthy();
+    expect(inside.queryByText(/^Close/)).toBeNull();
+  });
+
+  it("closes the menu with Escape after the view opened from it, and gives the focus back", async () => {
+    show([]);
+    fireEvent.click(menuButton());
+    fireEvent.click(screen.getByText("Changes"));
+    const changes = await screen.findByRole("region", { name: "Changes" });
+    fireEvent.pointerDown(changes);
+    await act(async () => escape());
+    expect(screen.queryByRole("region", { name: "Changes" })).toBeNull();
+    expect(menu()).toBeTruthy();
+    escape();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(menuButton());
+  });
+
+  it("closes the menu on a click elsewhere", () => {
+    show([]);
+    fireEvent.click(menuButton());
+    fireEvent.pointerDown(screen.getByRole("textbox"));
+    expect(menu()).toBeNull();
+  });
+
+  it("asks to close the workspace from the menu", () => {
+    const onDelete = vi.fn();
+    show([], {}, { onDelete });
+    fireEvent.click(menuButton());
+    fireEvent.click(screen.getByRole("button", { name: /^Close the Orchestrator/ }));
+    expect(onDelete).toHaveBeenCalledOnce();
+    expect(menu()).toBeNull();
+  });
+});
+
+describe("finding the commands", () => {
+  const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message lead" });
+  const type = (value: string) => {
+    act(() => box().focus());
+    fireEvent.change(box(), { target: { value } });
+  };
+  const press = (key: string, init: KeyboardEventInit = {}) => fireEvent.keyDown(box(), { key, ...init });
+  const options = () => {
+    const list = screen.queryByRole("listbox", { name: "Commands" });
+    return list ? within(list).getAllByRole("option").map((o) => o.firstChild!.textContent) : [];
+  };
+  const selected = () => document.getElementById(box().getAttribute("aria-activedescendant") ?? "")?.firstChild?.textContent;
+  const sent = () => vi.mocked(api.sendMessage).mock.calls.map(([, text]) => text);
+
+  it("lists them with a description on /, and filters while typing", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    type("/");
+    expect(options()).toEqual(["/status", "/reviews", "/jobs [crew]", "/request <id>", "/usage [today|month]"]);
+    expect(screen.getByText("Jobs in review with their result")).toBeTruthy();
+    expect(box().getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+    type("/re");
+    expect(options()).toEqual(["/reviews", "/request <id>"]);
+    for (const text of ["", "see /", "/status now", "/compact"]) {
+      type(text);
+      expect(options()).toEqual([]);
+    }
+  });
+
+  it("is walked with the arrow keys, and starts over with a new filter", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    type("/");
+    expect(selected()).toBe("/status");
+    press("ArrowUp");
+    expect(selected()).toBe("/usage [today|month]");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(selected()).toBe("/reviews");
+    type("/re");
+    expect(selected()).toBe("/reviews");
+  });
+
+  it.each(["Enter", "Tab"])("fills in the command with %s, and Enter then sends it", async (key) => {
+    render(<ChatPane workspace={chat([], { status: "working" })} orchestrator />);
+    type("/rev");
+    expect(press(key)).toBe(false);
+    expect(box().value).toBe("/reviews");
+    expect(options()).toEqual([]);
+    press("Enter", { repeat: true });
+    expect(sent()).toEqual([]);
+    press("Enter");
+    await waitFor(() => expect(sent()).toEqual(["/reviews"]));
+  });
+
+  it("leaves room for the argument of a command picked with the mouse", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    type("/");
+    fireEvent.click(screen.getByText("/request <id>"));
+    expect(box().value).toBe("/request ");
+  });
+
+  it("closes on Escape until the next command is started", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    type("/s");
+    press("Escape");
+    expect(options()).toEqual([]);
+    type("/st");
+    expect(options()).toEqual([]);
+    expect(press("Tab")).toBe(true);
+    type("");
+    type("/");
+    expect(options()).toHaveLength(5);
+  });
+
+  it.each(["hello", "/compact", "/status", "/statusline", "and /"])("leaves the Enter of %j alone", async (text) => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    type(text);
+    press("Enter");
+    await waitFor(() => expect(sent()).toEqual([text]));
+  });
+
+  it("sends and picks nothing while an IME composes", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    for (const text of ["\u306b\u307b\u3093", "/s"]) {
+      type(text);
+      press("Enter", { isComposing: true });
+      press("Enter", { keyCode: 229 });
+      expect(box().value).toBe(text);
+    }
+    expect(sent()).toEqual([]);
+  });
+
+  it("has a button for the common ones, which leaves the draft alone, also when it is refused", async () => {
+    render(<ChatPane workspace={chat([], { status: "working" })} orchestrator />);
+    type("a draft");
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error("no daemon"));
+    fireEvent.click(screen.getByRole("button", { name: "/status" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("no daemon");
+    fireEvent.click(screen.getByRole("button", { name: "/reviews" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "/jobs" }));
+    });
+    expect(sent()).toEqual(["/status", "/reviews", "/jobs"]);
+    expect(box().value).toBe("a draft");
+  });
+
+  it("changes nothing in other chats", () => {
+    render(<ChatPane workspace={chat([], { status: "working" })} onDelete={vi.fn()} />);
+    type("/");
+    expect(options()).toEqual([]);
+    expect(screen.queryByRole("button", { name: "/status" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Orchestrator menu" })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByText("/repo")).toBeTruthy();
+    expect(screen.getByTitle("Close workspace")).toBeTruthy();
+  });
+});
+
+describe("a running turn of the Orchestrator", () => {
+  afterEach(() => vi.useRealTimers());
+  const at = (h: number, m: number, s: number) => new Date(2026, 0, 1, h, m, s).getTime();
+  const asked = [
+    { role: "user" as const, content: "go", timestamp: at(9, 0, 0) },
+    { role: "user" as const, content: "/status", timestamp: at(9, 0, 30) },
+    { role: "system" as const, content: "Nothing", commandAnswer: true as const, timestamp: at(9, 0, 30) },
+  ];
+
+  it("shows for how long it works, without reading the seconds out", () => {
+    vi.useFakeTimers({ now: at(9, 0, 42) });
+    const { rerender } = render(<ChatPane workspace={chat(asked, { status: "working" })} orchestrator />);
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("The Orchestrator is working");
+    expect(screen.getByText("42s")).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(screen.getByText("1m 42s")).toBeTruthy();
+    expect(region.textContent).toBe("The Orchestrator is working");
+    act(() => void vi.advanceTimersByTime(3_600_000));
+    expect(screen.getByText("1h 01m")).toBeTruthy();
+    rerender(<ChatPane workspace={chat(asked, { status: "done" })} orchestrator />);
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("");
+    expect(screen.queryByText("1h 01m")).toBeNull();
+  });
+
+  it("says what it waits for instead", () => {
+    const approval = { id: "ap", toolName: "Bash", inputSummary: "", createdAt: 0, expiresAt: 1 };
+    const { rerender } = render(<ChatPane workspace={chat(asked, { status: "blocked", pendingApprovals: [approval] })} orchestrator />);
+    expect(screen.getByRole("status").textContent).toBe("The Orchestrator waits for your approval");
+    rerender(<ChatPane workspace={chat(asked, { status: "blocked", pendingApprovals: [{ ...approval, kind: "question", questions: [] }] })} orchestrator />);
+    expect(screen.getByRole("status").textContent).toBe("The Orchestrator waits for your answer");
+    expect(document.querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("leaves the time out when the message that started it is gone", () => {
+    render(<ChatPane workspace={chat([{ role: "assistant", content: "hm" }], { status: "working" })} orchestrator />);
+    expect(screen.getByRole("status").textContent).toBe("The Orchestrator is working");
+    expect(screen.queryByText(/^\d+[smh]/)).toBeNull();
   });
 });
