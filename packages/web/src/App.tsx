@@ -576,21 +576,17 @@ export function App() {
     setShowNew(true);
   };
 
-  const moveToSpace = (w: Workspace, spaceId: string | null) => {
-    api.moveWorkspaceToSpace(w.id, spaceId).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      setToasts((prev) => [
-        { id: `move-${w.id}-${Date.now()}`, title: "Could not move workspace", body: message, level: "error" as const, timestamp: Date.now() },
-        ...prev,
-      ].slice(0, 4));
-    });
-  };
-
   const pushToast = (toast: Omit<UiToast, "timestamp">, ttlMs = 5000) => {
     const added: UiToast = { ...toast, timestamp: Date.now() };
     setToasts((prev) => [added, ...prev.filter((t) => t.id !== added.id)].slice(0, 4));
     // Not by id: a later toast may have taken it over, with its own time to live.
     window.setTimeout(() => setToasts((prev) => prev.filter((t) => t !== added)), ttlMs);
+  };
+
+  const moveToSpace = (w: Workspace, spaceId: string | null) => {
+    api.moveWorkspaceToSpace(w.id, spaceId).catch((err: unknown) =>
+      pushToast({ id: `move-${w.id}-${Date.now()}`, title: "Could not move workspace", body: err instanceof Error ? err.message : String(err), level: "error" })
+    );
   };
 
   const setOrchestrator = (w: Workspace | null) => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatMessage } from "@nakhoda/shared";
 
-/** Fractional heights and a slightly careless scroll still count as the end. */
+/** A slightly careless scroll down still counts as the end; a small step up does not. */
 const END_MARGIN_PX = 40;
 
 /** Changes when a message arrives or grows; the count alone stays the same once the daemon drops old ones. */
@@ -19,11 +19,15 @@ export function useStickToEnd(messages: ChatMessage[], update: unknown) {
   /** What was newest when the reader left the end; null while they are there. */
   const [leftAt, setLeftAt] = useState<string | null>(null);
   const atEnd = leftAt === null;
+  /** Position and distance to the end when last measured. */
+  const last = useRef({ top: 0, gap: 0 });
 
   const scrollToEnd = useCallback(() => {
     const el = ref.current;
     // Not smooth: the positions on the way would read as scrolled away.
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    last.current = { top: el.scrollTop, gap: 0 };
   }, []);
 
   useLayoutEffect(() => {
@@ -43,8 +47,14 @@ export function useStickToEnd(messages: ChatMessage[], update: unknown) {
   const measure = () => {
     const el = ref.current;
     if (!el) return;
-    const end = el.scrollHeight - el.scrollTop - el.clientHeight <= END_MARGIN_PX;
-    setLeftAt((left) => (end ? null : (left ?? newest)));
+    const top = el.scrollTop;
+    const gap = el.scrollHeight - top - el.clientHeight;
+    const up = top < last.current.top;
+    // The browser also moves the position when text above grows; the end is then as far away as before.
+    const down = top > last.current.top && gap < last.current.gap;
+    last.current = { top, gap };
+    if (gap <= 1 || (down && gap <= END_MARGIN_PX)) setLeftAt(null);
+    else if (up || gap > END_MARGIN_PX) setLeftAt((left) => left ?? newest);
   };
 
   const toEnd = () => {

@@ -111,6 +111,40 @@ describe("scrolling a chat", () => {
     expect(scroller().scrollTop).toBe(1300);
   });
 
+  it("lets the reader leave the end in small steps", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    for (const top of [580, 560]) {
+      scrollTo(top);
+      rerender(<ChatPane workspace={chat([says("one")], { activity: `at ${top}` })} />);
+      expect(scroller().scrollTop).toBe(top);
+    }
+    // A step down that ends near the end follows again.
+    scrollTo(570);
+    rerender(<ChatPane workspace={chat([says("one")], { status: "working" })} />);
+    expect(scroller().scrollTop).toBe(1000);
+  });
+
+  it("measures a step up from where following had taken the reader", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    contentHeight = 1200;
+    rerender(<ChatPane workspace={chat([says("one, longer")])} />);
+    scrollTo(780);
+    rerender(<ChatPane workspace={chat([says("one, longer")], { status: "working" })} />);
+    expect(scroller().scrollTop).toBe(780);
+  });
+
+  it("does not take the browser keeping the position under growing text for a step down", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1100;
+    scrollTo(680);
+    rerender(<ChatPane workspace={chat([says("one")], { status: "working" })} />);
+    expect(scroller().scrollTop).toBe(680);
+  });
+
   it("keeps the end in view when the pane is resized, and the position of a reader elsewhere", () => {
     render(<ChatPane workspace={chat([says("one")])} />);
     paneHeight = 200;
