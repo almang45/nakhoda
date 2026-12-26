@@ -4,8 +4,11 @@ import type { ChatMessage, ChildNoteKind, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({ api: { sendMessage: vi.fn(async () => undefined) } }));
 
-// jsdom has no layout: ChatPane scrolls to the newest message on mount.
-Element.prototype.scrollIntoView = vi.fn();
+// jsdom has no layout; chatTranscript.test.tsx covers the scrolling.
+globalThis.ResizeObserver = class {
+  observe = vi.fn();
+  disconnect = vi.fn();
+} as unknown as typeof ResizeObserver;
 
 const { api } = await import("../src/api");
 const { ChatPane } = await import("../src/components/ChatPane");

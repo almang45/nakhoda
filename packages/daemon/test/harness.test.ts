@@ -715,6 +715,26 @@ describe("NakhodaHarness", () => {
       expect(ws.permissionMode).toBeUndefined();
     });
 
+    it("marks the tool call after which the user was asked, and no other", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude" });
+      harness.agentStatus.setViewerProbe(() => true);
+      await harness.sendMessage(ws.id, "go");
+      const { cb, opts } = lastTurn();
+      const ask = (opts as { onPermissionRequest?: PermissionRequestHandler }).onPermissionRequest!;
+      const call = (id: string) => cb.onMessage({ id, role: "tool", toolName: "Bash", content: "", timestamp: 1 });
+      cb.onUpdateWorkspace({ sessionId: "s1" });
+      call("t1");
+      call("t2");
+      for (const decision of ["always", null] as const) {
+        const reply = ask("Bash", { command: "make" }, new AbortController().signal);
+        if (decision) harness.agentStatus.decide(ws.id, ws.pendingApprovals![0].id, decision);
+        await expect(reply).resolves.toMatchObject({ behavior: "allow" });
+        // The second one is allowed without asking.
+        call("t3");
+      }
+      expect(ws.messages.filter((m) => m.asked).map((m) => m.id)).toEqual(["t2"]);
+    });
+
     it("refuses permission modes for tmux and non-Claude workspaces", async () => {
       const agy = await harness.createWorkspace({ engine: "agy" });
       expect(() => harness.setPermissionMode(agy.id, "plan")).toThrow(/Claude chat workspaces only/);
