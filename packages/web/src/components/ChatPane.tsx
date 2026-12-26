@@ -16,7 +16,7 @@ import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
 import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
-import { ToolCalls, groupToolCalls } from "./ToolCalls";
+import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
 import { useStickToEnd } from "../stickToEnd";
 
 interface Props {
@@ -98,6 +98,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
   };
   const { ref: transcriptRef, measure, toEnd, hasNew } = useStickToEnd(workspace.messages, workspace);
   const items = groupToolCalls(workspace.messages);
+  const growing = workspace.status === "working" ? lastOfTurn(items) : -1;
 
   const handleSend = async () => {
     const text = input.trim();
@@ -189,7 +190,16 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
 
         {/* Transcript */}
         <div className="relative min-h-0 flex-1">
-          <div ref={transcriptRef} onScroll={measure} tabIndex={-1} className="focus:outline-none h-full overflow-y-auto px-4 py-4 space-y-3">
+          <section
+            ref={transcriptRef}
+            aria-label="Messages"
+            // The keyboard scrolls it; a scroller with buttons or links in it gets no tab stop of its own.
+            tabIndex={0}
+            onScroll={measure}
+            // Toggle events do not bubble; captured, this also sees the <details> in an agent's answer. React has it, its types do not.
+            {...{ onToggleCapture: measure }}
+            className="h-full overflow-y-auto px-4 py-4 space-y-3 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500"
+          >
             {workspace.messages.length === 0 && (
               <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
                 <Bot className="h-10 w-10 mb-3 text-slate-700" />
@@ -202,9 +212,9 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
               </div>
             )}
 
-            {items.map((m) => {
+            {items.map((m, i) => {
               if (Array.isArray(m)) {
-                return <ToolCalls key={m[0].id} calls={m} running={workspace.status === "working" && m === items.at(-1)} onToggle={measure} />;
+                return <ToolCalls key={toolGroupKey(items, i)} calls={m} running={i === growing} />;
               }
 
               if (m.commandAnswer) {
@@ -249,7 +259,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
                 </div>
               );
             })}
-          </div>
+          </section>
           {hasNew && (
             <button
               onClick={() => {

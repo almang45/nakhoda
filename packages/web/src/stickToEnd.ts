@@ -14,7 +14,7 @@ function newestOf(messages: ChatMessage[]): string {
  * `update` is any value that changes with the content, such as the workspace the messages are from.
  */
 export function useStickToEnd(messages: ChatMessage[], update: unknown) {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const ref = useRef<HTMLElement | null>(null);
   const newest = newestOf(messages);
   /** What was newest when the reader left the end; null while they are there. */
   const [leftAt, setLeftAt] = useState<string | null>(null);
