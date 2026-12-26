@@ -1281,8 +1281,8 @@ export function App() {
         />
       )}
 
-      {/* Update card and toasts share one stack so neither covers the other */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-50 w-80 space-y-2 [&>*]:pointer-events-auto">
+      {/* Update card and toasts share one stack so neither covers the other. Under the headers: at the bottom it lay over the message box. */}
+      <div className="pointer-events-none fixed top-24 right-4 z-50 w-80 space-y-2 [&>*]:pointer-events-auto">
         {isDesktop() && <UpdateBanner />}
         {toasts.map((t) => (
           <div

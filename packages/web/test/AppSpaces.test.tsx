@@ -471,6 +471,15 @@ describe("App spaces", () => {
     expect(order()).toEqual(["a"]);
   });
 
+  it("shows toasts away from the message box at the bottom", () => {
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a")], []));
+    FakeSocket.last?.emit({ type: "toast", toast: { id: "t", title: "a finished", body: "", level: "success", workspaceId: "a", timestamp: 0 } });
+    const stack = screen.getByText("a finished").closest(".fixed")!;
+    expect(stack.className).toMatch(/\btop-/);
+    expect(stack.className).not.toMatch(/\bbottom-/);
+  });
+
   it("pins from the context menu and toasts a refusal", async () => {
     vi.mocked(api.setOrchestrator).mockRejectedValueOnce(new Error("plain shell"));
     render(<App />);

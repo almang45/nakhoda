@@ -16,6 +16,9 @@ import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
 import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
+import { CommandButtons, useCommandList } from "./CommandList";
+import { OrchestratorHeader } from "./OrchestratorHeader";
+import { WorkingLine, turnState } from "./WorkingLine";
 import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
 import { useStickToEnd } from "../stickToEnd";
 
@@ -100,93 +103,115 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
   const items = groupToolCalls(workspace.messages);
   const growing = workspace.status === "working" ? lastOfTurn(items) : -1;
 
-  const handleSend = async () => {
-    const text = input.trim();
-    if (!text || sending || mustWait) return;
+  const send = async (text: string, typed: boolean) => {
+    if (!text || sending) return;
     setSending(true);
     setSendError(null);
-    setInput("");
+    if (typed) setInput("");
     toEnd();
     try {
       await api.sendMessage(workspace.id, text);
     } catch (err) {
       // Give the text back so a refused send (e.g. turn still running) is not lost.
-      setInput(text);
+      if (typed) setInput(text);
       setSendError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
   };
 
+  const handleSend = () => {
+    if (!mustWait) void send(input.trim(), true);
+  };
+  const commands = useCommandList(orchestrator, input, setInput);
+  const state = orchestrator ? turnState(workspace) : null;
+  // Its name is its title, which can be long enough to push the hints out of the box.
+  const shortName = orchestrator ? "The Orchestrator" : workspace.name;
+
   useAgentLinks(transcriptRef, (href) => {
     const view = sideViewFor(href);
     if (view) setSide(view);
   });
 
+  const modeSelect = isClaude && (
+    <select
+      aria-label="Permission mode"
+      title={modeError ?? "Permission mode for the next turn"}
+      value={workspace.permissionMode ?? "default"}
+      onChange={(e) => void changeMode(e.target.value as ChatPermissionMode)}
+      className={`rounded border bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 ${modeError ? "border-rose-500" : "border-slate-700"}`}
+    >
+      {CHAT_PERMISSION_MODES.map((m) => (
+        <option key={m} value={m}>
+          {m === "default" ? "Default" : m === "acceptEdits" ? "Accept edits" : "Plan"}
+        </option>
+      ))}
+    </select>
+  );
+  const tokens = (
+    <span
+      className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono"
+      title="Tokens in + out. Cache read: prompt reused from Claude's cache (cheap). Cache write: prompt newly cached (1.25x input); it should stay small after the first turn."
+    >
+      <Coins className="h-3 w-3 text-emerald-400" />
+      {(workspace.usage.inputTokens + workspace.usage.outputTokens).toLocaleString()} tok
+      {(workspace.usage.cacheReadTokens ?? 0) + (workspace.usage.cacheWriteTokens ?? 0) > 0
+        ? ` · cache r ${(workspace.usage.cacheReadTokens ?? 0).toLocaleString()} / w ${(workspace.usage.cacheWriteTokens ?? 0).toLocaleString()}`
+        : ""}
+      {workspace.usage.costUsd > 0 ? ` · $${workspace.usage.costUsd.toFixed(4)}` : ""}
+    </span>
+  );
+  const stop = (running || workspace.status === "working") && (
+    <button
+      onClick={() => api.interruptWorkspace(workspace.id)}
+      className="flex items-center gap-1 rounded bg-rose-500/20 border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/30"
+    >
+      <Square className="h-3 w-3" /> Stop
+    </button>
+  );
+
   return (
     <div className="flex h-full bg-[#0b0e14]">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Bot className="h-4 w-4 text-indigo-400 shrink-0" />
-            <span className="font-semibold text-slate-100 truncate">{workspace.name}</span>
-            <span className="rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-              {workspace.engine}
-            </span>
-            <span className="hidden sm:flex items-center gap-1 text-slate-500 font-mono text-[11px] truncate">
-              <FolderOpen className="h-3 w-3" /> {workspace.cwd}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {isClaude && (
-              <select
-                aria-label="Permission mode"
-                title={modeError ?? "Permission mode for the next turn"}
-                value={workspace.permissionMode ?? "default"}
-                onChange={(e) => void changeMode(e.target.value as ChatPermissionMode)}
-                className={`rounded border bg-slate-800/80 px-1.5 py-0.5 text-[11px] text-slate-200 ${modeError ? "border-rose-500" : "border-slate-700"}`}
-              >
-                {CHAT_PERMISSION_MODES.map((m) => (
-                  <option key={m} value={m}>
-                    {m === "default" ? "Default" : m === "acceptEdits" ? "Accept edits" : "Plan"}
-                  </option>
-                ))}
-              </select>
-            )}
+        {orchestrator ? (
+          <OrchestratorHeader workspace={workspace} workspaces={workspaces} onOpenWorkspace={onOpenWorkspace} onClose={onDelete} stop={stop}>
+            {modeSelect}
+            {tokens}
             <ChangesPanel workspace={workspace} />
             <CheckpointsButton workspace={workspace} />
-            <span
-              className="flex items-center gap-1 rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300 font-mono"
-              title="Tokens in + out. Cache read: prompt reused from Claude's cache (cheap). Cache write: prompt newly cached (1.25x input); it should stay small after the first turn."
-            >
-              <Coins className="h-3 w-3 text-emerald-400" />
-              {(workspace.usage.inputTokens + workspace.usage.outputTokens).toLocaleString()} tok
-              {(workspace.usage.cacheReadTokens ?? 0) + (workspace.usage.cacheWriteTokens ?? 0) > 0
-                ? ` · cache r ${(workspace.usage.cacheReadTokens ?? 0).toLocaleString()} / w ${(workspace.usage.cacheWriteTokens ?? 0).toLocaleString()}`
-                : ""}
-              {workspace.usage.costUsd > 0 ? ` · $${workspace.usage.costUsd.toFixed(4)}` : ""}
-            </span>
-            {(running || workspace.status === "working") && (
-              <button
-                onClick={() => api.interruptWorkspace(workspace.id)}
-                className="flex items-center gap-1 rounded bg-rose-500/20 border border-rose-500/40 px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/30"
-              >
-                <Square className="h-3 w-3" /> Stop
-              </button>
-            )}
-            {onDelete && (
-              <button
-                onClick={onDelete}
-                title="Close workspace"
-                className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
+          </OrchestratorHeader>
+        ) : (
+          <div className="flex items-center justify-between border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bot className="h-4 w-4 text-indigo-400 shrink-0" />
+              <span className="font-semibold text-slate-100 truncate">{workspace.name}</span>
+              <span className="rounded-full bg-indigo-500/15 border border-indigo-500/30 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
+                {workspace.engine}
+              </span>
+              <span className="hidden sm:flex items-center gap-1 text-slate-500 font-mono text-[11px] truncate">
+                <FolderOpen className="h-3 w-3" /> {workspace.cwd}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {modeSelect}
+              <ChangesPanel workspace={workspace} />
+              <CheckpointsButton workspace={workspace} />
+              {tokens}
+              {stop}
+              {onDelete && (
+                <button
+                  onClick={onDelete}
+                  title="Close workspace"
+                  className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Transcript */}
         <div className="relative min-h-0 flex-1">
@@ -259,7 +284,13 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
                 </div>
               );
             })}
+            {state && <WorkingLine workspace={workspace} state={state} />}
           </section>
+          {orchestrator && (
+            <div role="status" className="sr-only">
+              {state}
+            </div>
+          )}
           {hasNew && (
             <button
               onClick={() => {
@@ -286,21 +317,32 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
               {sendError}
             </div>
           )}
-          <div className="flex items-end gap-2">
+          {orchestrator && <CommandButtons disabled={sending} onSend={(text) => void send(text, false)} />}
+          <div className="relative flex items-end gap-2">
+            {commands.list}
             <textarea
+              {...commands.inputProps}
+              aria-label={`Message ${workspace.name}`}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                setInput(e.target.value);
+                commands.onInput();
+              }}
               onKeyDown={(e) => {
+                // Keys of an IME composition; WebKit sends its last Enter after compositionend, marked only by keyCode 229.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (commands.onKeyDown(e)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  handleSend();
+                  // Still held from picking a command.
+                  if (!e.repeat) handleSend();
                 }
               }}
               rows={2}
               placeholder={
                 running
-                  ? `${workspace.name} is working… (Stop it or wait to send${orchestrator ? "; /status and /reviews work now" : ""})`
-                  : `Message ${workspace.name}… (Enter to send, Shift+Enter newline)`
+                  ? `${shortName} is working… (Stop it or wait to send${orchestrator ? "; / commands work now" : ""})`
+                  : `Message ${orchestrator ? "the Orchestrator" : workspace.name}… (Enter to send, Shift+Enter newline${orchestrator ? ", / for commands" : ""})`
               }
               className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />

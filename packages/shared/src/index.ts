@@ -86,11 +86,26 @@ export interface ChildNote {
 /** Role template of the pinned Orchestrator (`settings.orchestrator`). */
 export const ORCHESTRATOR_SLUG = "orchestrator";
 
+interface CommandInfo {
+  name: string;
+  /** What may follow the name, as shown to the user. */
+  args?: string;
+  description: string;
+}
+
+const commandList = <Name extends string>(list: ReadonlyArray<CommandInfo & { name: Name }>) => list;
+
 /** What the daemon answers from its own state in the Orchestrator's chat, without a Claude turn. */
-export const ORCHESTRATOR_COMMANDS = ["status", "reviews", "jobs", "request", "usage"] as const;
+export const ORCHESTRATOR_COMMANDS = commandList([
+  { name: "status", description: "What needs you, and the open requests with their jobs" },
+  { name: "reviews", description: "Jobs in review with their result" },
+  { name: "jobs", args: "[crew]", description: "All jobs, or those of one crew member" },
+  { name: "request", args: "<id>", description: "One request: source, links, outcome, jobs" },
+  { name: "usage", args: "[today|month]", description: "Turns, cost and tokens" },
+]);
 
 export interface OrchestratorCommand {
-  name: (typeof ORCHESTRATOR_COMMANDS)[number];
+  name: (typeof ORCHESTRATOR_COMMANDS)[number]["name"];
   /** The words after the command, "" without any. */
   arg: string;
 }
@@ -98,8 +113,8 @@ export interface OrchestratorCommand {
 /** The command a message starts with; null for anything else, also for Claude's own slash commands. */
 export function parseOrchestratorCommand(text: string): OrchestratorCommand | null {
   const [head, ...rest] = text.trim().split(/\s+/);
-  const name = ORCHESTRATOR_COMMANDS.find((c) => `/${c}` === head);
-  return name ? { name, arg: rest.join(" ") } : null;
+  const command = ORCHESTRATOR_COMMANDS.find((c) => `/${c.name}` === head);
+  return command ? { name: command.name, arg: rest.join(" ") } : null;
 }
 
 export interface Workspace {
