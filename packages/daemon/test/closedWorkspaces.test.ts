@@ -33,6 +33,12 @@ const S1 = "11111111-1111-4111-8111-111111111111";
 const S2 = "22222222-2222-4222-8222-222222222222";
 const sessionNo = (n: number): string => `33333333-3333-4333-8333-${String(n).padStart(12, "0")}`;
 
+function gate(): { promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
 /** One request on the control socket, which answers with one JSON line. */
 async function socketCommand(socketPath: string, request: unknown): Promise<{ data?: unknown; error?: string }> {
   const conn = net.createConnection(socketPath);
@@ -399,6 +405,220 @@ describe("reopening closed workspaces", () => {
     const anew = await harness.createWorkspace({ engine: "shell", name: "clean", cwd: repo, worktree: true });
     expect(anew.worktree?.path).toBe(clean.worktree?.path);
     await expect(harness.reopenWorkspace(clean.id)).rejects.toThrow(/worktree of clean was removed and is not restored/);
+  });
+
+  /** Holds the next context build, as a slow project map does, and tells when it is reached. */
+  const holdContext = () => {
+    const inner = harness as unknown as { buildAgentContext(...args: unknown[]): Promise<string> };
+    const reached = gate();
+    const go = gate();
+    const build = inner.buildAgentContext.bind(harness);
+    vi.spyOn(inner, "buildAgentContext").mockImplementationOnce(async (...args) => {
+      reached.resolve();
+      await go.promise;
+      return build(...args);
+    });
+    return { reached: reached.promise, go: go.resolve };
+  };
+  /** Mocked tmux that knows which sessions live. */
+  const liveSessions = () => {
+    const live = new Set<string>();
+    vi.mocked(harness.tmux.hasSession).mockImplementation(async (name) => live.has(name));
+    vi.mocked(harness.tmux.ensureSession).mockImplementation(async ({ sessionName }) => {
+      live.add(sessionName);
+      return true;
+    });
+    vi.mocked(harness.tmux.killSession).mockImplementation(async (name) => void live.delete(name));
+    return live;
+  };
+
+  it("starts no turn for a message whose chat closed while it was prepared", async () => {
+    const ws = await open(S1);
+    const mock = harness.chat as unknown as MockChat;
+    const held = holdContext();
+    const sending = harness.sendMessage(ws.id, "go on");
+    const refused = expect(sending).rejects.toThrow(/was closed/);
+    await held.reached;
+    await harness.removeWorkspace(ws.id);
+    const { workspace: back } = await harness.reopenWorkspace(ws.id);
+    await harness.sendMessage(back.id, "again");
+    held.go();
+    await refused;
+    expect(mock.turns.map((t) => t.workspace.id)).toEqual([back.id]);
+    expect(back.messages.map((m) => m.content)).toEqual(["again"]);
+  });
+
+  it("starts no turn between the stop of a closing chat and its removal", async () => {
+    const ws = await open(S1);
+    const mock = harness.chat as unknown as MockChat;
+    let sending: Promise<unknown> | undefined;
+    mock.interrupt.mockImplementationOnce(() => {
+      sending = harness.sendMessage(ws.id, "late").catch((err: unknown) => err);
+      return false;
+    });
+    // Holds the removal until the message was handled.
+    const saveChat = harness.transcripts.saveChat.bind(harness.transcripts);
+    vi.spyOn(harness.transcripts, "saveChat").mockImplementationOnce(async (...args) => {
+      await sending;
+      await saveChat(...args);
+    });
+    await harness.removeWorkspace(ws.id);
+    expect(await sending).toMatchObject({ message: expect.stringMatching(/was closed/) });
+    expect(mock.turns).toEqual([]);
+  });
+
+  it("leaves no terminal behind when a reopened workspace is closed while it launches", async () => {
+    const live = liveSessions();
+    const ws = await open(S1, { backend: "tmux" });
+    await harness.removeWorkspace(ws.id);
+    const held = holdContext();
+    const reopening = harness.reopenWorkspace(ws.id);
+    await held.reached;
+    const [launching] = state().workspaces;
+    await harness.removeWorkspace(launching.id);
+    const again = harness.reopenWorkspace(launching.id);
+    held.go();
+    expect((await reopening).warnings).toEqual([expect.stringMatching(/was closed/)]);
+    const { workspace: back, warnings } = await again;
+    expect(warnings).toEqual([]);
+    expect(state().workspaces).toEqual([back]);
+    expect([...live]).toEqual([back.externalRef]);
+    // Not even for a moment: Claude writes to the session as soon as it runs.
+    expect(harness.tmux.ensureSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["before", "after"])("kills a session tmux starts %s the closing workspace leaves the state", async (order) => {
+    const live = liveSessions();
+    const ws = await open(S1, { backend: "tmux" });
+    const starting = gate();
+    const start = gate();
+    vi.mocked(harness.tmux.ensureSession).mockImplementationOnce(async ({ sessionName }) => {
+      starting.resolve();
+      await start.promise;
+      live.add(sessionName);
+      return true;
+    });
+    const launch = expect(harness.ensureTerminalSession(ws, "resume")).rejects.toThrow(/was closed/);
+    await starting.promise;
+    if (order === "before") {
+      // The close has looked for the session already, and is not done yet.
+      const { contextFiles } = harness as unknown as { contextFiles: { remove(id: string): Promise<void> } };
+      vi.spyOn(contextFiles, "remove").mockImplementationOnce(async () => {
+        start.resolve();
+        await launch;
+        expect(harness.findWorkspace(ws.id)).toBe(ws);
+      });
+    }
+    await harness.removeWorkspace(ws.id);
+    start.resolve();
+    await launch;
+    expect([...live]).toEqual([]);
+  });
+
+  it("records a workspace once when it is closed twice at the same time, with its pin and children", async () => {
+    const lead = await open(S1, { name: "lead" });
+    await pin(lead);
+    const kid = await open(S2, { parent: lead.id, outliveParent: true });
+    await Promise.all([harness.removeWorkspace(lead.id), harness.removeWorkspace(lead.id)]);
+    expect(closed()).toEqual([expect.objectContaining({ id: lead.id, pinned: true, childIds: [kid.id] })]);
+
+    // A child closed on its own during the cascade of its parent.
+    const top = await open(sessionNo(1), { name: "top" });
+    const [a, b] = [await open(sessionNo(2), { parent: top.id }), await open(sessionNo(3), { parent: top.id })];
+    await Promise.all([harness.removeWorkspace(top.id), harness.removeWorkspace(a.id), harness.removeWorkspace(b.id)]);
+    expect(closed().map((c) => c.id).sort()).toEqual([lead.id, top.id, a.id, b.id].sort());
+  });
+
+  it("does not offer a workspace whose session has no message yet", async () => {
+    const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux", cwd });
+    ws.sessionId = S1;
+    expect(await harness.removeWorkspace(ws.id)).toEqual({ ok: true });
+    expect(closed()).toEqual([]);
+  });
+
+  it("keeps the chats of a damaged state.json that was set aside, also after later closes", async () => {
+    const ws = await open(S1);
+    await harness.removeWorkspace(ws.id);
+    await harness.store.flush();
+    harness.stop();
+    await fs.writeFile(path.join(dir, "state.json"), "{ cut");
+    await new Promise((r) => setTimeout(r, 20));
+    harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+    await harness.init();
+    await expect(fs.access(chatFile(ws.id))).resolves.toBeUndefined();
+
+    // Those saved since are pruned as before.
+    const next = await open(S2);
+    await harness.removeWorkspace(next.id);
+    await harness.reopenWorkspace(next.id);
+    await expect(fs.access(chatFile(next.id))).rejects.toThrow();
+    await expect(fs.access(chatFile(ws.id))).resolves.toBeUndefined();
+  });
+
+  it("does not put the pinned Orchestrator under the one before it", async () => {
+    const lead = await open(S1, { name: "lead" });
+    await pin(lead);
+    const kid = await open(S2, { name: "kid", parent: lead.id, outliveParent: true });
+    await harness.removeWorkspace(lead.id);
+    await pin(kid);
+    await harness.reopenWorkspace(lead.id);
+    expect(kid.parentId).toBeNull();
+    expect(harness.orchestrator()).toBe(kid);
+  });
+
+  it("names the parent, space and crew member it could not restore", async () => {
+    const space = await harness.spaces.create({ name: "Work" });
+    const top = await open(sessionNo(1), { name: "top" });
+    const full = await open(S1, { name: "full", parent: top.id });
+    await harness.removeWorkspace(full.id);
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+    await open(sessionNo(2), { parent: top.id });
+    expect((await harness.reopenWorkspace(full.id)).warnings).toEqual([expect.stringMatching(/no parent now: top already has 1 children/)]);
+
+    const ws = await open(S2, { name: "lost", space: "Work", crewId: "crew-concierge" });
+    await harness.removeWorkspace(ws.id);
+    closed()[0].parentId = "ws-gone";
+    state().crew = [];
+    harness.spaces.remove(space.id);
+    expect((await harness.reopenWorkspace(ws.id)).warnings).toEqual([
+      expect.stringMatching(/parent is closed/),
+      expect.stringMatching(/space was deleted/),
+      expect.stringMatching(/crew member was removed/),
+    ]);
+  });
+
+  it("keeps the chat file while the state on disk still lists the closed workspace", async () => {
+    const ws = await open(S1);
+    ws.messages = [{ id: "m", role: "user", content: "hello", timestamp: 1 }];
+    await harness.removeWorkspace(ws.id);
+    await saved();
+    const flush = vi.spyOn(harness.store, "flush").mockRejectedValue(new Error("disk full"));
+    await harness.reopenWorkspace(ws.id);
+    await expect(fs.access(chatFile(ws.id))).resolves.toBeUndefined();
+    flush.mockRestore();
+  });
+
+  it("closes, and stays offered, when git cannot say whether the worktree is still there", async () => {
+    const repo = path.join(dir, "repo");
+    await fs.mkdir(repo);
+    initRepo(repo, { branch: "main" });
+    git(repo, "commit", "-q", "--allow-empty", "-m", "init");
+    const ws = await open(S1, { cwd: repo, worktree: true });
+    // A folder git cannot start in fails like a git that hangs.
+    ws.worktree!.repoRoot = path.join(repo, ".git", "HEAD");
+    expect(await harness.removeWorkspace(ws.id)).toMatchObject({ ok: true, reopenable: true });
+  });
+
+  it("leaves a session to the exited terminal that still names it", async () => {
+    const ws = await open(S1);
+    await harness.removeWorkspace(ws.id);
+    const holder = await open(S1, { name: "holder", backend: "tmux" });
+    holder.agentExited = true;
+    holder.createdAt = 1;
+    vi.spyOn(harness as unknown as { agentGone(w: Workspace): Promise<boolean> }, "agentGone").mockResolvedValue(true);
+    await expect(harness.reopenWorkspace(ws.id)).rejects.toThrow(/continues in "holder"/);
+    expect(holders(state(), S1)).toHaveLength(2);
+    expect(state().workspaces).toEqual([holder]);
   });
 
   it("is listed and reopened over the control socket and HTTP, also when the check failed", async () => {

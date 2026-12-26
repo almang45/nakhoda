@@ -264,6 +264,13 @@ export class DataStore {
     return run;
   }
 
+  /** When an unreadable state was last moved aside, in epoch ms; 0 for never. What is older may belong to that state. */
+  async damagedStateAt(): Promise<number> {
+    const backups = (await fs.readdir(this.dataDir)).filter((f) => f.startsWith("state.json.corrupt-"));
+    const times = await Promise.all(backups.map(async (f) => (await fs.stat(path.join(this.dataDir, f))).ctimeMs));
+    return Math.max(0, ...times);
+  }
+
   private async writeState(): Promise<void> {
     const stateFile = path.join(this.dataDir, "state.json");
     await writeFileAtomic(stateFile, JSON.stringify(this.state, null, 2));
