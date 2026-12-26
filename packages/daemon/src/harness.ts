@@ -80,7 +80,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, childrenOf, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit } from "./engineSpaces.js";
@@ -2494,14 +2494,16 @@ export class NakhodaHarness {
     const ws = this.orchestrator();
     if (confirmed || !ws || this.findWorkspace(idOrName) !== ws) return;
     const { workspaces, requests } = this.store.getState();
-    const children = childrenOf(ws.id, workspaces);
-    const running = children.filter((c) => c.status === "working" || c.status === "blocked").length;
-    const closing = children.filter((c) => !c.outliveParent).length;
+    const closing = closingTree(ws, workspaces).filter((w) => w !== ws);
+    const running = closing.filter((w) => w.status === "working" || w.status === "blocked").length;
+    // Those below a closing child lose their parent as well.
+    const staying = workspaces.filter((w) => w.outliveParent && w.parentId && (w.parentId === ws.id || closing.some((c) => c.id === w.parentId))).length;
     const open = requests.filter((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r)).length;
     throw new OrchestratorPinnedError(
       ws.id,
       `${workspaceLabel(ws)} is the pinned Orchestrator. Closing it removes the pin and leaves ${counted(open, "open request")} without it. ` +
-        `It has ${counted(running, "running child", "running children")}; ${closing} of its ${counted(children.length, "child", "children")} will close with it.`
+        `${counted(closing.length, "agent")} under it will close with it, ${running} of them running` +
+        (staying > 0 ? `; ${counted(staying, "other")} will stay open without a parent.` : ".")
     );
   }
 
