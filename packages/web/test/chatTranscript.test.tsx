@@ -26,9 +26,12 @@ beforeEach(() => {
     "ResizeObserver",
     class {
       constructor(callback: () => void) {
-        resized = callback;
+        this.callback = callback;
       }
-      observe = vi.fn();
+      private readonly callback: () => void;
+      observe = (el: Element) => {
+        if (el === scroller()) resized = this.callback;
+      };
       disconnect = () => {
         resized = () => undefined;
       };
@@ -139,6 +142,22 @@ describe("scrolling a chat", () => {
     expect(scroller().scrollTop).toBe(600);
     expect(newMessages()).toBeTruthy();
   });
+
+  it("does not scroll away from a <details> opened in an answer", () => {
+    const answer = says("<details><summary>Log</summary>line</details>");
+    const { rerender } = render(<ChatPane workspace={chat([answer])} />);
+    scrollTo(600);
+    contentHeight = 1600;
+    fireEvent(screen.getByText("Log").closest("details")!, new Event("toggle"));
+    rerender(<ChatPane workspace={chat([answer], { status: "working" })} />);
+    expect(scroller().scrollTop).toBe(600);
+  });
+
+  it("can be reached with the keyboard", () => {
+    render(<ChatPane workspace={chat([says("one")])} />);
+    expect(screen.getByRole("region", { name: "Messages" })).toBe(scroller());
+    expect(scroller().tabIndex).toBe(0);
+  });
 });
 
 describe("tool calls in a chat", () => {
@@ -166,6 +185,49 @@ describe("tool calls in a chat", () => {
   it("ends a group at an approval", () => {
     render(<ChatPane workspace={chat([tool("A"), { ...tool("B"), asked: true }, tool("C"), tool("D"), tool("E")])} />);
     expect(lines()).toEqual(["2 tool calls", "3 tool calls"]);
+  });
+
+  const toggle = (summary: string, open: boolean) => {
+    const details = screen.getByText(summary).closest("details")!;
+    details.open = open;
+    fireEvent(details, new Event("toggle"));
+    return details;
+  };
+
+  it("keeps a call open, and the focus on its line, when the next one arrives", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("hi"), tool("Read")])} />);
+    const line = toggle("Read", true);
+    line.querySelector("summary")!.focus();
+    rerender(<ChatPane workspace={chat([says("hi"), tool("Read"), tool("Bash")])} />);
+    const group = screen.getByText("2 tool calls").closest("details")!;
+    expect(group.open).toBe(true);
+    expect(document.activeElement).toBe(group.querySelector("summary"));
+    expect(screen.getByText("input of Read").closest("details")!.open).toBe(true);
+    expect(screen.getByText("input of Bash").closest("details")!.open).toBe(false);
+  });
+
+  it("opens nothing by itself in a group whose first call was closed again", () => {
+    const { rerender } = render(<ChatPane workspace={chat([tool("Read")])} />);
+    toggle("Read", true);
+    toggle("Read", false);
+    rerender(<ChatPane workspace={chat([tool("Read"), tool("Bash")])} />);
+    expect([...document.querySelectorAll("details")].some((d) => d.open)).toBe(false);
+  });
+
+  it("keeps a group open while a long chat drops its first calls", () => {
+    const calls = ["A", "B", "C", "D"].map((name) => ({ ...tool(name), id: name }));
+    const { rerender } = render(<ChatPane workspace={chat(calls.slice(0, 3))} />);
+    toggle("3 tool calls", true);
+    rerender(<ChatPane workspace={chat(calls.slice(1))} />);
+    expect(screen.getByText("3 tool calls").closest("details")!.open).toBe(true);
+  });
+
+  it("keeps the turn's group marked when a command is answered meanwhile", () => {
+    const asks: Message[] = [{ role: "user", content: "/status" }, { role: "system", content: "Nothing", commandAnswer: true }];
+    const { rerender } = render(<ChatPane workspace={chat([tool("A"), ...asks, ...asks], { status: "working" })} orchestrator />);
+    expect(running()).toEqual(["A"]);
+    rerender(<ChatPane workspace={chat([tool("A"), says("done"), ...asks], { status: "working" })} orchestrator />);
+    expect(running()).toEqual([]);
   });
 
   it("marks only the group the turn is adding to", () => {
