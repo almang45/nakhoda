@@ -228,7 +228,6 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
   const nothingRuns = view.cards.length === 0 ? "No requests yet. Give the Orchestrator some work, or hand a job to a crew member." : "Nothing runs.";
   return (
     <div ref={root} tabIndex={-1} className="space-y-5 outline-none">
-      {deciding && <SettleDialog {...deciding} fallback={root} onClose={() => setDeciding(null)} />}
       {view.cards.length > 0 && (
         <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-black/40 px-3 py-1.5 text-xs text-slate-400 focus-within:border-indigo-500">
           <Search className="h-3.5 w-3.5 shrink-0" />
@@ -277,6 +276,8 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
           )}
         </section>
       )}
+      {/* Last: the spacing of the list would leave a strip of the page uncovered. */}
+      {deciding && <SettleDialog {...deciding} fallback={root} onClose={() => setDeciding(null)} />}
     </div>
   );
 });
