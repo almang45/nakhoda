@@ -220,13 +220,14 @@ export async function isInside(dir: string, parent: string): Promise<boolean> {
   }
 }
 
-/** A path that is gone is compared as it was given. */
+/** What is gone is compared as it was given, below the folder that is still there. */
 async function realOrGiven(p: string): Promise<string> {
   try {
     return await fs.realpath(p);
   } catch (err) {
-    if (errorCode(err) === "ENOENT") return path.resolve(p);
-    throw err;
+    const parent = path.dirname(p);
+    if (errorCode(err) !== "ENOENT" || parent === p) throw err;
+    return path.join(await realOrGiven(parent), path.basename(p));
   }
 }
 

@@ -2658,6 +2658,8 @@ export class NakhodaHarness {
     if (record) this.emitClosed();
 
     if (!settled) return this.releaseClosed(ws, record);
+    // Now: its cut turn may end before the releases, and nobody would keep what it still said.
+    if (record) this.queueSettleClosed(ws);
     settled.releases.push(() => this.releaseClosed(ws, record, settled));
     return undefined;
   }
@@ -2677,7 +2679,7 @@ export class NakhodaHarness {
             // A round being launched has no workspace yet.
             state.jobs.some((j) => j.status === "in_progress" && j.workspaceId !== ws.id && j.worktreeInfo?.path === worktree?.path),
         };
-    // Under the lock of a reopen, which has to see what is left; both are queued now, so none comes in between.
+    // Under the lock of a reopen, which has to see what is left.
     const released = serialized(`closed:${ws.id}`, async () => {
       const left = await releaseWorkspaceGit(ws, rule);
       if (record?.worktree && (await this.worktreeGone(record.worktree))) {
@@ -2687,11 +2689,8 @@ export class NakhodaHarness {
       }
       return left;
     });
-    if (record) {
-      serialized(`closed:${ws.id}`, () => this.settleClosed(ws)).catch((err: unknown) => {
-        logEvent("warn", "harness", "closed_not_settled", { workspaceId: ws.id, error: errorMessage(err) });
-      });
-    }
+    // Queued in the same step, so that no reopen comes in between.
+    if (record && !settled) this.queueSettleClosed(ws);
     const warning = await released;
     if (warning) this.notify(`${workspaceLabel(ws)}: worktree kept`, warning, "warning");
     if (ws.worktree) this.refreshWorktreeBoard();
@@ -2742,6 +2741,12 @@ export class NakhodaHarness {
     if (ws.backend !== "chat") return;
     await this.transcripts.saveChat(ws.id, ws.messages).catch((err: unknown) => {
       logEvent("warn", "harness", "closed_chat_save_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    });
+  }
+
+  private queueSettleClosed(ws: Workspace): void {
+    serialized(`closed:${ws.id}`, () => this.settleClosed(ws)).catch((err: unknown) => {
+      logEvent("warn", "harness", "closed_not_settled", { workspaceId: ws.id, error: errorMessage(err) });
     });
   }
 
@@ -3839,6 +3844,8 @@ export class NakhodaHarness {
     this.settleJobErrors(job, ws);
     job.engine = ws.engine;
     if (ws.worktree) job.worktreeInfo = ws.worktree;
+    // Clients read the job again when its time changes; what they read since the claim has no workspace or round.
+    job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
     return job;

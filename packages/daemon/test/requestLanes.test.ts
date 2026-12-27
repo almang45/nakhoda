@@ -42,6 +42,11 @@ describe("requestsView", () => {
   it.each<[state: string, ready: boolean, given: Partial<LaneState>]>([
     ["approved, interrupted and archived jobs", true, { requests: [request()], jobs: [job({ status: "done" }), job({ id: "job-2", ...interrupted }), job({ id: "job-3", status: "failed", resultSummary: "x", archivedAt: 6 })] }],
     ["an agent of the request still works", false, { requests: [request()], jobs: [job({ status: "done" })], workspaces: [ws({ jobId: "job-1", status: "working" })] }],
+    ["its Orchestrator still works", false, { requests: [request({ orchestratorWorkspaceId: "ws-1" })], jobs: [job({ status: "done" })], workspaces: [ws({ status: "working" })] }],
+    ["its Orchestrator asks something", false, { requests: [request({ orchestratorWorkspaceId: "ws-1" })], jobs: [job({ status: "done" })], workspaces: [ws()] }],
+    ["its Orchestrator is idle, another agent works", true, { requests: [request({ orchestratorWorkspaceId: "ws-1" })], jobs: [job({ status: "done" })], workspaces: [ws({ status: "idle" }), ws({ id: "ws-2", status: "working" })] }],
+    ["archived with a round that waits", true, { requests: [request()], jobs: [job({ status: "failed", resultSummary: "x", archivedAt: 6, pendingRound: { kind: "fix" } })] }],
+    ["archived, but starting again", false, { requests: [request()], jobs: [job({ archivedAt: 6 })] }],
     ["another job runs", false, { requests: [request()], jobs: [job({ status: "done" }), job({ id: "job-2" })] }],
     ["another job is still to be started", false, { requests: [request()], jobs: [job({ status: "done" }), job({ id: "job-2", status: "todo" })] }],
     ["a round waits", false, { requests: [request()], jobs: [job({ status: "done", pendingRound: { kind: "fix" } })] }],
@@ -136,6 +141,40 @@ describe("requests_updated", () => {
     harness.emit({ type: "workspace_updated", workspace: harness.findWorkspace(added.workspaceId!)! });
     await settled();
     expect(sent).toHaveLength(count);
+  });
+
+  it("is ready to close once the turn of its Orchestrator has ended", async () => {
+    const { harness } = run;
+    const lead = await harness.createWorkspace({ name: "lead", engine: "claude", backend: "chat", cwd: harness.store.dataDir });
+    const made = harness.requests.create({ title: "Login", fromWorkspace: lead.id });
+    const added = await harness.addJob({ title: "Build", instructions: "I", crewId: "crew-concierge", request: made.id });
+    await run.finish(harness.findWorkspace(added.workspaceId!)!, "ok");
+    await harness.approveJob(added.id);
+    const turn = async (status: Workspace["status"]) => {
+      lead.status = status;
+      harness.emit({ type: "workspace_updated", workspace: lead });
+      await settled();
+      return sent.at(-1)?.cards.find((c) => c.id === made.id)?.needs.map((n) => n.kind);
+    };
+    expect(await turn("working")).toEqual([]);
+    expect(await turn("idle")).toEqual(["close"]);
+  });
+
+  it("changes the card again once a started job has its workspace", async () => {
+    const { harness } = run;
+    const made = harness.requests.create({ title: "Login" });
+    const shown = () => sent.at(-1)!.cards.find((c) => c.id === made.id)!.updatedAt;
+    const create = harness.createWorkspace.bind(harness);
+    let during = 0;
+    vi.spyOn(harness, "createWorkspace").mockImplementation(async (opts) => {
+      await settled();
+      during = shown();
+      return create(opts);
+    });
+    await harness.addJob({ title: "Build", instructions: "I", crewId: "crew-concierge", request: made.id });
+    await settled();
+    expect(during).toBeGreaterThan(0);
+    expect(shown()).toBeGreaterThan(during);
   });
 
   it("answers the detail of a card that is only shown, not kept", async () => {

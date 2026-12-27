@@ -6,10 +6,11 @@ export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: 
   const [text, setText] = useKept(`text:${id}`, "");
   const [busy, setBusy] = useKept(`sending:${id}`, false);
   const box = useRef<HTMLTextAreaElement>(null);
-  // Also when its card was drawn anew under the user's hands, but never away from another field.
+  // Also when its card was drawn anew under the user's hands, but only from its own buttons or when nothing else has the focus.
   useEffect(() => {
     const el = box.current;
-    if (!el || document.activeElement?.matches("input, textarea")) return;
+    const active = document.activeElement;
+    if (!el || (active && !active.contains(el) && !el.form?.parentElement?.contains(active))) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);

@@ -375,6 +375,55 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(await exists(broken.ws.cwd)).toBe(true);
   });
 
+  it("sees a guest that came through a link into a folder that is gone", async () => {
+    const { ws } = await job("shared");
+    finish(ws);
+    await fs.symlink(repo, path.join(tmp, "link"));
+    const cwd = path.join(ws.cwd.replace(repo, path.join(tmp, "link")), "sub/deep");
+    await fs.mkdir(cwd, { recursive: true });
+    await harness().createWorkspace({ name: "guest", engine: "shell", backend: "tmux", cwd });
+    await fs.rm(path.join(ws.cwd, "sub"), { recursive: true });
+    expect((await plan("approve")).body.worktrees.map((w) => w.keep)).toEqual(["guest still uses it"]);
+  });
+
+  it("leaves an agent open, with its worktree, while one below it could not be closed", async () => {
+    const { ws } = await job("lead of one");
+    const child = await harness().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: ws.cwd, parent: ws.id });
+    finish(ws);
+    vi.mocked(harness().chat.interrupt).mockImplementation((id) => {
+      if (id === child.id) throw new Error("no such process");
+      return false;
+    });
+    const { body } = await settle("cancel");
+    expect(body.closed).toBe(0);
+    expect(body.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/no such process/)]));
+    expect([ws, child].map((w) => harness().findWorkspace(w.id))).toEqual([ws, child]);
+    expect(await exists(ws.cwd)).toBe(true);
+  });
+
+  it("keeps the last words of a chat whose turn ends while others are still being closed", async () => {
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    const project = path.join(tmp, "claude/projects/-x");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tmp, "claude"));
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, `${sessionId}.jsonl`), "{}\n");
+    const { ws } = await job("parent");
+    const child = await harness().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: repo, parent: ws.id, prompt: "go" });
+    child.sessionId = sessionId;
+    finish(ws);
+    const close = harness().removeWorkspace.bind(harness());
+    vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+      const result = await close(id, how);
+      // Before the releases, which come after every close.
+      child.messages.push({ id: "m", role: "assistant", content: "last words", timestamp: 1 });
+      turnsOf(child).at(-1)!.cb.onInterrupted("last words");
+      return result;
+    });
+    expect((await settle("cancel", [child.id])).body).toMatchObject({ closed: 2 });
+    const saved = path.join(tmp, "data/transcripts", `${child.id}.chat.json`);
+    await vi.waitFor(async () => expect(await fs.readFile(saved, "utf8")).toContain("last words"), { timeout: 3000 });
+  });
+
   it("never closes an Orchestrator, also when it works for the request itself", async () => {
     const boss = await harness().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: repo, request: request.id });
     await harness().updateSettings({ orchestrator: { workspaceId: boss.id } });
