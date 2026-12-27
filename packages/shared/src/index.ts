@@ -69,8 +69,7 @@ export interface ChatMessage {
 }
 
 /** "review" and "failed" are the daemon's word on a job, "report" is the child's own; the rest is its status. */
-/** "decision" comes from the user, about a request; the others from a child. */
-export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited" | "decision";
+export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited";
 
 export interface ChildNote {
   kind: ChildNoteKind;
@@ -79,6 +78,8 @@ export interface ChildNote {
   /** Absent for a job that was lost before it had a workspace. */
   workspaceId?: string;
   jobTitle?: string;
+  /** The user's word on a request, not a child's. Its kind stays "report": clients up to 0.3.12 fail on one they do not know. */
+  decision?: true;
   /** Where the note's own words are in the message's `content`. */
   start: number;
   end: number;
@@ -315,6 +316,8 @@ export interface JobRound {
   freshReason?: string;
   /** Tokens spent in this round only. */
   usage?: TokenUsage;
+  /** The job was approved with this round as its last. */
+  approved?: true;
 }
 
 /** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
@@ -322,8 +325,8 @@ export interface RequestDetail extends WorkRequest {
   jobs: CrewJob[];
 }
 
-/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back. */
-export const NEEDS_YOU_KINDS = ["decision", "workspace", "waiting", "failed", "rounds", "review"] as const;
+/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back, "close" a request with nothing left to do. */
+export const NEEDS_YOU_KINDS = ["decision", "workspace", "waiting", "failed", "rounds", "review", "close"] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 /** One thing that waits for the user. Every string can come from an agent: render it as text only. */
 export interface NeedsYouItem {
@@ -345,6 +348,8 @@ export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions
   usage: TokenUsage;
   /** Name of its Orchestrator, while that can take the user's feedback. */
   orchestrator?: string;
+  /** Closed, but some of its workspaces are still open; a cancel closes them. */
+  leftOpen?: true;
 }
 export interface RequestsView {
   cards: RequestCard[];

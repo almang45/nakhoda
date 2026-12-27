@@ -39,7 +39,11 @@ describe("settling a request", { timeout: 30_000 }, () => {
     return { status: res.status, body: (await res.json()) as T & { error?: string } };
   };
   const plan = (decision: string) => api<SettlePlan>(`/api/requests/${request.id}/settle?decision=${decision}`);
-  const settle = (decision: string, stop?: string[]) => api<SettleResult>(`/api/requests/${request.id}/settle`, { decision, stop });
+  /** Confirms what the plan shows right now; `approve` replaces the jobs it names. */
+  const settle = async (decision: string, stop?: string[], approve?: string[]) => {
+    const shown = approve ?? (await plan("approve")).body.approving?.map((j) => j.id);
+    return api<SettleResult>(`/api/requests/${request.id}/settle`, { decision, stop, approve: shown });
+  };
   const turnsOf = (ws: Workspace): RecordedTurn[] => (harness().chat as unknown as MockChatRunner).turns.filter((t) => t.workspace.id === ws.id);
   const finish = (ws: Workspace): void => {
     const turn = turnsOf(ws).at(-1)!;
@@ -167,6 +171,8 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(running).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
     expect(await exists(ws.cwd)).toBe(true);
     expect(toasts.filter((t) => t.startsWith("Job failed"))).toEqual([]);
+    // Nothing is left to repeat.
+    expect((await settle("cancel")).status).toBe(400);
     expect(needsYou(harness().store.getState())).toEqual([]);
     expect(turnsOf(lead).map((t) => t.prompt)).toEqual([expect.stringMatching(/^\[from user\] Cancelled/)]);
   });
@@ -184,7 +190,141 @@ describe("settling a request", { timeout: 30_000 }, () => {
     const { body } = await settle("approve");
     expect(body.closed).toBe(1);
     expect(body.warnings).toEqual([expect.stringMatching(/left open, .* started again/)]);
-    expect([first.ws, second.ws].filter((w) => harness().findWorkspace(w.id))).toHaveLength(1);
+    const left = [first, second].filter(({ ws }) => harness().findWorkspace(ws.id));
+    expect(left).toHaveLength(1);
+    expect(await exists(left[0].ws.cwd)).toBe(true);
+  });
+
+  it("reports a job that was left open and ends before the others are closed", async () => {
+    const jobs = [await job("first"), await job("second")];
+    for (const { ws } of jobs) finish(ws);
+    let left: (typeof jobs)[number] | undefined;
+    const close = harness().removeWorkspace.bind(harness());
+    vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+      if (left) {
+        const result = await close(id, how);
+        finish(left.ws);
+        return result;
+      }
+      left = jobs.find(({ ws }) => ws.id !== id)!;
+      await harness().sendMessage(left.ws.id, "one more thing");
+      left.job.status = "in_progress";
+      return close(id, how);
+    });
+    toasts.length = 0;
+    expect((await settle("approve")).body.closed).toBe(1);
+    expect(left!.job.status).toBe("review");
+    expect(toasts).toContain(`Job ready for review: ${left!.job.title}`);
+    expect(needsYou(harness().store.getState())).toMatchObject([{ kind: "review", job: { id: left!.job.id } }]);
+  });
+
+  it("counts an unfinished job as running, whatever its terminal reads", async () => {
+    const { job: a, ws } = await job("a");
+    finish(ws);
+    a.status = "in_progress";
+    for (const status of ["idle", "done"] as const) {
+      ws.status = status;
+      expect((await plan("approve")).body.running).toEqual([{ id: ws.id, name: ws.name }]);
+      expect(await settle("approve")).toMatchObject({ status: 409, body: { code: "settle_changed" } });
+      expect(await settle("cancel")).toMatchObject({ status: 409, body: { code: "settle_changed" } });
+    }
+    expect(a.status).toBe("in_progress");
+    await settle("cancel", [ws.id]);
+    expect(a.status).toBe("failed");
+    expect(await exists(ws.cwd)).toBe(true);
+  });
+
+  it("accepts only the jobs the user was shown", async () => {
+    const a = await job("a");
+    finish(a.ws);
+    const shown = (await plan("approve")).body.approving.map((j) => j.id);
+    const b = await job("b");
+    finish(b.ws);
+    expect(await settle("approve", [], shown)).toMatchObject({ status: 409, body: { code: "settle_changed" } });
+    expect([a.job.status, b.job.status, request.status]).toEqual(["review", "review", "active"]);
+  });
+
+  it("starts no job of the request meanwhile", async () => {
+    const a = await job("a");
+    const b = await job("b", { autoStart: false });
+    finish(a.ws);
+    const close = harness().removeWorkspace.bind(harness());
+    vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+      await expect(harness().startJob(b.job.id)).rejects.toThrow(/is being closed/);
+      return close(id, how);
+    });
+    expect((await settle("cancel")).body).toEqual(expect.objectContaining({ closed: 1, warnings: [] }));
+    expect(b.job.status).toBe("todo");
+    // By itself it still can: the user asked for that job.
+    await harness().startJob(b.job.id);
+    expect(b.job.status).toBe("in_progress");
+  });
+
+  it("asks again before each agent of a tree, and keeps what is above one that started", async () => {
+    const { ws } = await job("top");
+    const child = async (name: string) => harness().createWorkspace({ name, engine: "claude", backend: "chat", cwd: repo, parent: ws.id });
+    const late = await child("late");
+    const calm = await child("calm");
+    finish(ws);
+    harness().subscribe((e) => {
+      if (e.type === "workspace_removed" && e.id === calm.id) late.status = "working";
+    });
+    const { body } = await settle("approve");
+    expect(body).toMatchObject({ closed: 1, warnings: [expect.stringMatching(/^late: left open, it started again/), expect.stringMatching(/^top: .*left open, late below it started again/)] });
+    expect([calm, late, ws].map((w) => harness().findWorkspace(w.id) !== undefined)).toEqual([false, true, true]);
+    expect(harness().findWorkspace(late.id)?.parentId).toBe(ws.id);
+  });
+
+  it("can be repeated on a closed request until nothing of it is open", async () => {
+    const { job: a, ws } = await job("a");
+    vi.spyOn(harness(), "removeWorkspace").mockRejectedValueOnce(new Error("tmux hung"));
+    expect((await settle("cancel", [ws.id])).body.warnings).toEqual([expect.stringMatching(/could not be closed \(tmux hung/)]);
+    const card = async () => (await harness().getSnapshot()).requests?.cards.find((c) => c.id === request.id);
+    expect(await card()).toMatchObject({ status: "cancelled", leftOpen: true, lane: "in_progress" });
+
+    expect((await settle("approve")).status).toBe(400);
+    expect((await plan("cancel")).body.running).toMatchObject([{ id: ws.id }]);
+    expect((await settle("cancel")).status).toBe(409);
+    expect((await settle("cancel", [ws.id])).body).toMatchObject({ closed: 1 });
+    expect(a.status).toBe("failed");
+    expect(await card()).toMatchObject({ status: "cancelled", lane: "done" });
+    expect(await card()).not.toHaveProperty("leftOpen");
+  });
+
+  it("removes a worktree two of its agents worked in, whichever closes first", async () => {
+    const impl = await job("impl");
+    finish(impl.ws);
+    const reviewer = await job("reviewer", { worktree: false, cwd: impl.ws.cwd });
+    finish(reviewer.ws);
+    const { workspaces } = harness().store.getState();
+    workspaces.sort((w) => (w.id === impl.ws.id ? -1 : 1));
+    expect((await plan("approve")).body.worktrees.map((w) => w.keep)).toEqual([undefined]);
+    expect((await settle("approve")).body.warnings).toEqual([]);
+    expect(await exists(impl.ws.cwd)).toBe(false);
+  });
+
+  it("keeps a worktree that holds another one, also when a workspace is closed by hand", async () => {
+    await fs.appendFile(path.join(repo, ".git/info/exclude"), "\n.claude/worktrees/\n");
+    const outer = await Promise.all(["one", "two", "three"].map((name) => job(name)));
+    const inner = outer.map(({ ws }) => path.join(ws.cwd, ".claude/worktrees/inner"));
+    for (const [i, { ws }] of outer.entries()) {
+      git(ws.cwd, "worktree", "add", "-q", "-b", `inner-${i}`, inner[i]);
+      finish(ws);
+    }
+    // One is clean, one locked, one unreadable.
+    git(repo, "worktree", "lock", inner[1]);
+    await fs.writeFile(path.join(inner[2], ".git"), "gitdir: /nowhere");
+    expect((await harness().removeWorkspace(outer[0].ws.id)).warning).toMatch(/another worktree is inside it/);
+    expect((await plan("approve")).body.worktrees.map((w) => w.keep)).toEqual([1, 2].map(() => expect.stringMatching(/another worktree is inside it/)));
+    expect((await settle("approve")).body.warnings).toHaveLength(2);
+    expect(await Promise.all(inner.map(exists))).toEqual([true, true, true]);
+  });
+
+  it("says before the decision that a locked worktree stays", async () => {
+    const { ws } = await job("locked");
+    finish(ws);
+    git(repo, "worktree", "lock", "--reason", "on a disk", ws.cwd);
+    expect((await plan("approve")).body.worktrees.map((w) => w.keep)).toEqual(["it is locked (on a disk)"]);
   });
 
   it("keeps a worktree another workspace works in, and one git cannot read", async () => {
@@ -192,10 +332,12 @@ describe("settling a request", { timeout: 30_000 }, () => {
     const broken = await job("broken");
     finish(shared.ws);
     finish(broken.ws);
-    await harness().createWorkspace({ name: "guest", engine: "shell", backend: "tmux", cwd: shared.ws.cwd });
+    // Opened through a link: the folder is the same.
+    await fs.symlink(repo, path.join(tmp, "link"));
+    await harness().createWorkspace({ name: "guest", engine: "shell", backend: "tmux", cwd: shared.ws.cwd.replace(repo, path.join(tmp, "link")) });
     await fs.writeFile(path.join(broken.ws.cwd, ".git"), "gitdir: /nowhere");
     const keeps = (await plan("approve")).body.worktrees.map((w) => w.keep).sort();
-    expect(keeps).toEqual([expect.stringMatching(/^cannot read its status/), "guest still uses it"]);
+    expect(keeps).toEqual([expect.stringMatching(/^cannot /), "guest still uses it"]);
     await settle("approve");
     expect(await exists(shared.ws.cwd)).toBe(true);
     expect(await exists(broken.ws.cwd)).toBe(true);
@@ -235,10 +377,34 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect((await send("Rename the button")).body).toEqual({ queued: false });
     expect(turnsOf(lead)).toHaveLength(before + 1);
     expect(turnsOf(lead).at(-1)!.prompt).toMatch(/^\[from user\] Sent back: request Login[^]*Rename the button[^]*job send-back/);
-    expect(lead.messages.findLast((m) => m.notes)?.notes).toMatchObject([{ kind: "decision", from: "user" }]);
+    expect(lead.messages.findLast((m) => m.notes)?.notes).toMatchObject([{ kind: "report", decision: true, from: "user" }]);
     expect((await send("And its colour")).body).toEqual({ queued: true });
 
     await harness().removeWorkspace(lead.id);
     expect((await send("again")).body.error).toMatch(/no running Orchestrator/);
+  });
+
+  it("send back reaches an Orchestrator the user stopped, whose agents' notes stay held", async () => {
+    const send = async (message: string) => (await api<{ queued: boolean }>(`/api/requests/${request.id}/send-back`, { message })).body;
+    const note = (text: string) => harness().hierarchy.tell(lead.id, text, "a", { kind: "report", head: 0 });
+    const last = () => turnsOf(lead).at(-1)!;
+    await harness().sendMessage(lead.id, "hello");
+    await harness().interruptWorkspace(lead.id);
+    // Its process has not ended yet.
+    expect(await send("Rename the button")).toEqual({ queued: true });
+    expect(await note("progress")).toBe(true);
+    last().cb.onInterrupted("");
+    await vi.waitFor(() => expect(last().prompt).toContain("Rename the button"));
+    expect(last().prompt).not.toContain("progress");
+
+    await harness().interruptWorkspace(lead.id);
+    last().cb.onInterrupted("");
+    expect(await note("more progress")).toBe(true);
+    const before = turnsOf(lead).length;
+    harness().hierarchy.flushQueued();
+    expect(turnsOf(lead)).toHaveLength(before);
+    expect(await send("And its colour")).toEqual({ queued: false });
+    expect(last().prompt).toMatch(/And its colour/);
+    expect(last().prompt).not.toContain("progress");
   });
 });

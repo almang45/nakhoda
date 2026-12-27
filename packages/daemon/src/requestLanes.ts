@@ -31,13 +31,22 @@ type NeedSubject = { job?: undefined; workspace?: undefined } | { job: CrewJob; 
 /** Only a workspace can wait for the user outside any request. */
 export type Need = { kind: NeedsYouKind } & (({ request: WorkRequest } & NeedSubject) | { request?: undefined; job?: undefined; workspace: Workspace });
 
-const reviewRounds = (job: CrewJob): number =>
-  (job.rounds ?? []).filter((r) => (r.kind === "review" || r.kind === "re-review") && r.endedAt !== undefined && !r.failed).length;
+/** Finished reviews since the job was last approved. */
+function reviewRounds({ rounds = [] }: CrewJob): number {
+  const since = rounds.slice(rounds.findLastIndex((r) => r.approved) + 1);
+  return since.filter((r) => (r.kind === "review" || r.kind === "re-review") && r.endedAt !== undefined && !r.failed).length;
+}
 
-/** Why this job waits for the user, if it does; `busy` when a job of its request runs. */
+const isRunning = (job: CrewJob): boolean => job.status === "in_progress";
+
+/** Nothing of this job is left to do: approved, stopped by an interrupt, or put away by the user. */
+const isSettled = (job: CrewJob): boolean =>
+  !job.pendingRound && (job.status === "done" || (job.status === "failed" && (job.resultSummary === INTERRUPTED || job.archivedAt !== undefined)));
+
+/** Why this job waits for the user, if it does; `busy` when another job of its request may still build on it. */
 function jobNeed(job: CrewJob, busy: boolean, seen: (job: CrewJob) => boolean): NeedsYouKind | undefined {
   // Nothing starts a waiting job or round by itself.
-  if ((job.status === "todo" && job.waitingReason) || (job.pendingRound && job.status !== "in_progress")) return "waiting";
+  if ((job.status === "todo" && job.waitingReason) || (job.pendingRound && !isRunning(job))) return "waiting";
   if (job.status === "failed") return seen(job) ? undefined : "failed";
   if (job.status === "done") return undefined;
   if (reviewRounds(job) >= MAX_REVIEW_ROUNDS) return "rounds";
@@ -72,18 +81,27 @@ export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
     if (request.status === "needs_decision") needs.push({ kind: "decision", request });
     // Closing a request settles its jobs as they are then. A synthetic one closes by itself, also when its last job failed.
     const settledAt = !request.synthetic && (request.status === "done" || request.status === "cancelled") ? request.updatedAt : -1;
-    const busy = jobs.some((j) => j.status === "in_progress");
+    // The jobs of a synthetic request have nothing to do with each other.
+    const busy = !request.synthetic && jobs.some(isRunning);
     for (const job of jobs) {
       if (job.archivedAt !== undefined || job.updatedAt <= settledAt) continue;
       const kind = jobNeed(job, busy, seen);
       if (kind) needs.push({ kind, request, job });
     }
   }
+  const asked = new Set(needs.map((n) => n.request?.id));
+  const working = new Set(state.workspaces.filter((w) => w.status === "working").map((w) => requestOf(w)?.id));
+  for (const { request, jobs } of groups.values()) {
+    if (request.synthetic || !isOpenRequest(request) || asked.has(request.id) || working.has(request.id)) continue;
+    if (jobs.length > 0 && jobs.every(isSettled)) needs.push({ kind: "close", request });
+  }
   return needs;
 }
 
 function laneOf({ request, jobs }: RequestGroup, needs: Need[]): RequestLane {
   if (needs.length > 0) return "needs_you";
+  // Also in a closed request: an agent at work must not be out of sight.
+  if (jobs.some(isRunning)) return "in_progress";
   // Nobody closes a synthetic request, and its status is only settled on a daemon start.
   const open = request.synthetic ? jobs.some((j) => j.status !== "done" && j.status !== "failed") : isOpenRequest(request);
   return open ? "in_progress" : "done";
@@ -102,7 +120,8 @@ function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
   };
 }
 
-export function requestsView(state: LaneState): RequestsView {
+/** `leftOpen`: whether workspaces of this closed request are still open. */
+export function requestsView(state: LaneState, leftOpen: (requestId: string) => boolean = () => false): RequestsView {
   const groups = groupJobs(state);
   const byRequest = new Map<string, Need[]>();
   const other: NeedsYouItem[] = [];
@@ -122,6 +141,7 @@ export function requestsView(state: LaneState): RequestsView {
       needs: needs.map(needItem),
       usage: totalUsage(group.jobs),
       ...(orchestrator ? { orchestrator } : {}),
+      ...(!request.synthetic && !isOpenRequest(request) && leftOpen(request.id) ? { leftOpen: true as const } : {}),
     };
   });
   return { cards: cards.sort((a, b) => b.updatedAt - a.updatedAt), other };

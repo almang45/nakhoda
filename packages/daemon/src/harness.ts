@@ -31,6 +31,7 @@ import {
   type ChatPermissionMode,
   type NotificationToast,
   type OpsSnapshot,
+  type RequestsView,
   type RuntimeBackend,
   type ScheduleNotifyOn,
   type ScheduledPrompt,
@@ -110,7 +111,7 @@ import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspace
 import { TemplateStore } from "./templates.js";
 import { answerCommand } from "./orchestratorCommands.js";
 import { INTERRUPTED, START_FAILED, requestsView } from "./requestLanes.js";
-import { RequestSettler, STOPPED_REASON, isInside, type SettledClose } from "./requestSettle.js";
+import { RequestSettler, worktreeInUse, type SettledClose } from "./requestSettle.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -431,7 +432,7 @@ export class NakhodaHarness {
       findWorkspace: (ref) => this.findWorkspace(ref),
       isArchived: (ws) => {
         const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
-        return job?.archivedAt !== undefined || this.settler.covers(job ? job.requestId : ws.requestId);
+        return job?.archivedAt !== undefined || this.settler.closes(ws.id);
       },
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
@@ -482,7 +483,7 @@ export class NakhodaHarness {
       isRunning: (ws) => this.isRunning(ws),
       approve: (jobId) => this.reviewJob(jobId, "approve"),
       close: (id, how) => this.removeWorkspace(id, how),
-      tell: (to, text, fromName, card) => this.hierarchy.tell(to, text, fromName, card),
+      tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
     });
     this.delivery = new ScheduleDelivery(new ChannelRegistry(this.store.dataDir));
     this.scheduleRuns = new ScheduleRunTracker({
@@ -675,13 +676,17 @@ export class NakhodaHarness {
     if (this.requestsTimer || this.stopped) return;
     this.requestsTimer = setTimeout(() => {
       this.requestsTimer = null;
-      const requests = requestsView(this.store.getState());
+      const requests = this.requestsView();
       const key = JSON.stringify(requests);
       if (key === this.requestsKey) return;
       this.requestsKey = key;
       this.emit({ type: "requests_updated", requests });
     }, REQUESTS_DEBOUNCE_MS);
     this.requestsTimer.unref();
+  }
+
+  private requestsView(): RequestsView {
+    return requestsView(this.store.getState(), (id) => this.settler.leftOpen(id));
   }
 
   private scheduleAndonSync(): void {
@@ -877,7 +882,7 @@ export class NakhodaHarness {
       spaces: s.spaces,
       crew: s.crew,
       jobs: s.jobs.map(withoutRounds),
-      requests: requestsView(s),
+      requests: this.requestsView(),
       schedules: s.schedules,
       ops: this.opsCache,
       keymap: this.keymap.current(),
@@ -2289,7 +2294,7 @@ export class NakhodaHarness {
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
-    if (this.settler.covers(job.requestId)) return;
+    if (this.settler.closes(ws.id)) return;
     this.notify(
       `Job ready for review: ${job.title}`,
       "Open Requests to approve it or send it back.",
@@ -2327,7 +2332,7 @@ export class NakhodaHarness {
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
-    if (this.settler.covers(job.requestId)) return;
+    if (this.settler.closes(ws.id)) return;
     this.notify(`Job failed: ${job.title}`, "Open Requests to retry it.", "error", ws.id);
     this.reportFailure(ws, job);
   }
@@ -2595,21 +2600,23 @@ export class NakhodaHarness {
     return removal;
   }
 
-  /** Its turn runs or waits for an answer, or its process has not ended yet. */
+  /** Its turn runs or waits for an answer, its process has not ended yet, or its job has not: a terminal can read idle in the middle of a turn. */
   private isRunning(ws: Workspace): boolean {
-    return ws.status === "working" || ws.status === "blocked" || this.chat.isRunning(ws.id);
+    return ws.status === "working" || ws.status === "blocked" || this.chat.isRunning(ws.id) || this.runningJob(ws) !== undefined;
   }
 
   private async closeWorkspace(ws: Workspace, settled?: SettledClose): Promise<string | undefined> {
-    if (settled && this.isRunning(ws)) settled.stopped.push(ws.cwd);
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
+    const left = settled && this.settler.claim(ws, settled);
+    if (left) return left;
     if (ws.backend === "tmux" && ws.externalRef) {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
-    } else if (this.chat.interrupt(ws.id) && settled) {
+    } else {
+      this.chat.interrupt(ws.id);
       // Now, while the request is being settled; its process may end later.
-      this.failJob(ws, INTERRUPTED);
+      if (settled) this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
@@ -2650,15 +2657,29 @@ export class NakhodaHarness {
     this.emit({ type: "workspace_removed", id: ws.id });
     if (record) this.emitClosed();
 
-    const worktreeInUse = (): boolean =>
-      state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path || (settled && ws.worktree && isInside(w.cwd, ws.worktree.path))) ||
-      // A round being launched has no workspace yet.
-      state.jobs.some((j) => j.status === "in_progress" && j.workspaceId !== ws.id && j.worktreeInfo?.path === ws.worktree?.path);
-    const stoppedThere = (): string | undefined =>
-      settled?.stopped.some((cwd) => ws.worktree && isInside(cwd, ws.worktree.path)) ? STOPPED_REASON : undefined;
+    if (!settled) return this.releaseClosed(ws, record);
+    settled.releases.push(() => this.releaseClosed(ws, record, settled));
+    return undefined;
+  }
+
+  /** Lets go of what a closed workspace had in git; returns why its worktree was kept. */
+  private async releaseClosed(ws: Workspace, record: ClosedWorkspace | undefined, settled?: SettledClose): Promise<string | undefined> {
+    const state = this.store.getState();
+    const { worktree } = ws;
+    const rule = settled
+      ? {
+          requirePushed: true,
+          keepReason: async () => worktree && worktreeInUse(worktree, state.workspaces, settled.stopped, state.jobs),
+        }
+      : {
+          worktreeInUse: () =>
+            state.workspaces.some((w) => w.worktree?.path === worktree?.path) ||
+            // A round being launched has no workspace yet.
+            state.jobs.some((j) => j.status === "in_progress" && j.workspaceId !== ws.id && j.worktreeInfo?.path === worktree?.path),
+        };
     // Under the lock of a reopen, which has to see what is left; both are queued now, so none comes in between.
     const released = serialized(`closed:${ws.id}`, async () => {
-      const left = await releaseWorkspaceGit(ws, { worktreeInUse, requirePushed: settled !== undefined, keepReason: stoppedThere });
+      const left = await releaseWorkspaceGit(ws, rule);
       if (record?.worktree && (await this.worktreeGone(record.worktree))) {
         record.worktreeGone = true;
         this.store.scheduleSave();
@@ -3720,6 +3741,7 @@ export class NakhodaHarness {
     if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
     // An interrupted chat can still write files until its process has closed, also when its workspace is gone.
     if (job.workspaceId && this.chat.isRunning(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
+    this.settler.assertStartable(job);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
     const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId, updatedAt: job.updatedAt };
     job.status = "in_progress";
@@ -3829,6 +3851,7 @@ export class NakhodaHarness {
 
   /** Runs a follow-up in the job's open workspace; false when it was interrupted before it started. */
   private async sendRound(job: CrewJob, ws: Workspace, round: FollowUp): Promise<boolean> {
+    this.settler.assertStartable(job);
     // Refused like a busy chat: typed into a working terminal it queues, and its Enter could answer a permission prompt.
     if (ws.backend === "tmux" && (ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
     let freshReason = ws.backend === "chat" && !isClaudeEngine(ws.engine) ? `${ws.engine} keeps no session between turns` : undefined;
@@ -4021,6 +4044,8 @@ export class NakhodaHarness {
       if (job.pendingRound) throw new ValidationError(`Job ${job.id} has a round that has not run yet, and approving would drop it; run it first: ${startHint(job)}`);
       job.status = "done";
       closeRound(job);
+      const last = job.rounds?.at(-1);
+      if (last) last.approved = true;
       job.updatedAt = Date.now();
       this.settleJobErrors(job);
     } else {

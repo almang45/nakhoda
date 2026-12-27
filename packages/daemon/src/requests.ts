@@ -369,6 +369,14 @@ export class RequestService {
     return request;
   }
 
+  /** A synthetic request ends with its last job, and one that is only shown is not kept: nothing can be recorded on either. */
+  private requireReal(id: string): WorkRequest {
+    if (groupJobs(this.host.state()).get(id)?.request.synthetic) {
+      throw new ValidationError(`${id} only groups jobs that were started without a request; act on its jobs instead`);
+    }
+    return this.require(id);
+  }
+
   /** The request new work joins: only an open one takes more. */
   requireOpen(id: string): WorkRequest {
     const request = this.require(id);
@@ -427,7 +435,7 @@ export class RequestService {
 
   /** Records the outcome only: running jobs and workspaces are left alone. */
   close(id: string, status: "done" | "cancelled", summary?: unknown): WorkRequest {
-    const request = this.require(id);
+    const request = this.requireReal(id);
     if (summary !== undefined && typeof summary !== "string") throw new ValidationError("summary must be a string");
     const text = summary?.trim();
     if (text && Buffer.byteLength(text, "utf8") > MAX_SUMMARY_BYTES) {
@@ -439,7 +447,7 @@ export class RequestService {
   }
 
   link(id: string, value: unknown): WorkRequest {
-    const request = this.require(id);
+    const request = this.requireReal(id);
     const link = parseLink(value);
     if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
     if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);

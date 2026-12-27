@@ -184,17 +184,63 @@ export async function isRegisteredWorktree(wt: WorkspaceWorktree): Promise<boole
 /** What git lists as checked out in the worktree, also when its folder was deleted by hand; null when it is not listed. */
 export async function worktreeCheckout(wt: WorkspaceWorktree): Promise<WorktreeCheckout | null> {
   if (!(await pathExists(wt.repoRoot))) return null;
-  const listing = await tryGit(["worktree", "list", "--porcelain"], { cwd: wt.repoRoot });
+  const listing = await tryGit(LIST_WORKTREES, { cwd: wt.repoRoot });
   const target = (await pathExists(wt.path)) ? await fs.realpath(wt.path) : wt.path;
-  for (const block of (listing ?? "").split("\n\n")) {
-    const lines = block.split("\n");
-    const field = (key: string): string | undefined => lines.find((l) => l.startsWith(`${key} `))?.slice(key.length + 1);
-    const listed = field("worktree");
-    if (listed !== wt.path && listed !== target) continue;
-    const branch = field("branch")?.replace(/^refs\/heads\//, "");
-    return { commit: field("HEAD") ?? "", ...(branch ? { branch } : {}) };
+  const entry = listedWorktrees(listing ?? "").find((e) => e.path === wt.path || e.path === target);
+  return entry ? { commit: entry.commit, ...(entry.branch ? { branch: entry.branch } : {}) } : null;
+}
+
+const LIST_WORKTREES = ["worktree", "list", "--porcelain"];
+
+interface ListedWorktree extends WorktreeCheckout {
+  path: string;
+  /** Why it is locked, "" when nobody said. */
+  locked?: string;
+}
+
+function listedWorktrees(listing: string): ListedWorktree[] {
+  return listing.split("\n\n").flatMap((block) => {
+    const fields = new Map(block.split("\n").map((l): [string, string] => [l.split(" ", 1)[0], l.slice(l.indexOf(" ") + 1)]));
+    const listed = fields.get("worktree");
+    if (!listed) return [];
+    const branch = fields.get("branch")?.replace(/^refs\/heads\//, "");
+    const locked = fields.get("locked");
+    return [{ path: listed, commit: fields.get("HEAD") ?? "", ...(branch ? { branch } : {}), ...(locked === undefined ? {} : { locked: locked === "locked" ? "" : locked }) }];
+  });
+}
+
+/** Whether `dir` is `parent` or inside it on disk, also through a symlink; true when that cannot be told. */
+export async function isInside(dir: string, parent: string): Promise<boolean> {
+  try {
+    const rel = path.relative(await realOrGiven(parent), await realOrGiven(dir));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  } catch (err) {
+    logEvent("warn", "git", "path_unresolved", { dir, parent, error: errorMessage(err) });
+    return true;
   }
-  return null;
+}
+
+/** A path that is gone is compared as it was given. */
+async function realOrGiven(p: string): Promise<string> {
+  try {
+    return await fs.realpath(p);
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") return path.resolve(p);
+    throw err;
+  }
+}
+
+/** Removing a worktree deletes the ones inside it as well, and git does not ask: their folder is ignored more often than not. */
+async function lockedOrNested(wt: WorkspaceWorktree): Promise<string | undefined> {
+  const own = await fs.realpath(wt.path);
+  for (const entry of listedWorktrees(await runGit(LIST_WORKTREES, { cwd: wt.repoRoot }))) {
+    if (entry.path === wt.path || entry.path === own) {
+      if (entry.locked !== undefined) return `it is locked${entry.locked ? ` (${entry.locked})` : ""}`;
+    } else if ((await pathExists(entry.path)) && (await isInside(entry.path, own))) {
+      return `another worktree is inside it (${entry.path}). Move or remove that one first.`;
+    }
+  }
+  return undefined;
 }
 
 async function contains(repo: string, tip: string, commit: string): Promise<boolean> {
@@ -249,6 +295,12 @@ export interface WorktreeRemovalRule {
 /** Why the worktree has to stay; undefined when nothing in it would be lost. Whatever git cannot answer keeps it. */
 export async function worktreeKeepReason(wt: WorkspaceWorktree, { requirePushed }: WorktreeRemovalRule = {}): Promise<string | undefined> {
   if (!(await pathExists(wt.path))) return undefined;
+  try {
+    const reason = await lockedOrNested(wt);
+    if (reason) return reason;
+  } catch (err) {
+    return `cannot tell whether another worktree is inside it (${errorMessage(err)})`;
+  }
   try {
     const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], { cwd: wt.path });
     const dirty = status.split("\n").filter(Boolean).length;
