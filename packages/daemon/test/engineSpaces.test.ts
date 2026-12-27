@@ -310,6 +310,17 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(await rt.lastPrompt(wsOf(j))).toContain("one\n\ntwo");
     });
 
+    it("shows an archived job again when its next round is refused and kept", async () => {
+      const j = await job({ request: rt.harness.requests.create({ title: "jobs-PROJ-1" }).id });
+      await finish(j);
+      await rt.harness.approveJob(j.id);
+      rt.harness.archiveJobs([j.id]);
+      expect(j.archivedAt).toBeDefined();
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+    });
+
     it("names every engine of the member when none is allowed", async () => {
       member.engines = [WORK, "claude:home"];
       state().settings.engineSpaces = { [WORK]: [work.id], "claude:home": [other.id] };

@@ -3939,6 +3939,8 @@ export class NakhodaHarness {
   private keepRound(job: CrewJob, round: FollowUp): void {
     job.pendingRound = { kind: round.kind ?? this.followUpKind(job), ...(round.feedback === undefined ? {} : { feedback: round.feedback }) };
     job.feedback = round.feedback;
+    // Work waits again, so it must be visible again.
+    job.archivedAt = undefined;
     job.updatedAt = Date.now();
   }
 
