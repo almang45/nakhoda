@@ -296,9 +296,9 @@ export const api = {
   getRequest: (id: string) => req<RequestDetail>(`/api/requests/${encodeURIComponent(id)}`),
   getSettlePlan: (id: string, decision: SettleDecision) =>
     req<SettlePlan>(`/api/requests/${encodeURIComponent(id)}/settle?decision=${decision}`),
-  /** Rejects with code "settle_changed" when an agent runs that `stop` does not name. */
-  settleRequest: (id: string, decision: SettleDecision, stop: string[]) =>
-    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision, stop }) }),
+  /** Carries out the plan the user saw; rejects with code "settle_changed" when it would do something else by now. */
+  settleRequest: (id: string, { decision, running, approving }: SettlePlan) =>
+    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision, stop: running.map((r) => r.id), approve: approving.map((j) => j.id) }) }),
   sendBackRequest: (id: string, message: string) =>
     req<{ queued: boolean }>(`/api/requests/${encodeURIComponent(id)}/send-back`, { method: "POST", body: JSON.stringify({ message }) }),
 

@@ -638,13 +638,11 @@ export async function startServer(options: {
         if (action === "review") {
           const body = await readBody(req);
           const decision = body.decision === "send_back" ? "send_back" : "approve";
-          sendJson(
-            res,
-            200,
-            withoutRounds(
-              await harness.reviewJob(jobId, decision, typeof body.feedback === "string" ? body.feedback : undefined)
-            )
-          );
+          const reviewed =
+            decision === "approve"
+              ? harness.approveJob(jobId)
+              : harness.reviewJob(jobId, decision, typeof body.feedback === "string" ? body.feedback : undefined);
+          sendJson(res, 200, withoutRounds(await reviewed));
           return;
         }
       }
@@ -975,6 +973,8 @@ export async function startServer(options: {
   harness.agentStatus.setViewerProbe(() => eventClients.size > 0);
 
   harness.subscribe((evt) => {
+    // The web reads its jobs per request; the whole list is hundreds of KB on every change.
+    if (evt.type === "jobs_updated") return;
     const payload = JSON.stringify(evt);
     for (const client of eventClients) {
       if (client.readyState === client.OPEN) {

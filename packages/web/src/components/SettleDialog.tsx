@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { RequestCard, SettleDecision, SettlePlan, SettleResult } from "@nakhoda/shared";
 import { api } from "../api";
 import { useEscape } from "../escape";
@@ -7,11 +7,12 @@ import { words } from "../requestText";
 const TEXT = {
   approve: { title: "Approve this request?", act: "Approve and close", color: "bg-emerald-600 hover:bg-emerald-500" },
   cancel: { title: "Cancel this request?", act: "Cancel the request", color: "bg-rose-600 hover:bg-rose-500" },
+  close: { title: "Close the agents this request left open?", act: "Close them", color: "bg-rose-600 hover:bg-rose-500" },
 } as const;
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-function Facts({ title, items, tone = "text-slate-200" }: Readonly<{ title: string; items: string[]; tone?: string }>) {
+function Facts({ title, items, tone = "text-slate-200", note }: Readonly<{ title: string; items: string[]; tone?: string; note?: string }>) {
   if (items.length === 0) return null;
   return (
     <div>
@@ -23,6 +24,7 @@ function Facts({ title, items, tone = "text-slate-200" }: Readonly<{ title: stri
           </li>
         ))}
       </ul>
+      {note && <p className="text-slate-400">{note}</p>}
     </div>
   );
 }
@@ -38,7 +40,7 @@ function Plan({ plan }: Readonly<{ plan: SettlePlan }>) {
       <Facts title="Accepted" items={plan.approving.map((j) => j.title)} />
       <Facts title="Will not be finished" items={plan.unfinished.map((j) => `${j.title} (${words(j.status)})`)} tone="text-amber-300" />
       <Facts title="Workspaces that close" items={plan.closing.map((w) => w.name)} />
-      <Facts title="Worktrees that are removed" items={plan.worktrees.filter((w) => !w.keep).map((w) => `${w.path} (${w.branch})`)} />
+      <Facts title="Worktrees that are removed" items={plan.worktrees.filter((w) => !w.keep).map((w) => `${w.path} (${w.branch})`)} note="With the files git ignores there, such as .env." />
       <Facts
         title="Worktrees that are kept"
         items={plan.worktrees.filter((w) => w.keep).map((w) => `${w.path} (${w.branch}): ${w.keep}`)}
@@ -51,14 +53,22 @@ function Plan({ plan }: Readonly<{ plan: SettlePlan }>) {
   );
 }
 
+interface Props {
+  card: RequestCard;
+  decision: SettleDecision;
+  /** Takes the focus when the button that opened this went with its card. */
+  fallback: RefObject<HTMLElement | null>;
+  onClose: () => void;
+}
+
 /** Says what the decision will do before it is made, and afterwards what was kept. */
-export function SettleDialog({ card, decision, onClose }: Readonly<{ card: RequestCard; decision: SettleDecision; onClose: () => void }>) {
+export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Props>) {
   const [plan, setPlan] = useState<SettlePlan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SettleResult | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
-  const text = TEXT[decision];
+  const text = TEXT[card.leftOpen ? "close" : decision];
   useEscape(true, () => {
     if (!busy) onClose();
   });
@@ -73,15 +83,22 @@ export function SettleDialog({ card, decision, onClose }: Readonly<{ card: Reque
     // Focused first, so an Enter still held down changes nothing.
     backRef.current?.focus();
     return () => {
-      if (opener instanceof HTMLElement) opener.focus();
+      // Safari does not focus a clicked button: the opener is the body then.
+      const target = opener instanceof HTMLElement && opener !== document.body && opener.isConnected ? opener : fallback.current;
+      target?.focus();
     };
-  }, []);
+  }, [fallback]);
+  // The button that was pressed is gone by then.
+  useEffect(() => {
+    if (result) backRef.current?.focus();
+  }, [result]);
+  const refused = busy || !plan || (decision === "approve" && plan.running.length > 0);
 
   const confirm = async (agreed: SettlePlan) => {
     setBusy(true);
     setError(null);
     try {
-      const done = await api.settleRequest(card.id, decision, agreed.running.map((r) => r.id));
+      const done = await api.settleRequest(card.id, agreed);
       if (done.warnings.length === 0) onClose();
       else setResult(done);
     } catch (err) {
@@ -123,9 +140,12 @@ export function SettleDialog({ card, decision, onClose }: Readonly<{ card: Reque
           </button>
           {!result && (
             <button
-              onClick={() => plan && void confirm(plan)}
-              disabled={busy || !plan || (decision === "approve" && plan.running.length > 0)}
-              className={`rounded-lg px-3 py-2 font-semibold text-white disabled:opacity-40 ${text.color}`}
+              onClick={() => {
+                if (!refused) void confirm(plan);
+              }}
+              // Not `disabled`: that would drop the focus out of the dialog.
+              aria-disabled={refused}
+              className={`rounded-lg px-3 py-2 font-semibold text-white aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${text.color}`}
             >
               {busy ? "Working…" : text.act}
             </button>
