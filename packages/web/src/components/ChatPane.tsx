@@ -57,7 +57,7 @@ const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"])
 
 /** One note from a child. Label, child and link come from the daemon; `text` is what the child wrote. */
 function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
-  const [label, color] = NOTE_LABELS[note.kind];
+  const [label, color] = note.decision ? ["Your decision", "text-emerald-300"] : NOTE_LABELS[note.kind];
   return (
     <section aria-label={`${label}: ${note.from}`} className="max-w-[85%] rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
       <div className="flex items-center gap-2">
@@ -72,7 +72,7 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
       </div>
       {text.trim() && (
         <div className="mt-1 max-h-40 overflow-y-auto">
-          {MARKDOWN_NOTES.has(note.kind) ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+          {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
         </div>
       )}
     </section>

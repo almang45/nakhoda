@@ -78,6 +78,8 @@ export interface ChildNote {
   /** Absent for a job that was lost before it had a workspace. */
   workspaceId?: string;
   jobTitle?: string;
+  /** The user's word on a request, not a child's. Its kind stays "report": clients up to 0.3.12 fail on one they do not know. */
+  decision?: true;
   /** Where the note's own words are in the message's `content`. */
   start: number;
   end: number;
@@ -344,11 +346,37 @@ export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions
   needs: NeedsYouItem[];
   /** Sum over its jobs. */
   usage: TokenUsage;
+  /** Closed, but some of its workspaces are still open; a cancel closes them. */
+  leftOpen?: true;
 }
 export interface RequestsView {
   cards: RequestCard[];
   /** What waits for the user outside any request. */
   other: NeedsYouItem[];
+}
+
+export type SettleDecision = "approve" | "cancel";
+/** GET /api/requests/:id/settle: what approving or cancelling a request would do now. */
+export interface SettlePlan {
+  decision: SettleDecision;
+  /** Jobs in review that become done. */
+  approving: Array<{ id: string; title: string }>;
+  /** Jobs that stay as they are. */
+  unfinished: Array<{ id: string; title: string; status: JobStatus }>;
+  /** Agents that would be stopped. An approval is refused while there are any; a cancel must name each. */
+  running: Array<{ id: string; name: string }>;
+  closing: Array<{ id: string; name: string }>;
+  /** `keep` says why one stays; the others are removed. */
+  worktrees: Array<{ path: string; branch: string; keep?: string }>;
+  /** Who is told, at the cost of a turn. */
+  orchestrator?: string;
+}
+export interface SettleResult {
+  /** Workspaces closed. */
+  closed: number;
+  /** What was kept or went wrong. */
+  warnings: string[];
+  told?: "sent" | "queued";
 }
 
 /** What it takes to continue an agent's conversation after its workspace is closed. */

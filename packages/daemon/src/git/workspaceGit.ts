@@ -1,7 +1,15 @@
 import { type Checkpoint, type Workspace, type WorkspaceWorktree, workspaceLabel } from "@nakhoda/shared";
 import { errorMessage, logEvent } from "../log.js";
 import { createCheckpoint, deleteAllCheckpoints } from "./checkpoints.js";
-import { agentCwdIn, createNakhodaWorktree, gitTopLevel, isRegisteredWorktree, removeNakhodaWorktree, withWorktreeLock } from "./worktree.js";
+import {
+  agentCwdIn,
+  createNakhodaWorktree,
+  gitTopLevel,
+  isRegisteredWorktree,
+  removeNakhodaWorktree,
+  withWorktreeLock,
+  type WorktreeRemovalRule,
+} from "./worktree.js";
 
 export type AutoCheckpointResult =
   | { kind: "created"; checkpoint: Checkpoint }
@@ -43,12 +51,19 @@ export async function prepareWorktree(opts: {
  * Release a removed workspace's git resources. A dirty worktree, or one another workspace still runs
  * in, is kept along with what it needs; the returned warning tells the user what was left behind.
  */
-export async function releaseWorkspaceGit(ws: Workspace, opts: { worktreeInUse?: () => boolean } = {}): Promise<string | undefined> {
+export async function releaseWorkspaceGit(
+  ws: Workspace,
+  opts: WorktreeRemovalRule & { worktreeInUse?: () => boolean; keepReason?: () => Promise<string | undefined> } = {}
+): Promise<string | undefined> {
   try {
     const { worktree } = ws;
     if (worktree) {
       // Asked under the lock: a round that wants the worktree back either is seen here or restores it afterwards.
-      const res = await withWorktreeLock(worktree.repoRoot, async () => (opts.worktreeInUse?.() ? null : removeNakhodaWorktree(worktree)));
+      const res = await withWorktreeLock(worktree.repoRoot, async () => {
+        if (opts.worktreeInUse?.()) return null;
+        const keep = await opts.keepReason?.();
+        return keep ? { removed: false, warning: `Kept worktree ${worktree.path} (branch ${worktree.branch}): ${keep}` } : removeNakhodaWorktree(worktree, opts);
+      });
       if (res && !res.removed) {
         logEvent("warn", "git", "worktree_kept", { workspaceId: ws.id, path: worktree.path, reason: res.warning });
         return res.warning;

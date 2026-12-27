@@ -202,7 +202,7 @@ export interface HierarchyHost {
 }
 
 /** What the chat shows of a note; `head` is how much of its text only repeats the other fields. */
-export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle"> & { head: number };
+export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle" | "decision"> & { head: number };
 
 const REPORT_CARD: NoteCard = { kind: "report", head: 0 };
 
@@ -210,6 +210,8 @@ interface QueuedNote {
   text: string;
   fromName: string;
   card: NoteCard;
+  /** The user's own words to it: they go out also while the notes of its agents are held. */
+  fromUser?: true;
 }
 
 const senderPrefix = (fromName: string): string => `[from ${fromName}] `;
@@ -327,9 +329,9 @@ export class AgentHierarchy {
     return { parentId: parent.id, queued };
   }
 
-  /** A message about work that has no workspace of its own; the caller picks a receiver that accepts notes. */
-  async tell(to: string, text: string, fromName: string, card: NoteCard): Promise<void> {
-    await this.deliverTo(to, { text, fromName, card });
+  /** A message about work that has no workspace of its own; the caller picks a receiver that accepts notes. True when it was queued. */
+  async tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean> {
+    return this.deliverTo(to, { text, fromName, card, fromUser });
   }
 
   private observeStatus(ws: Workspace): void {
@@ -393,7 +395,9 @@ export class AgentHierarchy {
     // Keep order: once anything is queued (or held) for this parent, later notes wait behind it.
     const parent = this.byId(parentId);
     const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
-    if (tmuxBusy || this.outbox.has(parentId) || this.flushing.has(parentId) || this.heldAfterInterrupt.has(parentId)) {
+    const held = this.heldAfterInterrupt.has(parentId);
+    const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
+    if (tmuxBusy || waits || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
     }
@@ -440,20 +444,22 @@ export class AgentHierarchy {
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
   private flushOutbox(parent: Workspace, prevStatus?: WorkspaceStatus): void {
-    if (this.heldAfterInterrupt.has(parent.id)) {
-      // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
-      if (parent.status !== "working" || prevStatus === "working") return;
+    // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
+    if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working") {
       this.heldAfterInterrupt.delete(parent.id);
       logEvent("debug", "hierarchy", "parent_notes_released", { parentId: parent.id });
     }
-    const queue = this.outbox.get(parent.id);
-    if (!queue || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
+    const held = this.heldAfterInterrupt.has(parent.id);
+    const waiting = this.outbox.get(parent.id);
+    const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
+    if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     if (!acceptsNotes(parent)) {
       this.outbox.delete(parent.id);
       logEvent("info", "hierarchy", "parent_notes_dropped", { parentId: parent.id, dropped: queue.length, reason: "shell parent" });
       return;
     }
-    this.outbox.delete(parent.id);
+    if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !n.fromUser));
+    else this.outbox.delete(parent.id);
     this.flushing.add(parent.id);
     const [first] = queue;
     const delivery =
@@ -610,7 +616,8 @@ export class AgentHierarchy {
           if (ws.id !== root.id) {
             logEvent("info", "hierarchy", "child_removed_with_parent", { workspaceId: ws.id, rootId: root.id });
           }
-          this.noteExited(ws, "killed");
+          // The caller may have left it open.
+          if (!this.byId(ws.id)) this.noteExited(ws, "killed");
         } catch (err) {
           failures.push(`${ws.name}: ${errorMessage(err)}`);
           logEvent("error", "hierarchy", "cascade_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
