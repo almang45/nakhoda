@@ -1,7 +1,9 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Workspace } from "@nakhoda/shared";
-import { Bot, FolderOpen, MoreHorizontal, Trash2 } from "lucide-react";
+import { Bot, FolderOpen, Inbox, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEscape } from "../escape";
+import { needYou } from "../requestText";
+import { RequestsBadge } from "./RequestsBadge";
 import { childStatusSummary, descendantsOf, workspaceLabel } from "../workspaceTree";
 
 /** What the workspaces under the Orchestrator do; what waits for the user comes first, where a narrow pane still shows it. */
@@ -13,7 +15,7 @@ function TeamSummary({ team, direct, onOpen }: Readonly<{ team: Workspace[]; dir
   const failed = team.filter((w) => w.status === "error" && !waits(w)).length;
   const working = team.filter((w) => w.status === "working").length;
   const parts = [
-    { text: `${waiting.length} ${waiting.length === 1 ? "needs" : "need"} you`, count: waiting.length, first: waiting[0], color: "font-medium text-orange-300" },
+    { text: `${waiting.length} ${waiting.length === 1 ? "agent needs" : "agents need"} you`, count: waiting.length, first: waiting[0], color: "font-medium text-orange-300" },
     { text: `${unread.length} unread`, count: unread.length, first: unread[0], color: "font-medium text-sky-300" },
     { text: `${failed} ${failed === 1 ? "error" : "errors"}`, count: failed, color: "text-rose-300" },
     { text: `${working} working`, count: working, color: "" },
@@ -46,11 +48,14 @@ interface Props {
   onClose?: () => void;
   /** Stop, while a turn runs. */
   stop: ReactNode;
+  /** The button for the requests; `shown` is undefined where it leads to their page. */
+  requests?: { waiting: number; shown?: boolean; onClick: () => void };
+  requestsButton?: RefObject<HTMLButtonElement | null>;
   /** The controls other chats have in their header, for the menu. */
   children: ReactNode;
 }
 
-export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onClose, stop, children }: Readonly<Props>) {
+export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onClose, stop, requests, requestsButton, children }: Readonly<Props>) {
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const menu = useRef<HTMLDivElement | null>(null);
@@ -84,6 +89,19 @@ export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onC
       />
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {stop}
+        {requests && (
+          <button
+            ref={requestsButton}
+            onClick={requests.onClick}
+            aria-expanded={requests.shown}
+            title={requests.waiting > 0 ? needYou(requests.waiting) : "Requests"}
+            className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] hover:bg-slate-700 ${requests.shown ? "border-indigo-500/60 bg-slate-800 text-slate-100" : "border-slate-700 text-slate-300"}`}
+          >
+            <Inbox className="h-3 w-3" /> Requests
+            {/* The open panel has the number itself. */}
+            {requests.waiting > 0 && !requests.shown && <RequestsBadge count={requests.waiting} short />}
+          </button>
+        )}
         <div ref={menu}>
           <button
             ref={button}

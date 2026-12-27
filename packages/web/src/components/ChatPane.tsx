@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
 import {
   ArrowDown,
@@ -8,8 +8,11 @@ import {
   Trash2,
   Coins,
   FolderOpen,
+  X,
 } from "lucide-react";
 import { api } from "../api";
+import { useEscape } from "../escape";
+import { useKept } from "../kept";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
@@ -30,7 +33,22 @@ interface Props {
   workspaces?: Workspace[];
   onOpenWorkspace?: (id: string) => void;
   onDelete?: () => void;
+  /** The Requests view beside the Orchestrator's chat. */
+  requests?: RequestsPanel;
 }
+
+export interface RequestsPanel {
+  view: ReactNode;
+  /** What waits for the user in them. */
+  waiting: number;
+  open: boolean;
+  onToggle: (open: boolean) => void;
+  /** Opens the page instead, from a pane too narrow for both. */
+  onOpenPage: () => void;
+}
+
+/** Narrower than this, the chat and the requests do not fit side by side. */
+const MIN_SPLIT_WIDTH = 768;
 
 const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
   review: ["Ready for review", "text-amber-300"],
@@ -69,8 +87,17 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
   );
 }
 
-export function ChatPane({ workspace, orchestrator = false, workspaces = [], onOpenWorkspace, onDelete }: Props) {
-  const [input, setInput] = useState("");
+export function ChatPane({ workspace, orchestrator = false, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
+  const pane = useRef<HTMLDivElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    if (!pane.current) return;
+    const ro = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < MIN_SPLIT_WIDTH));
+    ro.observe(pane.current);
+    return () => ro.disconnect();
+  }, []);
+  // Kept: the requests page, or another workspace, may take the place of this pane before it is sent.
+  const [input, setInput] = useKept(`draft:${workspace.id}`, "");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [side, setSide] = useState<SideView | null>(null);
@@ -123,6 +150,21 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
     if (view) setSide(view);
   });
 
+  // A link opened from the chat takes the place of the requests until it is closed.
+  const requestsShown = orchestrator && requests?.open === true && !narrow && side === null;
+  const toggleRequests = () => {
+    if (!requests) return;
+    if (narrow) return requests.onOpenPage();
+    setSide(null);
+    requests.onToggle(!requestsShown);
+  };
+  const requestsButton = useRef<HTMLButtonElement | null>(null);
+  const closeRequests = () => {
+    requests?.onToggle(false);
+    requestsButton.current?.focus();
+  };
+  useEscape(requestsShown, closeRequests, false, true);
+
   const modeSelect = isClaude && (
     <select
       aria-label="Permission mode"
@@ -161,11 +203,15 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
   );
 
   return (
-    <div className="flex h-full bg-[#0b0e14]">
+    <div ref={pane} className="flex h-full bg-[#0b0e14]">
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
         {orchestrator ? (
-          <OrchestratorHeader workspace={workspace} workspaces={workspaces} onOpenWorkspace={onOpenWorkspace} onClose={onDelete} stop={stop}>
+          <OrchestratorHeader workspace={workspace} workspaces={workspaces} onOpenWorkspace={onOpenWorkspace} onClose={onDelete}
+            stop={stop}
+            requests={requests && { waiting: requests.waiting, shown: narrow ? undefined : requestsShown, onClick: toggleRequests }}
+            requestsButton={requestsButton}
+          >
             {modeSelect}
             {tokens}
             <ChangesPanel workspace={workspace} />
@@ -349,6 +395,17 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
         </div>
       </div>
       {side && <SidePanel view={side} onChange={setSide} onClose={() => setSide(null)} />}
+      {requestsShown && (
+        <section aria-label="Requests" className="flex w-[45%] shrink-0 flex-col border-l border-slate-800">
+          <header className="flex items-center justify-between border-b border-slate-800/80 bg-[#0e121a] px-3 py-2">
+            <h1 className="text-sm font-semibold text-slate-100">Requests</h1>
+            <button onClick={closeRequests} title="Close" aria-label="Close requests" className="rounded p-1 text-slate-400 hover:bg-slate-700">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">{requests.view}</div>
+        </section>
+      )}
     </div>
   );
 }

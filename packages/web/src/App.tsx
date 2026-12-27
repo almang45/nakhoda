@@ -164,6 +164,8 @@ export function App() {
   const [crew, setCrew] = useState<CrewMember[]>([]);
   /** null until a daemon that knows the view has sent it. */
   const [requests, setRequests] = useState<RequestsView | null>(null);
+  /** The requests beside the Orchestrator chat; kept here because a pane forgets its state when another workspace is shown. */
+  const [showRequests, setShowRequests] = useState(false);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
   const [ops, setOps] = useState<OpsSnapshot | null>(null);
   const accounts = useMemo(() => ops?.accountGuard.availableAccounts ?? [], [ops]);
@@ -788,6 +790,8 @@ export function App() {
 
   const requestsWaiting = waitingCount(requests);
 
+  const requestList = <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
+
   const renderWorkspacePane = (ws: Workspace | null) => {
     if (!ws) {
       return (
@@ -807,7 +811,15 @@ export function App() {
 
     const onDelete = () => void closeWorkspace(ws.id);
     return ws.backend === "chat" ? (
-      <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} workspaces={workspaces} onOpenWorkspace={openWorkspace} onDelete={onDelete} />
+      <ChatPane
+        key={ws.id}
+        workspace={ws}
+        orchestrator={ws.id === orchestratorId}
+        workspaces={workspaces}
+        onOpenWorkspace={openWorkspace}
+        onDelete={onDelete}
+        requests={{ view: requestList, waiting: requestsWaiting, open: showRequests, onToggle: setShowRequests, onOpenPage: () => setNav("crew") }}
+      />
     ) : (
       <TerminalPane
         key={ws.id}
@@ -1024,7 +1036,7 @@ export function App() {
                   currentSpaceId={currentSpaceId}
                   engineSpaces={ops?.engineSpaces}
                 />
-                <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />
+                {requestList}
               </div>
             ) : nav === "schedules" ? (
               <SchedulesSkillsView
