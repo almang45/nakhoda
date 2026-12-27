@@ -8,6 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
+import { SettleChangedError } from "./requestSettle.js";
 import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
@@ -929,6 +930,10 @@ export async function startServer(options: {
       }
       if (err instanceof SessionUncheckedError) {
         sendJson(res, 409, { error: err.message, code: "session_unchecked" });
+        return;
+      }
+      if (err instanceof SettleChangedError) {
+        sendJson(res, 409, { error: err.message, code: "settle_changed" });
         return;
       }
       if (err instanceof OrchestratorPinnedError) {

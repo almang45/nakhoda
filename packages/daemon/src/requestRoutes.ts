@@ -1,6 +1,7 @@
 import type { NakhodaHarness } from "./harness.js";
 import type { RouteResult } from "./knowledgeRoutes.js";
 import { parseRequestStatus, parseSource } from "./requests.js";
+import { parseDecision, parseStop } from "./requestSettle.js";
 import { ValidationError } from "./runtime/engines.js";
 
 /** An explicit request id; absent means "the caller's active request". */
@@ -28,13 +29,18 @@ export async function handleRequestRoute(
     return { status: 201, data: requests.create({ title: body.title, source: parseSource(body), fromWorkspace }) };
   }
 
-  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links))?$/.exec(url.pathname);
+  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back))?$/.exec(url.pathname);
   if (!match) return null;
   const id = decodeURIComponent(match[1]);
   const action = match[2];
   if (!action) return method === "GET" ? { status: 200, data: requests.detail(id) } : null;
+  if (action === "settle" && method === "GET") {
+    return { status: 200, data: await harness.settler.plan(id, parseDecision(url.searchParams.get("decision"))) };
+  }
   if (method !== "POST") return null;
   const body = await readBody();
+  if (action === "settle") return { status: 200, data: await harness.settler.settle(id, parseDecision(body.decision), parseStop(body.stop)) };
+  if (action === "send-back") return { status: 200, data: await harness.settler.sendBack(id, body.message) };
   if (action === "links") return { status: 200, data: requests.link(id, body.link) };
   return { status: 200, data: requests.close(id, action === "done" ? "done" : "cancelled", body.summary) };
 }

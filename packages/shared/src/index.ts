@@ -69,7 +69,8 @@ export interface ChatMessage {
 }
 
 /** "review" and "failed" are the daemon's word on a job, "report" is the child's own; the rest is its status. */
-export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited";
+/** "decision" comes from the user, about a request; the others from a child. */
+export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited" | "decision";
 
 export interface ChildNote {
   kind: ChildNoteKind;
@@ -347,6 +348,30 @@ export interface RequestsView {
   cards: RequestCard[];
   /** What waits for the user outside any request. */
   other: NeedsYouItem[];
+}
+
+export type SettleDecision = "approve" | "cancel";
+/** GET /api/requests/:id/settle: what approving or cancelling a request would do now. */
+export interface SettlePlan {
+  decision: SettleDecision;
+  /** Jobs in review that become done. */
+  approving: Array<{ id: string; title: string }>;
+  /** Jobs that stay as they are. */
+  unfinished: Array<{ id: string; title: string; status: JobStatus }>;
+  /** Agents that would be stopped. An approval is refused while there are any; a cancel must name each. */
+  running: Array<{ id: string; name: string }>;
+  closing: Array<{ id: string; name: string }>;
+  /** `keep` says why one stays; the others are removed. */
+  worktrees: Array<{ path: string; branch: string; keep?: string }>;
+  /** Who is told, at the cost of a turn. */
+  orchestrator?: string;
+}
+export interface SettleResult {
+  /** Workspaces closed. */
+  closed: number;
+  /** What was kept or went wrong. */
+  warnings: string[];
+  told?: "sent" | "queued";
 }
 
 /** What it takes to continue an agent's conversation after its workspace is closed. */

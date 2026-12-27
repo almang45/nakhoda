@@ -50,6 +50,7 @@ const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
   done: ["Done", "text-emerald-300"],
   error: ["Error", "text-rose-300"],
   exited: ["Exited", "text-slate-400"],
+  decision: ["Your decision", "text-emerald-300"],
 };
 
 /** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */

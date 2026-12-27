@@ -110,6 +110,7 @@ import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspace
 import { TemplateStore } from "./templates.js";
 import { answerCommand } from "./orchestratorCommands.js";
 import { INTERRUPTED, START_FAILED, requestsView } from "./requestLanes.js";
+import { RequestSettler, STOPPED_REASON, isInside, type SettledClose } from "./requestSettle.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -312,6 +313,7 @@ export class NakhodaHarness {
   readonly hierarchy: AgentHierarchy;
   readonly spaces: SpaceService;
   readonly requests: RequestService;
+  readonly settler: RequestSettler;
   private scheduler: PromptScheduler;
   readonly delivery: ScheduleDelivery;
   private readonly scheduleRuns: ScheduleRunTracker;
@@ -427,7 +429,10 @@ export class NakhodaHarness {
     this.hierarchy = new AgentHierarchy({
       workspaces: () => this.store.getState().workspaces,
       findWorkspace: (ref) => this.findWorkspace(ref),
-      isArchived: (ws) => this.store.getState().jobs.some((j) => j.id === ws.jobId && j.archivedAt !== undefined),
+      isArchived: (ws) => {
+        const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
+        return job?.archivedAt !== undefined || this.settler.covers(job ? job.requestId : ws.requestId);
+      },
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
@@ -469,6 +474,15 @@ export class NakhodaHarness {
         this.scheduleRequests();
       },
       findWorkspace: (ref) => this.findWorkspace(ref),
+    });
+    this.settler = new RequestSettler(this.requests, {
+      jobs: () => this.store.getState().jobs,
+      workspaces: () => this.store.getState().workspaces,
+      orchestratorId: () => this.orchestrator()?.id,
+      isRunning: (ws) => this.isRunning(ws),
+      approve: (jobId) => this.reviewJob(jobId, "approve"),
+      close: (id, how) => this.removeWorkspace(id, how),
+      tell: (to, text, fromName, card) => this.hierarchy.tell(to, text, fromName, card),
     });
     this.delivery = new ScheduleDelivery(new ChannelRegistry(this.store.dataDir));
     this.scheduleRuns = new ScheduleRunTracker({
@@ -2275,6 +2289,7 @@ export class NakhodaHarness {
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
+    if (this.settler.covers(job.requestId)) return;
     this.notify(
       `Job ready for review: ${job.title}`,
       "Open Crew Board to Approve or Send Back with feedback.",
@@ -2312,6 +2327,7 @@ export class NakhodaHarness {
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
+    if (this.settler.covers(job.requestId)) return;
     this.notify(`Job failed: ${job.title}`, "Open Crew Board to retry it.", "error", ws.id);
     this.reportFailure(ws, job);
   }
@@ -2552,12 +2568,12 @@ export class NakhodaHarness {
   }
 
   /** Kills ws and its descendants (except --outlive-parent children, which become roots). */
-  async removeWorkspace(idOrName: string): Promise<WorkspaceRemovalResult> {
+  async removeWorkspace(idOrName: string, settled?: SettledClose): Promise<WorkspaceRemovalResult> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) return { ok: true };
     const warnings: string[] = [];
     await this.hierarchy.removeTree(ws, async (w) => {
-      const warning = await this.removeSingleWorkspace(w);
+      const warning = await this.removeSingleWorkspace(w, settled);
       if (warning) warnings.push(w.id === ws.id ? warning : `${workspaceLabel(w)}: ${warning}`);
     });
     const record = this.store.getState().closed.find((c) => c.id === ws.id);
@@ -2569,24 +2585,31 @@ export class NakhodaHarness {
   }
 
   /** Returns a warning when git cleanup left something behind (a dirty worktree that was kept). */
-  private removeSingleWorkspace(ws: Workspace): Promise<string | undefined> {
+  private removeSingleWorkspace(ws: Workspace, settled?: SettledClose): Promise<string | undefined> {
     const underWay = this.closing.get(ws.id);
     if (underWay) return underWay;
     // Closed on its own while the cascade that wanted it was busy with another one.
     if (this.findWorkspace(ws.id) !== ws) return Promise.resolve(undefined);
-    const removal = this.closeWorkspace(ws).finally(() => this.closing.delete(ws.id));
+    const removal = this.closeWorkspace(ws, settled).finally(() => this.closing.delete(ws.id));
     this.closing.set(ws.id, removal);
     return removal;
   }
 
-  private async closeWorkspace(ws: Workspace): Promise<string | undefined> {
+  /** Its turn runs or waits for an answer, or its process has not ended yet. */
+  private isRunning(ws: Workspace): boolean {
+    return ws.status === "working" || ws.status === "blocked" || this.chat.isRunning(ws.id);
+  }
+
+  private async closeWorkspace(ws: Workspace, settled?: SettledClose): Promise<string | undefined> {
+    if (settled && this.isRunning(ws)) settled.stopped.push(ws.cwd);
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     if (ws.backend === "tmux" && ws.externalRef) {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
-    } else {
-      this.chat.interrupt(ws.id);
+    } else if (this.chat.interrupt(ws.id) && settled) {
+      // Now, while the request is being settled; its process may end later.
+      this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
@@ -2628,12 +2651,14 @@ export class NakhodaHarness {
     if (record) this.emitClosed();
 
     const worktreeInUse = (): boolean =>
-      state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path) ||
+      state.workspaces.some((w) => w.worktree?.path === ws.worktree?.path || (settled && ws.worktree && isInside(w.cwd, ws.worktree.path))) ||
       // A round being launched has no workspace yet.
       state.jobs.some((j) => j.status === "in_progress" && j.workspaceId !== ws.id && j.worktreeInfo?.path === ws.worktree?.path);
+    const stoppedThere = (): string | undefined =>
+      settled?.stopped.some((cwd) => ws.worktree && isInside(cwd, ws.worktree.path)) ? STOPPED_REASON : undefined;
     // Under the lock of a reopen, which has to see what is left; both are queued now, so none comes in between.
     const released = serialized(`closed:${ws.id}`, async () => {
-      const left = await releaseWorkspaceGit(ws, { worktreeInUse });
+      const left = await releaseWorkspaceGit(ws, { worktreeInUse, requirePushed: settled !== undefined, keepReason: stoppedThere });
       if (record?.worktree && (await this.worktreeGone(record.worktree))) {
         record.worktreeGone = true;
         this.store.scheduleSave();

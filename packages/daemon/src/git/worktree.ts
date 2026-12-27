@@ -241,28 +241,41 @@ export interface WorktreeCleanupResult {
   warning?: string;
 }
 
-/** Remove a Nakhoda worktree only when it has no uncommitted or untracked changes; never forces. */
-export async function removeNakhodaWorktree(wt: WorkspaceWorktree): Promise<WorktreeCleanupResult> {
+export interface WorktreeRemovalRule {
+  /** Also keep one whose commits are on no remote. */
+  requirePushed?: boolean;
+}
+
+/** Why the worktree has to stay; undefined when nothing in it would be lost. Whatever git cannot answer keeps it. */
+export async function worktreeKeepReason(wt: WorkspaceWorktree, { requirePushed }: WorktreeRemovalRule = {}): Promise<string | undefined> {
+  if (!(await pathExists(wt.path))) return undefined;
+  try {
+    const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], { cwd: wt.path });
+    const dirty = status.split("\n").filter(Boolean).length;
+    if (dirty > 0) return `${dirty} uncommitted change(s). Commit or discard them, then run git worktree remove.`;
+  } catch (err) {
+    return `cannot read its status (${errorMessage(err)})`;
+  }
+  if (!requirePushed) return undefined;
+  try {
+    const out = await runGit(["rev-list", "--count", "HEAD", `^${wt.baseCommit}`, "--not", "--remotes"], { cwd: wt.path });
+    const unpushed = Number(out.trim());
+    return unpushed === 0 ? undefined : `${unpushed} commit(s) that are on no remote. Push them, then run git worktree remove.`;
+  } catch (err) {
+    return `cannot tell whether its commits are pushed (${errorMessage(err)})`;
+  }
+}
+
+/** Remove a Nakhoda worktree only when `worktreeKeepReason` has nothing against it; never forces. */
+export async function removeNakhodaWorktree(wt: WorkspaceWorktree, rule?: WorktreeRemovalRule): Promise<WorktreeCleanupResult> {
   if (!(await pathExists(wt.path))) {
     // Already deleted by hand: drop git's stale bookkeeping for it.
     await runGit(["worktree", "prune"], { cwd: wt.repoRoot });
     return { removed: true, branchDeleted: await deleteBranchIfUnused(wt) };
   }
 
-  let status: string;
-  try {
-    status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], { cwd: wt.path });
-  } catch (err) {
-    return { removed: false, branchDeleted: false, warning: `Kept worktree ${wt.path}: cannot read its status (${errorMessage(err)})` };
-  }
-  const dirty = status.split("\n").filter(Boolean).length;
-  if (dirty > 0) {
-    return {
-      removed: false,
-      branchDeleted: false,
-      warning: `Kept worktree ${wt.path} (branch ${wt.branch}): ${dirty} uncommitted change(s). Commit or discard them, then run git worktree remove.`,
-    };
-  }
+  const keep = await worktreeKeepReason(wt, rule);
+  if (keep) return { removed: false, branchDeleted: false, warning: `Kept worktree ${wt.path} (branch ${wt.branch}): ${keep}` };
 
   try {
     await runGit(["worktree", "remove", "--", wt.path], { cwd: wt.repoRoot });
