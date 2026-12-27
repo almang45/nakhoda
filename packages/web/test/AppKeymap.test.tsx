@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClosedWorkspace, RequestCard, ServerEvent, Space, Workspace } from "@nakhoda/shared";
+import type { ClosedWorkspace, CrewJob, RequestCard, ServerEvent, Space, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   getWsBase: () => "ws://test",
@@ -14,6 +14,7 @@ vi.mock("../src/api", () => ({
     interruptWorkspace: vi.fn(async () => ({ ok: true })),
     saveKeymap: vi.fn(async () => ({ bindings: {}, issues: [] })),
     deleteWorkspace: vi.fn(async () => ({ ok: true })),
+    getRequest: vi.fn(),
     reopenWorkspace: vi.fn(async () => ({ workspace: {}, warnings: [] })),
   },
 }));
@@ -198,6 +199,19 @@ describe("App keymap (Linux defaults)", () => {
     // What is outside any request waits just the same.
     FakeSocket.last?.emit({ type: "requests_updated", requests: { cards: [], other: [{ kind: "workspace", title: "Stray" }] } });
     expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("1 needs you");
+  });
+
+  it("takes a job without a workspace for closed, also when no workspace is open", async () => {
+    render(<App />);
+    const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    const card: RequestCard = { id: "g", title: "Group", status: "active", synthetic: true, lane: "needs_you", needs: [], links: [], usage, createdAt: 1, updatedAt: 1 };
+    const job: CrewJob = { id: "j", title: "Old", instructions: "", crewId: "c", cwd: "/", status: "review", createdAt: 1, updatedAt: 1, usage };
+    vi.mocked(api.getRequest).mockResolvedValue({ ...card, jobs: [job] });
+    FakeSocket.last?.emit({ ...snapshot([], []), requests: { cards: [card], other: [] } });
+    fireEvent.click(screen.getByRole("button", { name: /^Requests/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Group" }));
+    expect(await screen.findByRole("button", { name: "Approve Old" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send back Old" })).toBeNull();
   });
 
   it("opens the launch form and arms close with the bound chord in the hint", async () => {
