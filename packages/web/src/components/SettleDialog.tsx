@@ -36,7 +36,7 @@ function Plan({ plan }: Readonly<{ plan: SettlePlan }>) {
         tone="text-rose-300"
       />
       <Facts title="Accepted" items={plan.approving.map((j) => j.title)} />
-      <Facts title="Not finished, stays as it is" items={plan.unfinished.map((j) => `${j.title} (${words(j.status)})`)} tone="text-amber-300" />
+      <Facts title="Will not be finished" items={plan.unfinished.map((j) => `${j.title} (${words(j.status)})`)} tone="text-amber-300" />
       <Facts title="Workspaces that close" items={plan.closing.map((w) => w.name)} />
       <Facts title="Worktrees that are removed" items={plan.worktrees.filter((w) => !w.keep).map((w) => `${w.path} (${w.branch})`)} />
       <Facts

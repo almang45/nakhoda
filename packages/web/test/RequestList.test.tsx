@@ -262,7 +262,9 @@ describe("decisions on a request", () => {
   });
 
   it("stops only the agents it named, and asks again when another one runs", async () => {
-    const dialog = await openDialog("Cancel request Request a", plan({ decision: "cancel", running: [{ id: "ws-1", name: "Builder" }] }));
+    const dialog = await openDialog("Cancel request Request a", plan({ decision: "cancel", running: [{ id: "ws-1", name: "Builder" }], unfinished: [{ id: "j", title: "Index", status: "in_progress" }] }));
+    // A stopped job ends as failed: the dialog must not say that it stays as it is.
+    expect(dialog.getByText("Will not be finished").parentElement?.textContent).toContain("Index (in progress)");
     vi.mocked(api.settleRequest)
       .mockRejectedValueOnce(Object.assign(new Error("Tester runs too"), { code: "settle_changed" }))
       .mockResolvedValueOnce({ closed: 2, warnings: ["kept /repo/wt-b"] });
