@@ -1,4 +1,5 @@
 import {
+  NEEDS_YOU_KINDS,
   workspaceLabel,
   type CrewJob,
   type CrewMember,
@@ -8,11 +9,7 @@ import {
   type WorkRequest,
   type Workspace,
 } from "@nakhoda/shared";
-import { andonLamp } from "./ops/andon.js";
-
-/** Results the harness gives a job that failed with no error in its workspace. */
-export const INTERRUPTED = "Interrupted before completion.";
-export const START_FAILED = "Could not start:";
+import { MAX_REVIEW_ROUNDS, needsYou, type Need } from "./requestLanes.js";
 
 const MAX_ROWS = 20;
 const MAX_TEXT_CHARS = 200;
@@ -74,27 +71,18 @@ function jobRowWithResult(job: CrewJob, crew: CrewMember[]): string {
   return jobRow(job, crew) + result;
 }
 
-function needsYou({ requests, jobs, workspaces, crew }: CommandState): string[] {
-  // Closing a request settles its jobs as they are then. A synthetic one closes by itself, also when its last job failed.
-  const closedAt = new Map(requests.filter((r) => !r.synthetic && (r.status === "done" || r.status === "cancelled")).map((r) => [r.id, r.updatedAt]));
-  const kept = jobs.filter((j) => j.archivedAt === undefined && j.updatedAt > (closedAt.get(j.requestId ?? "") ?? -1));
-  // Nothing starts a waiting job or round by itself.
-  const waiting = kept.filter((j) => (j.status === "todo" && j.waitingReason) || (j.pendingRound && j.status !== "in_progress"));
-  const known = (j: CrewJob): boolean => {
-    if (j.resultSummary === INTERRUPTED) return true;
-    // No workspace shows this error, so opening one does not mean the user saw it.
-    if (j.resultSummary?.startsWith(START_FAILED)) return false;
-    // A red workspace has its own row.
-    const ws = workspaces.find((w) => w.id === j.workspaceId);
-    return ws !== undefined && (andonLamp(ws) === "red" || j.updatedAt <= (ws.errorSeenAt ?? 0));
-  };
-  const failed = kept.filter((j) => j.status === "failed" && !j.pendingRound && !known(j));
-  return [
-    ...rows(requests.filter((r) => r.status === "needs_decision"), (r) => `${named(r.title, r.id)} needs a decision`),
-    ...rows(workspaces.filter((w) => andonLamp(w) === "red"), (w) => `${named(workspaceLabel(w), w.id)}, ${w.status}: ${literal(w.activity)}`),
-    ...rows(waiting, (j) => `${jobRow(j, crew)}${j.pendingRound ? "; its next round waits to be started" : ""}`),
-    ...rows(failed, (j) => jobRowWithResult(j, crew)),
-  ];
+function needRow({ kind, request, job, workspace }: Need, crew: CrewMember[]): string {
+  if (workspace) return `${named(workspaceLabel(workspace), workspace.id)}, ${workspace.status}: ${literal(workspace.activity)}`;
+  if (!job) return `${named(request.title, request.id)} ${kind === "close" ? "is ready to close" : "needs a decision"}`;
+  if (kind === "failed") return jobRowWithResult(job, crew);
+  const round = kind === "waiting" && job.pendingRound ? "; its next round waits to be started" : "";
+  return `${jobRow(job, crew)}${round}${kind === "rounds" ? `; ${MAX_REVIEW_ROUNDS} review rounds or more without an approval` : ""}`;
+}
+
+/** Each kind is cut on its own, so a long list of one does not hide the others. */
+function needRows(state: CommandState): string[] {
+  const needs = needsYou(state);
+  return NEEDS_YOU_KINDS.flatMap((kind) => rows(needs.filter((n) => n.kind === kind), (n) => needRow(n, state.crew)));
 }
 
 function requestRow(request: WorkRequest, jobs: CrewJob[]): string {
@@ -106,7 +94,7 @@ function statusAnswer(state: CommandState): string {
   const inState = (s: RequestStatus): WorkRequest[] => state.requests.filter((r) => r.status === s);
   const open = [...inState("needs_decision"), ...inState("active")];
   const closed = [...inState("done"), ...inState("failed"), ...inState("cancelled")];
-  const waiting = needsYou(state);
+  const waiting = needRows(state);
   const inReview = state.jobs.filter((j) => j.status === "review").length;
   return [
     ...heading("Needs you"),

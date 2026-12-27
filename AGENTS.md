@@ -52,6 +52,7 @@ nakhoda/
 │   │       ├── transcripts.ts   # Transcript snapshots (ANSI strip, caps) and ranked search
 │   │       ├── knowledgeRoutes.ts # REST + socket handlers for templates, memory, search
 │   │       ├── requests.ts      # Requests (RequestService), source/link validation, job rounds (capped texts, tokens per round), migrateRequests (every start, idempotent)
+│   │       ├── requestLanes.ts  # needsYou(): the one rule for what waits for the user (/status, request lanes); requestsView() for the web
 │   │       ├── orchestratorCommands.ts # Zero-token answers (/status, /reviews, …) in the pinned Orchestrator's chat; agent text only through `literal()`
 │   │       ├── requestRoutes.ts # REST + socket handlers for requests
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move

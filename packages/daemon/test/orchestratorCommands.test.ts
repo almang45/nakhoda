@@ -88,6 +88,7 @@ describe("answerCommand", () => {
     const ws = (over: Partial<Workspace>): Workspace[] => [{ id: "ws-1", name: "w", status: "idle", activity: "", ...over } as Workspace];
     const failed = (over: Partial<CrewJob> = {}): CrewJob[] => [job({ status: "failed", resultSummary: "Error: boom", workspaceId: "ws-1", updatedAt: 10, ...over })];
     const round = { pendingRound: { kind: "fix" as const } };
+    const reviews = (n: number): CrewJob["rounds"] => Array.from({ length: n }, () => ({ kind: "re-review", startedAt: 1, endedAt: 2 }) as never);
     const red = ws({ status: "error", statusSource: at(10) });
     const seen = ws({ status: "error", statusSource: at(10), errorSeenAt: 20 });
     const closed = (over: Partial<WorkRequest> = {}): WorkRequest[] => [request({ status: "done", updatedAt: 20, ...over })];
@@ -99,7 +100,14 @@ describe("answerCommand", () => {
       ["todo, over cap or child limit", ["job-1"], { jobs: [job({ status: "todo", waitingReason: "over cap" })] }],
       ["in progress", [], { jobs: [job({ workspaceId: "ws-1" })], workspaces: ws({ status: "working" }) }],
       ["in progress, agent asks something", ["ws-1"], { jobs: [job({ workspaceId: "ws-1" })], workspaces: ws({ status: "blocked" }) }],
-      ["review", [], { jobs: [job({ status: "review", workspaceId: "ws-1" })], workspaces: ws({}) }],
+      ["review", ["job-1"], { jobs: [job({ status: "review", workspaceId: "ws-1" })], workspaces: ws({}) }],
+      ["review, another job of the request still runs", [], { requests: [request({})], jobs: [job({ status: "review" }), job({ id: "job-2" })] }],
+      ["review, archived", [], { jobs: [job({ status: "review", archivedAt: 1 })] }],
+      ["review, agent asks something", ["ws-1", "job-1"], { jobs: [job({ status: "review", workspaceId: "ws-1" })], workspaces: ws({ status: "blocked" }) }],
+      ["third review round done, reviewed job runs again", ["job-1"], { jobs: [job({ rounds: reviews(3) })] }],
+      ["two review rounds done", [], { jobs: [job({ rounds: reviews(2) })] }],
+      ["three review rounds, approved, then new work runs", [], { jobs: [job({ rounds: (reviews(3) ?? []).map((r, i) => (i === 2 ? { ...r, approved: true as const } : r)) })] }],
+      ["three review rounds, approved", [], { jobs: [job({ status: "done", rounds: reviews(3) })] }],
       ["review with a kept round", ["job-1"], { jobs: [job({ status: "review", ...round })] }],
       ["done", [], { jobs: [job({ status: "done" })] }],
       ["failed, error not seen", ["ws-1"], { jobs: failed(), workspaces: red }],
@@ -116,6 +124,7 @@ describe("answerCommand", () => {
       ["error not seen, restart fails, then workspace opened", ["job-1"], { jobs: failed({ resultSummary: noStart }), workspaces: seen }],
       ["request needs a decision", ["req-1"], { requests: [request({ status: "needs_decision" })] }],
       ["request active", [], { requests: [request({})] }],
+      ["request active, all its jobs approved", ["req-1"], { requests: [request({})], jobs: [job({ status: "done", requestId: "req-1" })] }],
       ["request failed", [], { requests: [request({ status: "failed" })] }],
       ["request closed after the job failed", [], { requests: closed(), jobs: failed() }],
       ["request cancelled after a round was kept", [], { requests: closed({ status: "cancelled" }), jobs: [job({ status: "review", updatedAt: 10, ...round })] }],

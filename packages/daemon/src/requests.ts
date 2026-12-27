@@ -123,8 +123,8 @@ function combineUsage(a: TokenUsage, b: TokenUsage, sign: 1 | -1): TokenUsage {
   };
 }
 
-function totalUsage(rounds: JobRound[]): TokenUsage {
-  return rounds.reduce((total, r) => (r.usage ? combineUsage(total, r.usage, 1) : total), {
+export function totalUsage(parts: Array<{ usage?: TokenUsage }>): TokenUsage {
+  return parts.reduce((total, p) => (p.usage ? combineUsage(total, p.usage, 1) : total), {
     inputTokens: 0,
     outputTokens: 0,
     costUsd: 0,
@@ -209,6 +209,8 @@ function syntheticId(parentId: string | undefined): string {
   return `req-${crypto.createHash("sha256").update(parentId ?? "").digest("hex").slice(0, 8)}`;
 }
 
+export const requestIdOf = (job: CrewJob): string => job.requestId ?? syntheticId(job.parentId);
+
 const isOpen = (job: CrewJob): boolean => job.status !== "done" && job.status !== "failed";
 
 function seedRound(job: CrewJob, kind: JobRoundKind): JobRound {
@@ -255,6 +257,29 @@ function syntheticRequest(id: string, job: CrewJob, parentName: string | undefin
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
   };
+}
+
+export interface RequestGroup {
+  request: WorkRequest;
+  /** Newest first, as the state keeps them. */
+  jobs: CrewJob[];
+}
+
+/** Every request with its jobs. Jobs without one are shown under the synthetic request the next start files them in. */
+export function groupJobs({ requests, jobs, workspaces }: { requests: WorkRequest[]; jobs: CrewJob[]; workspaces: Workspace[] }): Map<string, RequestGroup> {
+  const groups = new Map<string, RequestGroup>(requests.map((request) => [request.id, { request, jobs: [] }]));
+  for (const job of jobs) {
+    const id = requestIdOf(job);
+    let group = groups.get(id);
+    if (!group) {
+      group = { request: syntheticRequest(id, job, workspaces.find((w) => w.id === job.parentId)?.name), jobs: [] };
+      groups.set(id, group);
+    }
+    group.jobs.push(job);
+    // Not for a filed one: that would change the state.
+    if (!requests.includes(group.request)) absorb(group.request, job);
+  }
+  return groups;
 }
 
 /** Widens a synthetic request to a job that just joined it. */
@@ -319,7 +344,7 @@ export function requestsMigrated(report: RequestMigrationReport): boolean {
 // ---- Service ----
 
 export interface RequestHost {
-  state(): { requests: WorkRequest[]; jobs: CrewJob[] };
+  state(): { requests: WorkRequest[]; jobs: CrewJob[]; workspaces: Workspace[] };
   save(): void;
   findWorkspace(ref: string): Workspace | undefined;
 }
@@ -342,6 +367,14 @@ export class RequestService {
     const request = this.find(id);
     if (!request) throw new NotFoundError(`Request not found: ${id}`);
     return request;
+  }
+
+  /** A synthetic request ends with its last job, and one that is only shown is not kept: nothing can be recorded on either. */
+  private requireReal(id: string): WorkRequest {
+    if (groupJobs(this.host.state()).get(id)?.request.synthetic) {
+      throw new ValidationError(`${id} only groups jobs that were started without a request; act on its jobs instead`);
+    }
+    return this.require(id);
   }
 
   /** The request new work joins: only an open one takes more. */
@@ -373,10 +406,9 @@ export class RequestService {
   }
 
   detail(id: string): RequestDetail {
-    const request = this.require(id);
-    // Jobs are kept newest first.
-    const jobs = this.host.state().jobs.filter((j) => j.requestId === id).reverse();
-    return { ...request, jobs };
+    const group = groupJobs(this.host.state()).get(id);
+    if (!group) throw new NotFoundError(`Request not found: ${id}`);
+    return { ...group.request, jobs: group.jobs.toReversed() };
   }
 
   create(opts: { title: unknown; source?: WorkSource; fromWorkspace?: string }): WorkRequest {
@@ -403,7 +435,7 @@ export class RequestService {
 
   /** Records the outcome only: running jobs and workspaces are left alone. */
   close(id: string, status: "done" | "cancelled", summary?: unknown): WorkRequest {
-    const request = this.require(id);
+    const request = this.requireReal(id);
     if (summary !== undefined && typeof summary !== "string") throw new ValidationError("summary must be a string");
     const text = summary?.trim();
     if (text && Buffer.byteLength(text, "utf8") > MAX_SUMMARY_BYTES) {
@@ -415,7 +447,7 @@ export class RequestService {
   }
 
   link(id: string, value: unknown): WorkRequest {
-    const request = this.require(id);
+    const request = this.requireReal(id);
     const link = parseLink(value);
     if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
     if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);
