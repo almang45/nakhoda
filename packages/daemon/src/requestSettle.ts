@@ -138,7 +138,7 @@ export class RequestSettler {
     if (this.settling.has(id)) throw new ValidationError(`Request ${id} is being closed already`);
     this.assertStoppable(id, decision, stop);
     const approved = decision === "approve" ? this.jobsOf(id).filter((j) => j.status === "review" && !j.pendingRound) : [];
-    if (decision === "approve" && approved.map((j) => j.id).sort().join() !== [...approve].sort().join()) {
+    if (decision === "approve" && (approved.length !== new Set(approve).size || !approved.every((j) => approve.includes(j.id)))) {
       throw new SettleChangedError("Other jobs are in review now than the ones you were shown. Look at them and confirm again");
     }
     this.settling.add(id);
@@ -155,7 +155,8 @@ export class RequestSettler {
       return { closed, warnings, ...(told ? { told } : {}) };
     } finally {
       this.settling.delete(id);
-      this.claimed.clear();
+      // Not while another request is still closing its own.
+      if (this.settling.size === 0) this.claimed.clear();
     }
   }
 
@@ -230,7 +231,7 @@ export class RequestSettler {
       });
     }
     const open = this.host.workspaces();
-    for (const ws of open) this.claimed.delete(ws.id);
+    for (const ws of planned) if (open.includes(ws)) this.claimed.delete(ws.id);
     for (const release of how.releases) {
       const kept = await release();
       if (kept) warnings.push(kept);
