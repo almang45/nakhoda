@@ -3996,6 +3996,8 @@ export class NakhodaHarness {
       if (job.pendingRound) throw new ValidationError(`Job ${job.id} has a round that has not run yet, and approving would drop it; run it first: ${startHint(job)}`);
       job.status = "done";
       closeRound(job);
+      const last = job.rounds?.at(-1);
+      if (last) last.approved = true;
       job.updatedAt = Date.now();
       this.settleJobErrors(job);
     } else {
