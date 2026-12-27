@@ -119,7 +119,8 @@ function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
   };
 }
 
-export function requestsView(state: LaneState): RequestsView {
+/** `leftOpen`: whether workspaces of this closed request are still open. */
+export function requestsView(state: LaneState, leftOpen: (requestId: string) => boolean = () => false): RequestsView {
   const groups = groupJobs(state);
   const byRequest = new Map<string, Need[]>();
   const other: NeedsYouItem[] = [];
@@ -136,6 +137,7 @@ export function requestsView(state: LaneState): RequestsView {
       lane: laneOf(group, needs),
       needs: needs.map(needItem),
       usage: totalUsage(group.jobs),
+      ...(!request.synthetic && !isOpenRequest(request) && leftOpen(request.id) ? { leftOpen: true as const } : {}),
     };
   });
   return { cards: cards.sort((a, b) => b.updatedAt - a.updatedAt), other };

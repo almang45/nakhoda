@@ -69,8 +69,7 @@ export interface ChatMessage {
 }
 
 /** "review" and "failed" are the daemon's word on a job, "report" is the child's own; the rest is its status. */
-/** "decision" comes from the user, about a request; the others from a child. */
-export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited" | "decision";
+export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited";
 
 export interface ChildNote {
   kind: ChildNoteKind;
@@ -79,6 +78,8 @@ export interface ChildNote {
   /** Absent for a job that was lost before it had a workspace. */
   workspaceId?: string;
   jobTitle?: string;
+  /** The user's word on a request, not a child's. Its kind stays "report": clients up to 0.3.12 fail on one they do not know. */
+  decision?: true;
   /** Where the note's own words are in the message's `content`. */
   start: number;
   end: number;
@@ -345,6 +346,8 @@ export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions
   needs: NeedsYouItem[];
   /** Sum over its jobs. */
   usage: TokenUsage;
+  /** Closed, but some of its workspaces are still open; a cancel closes them. */
+  leftOpen?: true;
 }
 export interface RequestsView {
   cards: RequestCard[];

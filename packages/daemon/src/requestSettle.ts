@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   workspaceLabel,
   type CrewJob,
@@ -8,23 +7,29 @@ import {
   type WorkRequest,
   type Workspace,
   type WorkspaceRemovalResult,
+  type WorkspaceWorktree,
 } from "@nakhoda/shared";
-import { worktreeKeepReason } from "./git/worktree.js";
+import { isInside, worktreeKeepReason } from "./git/worktree.js";
 import { serialized } from "./git/repoLock.js";
 import { MAX_REPORT_CHARS, acceptsNotes, closingTree, type NoteCard } from "./hierarchy.js";
 import { errorMessage, logEvent } from "./log.js";
-import type { RequestService } from "./requests.js";
+import { isOpenRequest, type RequestService } from "./requests.js";
 import { ValidationError } from "./runtime/engines.js";
 
-const DECISION_NOTE: NoteCard = { kind: "decision", head: 0 };
+const VERBS: Record<SettleDecision, string> = { approve: "Approved", cancel: "Cancelled" };
+const DECISION_NOTE: NoteCard = { kind: "report", decision: true, head: 0 };
 
-/** Maps to 409: something runs that the confirmation did not name, so the user has to see the new plan. */
+/** Maps to 409: the confirmation did not name what would happen now, so the user has to see the new plan. */
 export class SettleChangedError extends ValidationError {}
 
-/** How a decision on a request closes a workspace: stricter about its worktree than closing it by hand. */
+/** One settle at work. It closes every workspace first and looks at the worktrees after that, so the order of closing does not matter. */
 export interface SettledClose {
+  /** Running workspaces the user agreed to stop. */
+  stop: string[];
   /** Folders of agents that were stopped by this decision; they may still write there. */
   stopped: string[];
+  /** Per closed workspace, what removes its worktree; it answers why one was kept. */
+  releases: Array<() => Promise<string | undefined>>;
 }
 
 export function parseDecision(value: unknown): SettleDecision {
@@ -32,45 +37,83 @@ export function parseDecision(value: unknown): SettleDecision {
   throw new ValidationError("decision must be approve or cancel");
 }
 
-export function parseStop(value: unknown): string[] {
+export function parseIds(value: unknown, field: string): string[] {
   if (value === undefined) return [];
   if (Array.isArray(value) && value.every((id) => typeof id === "string")) return value;
-  throw new ValidationError("stop must be a list of workspace ids");
+  throw new ValidationError(`${field} must be a list of ids`);
 }
 
-export const isInside = (dir: string, parent: string): boolean => {
-  const rel = path.relative(parent, dir);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-};
-
-export const STOPPED_REASON = "its agent was just stopped and may still have been writing";
+/** Why a worktree stays whatever git says of it. `others` are the workspaces that stay open. */
+export async function worktreeInUse(wt: WorkspaceWorktree, others: Workspace[], stopped: string[], jobs: CrewJob[]): Promise<string | undefined> {
+  for (const ws of others) {
+    if (ws.worktree?.path === wt.path || (await isInside(ws.cwd, wt.path))) return `${workspaceLabel(ws)} still uses it`;
+  }
+  // A round being launched has no workspace yet.
+  const starting = jobs.find((j) => j.status === "in_progress" && !j.workspaceId && j.worktreeInfo?.path === wt.path);
+  if (starting) return `job ${starting.title} is being started in it`;
+  for (const cwd of stopped) if (await isInside(cwd, wt.path)) return "its agent was just stopped and may still have been writing";
+  return undefined;
+}
 
 export interface SettleHost {
   jobs(): CrewJob[];
   workspaces(): Workspace[];
   orchestratorId(): string | undefined;
+  /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
   approve(jobId: string): Promise<CrewJob>;
   close(id: string, how: SettledClose): Promise<WorkspaceRemovalResult>;
-  tell(to: string, text: string, fromName: string, card: NoteCard): Promise<boolean>;
+  tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean>;
 }
 
-/** The user's decisions on a whole request. Nothing here merges, and `nakhoda request done|cancel` does not come here. */
+/**
+ * The user's decisions on a whole request. Nothing here merges, and `nakhoda request done|cancel` does not come here.
+ *
+ * - The user confirms a plan: which jobs become done, which running agents stop. Anything else that would be accepted or
+ *   stopped by now is refused with the new plan.
+ * - Each workspace is asked again right before it closes. One that started meanwhile stays, with those above it.
+ * - Worktrees go last, each asked again right before; whatever cannot be told keeps one.
+ * - No job of the request starts meanwhile. What was left open can be closed with another cancel.
+ */
 export class RequestSettler {
-  /** Requests being settled: their jobs and workspaces end because the user said so, which needs no notes. */
   private readonly settling = new Set<string>();
+  /** Workspaces that end because the user said so, which needs no notes. */
+  private readonly claimed = new Set<string>();
 
   constructor(
     private readonly requests: RequestService,
     private readonly host: SettleHost
   ) {}
 
-  covers(requestId: string | undefined): boolean {
-    return requestId !== undefined && this.settling.has(requestId);
+  /** Whether this workspace is closing, or closed just now, by a decision on its request. */
+  closes(workspaceId: string): boolean {
+    return this.claimed.has(workspaceId);
+  }
+
+  assertStartable(job: CrewJob): void {
+    if (job.requestId !== undefined && this.settling.has(job.requestId)) {
+      throw new ValidationError(`Request ${job.requestId} is being closed; job ${job.id} cannot start now`);
+    }
+  }
+
+  leftOpen(id: string): boolean {
+    return this.closing(id).length > 0;
+  }
+
+  /** Asked right before a workspace closes: why it has to stay, else it counts as closing from here on. */
+  claim(ws: Workspace, how: SettledClose): string | undefined {
+    const tree = closingTree(ws, this.host.workspaces());
+    const started = tree.find((w) => this.host.isRunning(w) && !how.stop.includes(w.id));
+    if (started) return `left open, ${started === ws ? "it" : `${workspaceLabel(started)} below it`} started again meanwhile`;
+    // Those below close first, so one that is still there could not be closed.
+    if (tree.length > 1) return `left open, ${workspaceLabel(tree[0])} below it is still open`;
+    if (this.host.isRunning(ws)) how.stopped.push(ws.cwd);
+    this.claimed.add(ws.id);
+    return undefined;
   }
 
   async plan(id: string, decision: SettleDecision): Promise<SettlePlan> {
-    const request = this.settleable(id);
+    const request = this.settleable(id, decision);
     const jobs = this.jobsOf(id);
     const closing = this.closing(id);
     const running = closing.filter((ws) => this.host.isRunning(ws));
@@ -88,26 +131,31 @@ export class RequestSettler {
     };
   }
 
-  /** `stop`: the running workspaces the user agreed to stop. */
-  async settle(id: string, decision: SettleDecision, stop: string[]): Promise<SettleResult> {
-    const request = this.settleable(id);
+  /** `stop`: the running workspaces the user agreed to stop. `approve`: the jobs the user was shown as becoming done. */
+  async settle(id: string, decision: SettleDecision, { stop, approve }: { stop: string[]; approve: string[] }): Promise<SettleResult> {
+    const request = this.settleable(id, decision);
+    const wasOpen = isOpenRequest(request);
     if (this.settling.has(id)) throw new ValidationError(`Request ${id} is being closed already`);
     this.assertStoppable(id, decision, stop);
+    const approved = decision === "approve" ? this.jobsOf(id).filter((j) => j.status === "review" && !j.pendingRound) : [];
+    if (decision === "approve" && approved.map((j) => j.id).sort().join() !== [...approve].sort().join()) {
+      throw new SettleChangedError("Other jobs are in review now than the ones you were shown. Look at them and confirm again");
+    }
     this.settling.add(id);
     try {
-      const approved = decision === "approve" ? this.jobsOf(id).filter((j) => j.status === "review" && !j.pendingRound) : [];
       const status = decision === "approve" ? "done" : "cancelled";
       // First, so that no new work joins it from here on.
-      this.requests.close(id, status);
+      if (wasOpen) this.requests.close(id, status);
       for (const job of approved) await this.host.approve(job.id);
       const { closed, warnings } = await this.closeAll(id, stop);
-      // Again: jobs that ended above are settled with it, and `/status` compares their times.
-      this.requests.close(id, status);
-      const told = await this.tellOutcome(request, decision, closed, warnings);
+      // Again: jobs that ended above are settled with it, and `/status` compares their times. Not when one was left open: its result is news.
+      if (wasOpen && !this.leftOpen(id)) this.requests.close(id, status);
+      const told = await this.tellOutcome(request, wasOpen ? VERBS[decision] : "Closed what was left open", closed, warnings);
       logEvent("info", "requests", "settled", { requestId: id, decision, closed, warnings: warnings.length, told });
       return { closed, warnings, ...(told ? { told } : {}) };
     } finally {
       this.settling.delete(id);
+      this.claimed.clear();
     }
   }
 
@@ -122,13 +170,13 @@ export class RequestSettler {
       `Sent back: request ${request.title} (${id})\n\n${text}\n\n` +
       'Route this to the right job with: nakhoda job send-back <job-id> "<feedback>"';
     if (note.length > MAX_REPORT_CHARS) throw new ValidationError(`message is too long (max about ${MAX_REPORT_CHARS} characters)`);
-    return { queued: await this.host.tell(orchestrator.id, note, "user", DECISION_NOTE) };
+    return { queued: await this.host.tell(orchestrator.id, note, "user", DECISION_NOTE, true) };
   }
 
-  private settleable(id: string): WorkRequest {
-    const request = this.requests.requireOpen(id);
+  private settleable(id: string, decision?: SettleDecision): WorkRequest {
+    const request = this.requests.require(id);
     if (request.synthetic) throw new ValidationError(`Request ${id} only groups unrelated jobs; decide on each job instead`);
-    return request;
+    return decision === "cancel" && this.leftOpen(id) ? request : this.requests.requireOpen(id);
   }
 
   private jobsOf(id: string): CrewJob[] {
@@ -164,24 +212,16 @@ export class RequestSettler {
   }
 
   private async closeAll(id: string, stop: string[]): Promise<{ closed: number; warnings: string[] }> {
-    const how: SettledClose = { stopped: [] };
+    const how: SettledClose = { stop, stopped: [], releases: [] };
     const warnings: string[] = [];
-    let closed = 0;
+    const planned = this.closing(id);
     for (const root of this.roots(id)) {
       const label = workspaceLabel(root);
-      // Behind a round of the job that is being sent; what that started is seen by the check.
+      // Behind a round of the job that is being sent; what that started is seen by the claim.
       await serialized(`job:${root.jobId ?? root.id}`, async () => {
-        const all = this.host.workspaces();
-        if (!all.includes(root)) return;
-        const tree = closingTree(root, all);
-        const started = tree.find((ws) => this.host.isRunning(ws) && !stop.includes(ws.id));
-        if (started) {
-          warnings.push(`${label}: left open, ${workspaceLabel(started)} started again meanwhile`);
-          return;
-        }
+        if (!this.host.workspaces().includes(root)) return;
         try {
           const { warning } = await this.host.close(root.id, how);
-          closed += tree.length;
           if (warning) warnings.push(`${label}: ${warning}`);
         } catch (err) {
           logEvent("error", "requests", "settle_close_failed", { requestId: id, workspaceId: root.id, error: errorMessage(err) });
@@ -189,7 +229,13 @@ export class RequestSettler {
         }
       });
     }
-    return { closed, warnings };
+    const open = this.host.workspaces();
+    for (const ws of open) this.claimed.delete(ws.id);
+    for (const release of how.releases) {
+      const kept = await release();
+      if (kept) warnings.push(kept);
+    }
+    return { closed: planned.filter((ws) => !open.includes(ws)).length, warnings };
   }
 
   private async worktrees(closing: Workspace[], running: Workspace[]): Promise<SettlePlan["worktrees"]> {
@@ -197,21 +243,17 @@ export class RequestSettler {
     const staying = this.host.workspaces().filter((ws) => !closing.includes(ws));
     return Promise.all(
       [...byPath.values()].map(async (wt) => {
-        const user = staying.find((ws) => ws.worktree?.path === wt.path || isInside(ws.cwd, wt.path));
-        let keep: string | undefined;
-        if (user) keep = `${workspaceLabel(user)} still uses it`;
-        else if (running.some((ws) => isInside(ws.cwd, wt.path))) keep = STOPPED_REASON;
-        else keep = await worktreeKeepReason(wt, { requirePushed: true });
+        const keep =
+          (await worktreeInUse(wt, staying, running.map((ws) => ws.cwd), this.host.jobs())) ?? (await worktreeKeepReason(wt, { requirePushed: true }));
         return { path: wt.path, branch: wt.branch, ...(keep ? { keep } : {}) };
       })
     );
   }
 
   /** The decision stands when the Orchestrator cannot be told. */
-  private async tellOutcome(request: WorkRequest, decision: SettleDecision, closed: number, warnings: string[]): Promise<SettleResult["told"]> {
+  private async tellOutcome(request: WorkRequest, verb: string, closed: number, warnings: string[]): Promise<SettleResult["told"]> {
     const orchestrator = this.liveOrchestrator(request);
     if (!orchestrator) return undefined;
-    const verb = decision === "approve" ? "Approved" : "Cancelled";
     const lines = [
       `${verb}: request ${request.title} (${request.id}). It is closed, with ${closed} of its workspaces. Nothing was merged.`,
       ...warnings.map((w) => `- ${w}`),
