@@ -41,7 +41,7 @@ const isRunning = (job: CrewJob): boolean => job.status === "in_progress";
 
 /** Nothing of this job is left to do: approved, stopped by an interrupt, or put away by the user. */
 const isSettled = (job: CrewJob): boolean =>
-  !job.pendingRound && (job.status === "done" || (job.status === "failed" && (job.resultSummary === INTERRUPTED || job.archivedAt !== undefined)));
+  !isRunning(job) && (job.archivedAt !== undefined || (!job.pendingRound && (job.status === "done" || (job.status === "failed" && job.resultSummary === INTERRUPTED))));
 
 /** Why this job waits for the user, if it does; `busy` when another job of its request may still build on it. */
 function jobNeed(job: CrewJob, busy: boolean, seen: (job: CrewJob) => boolean): NeedsYouKind | undefined {
@@ -90,9 +90,14 @@ export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
     }
   }
   const asked = new Set(needs.map((n) => n.request?.id));
-  const working = new Set(state.workspaces.filter((w) => w.status === "working").map((w) => requestOf(w)?.id));
+  // A turn that waits for an answer is not over either.
+  const atWork = state.workspaces.filter((w) => w.status === "working" || w.status === "blocked");
+  const working = new Set(atWork.map((w) => requestOf(w)?.id));
+  const workingIds = new Set(atWork.map((w) => w.id));
   for (const { request, jobs } of groups.values()) {
     if (request.synthetic || !isOpenRequest(request) || asked.has(request.id) || working.has(request.id)) continue;
+    // Its Orchestrator may be about to add the next job.
+    if (workingIds.has(request.orchestratorWorkspaceId ?? "")) continue;
     if (jobs.length > 0 && jobs.every(isSettled)) needs.push({ kind: "close", request });
   }
   return needs;

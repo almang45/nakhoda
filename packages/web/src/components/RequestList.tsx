@@ -84,7 +84,8 @@ function Actions({ card, onExpand, onDecide }: Readonly<{ card: RequestCard; onE
         <button onClick={() => onDecide(card, "approve")} aria-label={`Approve request ${card.title}`} className={due ? APPROVE_BUTTON : QUIET_APPROVE_BUTTON}>
           <CheckCircle2 className="h-3 w-3" /> Approve…
         </button>
-        {card.orchestrator ? (
+        {/* Also without an Orchestrator while the form is open: this button closes it. */}
+        {card.orchestrator || asking ? (
           <button onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label={`Send back request ${card.title}`} className={SEND_BACK_BUTTON}>
             <RotateCcw className="h-3 w-3" /> Send back
           </button>

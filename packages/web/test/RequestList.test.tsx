@@ -378,6 +378,28 @@ describe("decisions on a request", () => {
     rerender(list([card("a")]));
     expect(boxes()).toEqual(["for the lead", "for the job"]);
     expect(screen.getByText(/Orchestrator is not open any more/)).toBeTruthy();
+    fireEvent.click(button("Send back request Request a"));
+    expect(boxes()).toEqual(["for the job"]);
+    expect(button("Send back a job of Request a")).toBeTruthy();
+  });
+
+  it("takes the focus from its own button, but not from an open confirmation when its card is drawn anew", async () => {
+    vi.mocked(api.getSettlePlan).mockResolvedValue(plan());
+    const cards = (lane: RequestCard["lane"]) => list([card("a", { lane, orchestrator: "Lead" }), card("b")]);
+    const { rerender } = render(cards("in_progress"));
+    button("Send back request Request a").focus();
+    fireEvent.click(button("Send back request Request a"));
+    const box = () => screen.getByLabelText("What should be changed?");
+    expect(document.activeElement).toBe(box());
+    button("Cancel request Request b").focus();
+    fireEvent.click(button("Cancel request Request b"));
+    const dialog = await screen.findByRole("alertdialog");
+    await within(dialog).findByText(/Nothing is merged/);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    const before = box();
+    rerender(cards("needs_you"));
+    expect(box()).not.toBe(before);
+    expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
   it("sends feedback to the Orchestrator only on the click, and keeps the text when that fails", async () => {
