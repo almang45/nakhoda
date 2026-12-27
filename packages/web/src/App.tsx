@@ -3,10 +3,10 @@ import { flushSync } from "react-dom";
 import { ORCHESTRATOR_SLUG } from "@nakhoda/shared";
 import type {
   ClosedWorkspace,
-  CrewJob,
   CrewMember,
   NotificationToast,
   OpsSnapshot,
+  RequestsView,
   RoleTemplate,
   RuntimeBackend,
   ScheduledPrompt,
@@ -21,11 +21,11 @@ import {
   Bell,
   Brain,
   Clock,
+  Inbox,
   LoaderCircle,
   Plus,
   Settings,
   Terminal,
-  Users,
   X,
 } from "lucide-react";
 import { api, getWsBase } from "./api";
@@ -33,7 +33,8 @@ import { UnauthorizedError, getToken, markUnauthorized, useAuthState, wsProtocol
 import { TopOpsBar, workspaceAccount } from "./components/TopOpsBar";
 import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
-import { CrewBoard } from "./components/CrewBoard";
+import { CrewRoster } from "./components/CrewRoster";
+import { RequestList } from "./components/RequestList";
 import { UsageView } from "./components/UsageView";
 import { EngineSelect, engineBlocked, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
@@ -154,10 +155,13 @@ export function App() {
     () => filterBySpace(workspaces, spaceFilter, spaces),
     [workspaces, spaceFilter, spaces]
   );
-  const workspaceIds = useMemo(() => new Set(workspaces.map((w) => w.id)), [workspaces]);
+  // Keyed by the ids: a streaming chat replaces `workspaces` many times a second, and the request list must not follow.
+  const workspaceKey = workspaces.map((w) => w.id).join(" ");
+  const workspaceIds = useMemo(() => new Set(workspaceKey.split(" ")), [workspaceKey]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
   const [crew, setCrew] = useState<CrewMember[]>([]);
-  const [jobs, setJobs] = useState<CrewJob[]>([]);
+  /** null until a daemon that knows the view has sent it. */
+  const [requests, setRequests] = useState<RequestsView | null>(null);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
   const [ops, setOps] = useState<OpsSnapshot | null>(null);
   const accounts = useMemo(() => ops?.accountGuard.availableAccounts ?? [], [ops]);
@@ -196,7 +200,7 @@ export function App() {
     null;
   const shownId = activeWs ? activeWs.id : null;
   const shownSecondaryId = splitMode && secondaryWs ? secondaryWs.id : null;
-  // Child jobs fold with their parent instead; a root crew job on screen (e.g. opened from the Crew board) stays listed.
+  // Child jobs fold with their parent instead; a root crew job on screen (e.g. opened from its request) stays listed.
   const allRows = useMemo(() => flattenWorkspaceTree(visibleWorkspaces), [visibleWorkspaces]);
   // Plain per-render filter over a few dozen rows; a useMemo here trips react-hooks/preserve-manual-memoization.
   const sidebarRows = foldWorkspaceTree(allRows, expandedTrees).filter(
@@ -362,7 +366,7 @@ export function App() {
           setSnapshotLoaded(true);
           setConnection(++snapshots);
           setCrew(msg.crew);
-          setJobs(msg.jobs);
+          setRequests(msg.requests ?? null);
           setSchedules(msg.schedules);
           setOps(msg.ops);
           setKeymapFile(msg.keymap ?? NO_OVERRIDES);
@@ -387,8 +391,8 @@ export function App() {
           setSpaces(msg.spaces);
         } else if (msg.type === "crew_updated") {
           setCrew(msg.crew);
-        } else if (msg.type === "jobs_updated") {
-          setJobs(msg.jobs);
+        } else if (msg.type === "requests_updated") {
+          setRequests(msg.requests);
         } else if (msg.type === "schedules_updated") {
           setSchedules(msg.schedules);
         } else if (msg.type === "ops_updated") {
@@ -598,6 +602,7 @@ export function App() {
   const reopens = useInFlight();
   // A reopen can take seconds, in which the space filter may change.
   const openLatest = useRef(openWorkspace);
+  const openById = useCallback((id: string) => openLatest.current(id), []);
   const reopenWorkspace = async (id: string, unchecked = false) => {
     // Only the palette gets here: the buttons are disabled meanwhile.
     if (reopens.pending !== null) {
@@ -779,7 +784,7 @@ export function App() {
     if (actionCtx.current) UI_ACTIONS[action].run(actionCtx.current, arg);
   };
 
-  const reviewCount = jobs.filter((j) => j.status === "review").length;
+  const requestsWaiting = requests?.cards.filter((c) => c.lane === "needs_you").length ?? 0;
 
   const renderWorkspacePane = (ws: Workspace | null) => {
     if (!ws) {
@@ -863,11 +868,14 @@ export function App() {
             }`}
           >
             <span className="flex items-center gap-2">
-              <Users className="h-3.5 w-3.5" /> Crew & Board
+              <Inbox className="h-3.5 w-3.5" /> Requests
             </span>
-            {reviewCount > 0 && (
-              <span className="rounded-full bg-orange-500/20 border border-orange-500/40 px-1.5 text-[10px] text-orange-300">
-                {reviewCount} review
+            {requestsWaiting > 0 && (
+              <span
+                title={`${requestsWaiting} ${requestsWaiting === 1 ? "request needs" : "requests need"} you`}
+                className="rounded-full bg-orange-500/20 border border-orange-500/40 px-1.5 text-[10px] text-orange-300"
+              >
+                {requestsWaiting} need{requestsWaiting === 1 ? "s" : ""} you
               </span>
             )}
           </button>
@@ -883,7 +891,7 @@ export function App() {
                 type="button"
                 onClick={toggleCrewJobs}
                 aria-pressed={showCrewJobs}
-                title={showCrewJobs ? "Hide crew job workspaces (they stay on the Crew board)" : "Show crew job workspaces"}
+                title={showCrewJobs ? "Hide crew job workspaces (they stay in Requests)" : "Show crew job workspaces"}
                 className="shrink-0 rounded px-1 font-normal normal-case tracking-normal text-slate-500 hover:bg-slate-800/60 hover:text-slate-200"
               >
                 {showCrewJobs ? "Hide crew jobs" : `Crew jobs (${crewJobCount})`}
@@ -1008,19 +1016,21 @@ export function App() {
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <main className="flex-1 min-w-0 h-full overflow-hidden">
             {nav === "crew" ? (
-              <CrewBoard
-                crew={crew}
-                jobs={jobs}
-                workspaceIds={workspaceIds}
-                accounts={accounts}
-                defaultAccount={defaultAccount}
-                spaces={spaces}
-                currentSpaceId={currentSpaceId}
-                engineSpaces={ops?.engineSpaces}
-                onOpenWorkspace={(id) => {
-                  openWorkspace(id);
-                }}
-              />
+              <div className="h-full overflow-y-auto bg-[#0b0e14] p-5">
+                <h1 className="flex items-center gap-2 text-lg font-semibold text-slate-100">
+                  <Inbox className="h-5 w-5 text-indigo-400" /> Requests
+                </h1>
+                <p className="mb-5 mt-0.5 text-xs text-slate-400">What your agents work on, and what waits for your decision.</p>
+                <CrewRoster
+                  crew={crew}
+                  accounts={accounts}
+                  defaultAccount={defaultAccount}
+                  spaces={spaces}
+                  currentSpaceId={currentSpaceId}
+                  engineSpaces={ops?.engineSpaces}
+                />
+                <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />
+              </div>
             ) : nav === "schedules" ? (
               <SchedulesSkillsView
                 schedules={schedules}

@@ -1,0 +1,303 @@
+import { useEffect, useRef, useState } from "react";
+import type { CrewJob, CrewMember, JobRound, RequestCard, RequestDetail } from "@nakhoda/shared";
+import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
+import { useAgentLinks } from "../agentLinks";
+import { api } from "../api";
+import { ACTION_BUTTON, APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
+import { AgentMarkdown } from "./AgentMarkdown";
+import { FeedbackForm } from "./FeedbackForm";
+import { openLink } from "./SafeLink";
+
+const PAGE = 20;
+const STATUS_COLOR: Record<CrewJob["status"], string> = {
+  todo: "text-slate-300",
+  in_progress: "text-amber-300",
+  review: "text-orange-300",
+  done: "text-emerald-300",
+  failed: "text-rose-300",
+};
+
+function RoundBody({ round }: Readonly<{ round: JobRound }>) {
+  return (
+    <div className="space-y-2 pb-2">
+      {round.freshReason && <p className="text-[11px] text-amber-300">New session: {round.freshReason}</p>}
+      {round.feedback && (
+        <div className="rounded border border-amber-500/30 bg-amber-500/5 p-2">
+          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-300">Asked</div>
+          <AgentMarkdown source={round.feedback} />
+        </div>
+      )}
+      {round.resultText ? (
+        <AgentMarkdown source={round.resultText} />
+      ) : (
+        <p className="text-[11px] text-slate-500">{round.endedAt ? "No result text." : "Still running."}</p>
+      )}
+    </div>
+  );
+}
+
+function Round({ round }: Readonly<{ round: JobRound }>) {
+  const [open, setOpen] = useState(false);
+  const facts = [
+    dateTime(round.startedAt),
+    round.endedAt ? duration(round.endedAt - round.startedAt) : "running",
+    ...(round.usage?.costUsd ? [cost(round.usage.costUsd)] : []),
+  ];
+  return (
+    <li className="border-l-2 border-slate-700 pl-3">
+      <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex w-full items-center gap-2 py-1 text-left text-[11px] text-slate-300 hover:text-slate-100">
+        <ChevronDown className={`h-3 w-3 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
+        <span className="shrink-0 font-medium">
+          {round.round}. {words(round.kind)}
+        </span>
+        {round.failed && <span className="text-rose-300">failed</span>}
+        <span className="truncate text-slate-500">{facts.join(" · ")}</span>
+      </button>
+      {open && <RoundBody round={round} />}
+    </li>
+  );
+}
+
+interface JobProps {
+  job: CrewJob;
+  owner?: CrewMember;
+  /** Its workspace still exists. */
+  live: boolean;
+  /** In a real request a closed session is resumed; elsewhere feedback needs the open workspace. */
+  resumable: boolean;
+  onOpenWorkspace: (id: string) => void;
+  onChanged: () => void;
+}
+
+type Act = (action: () => Promise<unknown>) => Promise<boolean>;
+
+function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged"> & { busy: boolean; act: Act }>) {
+  const [asking, setAsking] = useState(false);
+  const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
+  const run = (action: () => Promise<unknown>) => () => void act(action);
+  return (
+    <>
+      <div className="flex flex-wrap gap-1.5">
+        {/* The daemon refuses an approval that would drop a waiting round. */}
+        {job.status === "review" && !roundWaits && (
+          <button disabled={busy} onClick={run(() => api.reviewJob(job.id, "approve"))} aria-label={`Approve ${job.title}`} className={APPROVE_BUTTON}>
+            <CheckCircle2 className="h-3 w-3" /> Approve
+          </button>
+        )}
+        {job.status === "review" && (live || resumable) && (
+          <button onClick={() => setAsking((v) => !v)} aria-expanded={asking} aria-label={`Send back ${job.title}`} className={SEND_BACK_BUTTON}>
+            <RotateCcw className="h-3 w-3" /> Send back
+          </button>
+        )}
+        {/* A removed owner cannot run the job again. */}
+        {owner && (job.status === "todo" || (roundWaits && job.status !== "failed")) && (
+          <button disabled={busy} onClick={run(() => api.startJob(job.id))} aria-label={`Start ${job.title}`} className={`${ACTION_BUTTON} border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20`}>
+            <Play className="h-3 w-3" /> Start
+          </button>
+        )}
+        {owner && job.status === "failed" && (
+          <>
+            <button disabled={busy} onClick={run(() => api.startJob(job.id))} aria-label={`Retry ${job.title}`} className={`${ACTION_BUTTON} border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20`}>
+              <RotateCcw className="h-3 w-3" /> Retry
+            </button>
+            <button
+              disabled={busy}
+              onClick={run(() => api.startJob(job.id, true))}
+              aria-label={`New session for ${job.title}`}
+              title="Starts over in a new session with the task, the last result and the pending feedback. The old session stays."
+              className={`${ACTION_BUTTON} border-slate-700 bg-slate-800/50 text-slate-200 hover:bg-slate-800`}
+            >
+              <Plus className="h-3 w-3" /> New session
+            </button>
+          </>
+        )}
+        {(job.status === "done" || job.status === "failed") && job.archivedAt === undefined && (
+          <button disabled={busy} onClick={run(() => api.archiveJob(job.id))} aria-label={`Archive ${job.title}`} className={`${ACTION_BUTTON} border-transparent text-slate-400 hover:text-slate-200`}>
+            <Archive className="h-3 w-3" /> Archive
+          </button>
+        )}
+        {job.archivedAt !== undefined && <span className="py-1 text-[11px] text-slate-500">Archived</span>}
+      </div>
+      {asking && (
+        <FeedbackForm
+          hint={`Goes to ${owner?.name ?? "the crew member"} as the next round.`}
+          onSend={async (text) => {
+            const sent = await act(() => api.reviewJob(job.id, "send_back", text));
+            if (sent) setAsking(false);
+            return sent;
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
+  const { job, owner, live } = props;
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const act: Act = async (action) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      onChanged();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const { workspaceId, pendingRound, rounds = [] } = job;
+  return (
+    <li className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 break-words font-semibold text-slate-100">{job.title}</span>
+        <span className={`text-[11px] ${STATUS_COLOR[job.status]}`}>{words(job.status)}</span>
+        <span className="text-[11px] text-slate-500">
+          {owner?.name ?? "Former crew member"}
+          {job.usage.costUsd > 0 && ` · ${cost(job.usage.costUsd)}`}
+        </span>
+        {workspaceId && live && (
+          <button onClick={() => onOpenWorkspace(workspaceId)} aria-label={`Open chat of ${job.title}`} className="ml-auto text-[11px] text-indigo-400 hover:underline">
+            Open chat →
+          </button>
+        )}
+        {workspaceId && !live && (
+          <span className="ml-auto text-[11px] text-slate-500" title="This job's workspace was removed">
+            Chat closed
+          </span>
+        )}
+      </div>
+      {job.waitingReason && (
+        <p className="break-words text-amber-300">
+          Waits: {job.waitingReason}
+          {job.blockedUntil ? `, until ${dateTime(job.blockedUntil)}` : ""}
+        </p>
+      )}
+      {pendingRound && job.status !== "in_progress" && (
+        <p className="break-words text-amber-300">A round waits to be started{pendingRound.feedback ? `: ${pendingRound.feedback}` : "."}</p>
+      )}
+      {rounds.length > 0 ? (
+        <ol aria-label={`Rounds of ${job.title}`} className="space-y-0.5">
+          {rounds.map((r) => (
+            <Round key={r.round} round={r} />
+          ))}
+        </ol>
+      ) : (
+        <p className="line-clamp-6 whitespace-pre-wrap break-words text-slate-400">{job.resultSummary || job.instructions}</p>
+      )}
+      <JobActions {...props} busy={busy} act={act} />
+      {error && (
+        <p role="alert" className="break-words text-rose-300">
+          {error}
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** Who did what, over all jobs of the request, in the order it happened. */
+function Timeline({ jobs, crew }: Readonly<{ jobs: CrewJob[]; crew: CrewMember[] }>) {
+  const steps = jobs
+    .flatMap((job) => (job.rounds ?? []).map((round) => ({ job, round })))
+    .sort((a, b) => a.round.startedAt - b.round.startedAt);
+  if (steps.length < 2) return null;
+  return (
+    <ol aria-label="Timeline" className="flex flex-wrap gap-1 text-[11px] text-slate-400">
+      {steps.map(({ job, round }, i) => (
+        <li key={`${job.id}-${round.round}`} title={job.title}>
+          {i > 0 && <span aria-hidden="true">→ </span>}
+          <span className={round.failed ? "text-rose-300" : "text-slate-200"}>{crew.find((c) => c.id === job.crewId)?.name ?? "?"}</span> {words(round.kind)}
+          {round.failed && " (failed)"}
+          {!round.endedAt && " (running)"}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+interface Props {
+  card: RequestCard;
+  crew: CrewMember[];
+  workspaceIds: ReadonlySet<string>;
+  onOpenWorkspace: (id: string) => void;
+}
+
+/** The jobs of an open card with every round. Their texts are large, so they are only read here. */
+export function RequestJobs({ card, crew, workspaceIds, onOpenWorkspace }: Readonly<Props>) {
+  const [detail, setDetail] = useState<RequestDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [limit, setLimit] = useState(PAGE);
+  const [changes, setChanges] = useState(0);
+  const container = useRef<HTMLDivElement>(null);
+  useAgentLinks(container, openLink);
+
+  // The card is a new object after every event; archiving a job sends none, so an action here reads again too.
+  useEffect(() => {
+    let current = true;
+    api.getRequest(card.id).then(
+      (next) => {
+        if (!current) return;
+        setDetail(next);
+        setError(null);
+      },
+      (err: unknown) => current && setError(err instanceof Error ? err.message : String(err))
+    );
+    return () => {
+      current = false;
+    };
+  }, [card, changes]);
+
+  const all = detail?.jobs ?? [];
+  const archived = all.filter((j) => j.archivedAt !== undefined).length;
+  const shown = all.filter((j) => showArchived || j.archivedAt === undefined);
+  // A real request reads as a story; in a group of unrelated jobs the newest matter.
+  const jobs = card.synthetic ? [...shown].reverse() : shown;
+  return (
+    <div ref={container} className="space-y-3 border-t border-slate-800 pt-3">
+      {error && (
+        <p role="alert" className="break-words text-xs text-rose-300">
+          Could not read the jobs: {error}
+        </p>
+      )}
+      {!detail && !error && <p className="text-xs text-slate-500">Loading jobs…</p>}
+      {detail && !card.synthetic && <Timeline jobs={all} crew={crew} />}
+      {detail?.summary && (
+        <div className="rounded border border-slate-800 p-3">
+          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Outcome</div>
+          <AgentMarkdown source={detail.summary} />
+        </div>
+      )}
+      {detail && all.length === 0 && <p className="text-xs text-slate-500">No jobs yet.</p>}
+      <ul className="space-y-2">
+        {jobs.slice(0, limit).map((job) => (
+          <Job
+            key={job.id}
+            job={job}
+            owner={crew.find((c) => c.id === job.crewId)}
+            live={workspaceIds.has(job.workspaceId ?? "")}
+            resumable={!card.synthetic}
+            onOpenWorkspace={onOpenWorkspace}
+            onChanged={() => setChanges((n) => n + 1)}
+          />
+        ))}
+      </ul>
+      <div className="flex gap-3 text-[11px] text-slate-400">
+        {jobs.length > limit && (
+          <button onClick={() => setLimit((n) => n + PAGE)} className="hover:text-slate-200">
+            Show more jobs ({jobs.length - limit})
+          </button>
+        )}
+        {archived > 0 && (
+          <button onClick={() => setShowArchived((v) => !v)} aria-pressed={showArchived} className="hover:text-slate-200">
+            Show archived ({archived})
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -19,12 +19,16 @@ import type {
   MemoryFile,
   MemoryKind,
   OpsSnapshot,
+  RequestDetail,
   ResumeInfo,
   RoleTemplate,
   RollbackResult,
   RuntimeBackend,
   ScheduleNotifyOn,
   ScheduledPrompt,
+  SettleDecision,
+  SettlePlan,
+  SettleResult,
   SkillActionResult,
   SkillEntry,
   SkillManagerState,
@@ -288,6 +292,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ content }),
     }),
+
+  getRequest: (id: string) => req<RequestDetail>(`/api/requests/${encodeURIComponent(id)}`),
+  getSettlePlan: (id: string, decision: SettleDecision) =>
+    req<SettlePlan>(`/api/requests/${encodeURIComponent(id)}/settle?decision=${decision}`),
+  /** Rejects with code "settle_changed" when an agent runs that `stop` does not name. */
+  settleRequest: (id: string, decision: SettleDecision, stop: string[]) =>
+    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision, stop }) }),
+  sendBackRequest: (id: string, message: string) =>
+    req<{ queued: boolean }>(`/api/requests/${encodeURIComponent(id)}/send-back`, { method: "POST", body: JSON.stringify({ message }) }),
 
   addJob: (payload: {
     title: string;

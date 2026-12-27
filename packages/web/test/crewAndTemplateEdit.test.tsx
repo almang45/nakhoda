@@ -14,7 +14,7 @@ vi.mock("../src/api", () => ({
 }));
 
 const { api } = await import("../src/api");
-const { CrewBoard } = await import("../src/components/CrewBoard");
+const { CrewRoster } = await import("../src/components/CrewRoster");
 const { TemplateEditor } = await import("../src/components/TemplateEditor");
 
 const member: CrewMember = {
@@ -47,7 +47,7 @@ afterEach(cleanup);
 
 describe("crew edit", () => {
   const renderBoard = () =>
-    render(<CrewBoard crew={[member]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} accounts={["personal", "work"]} defaultAccount={null} />);
+    render(<CrewRoster crew={[member]} accounts={["personal", "work"]} defaultAccount={null} />);
 
   it("renames and moves a member to another account", async () => {
     renderBoard();
@@ -95,11 +95,8 @@ describe("crew edit", () => {
 
   it("keeps a plain-claude engine and a deleted template untouched on rename", async () => {
     render(
-      <CrewBoard
+      <CrewRoster
         crew={[{ ...member, engine: "claude", templateSlug: "deleted-role" }]}
-        jobs={[]}
-        onOpenWorkspace={vi.fn()}
-        workspaceIds={new Set()}
         accounts={["personal", "work"]}
         defaultAccount="work"
       />

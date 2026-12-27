@@ -88,7 +88,7 @@ const COLLAPSED_KEY = "nakhoda.collapsedSpaces";
 const EXPANDED_TREES_KEY = "nakhoda.expandedTrees";
 const SHOW_CREW_JOBS_KEY = "nakhoda.showCrewJobs";
 
-/** Crew job workspaces live on the Crew board; the sidebar keeps one only while it is unread or waits on a decision. */
+/** Crew job workspaces live in the Requests view; the sidebar keeps one only while it is unread or waits on a decision. */
 export function isQuietCrewJob(w: Workspace): boolean {
   return !!w.jobId && !needsYou(w) && (w.pendingApprovals ?? []).length === 0;
 }

@@ -9,6 +9,7 @@ import {
   type WorkRequest,
   type Workspace,
 } from "@nakhoda/shared";
+import { acceptsNotes } from "./hierarchy.js";
 import { andonLamp } from "./ops/andon.js";
 import { groupJobs, isOpenRequest, requestIdOf, totalUsage, type RequestGroup } from "./requests.js";
 
@@ -109,15 +110,18 @@ export function requestsView(state: LaneState): RequestsView {
     if (!need.request) other.push(needItem(need));
     else byRequest.set(need.request.id, [...(byRequest.get(need.request.id) ?? []), need]);
   }
+  const receivers = new Map(state.workspaces.filter((w) => acceptsNotes(w)).map((w) => [w.id, workspaceLabel(w)]));
   const cards = [...groups.values()].map((group): RequestCard => {
     const { summary: _summary, crewSessions: _sessions, ...request } = group.request;
     const needs = byRequest.get(request.id) ?? [];
+    const orchestrator = receivers.get(request.orchestratorWorkspaceId ?? "");
     return {
       ...request,
       updatedAt: Math.max(request.updatedAt, ...group.jobs.map((j) => j.updatedAt)),
       lane: laneOf(group, needs),
       needs: needs.map(needItem),
       usage: totalUsage(group.jobs),
+      ...(orchestrator ? { orchestrator } : {}),
     };
   });
   return { cards: cards.sort((a, b) => b.updatedAt - a.updatedAt), other };

@@ -1,16 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useEscape } from "../escape";
-import type { AgentEngine, CrewJob, CrewMember, NakhodaSettings, RoleTemplate, Space } from "@nakhoda/shared";
-import {
-  Archive,
-  CheckCircle2,
-  FileText,
-  Pencil,
-  Plus,
-  RotateCcw,
-  Users,
-  X,
-} from "lucide-react";
+import type { AgentEngine, CrewMember, NakhodaSettings, RoleTemplate, Space } from "@nakhoda/shared";
+import { FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { SpaceSelect, knownSpace } from "./SpaceSelect";
@@ -18,10 +9,6 @@ import { WorkdirInput } from "./WorkdirInput";
 
 interface Props {
   crew: CrewMember[];
-  jobs: CrewJob[];
-  onOpenWorkspace: (workspaceId: string) => void;
-  /** Ids of workspaces that still exist; a job keeps its workspaceId after that workspace is removed. */
-  workspaceIds: ReadonlySet<string>;
   /** Claude profiles the daemon discovered; each becomes a "Claude (<name>)" engine choice. */
   accounts: string[];
   defaultAccount: string | null;
@@ -39,11 +26,8 @@ function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine 
   return all.find((e) => !used.includes(e)) ?? null;
 }
 
-export function CrewBoard({
+export function CrewRoster({
   crew,
-  jobs,
-  onOpenWorkspace,
-  workspaceIds,
   accounts,
   defaultAccount,
   spaces = [],
@@ -55,7 +39,6 @@ export function CrewBoard({
   const blockedHere = (e: AgentEngine) => viewedSpace !== undefined && engineBlocked(e, engineSpaces, viewedSpace, defaultAccount);
   const [showHire, setShowHire] = useState(false);
   const [showNewJob, setShowNewJob] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
   const [memoryCrew, setMemoryCrew] = useState<CrewMember | null>(null);
   const [memoryText, setMemoryText] = useState("");
   const [memoryLoading, setMemoryLoading] = useState(false);
@@ -64,7 +47,6 @@ export function CrewBoard({
   const [memorySaveError, setMemorySaveError] = useState<string | null>(null);
   // Guards against a slow response for a previously opened member overwriting the current one.
   const memoryRequest = useRef(0);
-  const [jobError, setJobError] = useState<string | null>(null);
 
   // Hire form
   const [hireName, setHireName] = useState("");
@@ -105,10 +87,6 @@ export function CrewBoard({
   const jobSpace = knownSpace(spaces, pickedJobSpace);
   const [jobFormError, setJobFormError] = useState<string | null>(null);
   const [jobCrewId, setJobCrewId] = useState(crew[0]?.id ?? "");
-
-  // Feedback state
-  const [feedbackFor, setFeedbackFor] = useState<string | null>(null);
-  const [feedbackText, setFeedbackText] = useState("");
 
   const openMemory = async (m: CrewMember) => {
     const requestId = ++memoryRequest.current;
@@ -171,17 +149,6 @@ export function CrewBoard({
       closeMemory();
     } catch (err) {
       setMemorySaveError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const runJobAction = async (action: () => Promise<unknown>) => {
-    setJobError(null);
-    try {
-      await action();
-      return true;
-    } catch (err) {
-      setJobError(err instanceof Error ? err.message : String(err));
-      return false;
     }
   };
 
@@ -272,37 +239,11 @@ export function CrewBoard({
     setShowNewJob(false);
   };
 
-  const columns: Array<{ key: CrewJob["status"]; label: string; accent: string }> = [
-    { key: "todo", label: "Queued", accent: "border-slate-700" },
-    { key: "in_progress", label: "In Progress", accent: "border-amber-500/50" },
-    { key: "review", label: "Waiting Review", accent: "border-orange-500/70" },
-    { key: "done", label: "Approved", accent: "border-emerald-500/50" },
-    { key: "failed", label: "Failed", accent: "border-rose-500/60" },
-  ];
-
-  const archivedCount = jobs.filter((j) => j.archivedAt !== undefined).length;
-
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#0b0e14] p-5">
-      <div className="flex items-center justify-between mb-5">
-        <div>
-          <h1 className="text-lg font-semibold text-slate-100 flex items-center gap-2">
-            <Users className="h-5 w-5 text-indigo-400" /> Crew & Team Kanban Board
-          </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Hire AI crew members across Claude & Antigravity, assign jobs, and review results.
-          </p>
-        </div>
+    <section aria-label="Crew">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xs font-semibold text-slate-200">Crew</h2>
         <div className="flex items-center gap-2">
-          {archivedCount > 0 && (
-            <button
-              onClick={() => setShowArchived((v) => !v)}
-              aria-pressed={showArchived}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 aria-pressed:bg-slate-800"
-            >
-              <Archive className="h-3.5 w-3.5" /> Show archived ({archivedCount})
-            </button>
-          )}
           <button
             onClick={() => setShowHire(true)}
             className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
@@ -323,7 +264,7 @@ export function CrewBoard({
       </div>
 
       {/* Crew Roster Strip */}
-      <div className="flex gap-3 overflow-x-auto pb-3 mb-4 shrink-0">
+      <div className="flex gap-3 overflow-x-auto pb-3">
         {crew.map((m) => {
           const engineText = engineLabel(m.engine);
           return (
@@ -393,145 +334,6 @@ export function CrewBoard({
           </button>
         </div>
       )}
-
-      {jobError && (
-        <div role="alert" className="mb-3 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          <span>{jobError}</span>
-          <button onClick={() => setJobError(null)} className="text-rose-300" title="Dismiss">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Kanban Columns */}
-      <div className="grid flex-1 grid-cols-1 gap-3 overflow-y-auto md:grid-cols-5 min-h-0">
-        {columns.map((col) => {
-          const items = jobs.filter((j) => j.status === col.key && (showArchived || j.archivedAt === undefined));
-          return (
-            <div
-              key={col.key}
-              className={`flex flex-col rounded-xl border-t-2 ${col.accent} border border-slate-800/80 bg-[#0e131d] p-3`}
-            >
-              <div className="flex items-center justify-between mb-3 text-xs font-semibold text-slate-200">
-                <span>{col.label}</span>
-                <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">
-                  {items.length}
-                </span>
-              </div>
-              <div className="flex-1 space-y-2.5 overflow-y-auto">
-                {items.map((job) => {
-                  const owner = crew.find((c) => c.id === job.crewId);
-                  return (
-                    <div
-                      key={job.id}
-                      className="rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs space-y-2"
-                    >
-                      <div className="font-semibold text-slate-100">{job.title}</div>
-                      <p className="text-[11px] text-slate-400 line-clamp-3">
-                        {job.resultSummary || job.instructions}
-                      </p>
-                      <div className="flex items-center justify-between text-[10px] text-slate-500">
-                        <span>{owner?.name ?? "Crew"}</span>
-                        {job.workspaceId &&
-                          (workspaceIds.has(job.workspaceId) ? (
-                            <button
-                              onClick={() => onOpenWorkspace(job.workspaceId!)}
-                              className="text-indigo-400 hover:underline"
-                            >
-                              Open chat →
-                            </button>
-                          ) : (
-                            <span title="This job's workspace was removed">Chat closed</span>
-                          ))}
-                      </div>
-
-                      {job.status === "review" && (
-                        <div className="pt-1.5 border-t border-slate-800 space-y-2">
-                          <div className="flex gap-1.5">
-                            <button
-                              onClick={() => runJobAction(() => api.reviewJob(job.id, "approve"))}
-                              className="flex-1 flex items-center justify-center gap-1 rounded bg-emerald-600/90 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
-                            >
-                              <CheckCircle2 className="h-3 w-3" /> Approve
-                            </button>
-                            {/* The daemon rejects send-back once the job's workspace is gone. */}
-                            {job.workspaceId && workspaceIds.has(job.workspaceId) && (
-                              <button
-                                onClick={() => setFeedbackFor(job.id)}
-                                className="flex-1 flex items-center justify-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
-                              >
-                                <RotateCcw className="h-3 w-3" /> Send Back
-                              </button>
-                            )}
-                          </div>
-                          {feedbackFor === job.id && (
-                            <div className="space-y-1.5">
-                              <textarea
-                                value={feedbackText}
-                                onChange={(e) => setFeedbackText(e.target.value)}
-                                placeholder="What should be fixed?"
-                                rows={2}
-                                className="w-full rounded border border-slate-700 bg-black/50 p-1.5 text-[11px] text-slate-100"
-                              />
-                              <button
-                                disabled={!feedbackText.trim()}
-                                onClick={async () => {
-                                  const ok = await runJobAction(() =>
-                                    api.reviewJob(job.id, "send_back", feedbackText.trim())
-                                  );
-                                  if (ok) {
-                                    setFeedbackFor(null);
-                                    setFeedbackText("");
-                                  }
-                                }}
-                                className="w-full rounded bg-amber-600 py-1 text-[11px] font-semibold text-white disabled:opacity-40"
-                              >
-                                Send Feedback
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {/* A removed owner cannot run the job again. */}
-                      {job.status === "failed" && owner && (
-                        <div className="flex gap-1.5 pt-1.5 border-t border-slate-800">
-                          <button
-                            onClick={() => runJobAction(() => api.startJob(job.id))}
-                            className="flex-1 flex items-center justify-center gap-1 rounded border border-rose-500/40 bg-rose-500/10 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20"
-                          >
-                            <RotateCcw className="h-3 w-3" /> Retry
-                          </button>
-                          <button
-                            onClick={() => runJobAction(() => api.startJob(job.id, true))}
-                            title="Starts over in a new session with the task, the last result and the pending feedback. The old session stays."
-                            className="flex-1 flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-800/50 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-800"
-                          >
-                            <Plus className="h-3 w-3" /> New session
-                          </button>
-                        </div>
-                      )}
-
-                      {(job.status === "done" || job.status === "failed") &&
-                        (job.archivedAt === undefined ? (
-                          <button
-                            onClick={() => runJobAction(() => api.archiveJob(job.id))}
-                            aria-label={`Archive ${job.title}`}
-                            className="flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200"
-                          >
-                            <Archive className="h-3 w-3" /> Archive
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-slate-500">Archived</span>
-                        ))}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-      </div>
 
       {/* Hire Modal */}
       {showHire && (
@@ -791,7 +593,7 @@ export function CrewBoard({
           </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 

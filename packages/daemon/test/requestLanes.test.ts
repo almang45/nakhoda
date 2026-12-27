@@ -64,6 +64,12 @@ describe("requestsView", () => {
     expect(state).toEqual(before);
   });
 
+  it("names the Orchestrator only while it can take feedback", () => {
+    const named = (over: Partial<Workspace>) =>
+      view({ requests: [request({ orchestratorWorkspaceId: "ws-1" })], workspaces: [ws({ name: "lead", status: "idle", engine: "claude", ...over })] }).cards[0].orchestrator;
+    expect([named({}), named({ agentExited: true }), named({ engine: "shell" }), named({ id: "ws-2" })]).toEqual(["lead", undefined, undefined, undefined]);
+  });
+
   it("adds up the cost, takes the latest change, says until when a job waits, and leaves long texts out", () => {
     const usage = { inputTokens: 1, outputTokens: 2, costUsd: 0.5 };
     const [card] = view({

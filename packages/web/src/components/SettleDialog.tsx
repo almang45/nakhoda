@@ -1,0 +1,137 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { RequestCard, SettleDecision, SettlePlan, SettleResult } from "@nakhoda/shared";
+import { api } from "../api";
+import { useEscape } from "../escape";
+import { words } from "../requestText";
+
+const TEXT = {
+  approve: { title: "Approve this request?", act: "Approve and close", color: "bg-emerald-600 hover:bg-emerald-500" },
+  cancel: { title: "Cancel this request?", act: "Cancel the request", color: "bg-rose-600 hover:bg-rose-500" },
+} as const;
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+function Facts({ title, items, tone = "text-slate-200" }: Readonly<{ title: string; items: string[]; tone?: string }>) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <h3 className={`font-semibold ${tone}`}>{title}</h3>
+      <ul className="ml-4 list-disc space-y-0.5 text-slate-300">
+        {items.map((item, i) => (
+          <li key={`${i}-${item}`} className="break-words">
+            {item}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function Plan({ plan }: Readonly<{ plan: SettlePlan }>) {
+  return (
+    <>
+      <Facts
+        title={plan.decision === "approve" ? "Still running, so it cannot be approved yet" : "Running now, will be stopped"}
+        items={plan.running.map((r) => r.name)}
+        tone="text-rose-300"
+      />
+      <Facts title="Accepted" items={plan.approving.map((j) => j.title)} />
+      <Facts title="Not finished, stays as it is" items={plan.unfinished.map((j) => `${j.title} (${words(j.status)})`)} tone="text-amber-300" />
+      <Facts title="Workspaces that close" items={plan.closing.map((w) => w.name)} />
+      <Facts title="Worktrees that are removed" items={plan.worktrees.filter((w) => !w.keep).map((w) => `${w.path} (${w.branch})`)} />
+      <Facts
+        title="Worktrees that are kept"
+        items={plan.worktrees.filter((w) => w.keep).map((w) => `${w.path} (${w.branch}): ${w.keep}`)}
+        tone="text-amber-300"
+      />
+      <p className="text-slate-400">
+        Nothing is merged.{plan.orchestrator ? ` ${plan.orchestrator} is told, which costs one turn.` : ""}
+      </p>
+    </>
+  );
+}
+
+/** Says what the decision will do before it is made, and afterwards what was kept. */
+export function SettleDialog({ card, decision, onClose }: Readonly<{ card: RequestCard; decision: SettleDecision; onClose: () => void }>) {
+  const [plan, setPlan] = useState<SettlePlan | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SettleResult | null>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const text = TEXT[decision];
+  useEscape(true, () => {
+    if (!busy) onClose();
+  });
+
+  const loadPlan = useCallback(
+    () => api.getSettlePlan(card.id, decision).then(setPlan, (err: unknown) => setError(messageOf(err))),
+    [card.id, decision]
+  );
+  useEffect(() => void loadPlan(), [loadPlan]);
+  useEffect(() => {
+    const opener = document.activeElement;
+    // Focused first, so an Enter still held down changes nothing.
+    backRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus();
+    };
+  }, []);
+
+  const confirm = async (agreed: SettlePlan) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const done = await api.settleRequest(card.id, decision, agreed.running.map((r) => r.id));
+      if (done.warnings.length === 0) onClose();
+      else setResult(done);
+    } catch (err) {
+      setError(messageOf(err));
+      if ((err as { code?: string }).code === "settle_changed") {
+        // The new plan needs a new confirmation.
+        setPlan(null);
+        await loadPlan();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={text.title}
+        aria-describedby="settle-facts"
+        className="flex max-h-full w-full max-w-lg flex-col gap-3 rounded-xl border border-slate-700 bg-[#111622] p-5 text-xs"
+      >
+        <h2 className="text-sm font-semibold text-slate-100">{result ? "Done, with something to check" : text.title}</h2>
+        <p className="break-words font-medium text-slate-200">{card.title}</p>
+        <div id="settle-facts" aria-live="polite" className="min-h-0 space-y-3 overflow-y-auto leading-relaxed">
+          {result && <Facts title={`Workspaces closed: ${result.closed}`} items={result.warnings} tone="text-amber-300" />}
+          {!result && plan && <Plan plan={plan} />}
+          {!result && !plan && !error && <p className="text-slate-500">Checking agents and worktrees…</p>}
+        </div>
+        {error && (
+          <p role="alert" className="break-words text-rose-300">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <button ref={backRef} onClick={onClose} disabled={busy} className="rounded-lg border border-slate-700 px-3 py-2 text-slate-200 hover:bg-slate-800 disabled:opacity-40">
+            {result ? "Close" : "Go back"}
+          </button>
+          {!result && (
+            <button
+              onClick={() => plan && void confirm(plan)}
+              disabled={busy || !plan || (decision === "approve" && plan.running.length > 0)}
+              className={`rounded-lg px-3 py-2 font-semibold text-white disabled:opacity-40 ${text.color}`}
+            >
+              {busy ? "Working…" : text.act}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

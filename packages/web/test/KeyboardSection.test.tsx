@@ -72,8 +72,8 @@ describe("KeyboardSection", () => {
 
   it("records a chord and saves it", async () => {
     renderSection();
-    record("Go to Crew");
-    expect(screen.getByRole("button", { name: "Record a chord for Go to Crew" }).textContent).toBe("Press a chord…");
+    record("Go to Requests");
+    expect(screen.getByRole("button", { name: "Record a chord for Go to Requests" }).textContent).toBe("Press a chord…");
     // A bare modifier keeps the recording going.
     fireEvent.keyDown(window, { key: "Control", ctrlKey: true });
     const e = new KeyboardEvent("keydown", { key: "J", code: "KeyJ", ctrlKey: true, shiftKey: true, cancelable: true });
@@ -87,7 +87,7 @@ describe("KeyboardSection", () => {
   it("records Option+digit on macOS as the character it types, elsewhere as the digit", async () => {
     for (const [mac, chord] of [[true, "alt-#"], [false, "alt-3"]] as const) {
       const { unmount } = renderSection({}, [], new Set(), false, mac);
-      record("Go to Crew");
+      record("Go to Requests");
       fireEvent.keyDown(window, { key: "#", code: "Digit3", altKey: true });
       await waitFor(() => expect(api.saveKeymap).toHaveBeenLastCalledWith({ [chord]: "nav.crew" }));
       unmount();
@@ -96,10 +96,10 @@ describe("KeyboardSection", () => {
 
   it("cancels recording with Escape and refuses chords that need a modifier", () => {
     renderSection();
-    record("Go to Crew");
+    record("Go to Requests");
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "Record a chord for Go to Crew" }).textContent).toBe("Record");
-    record("Go to Crew");
+    expect(screen.getByRole("button", { name: "Record a chord for Go to Requests" }).textContent).toBe("Record");
+    record("Go to Requests");
     fireEvent.keyDown(window, { key: "q", code: "KeyQ" });
     expect(screen.getByRole("alert").textContent).toBe('q: "q" needs a ctrl, alt or cmd modifier');
     expect(api.saveKeymap).not.toHaveBeenCalled();
@@ -107,13 +107,13 @@ describe("KeyboardSection", () => {
 
   it("asks before taking a chord from another action", async () => {
     renderSection();
-    record("Go to Crew");
+    record("Go to Requests");
     fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
-    expect(screen.getByRole("alert").textContent).toContain("Alt+↓ runs “Next workspace”. Bind it to “Go to Crew” instead?");
+    expect(screen.getByRole("alert").textContent).toContain("Alt+↓ runs “Next workspace”. Bind it to “Go to Requests” instead?");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("alert")).toBeNull();
 
-    record("Go to Crew");
+    record("Go to Requests");
     fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
     fireEvent.click(screen.getByRole("button", { name: "Replace" }));
     await waitFor(() => expect(api.saveKeymap).toHaveBeenCalledWith({ "alt-down": "nav.crew" }));
@@ -121,7 +121,7 @@ describe("KeyboardSection", () => {
 
   it("does not replace a chord once keymap.json has problems", () => {
     const { rerender } = renderSection();
-    record("Go to Crew");
+    record("Go to Requests");
     fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
     const replace = () => screen.getByRole<HTMLButtonElement>("button", { name: "Replace" });
     expect(replace().disabled).toBe(false);
@@ -136,7 +136,7 @@ describe("KeyboardSection", () => {
     record("Next workspace");
     fireEvent.keyDown(window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
     expect(api.saveKeymap).not.toHaveBeenCalled();
-    record("Go to Crew");
+    record("Go to Requests");
     fireEvent.keyDown(window, { key: "t", code: "KeyT", metaKey: true });
     expect(screen.getByRole("alert").textContent).toBe("Super+T is reserved by the app menu.");
     // A menu chord is shown but cannot be unbound here.

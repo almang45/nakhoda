@@ -33,7 +33,7 @@ vi.mock("../src/components/TopOpsBar", () => ({
   workspaceAccount: () => null,
 }));
 vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
-vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => null }));
+vi.mock("../src/components/CrewRoster", () => ({ CrewRoster: () => null }));
 vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
