@@ -121,7 +121,7 @@ describe("notes from children", () => {
     expect(screen.queryByText(/\[from kid\]/)).toBeNull();
   });
 
-  const noteChat = (note: { kind: ChildNoteKind; from: string; jobTitle?: string }, text: string) =>
+  const noteChat = (note: { kind: ChildNoteKind; from: string; jobTitle?: string; decision?: true }, text: string) =>
     chat([{ role: "user", content: text, notes: [{ ...note, start: 0, end: text.length }] }]);
 
   it.each(["failed", "blocked", "done", "error", "exited"] as const)("shows the text of a %s note as it was written", (kind) => {
@@ -135,6 +135,11 @@ describe("notes from children", () => {
   it.each(["review", "report"] as const)("renders the markdown of a %s note", (kind) => {
     render(<ChatPane workspace={noteChat({ kind, from: "kid" }, "**bold**")} orchestrator />);
     expect(screen.getByText("bold").tagName).toBe("STRONG");
+  });
+
+  it("shows the user's own decision as such, in their own words", () => {
+    render(<ChatPane workspace={noteChat({ kind: "report", from: "user", decision: true }, "keep **this**")} orchestrator />);
+    expect(screen.getByLabelText("Your decision: user").textContent).toContain("keep **this**");
   });
 
   it("shows the sender beside the job title only when they differ", () => {

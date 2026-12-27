@@ -261,6 +261,21 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(harness().settler.closes(ws.id)).toBe(false);
   });
 
+  it("lets an agent it could not close report again", async () => {
+    const { ws } = await job("a");
+    finish(ws);
+    vi.spyOn(harness().chat, "interrupt").mockImplementationOnce(() => {
+      throw new Error("no");
+    });
+    let silent: boolean | undefined;
+    vi.spyOn(harness().hierarchy, "tell").mockImplementation(async () => {
+      silent = harness().settler.closes(ws.id);
+      return false;
+    });
+    expect((await settle("approve")).body.warnings).toEqual([expect.stringMatching(/could not be closed/)]);
+    expect(silent).toBe(false);
+  });
+
   it("starts no job of the request meanwhile", async () => {
     const a = await job("a");
     const b = await job("b", { autoStart: false });
