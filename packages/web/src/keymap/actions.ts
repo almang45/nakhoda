@@ -93,7 +93,7 @@ export const UI_ACTIONS: Record<UiActionId, UiAction> = {
     enabled: (ctx) => ctx.interruptTarget() !== null,
   },
   "nav.workspaces": nav("workspace", "Go to workspaces"),
-  "nav.crew": nav("crew", "Go to Crew"),
+  "nav.crew": nav("crew", "Go to Requests"),
   "nav.schedules": nav("schedules", "Go to Schedules"),
   "nav.memory": nav("memory", "Go to Memory"),
   "nav.usage": nav("usage", "Go to Usage"),

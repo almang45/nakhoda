@@ -2297,7 +2297,7 @@ export class NakhodaHarness {
     if (this.settler.closes(ws.id)) return;
     this.notify(
       `Job ready for review: ${job.title}`,
-      "Open Crew Board to Approve or Send Back with feedback.",
+      "Open Requests to approve it or send it back.",
       "warning",
       ws.id
     );
@@ -2333,7 +2333,7 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emitJobs();
     if (this.settler.closes(ws.id)) return;
-    this.notify(`Job failed: ${job.title}`, "Open Crew Board to retry it.", "error", ws.id);
+    this.notify(`Job failed: ${job.title}`, "Open Requests to retry it.", "error", ws.id);
     this.reportFailure(ws, job);
   }
 

@@ -10,7 +10,7 @@ import {
   FolderOpen,
 } from "lucide-react";
 import { api } from "../api";
-import { renderMarkdown } from "../markdown";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
@@ -30,16 +30,6 @@ interface Props {
   workspaces?: Workspace[];
   onOpenWorkspace?: (id: string) => void;
   onDelete?: () => void;
-}
-
-/** Agent output is untrusted (it echoes repo files, web pages, tool results): sanitized before injecting. */
-function AgentMarkdown({ source }: { source: string }) {
-  return (
-    <div
-      className="prose prose-invert prose-sm max-w-none [&_pre]:bg-black/60 [&_pre]:p-2.5 [&_pre]:rounded-lg [&_code]:text-indigo-300"
-      dangerouslySetInnerHTML={{ __html: renderMarkdown(source) }}
-    />
-  );
 }
 
 const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {

@@ -231,6 +231,9 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     const running = server.harness.store.getState().jobs[0];
     expect((await sock("job.approve", { jobId: running.id })).error).toMatch(/is in_progress; only a job in review/);
     expect((await sock("job.approve", { jobId: "job-missing" })).error).toMatch(/Job not found/);
+    const early = await post<{ error?: string }>(`/api/jobs/${running.id}/review`, { decision: "approve" });
+    expect(early).toMatchObject({ status: 400, body: { error: expect.stringMatching(/only a job in review/) } });
+    expect(running.status).toBe("in_progress");
     running.status = "review";
     expect((await sock("job.approve", { jobId: running.id, fromWorkspace: running.workspaceId })).error).toMatch(/runs in this workspace/);
     running.pendingRound = { kind: "fix", feedback: "FIX-SQLI" };

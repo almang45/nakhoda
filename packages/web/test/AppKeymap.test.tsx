@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClosedWorkspace, ServerEvent, Space, Workspace } from "@nakhoda/shared";
+import type { ClosedWorkspace, CrewJob, RequestCard, ServerEvent, Space, Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   getWsBase: () => "ws://test",
@@ -14,6 +14,7 @@ vi.mock("../src/api", () => ({
     interruptWorkspace: vi.fn(async () => ({ ok: true })),
     saveKeymap: vi.fn(async () => ({ bindings: {}, issues: [] })),
     deleteWorkspace: vi.fn(async () => ({ ok: true })),
+    getRequest: vi.fn(),
     reopenWorkspace: vi.fn(async () => ({ workspace: {}, warnings: [] })),
   },
 }));
@@ -30,7 +31,7 @@ vi.mock("../src/osNotify", () => ({
 }));
 vi.mock("../src/components/TopOpsBar", () => ({ TopOpsBar: () => null, workspaceAccount: () => null }));
 vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
-vi.mock("../src/components/CrewBoard", () => ({ CrewBoard: () => <h2>Crew board</h2> }));
+vi.mock("../src/components/CrewRoster", () => ({ CrewRoster: () => <h2>Crew roster</h2> }));
 vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
@@ -179,11 +180,38 @@ describe("App keymap (Linux defaults)", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a")], []));
     press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
-    expect(screen.getByText("Crew board")).toBeTruthy();
+    expect(screen.getByText("Crew roster")).toBeTruthy();
     expect(press(window, { ctrlKey: true, shiftKey: true, key: "F", code: "KeyF" })).toBe(true);
     expect(press(window, { ctrlKey: true, shiftKey: true, key: "C", code: "KeyC" })).toBe(true);
     press(window, { ctrlKey: true, key: ",", code: "Comma" });
     expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("counts the requests that need you on the Requests row, and follows their events", () => {
+    render(<App />);
+    const card = (id: string, lane: RequestCard["lane"]): RequestCard => ({ id, title: id, status: "active", lane, needs: [], links: [], usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, createdAt: 1, updatedAt: 1 });
+    FakeSocket.last?.emit({ ...snapshot([ws("a")], []), requests: { cards: [card("r1", "needs_you"), card("r2", "in_progress")], other: [] } });
+    expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("1 needs you");
+    FakeSocket.last?.emit({ type: "requests_updated", requests: { cards: [card("r1", "needs_you"), card("r2", "needs_you")], other: [] } });
+    expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("2 need you");
+    fireEvent.click(screen.getByRole("button", { name: /^Requests/ }));
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("r2")).toBeTruthy();
+    // What is outside any request waits just the same.
+    FakeSocket.last?.emit({ type: "requests_updated", requests: { cards: [], other: [{ kind: "workspace", title: "Stray" }] } });
+    expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("1 needs you");
+  });
+
+  it("takes a job without a workspace for closed, also when no workspace is open", async () => {
+    render(<App />);
+    const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    const card: RequestCard = { id: "g", title: "Group", status: "active", synthetic: true, lane: "needs_you", needs: [], links: [], usage, createdAt: 1, updatedAt: 1 };
+    const job: CrewJob = { id: "j", title: "Old", instructions: "", crewId: "c", cwd: "/", status: "review", createdAt: 1, updatedAt: 1, usage };
+    vi.mocked(api.getRequest).mockResolvedValue({ ...card, jobs: [job] });
+    FakeSocket.last?.emit({ ...snapshot([], []), requests: { cards: [card], other: [] } });
+    fireEvent.click(screen.getByRole("button", { name: /^Requests/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Group" }));
+    expect(await screen.findByRole("button", { name: "Approve Old" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Send back Old" })).toBeNull();
   });
 
   it("opens the launch form and arms close with the bound chord in the hint", async () => {
@@ -266,13 +294,13 @@ describe("App keymap (Linux defaults)", () => {
     render(<App />);
     FakeSocket.last?.emit(snapshot([ws("a")], []));
     press(window, { ctrlKey: true, key: ",", code: "Comma" });
-    fireEvent.click(screen.getByRole("button", { name: "Record a chord for Go to Crew" }));
+    fireEvent.click(screen.getByRole("button", { name: "Record a chord for Go to Requests" }));
     press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
-    expect(screen.queryByText("Crew board")).toBeNull();
+    expect(screen.queryByText("Crew roster")).toBeNull();
     expect(api.saveKeymap).not.toHaveBeenCalled();
     // Recording over: the chord runs its action again.
     press(window, { ctrlKey: true, shiftKey: true, key: "K", code: "KeyK" });
-    expect(screen.getByText("Crew board")).toBeTruthy();
+    expect(screen.getByText("Crew roster")).toBeTruthy();
   });
 });
 

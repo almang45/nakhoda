@@ -346,6 +346,8 @@ export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions
   needs: NeedsYouItem[];
   /** Sum over its jobs. */
   usage: TokenUsage;
+  /** Name of its Orchestrator, while that can take the user's feedback. */
+  orchestrator?: string;
   /** Closed, but some of its workspaces are still open; a cancel closes them. */
   leftOpen?: true;
 }

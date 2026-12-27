@@ -174,6 +174,18 @@ describe("server error mapping", () => {
     conn.destroy();
   });
 
+  it("sends the web clients the requests of a new job, not the whole job list", async () => {
+    const socket = new WebSocket(`${baseUrl.replace("http", "ws")}/ws/events`, ["nakhoda.v1", `token.${server.harness.store.getToken()}`]);
+    const types: string[] = [];
+    socket.addEventListener("message", (e) => types.push((JSON.parse(String(e.data)) as { type: string }).type));
+    await vi.waitFor(() => expect(types).toContain("snapshot"));
+    const res = await api("/api/jobs", { method: "POST", body: JSON.stringify({ title: "T", instructions: "I", crewId: server.harness.store.getState().crew[0].id }) });
+    expect(res.status).toBeLessThan(300);
+    await vi.waitFor(() => expect(types).toContain("requests_updated"));
+    expect(types).not.toContain("jobs_updated");
+    socket.close();
+  });
+
   it("passes the picked session and the accepted risk of a resume to the harness", async () => {
     const ws = await server.harness.createWorkspace({ engine: "claude", name: "t", cwd: dir });
     const ensure = vi.spyOn(server.harness, "ensureTerminalSession").mockResolvedValue({ sessionName: "s", created: false, ended: true });

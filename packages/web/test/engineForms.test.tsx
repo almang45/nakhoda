@@ -18,7 +18,7 @@ vi.mock("../src/api", () => ({
 }));
 
 const { api } = await import("../src/api");
-const { CrewBoard } = await import("../src/components/CrewBoard");
+const { CrewRoster } = await import("../src/components/CrewRoster");
 const { SchedulesSkillsView } = await import("../src/components/SchedulesSkillsView");
 const { ScheduleEditor } = await import("../src/components/ScheduleEditor");
 
@@ -42,7 +42,7 @@ afterEach(cleanup);
 
 describe("account choices in engine forms", () => {
   it("Hire Crew offers each profile and hires on the picked one", async () => {
-    render(<CrewBoard crew={[]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} accounts={["personal", "work"]} defaultAccount={null} />);
+    render(<CrewRoster crew={[]} accounts={["personal", "work"]} defaultAccount={null} />);
     fireEvent.click(screen.getByRole("button", { name: /Hire Crew/ }));
     const engine = screen.getByLabelText("Engine");
     expect([...engine.querySelectorAll("option")].map((o) => o.getAttribute("value"))).toEqual([
@@ -107,7 +107,7 @@ describe("spaces in engine forms", () => {
 
   it("a new job goes to the viewed space unless another one is picked", async () => {
     const ada = { id: "crew-1", name: "Ada", role: "dev", engine: "agy", defaultCwd: "/repo" } as CrewMember;
-    render(<CrewBoard crew={[ada]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} currentSpaceId="sp-1" {...limited} />);
+    render(<CrewRoster crew={[ada]} currentSpaceId="sp-1" {...limited} />);
     const dispatch = async (space: string) => {
       fireEvent.click(screen.getByRole("button", { name: /New Job/ }));
       expect(screen.getByLabelText<HTMLSelectElement>("Space").value).toBe("sp-1");
@@ -124,7 +124,7 @@ describe("spaces in engine forms", () => {
 
   it("the crew form marks engines the viewed space does not allow, but still offers them", () => {
     const board = (currentSpaceId?: string) => (
-      <CrewBoard crew={[]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} currentSpaceId={currentSpaceId} {...limited} />
+      <CrewRoster crew={[]} currentSpaceId={currentSpaceId} {...limited} />
     );
     const { rerender } = render(board("sp-2"));
     fireEvent.click(screen.getByRole("button", { name: /Hire Crew/ }));
@@ -182,7 +182,7 @@ describe("spaces in engine forms", () => {
   it("a job and an edited schedule leave out a space deleted meanwhile", async () => {
     const ada = { id: "crew-1", name: "Ada", role: "dev", engine: "agy", defaultCwd: "/repo" } as CrewMember;
     const board = (known: typeof spaces) => (
-      <CrewBoard crew={[ada]} jobs={[]} onOpenWorkspace={vi.fn()} workspaceIds={new Set()} currentSpaceId="sp-2" {...limited} spaces={known} />
+      <CrewRoster crew={[ada]} currentSpaceId="sp-2" {...limited} spaces={known} />
     );
     const { rerender, unmount } = render(board(spaces));
     fireEvent.click(screen.getByRole("button", { name: /New Job/ }));
