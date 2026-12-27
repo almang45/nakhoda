@@ -157,7 +157,7 @@ export class RequestSettler {
     const starting = this.jobsOf(id).find((j) => j.status === "in_progress" && !j.workspaceId);
     if (starting) throw new ValidationError(`Job ${starting.title} (${starting.id}) is being started; try again in a moment`);
     const running = this.closing(id).filter((ws) => this.host.isRunning(ws));
-    const names = (list: Workspace[]): string => list.map(workspaceLabel).join(", ");
+    const names = (list: Workspace[]): string => list.map((w) => workspaceLabel(w)).join(", ");
     if (decision === "approve" && running.length > 0) throw new SettleChangedError(`Still running: ${names(running)}. Wait for it, or cancel the request`);
     const unnamed = running.filter((ws) => !stop.includes(ws.id));
     if (unnamed.length > 0) throw new SettleChangedError(`Also running now: ${names(unnamed)}. Confirm again to stop it`);
