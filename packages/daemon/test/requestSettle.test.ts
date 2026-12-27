@@ -244,6 +244,23 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect([a.job.status, b.job.status, request.status]).toEqual(["review", "review", "active"]);
   });
 
+  it("keeps the agents it closes silent while another request is settled", async () => {
+    const { ws } = await job("a");
+    finish(ws);
+    const other = harness().requests.create({ title: "Other", fromWorkspace: lead.id });
+    const close = harness().removeWorkspace.bind(harness());
+    let silent: boolean | undefined;
+    vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+      const result = await close(id, how);
+      await harness().settler.settle(other.id, "cancel", { stop: [], approve: [] });
+      silent = harness().settler.closes(id);
+      return result;
+    });
+    await settle("approve");
+    expect(silent).toBe(true);
+    expect(harness().settler.closes(ws.id)).toBe(false);
+  });
+
   it("starts no job of the request meanwhile", async () => {
     const a = await job("a");
     const b = await job("b", { autoStart: false });
