@@ -315,6 +315,8 @@ export interface JobRound {
   freshReason?: string;
   /** Tokens spent in this round only. */
   usage?: TokenUsage;
+  /** The job was approved with this round as its last. */
+  approved?: true;
 }
 
 /** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
@@ -322,8 +324,8 @@ export interface RequestDetail extends WorkRequest {
   jobs: CrewJob[];
 }
 
-/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back. */
-export const NEEDS_YOU_KINDS = ["decision", "workspace", "waiting", "failed", "rounds", "review"] as const;
+/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back, "close" a request with nothing left to do. */
+export const NEEDS_YOU_KINDS = ["decision", "workspace", "waiting", "failed", "rounds", "review", "close"] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 /** One thing that waits for the user. Every string can come from an agent: render it as text only. */
 export interface NeedsYouItem {

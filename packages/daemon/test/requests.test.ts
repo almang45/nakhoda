@@ -329,6 +329,7 @@ describe.each(["chat", "tmux"] as const)("requests with jobs on %s", (backend) =
     const j = await add();
     await rt.harness.reviewJob(j.id, "approve");
     expect(j.rounds?.[0].endedAt).toBeTypeOf("number");
+    expect(j.rounds?.[0].approved).toBe(true);
   });
 });
 
