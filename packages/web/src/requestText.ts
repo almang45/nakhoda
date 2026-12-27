@@ -3,6 +3,8 @@ import type { NeedsYouKind } from "@nakhoda/shared";
 export const words = (status: string): string => status.replaceAll("_", " ");
 export const cost = (usd: number): string => `$${usd.toFixed(2)}`;
 
+export const requestsNeedYou = (count: number): string => `${count} ${count === 1 ? "request needs" : "requests need"} you`;
+
 export const dateTime = (ms: number): string =>
   new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 

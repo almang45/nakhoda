@@ -3,6 +3,7 @@ import { useEscape } from "../escape";
 import type { Space, Workspace } from "@nakhoda/shared";
 import { Bot, Check, ChevronDown, ChevronRight, Pin, Terminal } from "lucide-react";
 import { ApprovalPrompt } from "./ApprovalPrompt";
+import { RequestsBadge } from "./RequestsBadge";
 import { canOrchestrate, childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
 import { groupRowsBySpace, needsYou } from "../spaceView";
 
@@ -19,6 +20,8 @@ export function statusDotClass(w: Workspace): string {
 interface Props {
   /** The Orchestrator with its shown children, above everything else; empty when it is not in this view. */
   pinned?: WorkspaceTreeRow[];
+  /** Requests that need the user, shown on the Orchestrator. */
+  requestsWaiting?: number;
   rows: WorkspaceTreeRow[];
   spaces: Space[];
   /** Show a header per space (the "All" view); a single-space view lists rows bare. */
@@ -46,6 +49,7 @@ interface MenuState {
 function Row({
   row,
   pinned,
+  requestsWaiting,
   selected,
   secondary,
   onSelect,
@@ -55,6 +59,7 @@ function Row({
 }: Readonly<{
   row: WorkspaceTreeRow;
   pinned: boolean;
+  requestsWaiting: number;
   selected: boolean;
   secondary: boolean;
   onSelect: Props["onSelect"];
@@ -93,6 +98,7 @@ function Row({
                 {workspaceLabel(w)}
               </span>
               {pinned && <Pin aria-label="Orchestrator" className="ml-auto h-3 w-3 shrink-0 text-indigo-400" />}
+              {pinned && requestsWaiting > 0 && <RequestsBadge count={requestsWaiting} />}
               {unread > 0 && (
                 <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{unread}</span>
               )}
@@ -215,6 +221,7 @@ function RowMenu({
 /** cmux-style sidebar list: status dots, attention rings, child summaries, grouped by space in the All view. */
 export function WorkspaceList({
   pinned = [],
+  requestsWaiting = 0,
   rows,
   spaces,
   grouped,
@@ -244,6 +251,7 @@ export function WorkspaceList({
       key={row.workspace.id}
       row={row}
       pinned={row.workspace.id === orchestrator}
+      requestsWaiting={requestsWaiting}
       selected={selectedId === row.workspace.id}
       secondary={secondaryId === row.workspace.id}
       onSelect={onSelect}

@@ -259,6 +259,13 @@ describe("WorkspaceList", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("counts the requests that need you on the Orchestrator only", () => {
+    const { pinned, rest } = splitPinned(flattenWorkspaceTree([ws("a"), ws("b")]), "a");
+    renderList({ pinned, rows: rest, requestsWaiting: 3 });
+    expect(screen.getAllByLabelText("3 requests need you")).toHaveLength(1);
+    expect(screen.getByLabelText("3 requests need you").closest("[data-workspace-id]")?.getAttribute("data-workspace-id")).toBe("a");
+  });
+
   it("shows the Orchestrator above the space sections and unpins it from its menu", () => {
     const { pinned, rest } = splitPinned(flattenWorkspaceTree(list), "boss");
     const { onOrchestrator } = renderList({ pinned, rows: rest });

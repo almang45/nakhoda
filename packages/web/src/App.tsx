@@ -35,6 +35,7 @@ import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewRoster } from "./components/CrewRoster";
 import { RequestList } from "./components/RequestList";
+import { requestsNeedYou } from "./requestText";
 import { UsageView } from "./components/UsageView";
 import { EngineSelect, engineBlocked, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
@@ -162,6 +163,8 @@ export function App() {
   const [crew, setCrew] = useState<CrewMember[]>([]);
   /** null until a daemon that knows the view has sent it. */
   const [requests, setRequests] = useState<RequestsView | null>(null);
+  /** The requests beside the Orchestrator chat; kept here because a pane forgets its state when another workspace is shown. */
+  const [showRequests, setShowRequests] = useState(false);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
   const [ops, setOps] = useState<OpsSnapshot | null>(null);
   const accounts = useMemo(() => ops?.accountGuard.availableAccounts ?? [], [ops]);
@@ -786,6 +789,8 @@ export function App() {
 
   const requestsWaiting = requests?.cards.filter((c) => c.lane === "needs_you").length ?? 0;
 
+  const requestList = <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
+
   const renderWorkspacePane = (ws: Workspace | null) => {
     if (!ws) {
       return (
@@ -805,7 +810,15 @@ export function App() {
 
     const onDelete = () => void closeWorkspace(ws.id);
     return ws.backend === "chat" ? (
-      <ChatPane key={ws.id} workspace={ws} orchestrator={ws.id === orchestratorId} workspaces={workspaces} onOpenWorkspace={openWorkspace} onDelete={onDelete} />
+      <ChatPane
+        key={ws.id}
+        workspace={ws}
+        orchestrator={ws.id === orchestratorId}
+        workspaces={workspaces}
+        onOpenWorkspace={openWorkspace}
+        onDelete={onDelete}
+        requests={{ view: requestList, waiting: requestsWaiting, open: showRequests, onToggle: setShowRequests, onOpenPage: () => setNav("crew") }}
+      />
     ) : (
       <TerminalPane
         key={ws.id}
@@ -872,7 +885,7 @@ export function App() {
             </span>
             {requestsWaiting > 0 && (
               <span
-                title={`${requestsWaiting} ${requestsWaiting === 1 ? "request needs" : "requests need"} you`}
+                title={requestsNeedYou(requestsWaiting)}
                 className="rounded-full bg-orange-500/20 border border-orange-500/40 px-1.5 text-[10px] text-orange-300"
               >
                 {requestsWaiting} need{requestsWaiting === 1 ? "s" : ""} you
@@ -917,6 +930,7 @@ export function App() {
           ) : (
             <WorkspaceList
               pinned={pinnedRows}
+              requestsWaiting={requestsWaiting}
               rows={otherRows}
               spaces={spaces}
               grouped={groupedBySpace}
@@ -1029,7 +1043,7 @@ export function App() {
                   currentSpaceId={currentSpaceId}
                   engineSpaces={ops?.engineSpaces}
                 />
-                <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />
+                {requestList}
               </div>
             ) : nav === "schedules" ? (
               <SchedulesSkillsView
