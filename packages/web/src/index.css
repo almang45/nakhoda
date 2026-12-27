@@ -12,6 +12,20 @@
   }
 }
 
+/* Markdown of agents, wherever it is shown: no literal backticks around code, and no heading larger than the page's own. */
+.prose :is(code)::before,
+.prose :is(code)::after {
+  content: none;
+}
+.prose :is(h1, h2) {
+  font-size: 1.05em;
+  margin: 1em 0 0.4em;
+}
+.prose :is(h3, h4) {
+  font-size: 1em;
+  margin: 0.8em 0 0.3em;
+}
+
 /* Custom sleek scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

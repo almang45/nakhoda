@@ -264,7 +264,8 @@ export function CrewRoster({
       </div>
 
       {/* Crew Roster Strip */}
-      <div className="flex gap-3 overflow-x-auto pb-3">
+      {/* The faded edge says that there is more; the padding keeps it off the last card. */}
+      <div className="flex gap-3 overflow-x-auto pb-3 pr-10 [mask-image:linear-gradient(to_right,black_calc(100%-2.5rem),transparent)]">
         {crew.map((m) => {
           const engineText = engineLabel(m.engine);
           return (

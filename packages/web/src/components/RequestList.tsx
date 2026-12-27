@@ -1,8 +1,9 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import type { CrewMember, NeedsYouItem, OpsSnapshot, RequestCard, RequestsView, SettleDecision, WorktreeItem } from "@nakhoda/shared";
 import { CheckCircle2, ChevronDown, CircleX, GitPullRequest, RotateCcw, Search } from "lucide-react";
 import { api } from "../api";
-import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, SEND_BACK_BUTTON, cost, dateTime, words } from "../requestText";
+import { useKept } from "../kept";
+import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, words } from "../requestText";
 import { ago } from "./BackgroundAgentsDialog";
 import { FeedbackForm } from "./FeedbackForm";
 import { RequestJobs } from "./RequestJobs";
@@ -25,7 +26,7 @@ function Need({ item, workspaceIds, onOpenWorkspace }: Readonly<{ item: NeedsYou
   return (
     <li className="flex flex-wrap gap-x-1.5">
       <span className={kind === "failed" ? "text-rose-300" : "text-orange-300"}>{NEED_LABELS[kind]}</span>
-      {kind !== "decision" && <span className="min-w-0 break-words text-slate-300">{title}</span>}
+      {kind !== "decision" && kind !== "close" && <span className="min-w-0 break-words text-slate-300">{title}</span>}
       {text && <span className="min-w-0 truncate text-slate-500">{text}</span>}
       {until && <span className="text-slate-400">until {dateTime(until)}</span>}
       {workspaceId && workspaceIds.has(workspaceId) && (
@@ -55,30 +56,36 @@ function Needs({ items, ...shared }: Readonly<{ items: NeedsYouItem[] } & Omit<S
   );
 }
 
+type Decide = (card: RequestCard, decision: SettleDecision) => void;
+
 /** What the user can decide on a whole request; a group of unrelated jobs has none of it. */
-function Actions({ card, onExpand }: Readonly<{ card: RequestCard; onExpand: () => void }>) {
-  const [deciding, setDeciding] = useState<SettleDecision | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [note, setNote] = useState<{ text: string; failed?: boolean } | null>(null);
+function Actions({ card, onExpand, onDecide }: Readonly<{ card: RequestCard; onExpand: () => void; onDecide: Decide }>) {
+  const [asking, setAsking] = useKept(`asking:${card.id}`, false);
+  const [error, setError] = useKept(`error:${card.id}`, "");
+  const [sent, setSent] = useState("");
+  // The one thing left to do; else an approval may well be refused.
+  const due = card.needs.some((n) => n.kind === "review" || n.kind === "close");
   const send = async (message: string): Promise<boolean> => {
     try {
       const { queued } = await api.sendBackRequest(card.id, message);
-      setNote({ text: queued ? `${card.orchestrator} gets it after its current turn.` : `Sent to ${card.orchestrator}.` });
+      setSent(queued ? `${card.orchestrator} gets it after its current turn.` : `Sent to ${card.orchestrator}.`);
+      setError("");
       setAsking(false);
       return true;
     } catch (err) {
-      setNote({ text: err instanceof Error ? err.message : String(err), failed: true });
+      setSent("");
+      setError(err instanceof Error ? err.message : String(err));
       return false;
     }
   };
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
-        <button onClick={() => setDeciding("approve")} aria-label={`Approve request ${card.title}`} className={APPROVE_BUTTON}>
+        <button onClick={() => onDecide(card, "approve")} aria-label={`Approve request ${card.title}`} className={due ? APPROVE_BUTTON : QUIET_APPROVE_BUTTON}>
           <CheckCircle2 className="h-3 w-3" /> Approve…
         </button>
         {card.orchestrator ? (
-          <button onClick={() => setAsking((v) => !v)} aria-expanded={asking} aria-label={`Send back request ${card.title}`} className={SEND_BACK_BUTTON}>
+          <button onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label={`Send back request ${card.title}`} className={SEND_BACK_BUTTON}>
             <RotateCcw className="h-3 w-3" /> Send back
           </button>
         ) : (
@@ -86,15 +93,20 @@ function Actions({ card, onExpand }: Readonly<{ card: RequestCard; onExpand: () 
             <RotateCcw className="h-3 w-3" /> Send back a job
           </button>
         )}
-        <button onClick={() => setDeciding("cancel")} aria-label={`Cancel request ${card.title}`} className={`${ACTION_BUTTON} border-slate-700 text-slate-300 hover:bg-slate-800`}>
+        <button onClick={() => onDecide(card, "cancel")} aria-label={`Cancel request ${card.title}`} className={`${ACTION_BUTTON} border-slate-700 text-slate-300 hover:bg-slate-800`}>
           <CircleX className="h-3 w-3" /> Cancel…
         </button>
-        <span role="status" className={`min-w-0 break-words text-[11px] ${note?.failed ? "text-rose-300" : "text-slate-400"}`}>
-          {note?.text}
+        <span role="status" className={`min-w-0 break-words text-[11px] ${error ? "text-rose-300" : "text-slate-400"}`}>
+          {error || sent}
         </span>
       </div>
-      {asking && card.orchestrator && <FeedbackForm hint={`Goes to ${card.orchestrator} and costs one turn there.`} onSend={send} />}
-      {deciding && <SettleDialog card={card} decision={deciding} onClose={() => setDeciding(null)} />}
+      {asking && (
+        <FeedbackForm
+          id={card.id}
+          hint={card.orchestrator ? `Goes to ${card.orchestrator} and costs one turn there.` : "Its Orchestrator is not open any more. Send this to a job below instead."}
+          onSend={send}
+        />
+      )}
     </div>
   );
 }
@@ -124,8 +136,8 @@ function Links({ card, pulls }: Readonly<{ card: RequestCard; pulls: PullRequest
   );
 }
 
-function Card({ card, pulls, ...shared }: Readonly<{ card: RequestCard; pulls: PullRequests } & Shared>) {
-  const [open, setOpen] = useState(false);
+function Card({ card, pulls, onDecide, ...shared }: Readonly<{ card: RequestCard; pulls: PullRequests; onDecide: Decide } & Shared>) {
+  const [open, setOpen] = useKept(`open:${card.id}`, false);
   const { source, synthetic, status, usage } = card;
   const facts = [
     ...(status === "active" || synthetic ? [] : [words(status)]),
@@ -136,7 +148,7 @@ function Card({ card, pulls, ...shared }: Readonly<{ card: RequestCard; pulls: P
     <li className="space-y-2 rounded-xl border border-slate-800 bg-[#101521] p-3 text-xs">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <h3 className="min-w-0 flex-1 basis-48">
-          <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex w-full items-center gap-1.5 text-left font-semibold text-slate-100 hover:text-white">
+          <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-1.5 text-left font-semibold text-slate-100 hover:text-white">
             <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
             <span className="min-w-0 break-words">{card.title}</span>
           </button>
@@ -150,7 +162,17 @@ function Card({ card, pulls, ...shared }: Readonly<{ card: RequestCard; pulls: P
       </div>
       <Links card={card} pulls={pulls} />
       {card.needs.length > 0 && <Needs items={card.needs} {...shared} />}
-      {!synthetic && (status === "active" || status === "needs_decision") && <Actions card={card} onExpand={() => setOpen(true)} />}
+      {!synthetic && (status === "active" || status === "needs_decision") && <Actions card={card} onExpand={() => setOpen(true)} onDecide={onDecide} />}
+      {card.leftOpen && (
+        <button onClick={() => onDecide(card, "cancel")} aria-label={`Close the agents of ${card.title}`} className={`${ACTION_BUTTON} border-slate-700 text-slate-300 hover:bg-slate-800`}>
+          <CircleX className="h-3 w-3" /> Close its agents…
+        </button>
+      )}
+      {synthetic && !open && card.needs.some((n) => n.jobId) && (
+        <button onClick={() => setOpen(true)} aria-label={`Show the jobs of ${card.title}`} className={`${ACTION_BUTTON} border-indigo-500/40 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20`}>
+          Decide on its jobs
+        </button>
+      )}
       {open && <RequestJobs card={card} {...shared} />}
     </li>
   );
@@ -176,6 +198,9 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
   const [search, setSearch] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [doneLimit, setDoneLimit] = useState(PAGE);
+  // Above the lanes: the card moves, and may go, while the decision is carried out.
+  const [deciding, setDeciding] = useState<{ card: RequestCard; decision: SettleDecision } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   // What the Worktrees board has read already; gh is never asked from here.
   const pulls: PullRequests = useMemo(
     () => new Map((worktrees ?? []).flatMap((repo) => repo.worktrees).flatMap(({ pr }) => (pr ? [[pr.url, pr] as const] : []))),
@@ -196,13 +221,14 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
   const list = (cards: RequestCard[]) => (
     <ul className="space-y-2">
       {cards.map((card) => (
-        <Card key={card.id} card={card} pulls={pulls} {...shared} />
+        <Card key={card.id} card={card} pulls={pulls} onDecide={(of, decision) => setDeciding({ card: of, decision })} {...shared} />
       ))}
     </ul>
   );
   const nothingRuns = view.cards.length === 0 ? "No requests yet. Give the Orchestrator some work, or hand a job to a crew member." : "Nothing runs.";
   return (
-    <div className="space-y-5">
+    <div ref={root} tabIndex={-1} className="space-y-5 outline-none">
+      {deciding && <SettleDialog {...deciding} fallback={root} onClose={() => setDeciding(null)} />}
       {view.cards.length > 0 && (
         <label className="flex items-center gap-2 rounded-lg border border-slate-700 bg-black/40 px-3 py-1.5 text-xs text-slate-400 focus-within:border-indigo-500">
           <Search className="h-3.5 w-3.5 shrink-0" />
@@ -218,7 +244,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
       )}
       <section aria-label="Needs you" className="space-y-2">
         <h2 className={HEADING}>
-          Needs you <Count n={waiting.length} />
+          Needs you <Count n={waiting.length + other.length} />
         </h2>
         {list(waiting)}
         {other.length > 0 && (

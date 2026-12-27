@@ -8,8 +8,11 @@ import {
   Trash2,
   Coins,
   FolderOpen,
+  X,
 } from "lucide-react";
 import { api } from "../api";
+import { useEscape } from "../escape";
+import { useKept } from "../kept";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
@@ -36,7 +39,7 @@ interface Props {
 
 export interface RequestsPanel {
   view: ReactNode;
-  /** Requests that need the user. */
+  /** What waits for the user in them. */
   waiting: number;
   open: boolean;
   onToggle: (open: boolean) => void;
@@ -55,7 +58,6 @@ const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
   done: ["Done", "text-emerald-300"],
   error: ["Error", "text-rose-300"],
   exited: ["Exited", "text-slate-400"],
-  decision: ["Your decision", "text-emerald-300"],
 };
 
 /** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */
@@ -63,7 +65,7 @@ const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"])
 
 /** One note from a child. Label, child and link come from the daemon; `text` is what the child wrote. */
 function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
-  const [label, color] = NOTE_LABELS[note.kind];
+  const [label, color] = note.decision ? ["Your decision", "text-emerald-300"] : NOTE_LABELS[note.kind];
   return (
     <section aria-label={`${label}: ${note.from}`} className="max-w-[85%] rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
       <div className="flex items-center gap-2">
@@ -78,7 +80,7 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
       </div>
       {text.trim() && (
         <div className="mt-1 max-h-40 overflow-y-auto">
-          {MARKDOWN_NOTES.has(note.kind) ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+          {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
         </div>
       )}
     </section>
@@ -94,7 +96,8 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
     ro.observe(pane.current);
     return () => ro.disconnect();
   }, []);
-  const [input, setInput] = useState("");
+  // Kept: the requests page, or another workspace, may take the place of this pane before it is sent.
+  const [input, setInput] = useKept(`draft:${workspace.id}`, "");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [side, setSide] = useState<SideView | null>(null);
@@ -155,6 +158,12 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
     setSide(null);
     requests.onToggle(!requestsShown);
   };
+  const requestsButton = useRef<HTMLButtonElement | null>(null);
+  const closeRequests = () => {
+    requests?.onToggle(false);
+    requestsButton.current?.focus();
+  };
+  useEscape(requestsShown, closeRequests, false, true);
 
   const modeSelect = isClaude && (
     <select
@@ -201,6 +210,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
           <OrchestratorHeader workspace={workspace} workspaces={workspaces} onOpenWorkspace={onOpenWorkspace} onClose={onDelete}
             stop={stop}
             requests={requests && { waiting: requests.waiting, shown: narrow ? undefined : requestsShown, onClick: toggleRequests }}
+            requestsButton={requestsButton}
           >
             {modeSelect}
             {tokens}
@@ -386,8 +396,14 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
       </div>
       {side && <SidePanel view={side} onChange={setSide} onClose={() => setSide(null)} />}
       {requestsShown && (
-        <section aria-label="Requests" className="w-[45%] shrink-0 overflow-y-auto border-l border-slate-800 p-3">
-          {requests.view}
+        <section aria-label="Requests" className="flex w-[45%] shrink-0 flex-col border-l border-slate-800">
+          <header className="flex items-center justify-between border-b border-slate-800/80 bg-[#0e121a] px-3 py-2">
+            <h1 className="text-sm font-semibold text-slate-100">Requests</h1>
+            <button onClick={closeRequests} title="Close" aria-label="Close requests" className="rounded p-1 text-slate-400 hover:bg-slate-700">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">{requests.view}</div>
         </section>
       )}
     </div>

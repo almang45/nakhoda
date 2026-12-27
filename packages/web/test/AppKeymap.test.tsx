@@ -195,6 +195,9 @@ describe("App keymap (Linux defaults)", () => {
     expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("2 need you");
     fireEvent.click(screen.getByRole("button", { name: /^Requests/ }));
     expect(within(screen.getByRole("region", { name: "Needs you" })).getByText("r2")).toBeTruthy();
+    // What is outside any request waits just the same.
+    FakeSocket.last?.emit({ type: "requests_updated", requests: { cards: [], other: [{ kind: "workspace", title: "Stray" }] } });
+    expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("1 needs you");
   });
 
   it("opens the launch form and arms close with the bound chord in the hint", async () => {

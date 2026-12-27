@@ -1,10 +1,10 @@
-import { requestsNeedYou } from "../requestText";
+import { needYou } from "../requestText";
 
-/** The one number of requests that wait for the user, wherever it is shown. */
-export function RequestsBadge({ count }: Readonly<{ count: number }>) {
+/** How much waits for the user in Requests. `short` leaves the words to its label. */
+export function RequestsBadge({ count, short = false }: Readonly<{ count: number; short?: boolean }>) {
   return (
-    <span role="img" aria-label={requestsNeedYou(count)} title={requestsNeedYou(count)} className="rounded-full bg-orange-500/20 px-1.5 text-[10px] font-semibold text-orange-300">
-      {count}
+    <span role="img" aria-label={needYou(count)} title={needYou(count)} className="rounded-full bg-orange-500/20 px-1.5 text-[10px] font-semibold text-orange-300">
+      {short ? count : needYou(count)}
     </span>
   );
 }

@@ -23,6 +23,8 @@ globalThis.ResizeObserver = class {
 
 const { api } = await import("../src/api");
 const { ChatPane } = await import("../src/components/ChatPane");
+const { closeTopOverlay } = await import("../src/escape");
+const { forgetKept } = await import("../src/kept");
 const { useEscape } = await import("../src/escape");
 
 /** Stands for the web page of a side panel, which is hidden while something covers it. */
@@ -32,6 +34,7 @@ function SidePage() {
 
 afterEach(() => {
   cleanup();
+  forgetKept();
   resized = [];
   vi.clearAllMocks();
 });
@@ -495,13 +498,37 @@ describe("requests beside the Orchestrator chat", () => {
 
   it("opens and closes them with the button that counts what needs you", () => {
     render(<Lead />);
-    expect(within(toggle()).getByLabelText("2 requests need you")).toBeTruthy();
+    expect(within(toggle()).getByLabelText("2 need you").textContent).toBe("2");
     expect(screen.queryByText("the list")).toBeNull();
     fireEvent.click(toggle());
     expect(within(screen.getByRole("region", { name: "Requests" })).getByText("the list")).toBeTruthy();
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    // The list says the number itself.
+    expect(screen.queryByLabelText("2 need you")).toBeNull();
     fireEvent.click(toggle());
     expect(screen.queryByText("the list")).toBeNull();
+  });
+
+  it.each([
+    ["its button", () => fireEvent.click(screen.getByRole("button", { name: "Close requests" }))],
+    ["Escape", () => fireEvent.keyDown(document.body, { key: "Escape" })],
+    ["the close shortcut", () => act(() => expect(closeTopOverlay()).toBe(true))],
+  ])("closes them with %s and gives the focus back", (_name, close) => {
+    render(<Lead />);
+    fireEvent.click(toggle());
+    expect(screen.getByRole("heading", { name: "Requests" })).toBeTruthy();
+    close();
+    expect(screen.queryByText("the list")).toBeNull();
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("keeps the unsent message when the page takes the place of the chat", () => {
+    const { unmount } = render(<Lead />);
+    const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: /^Message/ });
+    fireEvent.change(box(), { target: { value: "not sent yet" } });
+    unmount();
+    render(<Lead />);
+    expect(box().value).toBe("not sent yet");
   });
 
   it("hides them in a narrow pane, where the button opens the page", () => {

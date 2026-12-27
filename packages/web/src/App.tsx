@@ -35,7 +35,8 @@ import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewRoster } from "./components/CrewRoster";
 import { RequestList } from "./components/RequestList";
-import { requestsNeedYou } from "./requestText";
+import { RequestsBadge } from "./components/RequestsBadge";
+import { waitingCount } from "./requestText";
 import { UsageView } from "./components/UsageView";
 import { EngineSelect, engineBlocked, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
@@ -158,7 +159,7 @@ export function App() {
   );
   // Keyed by the ids: a streaming chat replaces `workspaces` many times a second, and the request list must not follow.
   const workspaceKey = workspaces.map((w) => w.id).join(" ");
-  const workspaceIds = useMemo(() => new Set(workspaceKey.split(" ")), [workspaceKey]);
+  const workspaceIds = useMemo(() => new Set(workspaceKey ? workspaceKey.split(" ") : []), [workspaceKey]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
   const [crew, setCrew] = useState<CrewMember[]>([]);
   /** null until a daemon that knows the view has sent it. */
@@ -787,7 +788,7 @@ export function App() {
     if (actionCtx.current) UI_ACTIONS[action].run(actionCtx.current, arg);
   };
 
-  const requestsWaiting = requests?.cards.filter((c) => c.lane === "needs_you").length ?? 0;
+  const requestsWaiting = waitingCount(requests);
 
   const requestList = <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
 
@@ -883,14 +884,7 @@ export function App() {
             <span className="flex items-center gap-2">
               <Inbox className="h-3.5 w-3.5" /> Requests
             </span>
-            {requestsWaiting > 0 && (
-              <span
-                title={requestsNeedYou(requestsWaiting)}
-                className="rounded-full bg-orange-500/20 border border-orange-500/40 px-1.5 text-[10px] text-orange-300"
-              >
-                {requestsWaiting} need{requestsWaiting === 1 ? "s" : ""} you
-              </span>
-            )}
+            {requestsWaiting > 0 && <RequestsBadge count={requestsWaiting} />}
           </button>
 
         </div>
@@ -930,7 +924,6 @@ export function App() {
           ) : (
             <WorkspaceList
               pinned={pinnedRows}
-              requestsWaiting={requestsWaiting}
               rows={otherRows}
               spaces={spaces}
               grouped={groupedBySpace}

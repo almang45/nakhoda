@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { CrewJob, CrewMember, JobRound, RequestCard, RequestDetail } from "@nakhoda/shared";
 import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
+import { useKept } from "../kept";
 import { ACTION_BUTTON, APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { FeedbackForm } from "./FeedbackForm";
@@ -36,8 +37,31 @@ function RoundBody({ round }: Readonly<{ round: JobRound }>) {
   );
 }
 
-function Round({ round }: Readonly<{ round: JobRound }>) {
-  const [open, setOpen] = useState(false);
+interface ToggleProps {
+  /** Keeps it open when its card moves. */
+  id: string;
+  title: string;
+  failed?: boolean;
+  facts?: string;
+  children: ReactNode;
+}
+
+function Toggle({ id, title, failed, facts, children }: Readonly<ToggleProps>) {
+  const [open, setOpen] = useKept(`open:${id}`, false);
+  return (
+    <>
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-2 py-1 text-left text-[11px] text-slate-300 hover:text-slate-100">
+        <ChevronDown className={`h-3 w-3 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
+        <span className="shrink-0 font-medium">{title}</span>
+        {failed && <span className="text-rose-300">failed</span>}
+        <span className="truncate text-slate-500">{facts}</span>
+      </button>
+      {open && children}
+    </>
+  );
+}
+
+function Round({ id, round }: Readonly<{ id: string; round: JobRound }>) {
   const facts = [
     dateTime(round.startedAt),
     round.endedAt ? duration(round.endedAt - round.startedAt) : "running",
@@ -45,15 +69,9 @@ function Round({ round }: Readonly<{ round: JobRound }>) {
   ];
   return (
     <li className="border-l-2 border-slate-700 pl-3">
-      <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex w-full items-center gap-2 py-1 text-left text-[11px] text-slate-300 hover:text-slate-100">
-        <ChevronDown className={`h-3 w-3 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
-        <span className="shrink-0 font-medium">
-          {round.round}. {words(round.kind)}
-        </span>
-        {round.failed && <span className="text-rose-300">failed</span>}
-        <span className="truncate text-slate-500">{facts.join(" · ")}</span>
-      </button>
-      {open && <RoundBody round={round} />}
+      <Toggle id={id} title={`${round.round}. ${words(round.kind)}`} failed={round.failed} facts={facts.join(" · ")}>
+        <RoundBody round={round} />
+      </Toggle>
     </li>
   );
 }
@@ -72,7 +90,7 @@ interface JobProps {
 type Act = (action: () => Promise<unknown>) => Promise<boolean>;
 
 function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged"> & { busy: boolean; act: Act }>) {
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useKept(`asking:job:${job.id}`, false);
   const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
   const run = (action: () => Promise<unknown>) => () => void act(action);
   return (
@@ -84,8 +102,8 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
             <CheckCircle2 className="h-3 w-3" /> Approve
           </button>
         )}
-        {job.status === "review" && (live || resumable) && (
-          <button onClick={() => setAsking((v) => !v)} aria-expanded={asking} aria-label={`Send back ${job.title}`} className={SEND_BACK_BUTTON}>
+        {job.status === "review" && (live || (resumable && owner)) && (
+          <button onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label={`Send back ${job.title}`} className={SEND_BACK_BUTTON}>
             <RotateCcw className="h-3 w-3" /> Send back
           </button>
         )}
@@ -120,6 +138,7 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
       </div>
       {asking && (
         <FeedbackForm
+          id={`job:${job.id}`}
           hint={`Goes to ${owner?.name ?? "the crew member"} as the next round.`}
           onSend={async (text) => {
             const sent = await act(() => api.reviewJob(job.id, "send_back", text));
@@ -134,11 +153,11 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
 
 function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
   const { job, owner, live } = props;
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useKept(`error:job:${job.id}`, "");
   const [busy, setBusy] = useState(false);
   const act: Act = async (action) => {
     setBusy(true);
-    setError(null);
+    setError("");
     try {
       await action();
       onChanged();
@@ -180,10 +199,15 @@ function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
       {pendingRound && job.status !== "in_progress" && (
         <p className="break-words text-amber-300">A round waits to be started{pendingRound.feedback ? `: ${pendingRound.feedback}` : "."}</p>
       )}
+      {rounds.length > 0 && job.instructions.trim() && (
+        <Toggle id={`task:${job.id}`} title="Task">
+          <AgentMarkdown source={job.instructions} />
+        </Toggle>
+      )}
       {rounds.length > 0 ? (
         <ol aria-label={`Rounds of ${job.title}`} className="space-y-0.5">
           {rounds.map((r) => (
-            <Round key={r.round} round={r} />
+            <Round key={r.round} id={`${job.id}:${r.round}`} round={r} />
           ))}
         </ol>
       ) : (
@@ -234,29 +258,38 @@ export function RequestJobs({ card, crew, workspaceIds, onOpenWorkspace }: Reado
   const [limit, setLimit] = useState(PAGE);
   const [changes, setChanges] = useState(0);
   const container = useRef<HTMLDivElement>(null);
+  const reads = useRef({ asked: 0, shown: 0 });
   useAgentLinks(container, openLink);
 
-  // The card is a new object after every event; archiving a job sends none, so an action here reads again too.
+  // By value: the card is a new object after every event of any request. Archiving a job sends none, so an action here reads again too.
+  const version = JSON.stringify(card);
   useEffect(() => {
-    let current = true;
+    const read = ++reads.current.asked;
+    // Shown even when a newer read is under way, or steady events would show nothing at all.
+    const isNewest = (): boolean => {
+      if (read < reads.current.shown) return false;
+      reads.current.shown = read;
+      return true;
+    };
     api.getRequest(card.id).then(
       (next) => {
-        if (!current) return;
+        if (!isNewest()) return;
         setDetail(next);
         setError(null);
       },
-      (err: unknown) => current && setError(err instanceof Error ? err.message : String(err))
+      (err: unknown) => {
+        if (isNewest()) setError(err instanceof Error ? err.message : String(err));
+      }
     );
-    return () => {
-      current = false;
-    };
-  }, [card, changes]);
+  }, [card.id, version, changes]);
 
   const all = detail?.jobs ?? [];
   const archived = all.filter((j) => j.archivedAt !== undefined).length;
   const shown = all.filter((j) => showArchived || j.archivedAt === undefined);
   // A real request reads as a story; in a group of unrelated jobs the newest matter.
-  const jobs = card.synthetic ? [...shown].reverse() : shown;
+  const ordered = card.synthetic ? [...shown].reverse() : shown;
+  const asks = (j: CrewJob): boolean => card.needs.some((n) => (n.jobId ? n.jobId === j.id : n.workspaceId !== undefined && n.workspaceId === j.workspaceId));
+  const jobs = [...ordered.filter((j) => asks(j)), ...ordered.filter((j) => !asks(j))];
   return (
     <div ref={container} className="space-y-3 border-t border-slate-800 pt-3">
       {error && (

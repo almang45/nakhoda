@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, RequestsView, ServerEvent, WorkRequest, Workspace } from "@nakhoda/shared";
 import { andonLamp } from "../src/ops/andon.js";
-import { needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
+import { INTERRUPTED, needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
 import { JobRuntime } from "./jobRuntime.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -27,15 +27,38 @@ describe("requestsView", () => {
   it.each<[state: string, lane: string, given: Partial<LaneState>]>([
     ["open, no job yet", "in_progress", { requests: [request()] }],
     ["open, a job runs", "in_progress", { requests: [request()], jobs: [job()] }],
-    ["open, all jobs approved", "in_progress", { requests: [request()], jobs: [job({ status: "done" })] }],
     ["a job is ready for review", "needs_you", { requests: [request()], jobs: [job({ status: "review" })] }],
     ["needs a decision", "needs_you", { requests: [request({ status: "needs_decision" })] }],
     ["done", "done", { requests: [request({ status: "done", updatedAt: 9 })], jobs: [job({ status: "failed" })] }],
     ["done, but its agent asks something", "needs_you", { requests: [request({ status: "done", updatedAt: 9 })], jobs: [job({ status: "done" })], workspaces: [ws({ jobId: "job-1" })] }],
     ["synthetic, still active, all jobs done", "done", { requests: [request({ synthetic: true })], jobs: [job({ status: "done" })] }],
+    ["closed, but a job was started again", "in_progress", { requests: [request({ status: "cancelled", updatedAt: 9 })], jobs: [job({ updatedAt: 20 })] }],
     ["synthetic, closed, a new job runs", "in_progress", { requests: [request({ synthetic: true, status: "done" })], jobs: [job()] }],
   ])("%s: %s", (_state, lane, given) => {
     expect(view(given).cards.map((c) => c.lane)).toEqual([lane]);
+  });
+
+  const interrupted = { status: "failed", resultSummary: INTERRUPTED } as const;
+  it.each<[state: string, ready: boolean, given: Partial<LaneState>]>([
+    ["approved, interrupted and archived jobs", true, { requests: [request()], jobs: [job({ status: "done" }), job({ id: "job-2", ...interrupted }), job({ id: "job-3", status: "failed", resultSummary: "x", archivedAt: 6 })] }],
+    ["an agent of the request still works", false, { requests: [request()], jobs: [job({ status: "done" })], workspaces: [ws({ jobId: "job-1", status: "working" })] }],
+    ["another job runs", false, { requests: [request()], jobs: [job({ status: "done" }), job({ id: "job-2" })] }],
+    ["another job is still to be started", false, { requests: [request()], jobs: [job({ status: "done" }), job({ id: "job-2", status: "todo" })] }],
+    ["a round waits", false, { requests: [request()], jobs: [job({ status: "done", pendingRound: { kind: "fix" } })] }],
+    ["a job failed", false, { requests: [request()], jobs: [job({ status: "failed", resultSummary: "x" })] }],
+    ["no job yet", false, { requests: [request()] }],
+    ["closed", false, { requests: [request({ status: "done", updatedAt: 9 })], jobs: [job({ status: "done" })] }],
+    ["synthetic", false, { requests: [request({ synthetic: true })], jobs: [job({ status: "done" })] }],
+  ])("ready to close, %s: %s", (_state, ready, given) => {
+    const [card] = view(given).cards;
+    expect(card.needs.some((n) => n.kind === "close")).toBe(ready);
+    if (ready) expect(card).toMatchObject({ lane: "needs_you", needs: [{ kind: "close", title: "Login" }] });
+  });
+
+  it("asks for each finished job of a synthetic request, also while another one runs", () => {
+    const jobs = [job(), job({ id: "job-2", status: "review" }), job({ id: "job-3", status: "review" })];
+    const [card] = view({ requests: [request({ synthetic: true })], jobs }).cards;
+    expect(card).toMatchObject({ lane: "needs_you", needs: [{ kind: "review", jobId: "job-2" }, { kind: "review", jobId: "job-3" }] });
   });
 
   it("files a red workspace under the request of its job, else its own, else outside", () => {
@@ -122,5 +145,9 @@ describe("requests_updated", () => {
     const [card] = sent.at(-1)!.cards;
     expect(harness.requests.detail(card.id)).toMatchObject({ synthetic: true, jobs: [{ id: added.id, rounds: [{ round: 1 }] }] });
     expect(harness.requests.list()).toEqual([]);
+    // Nothing can be recorded on it, so no answer may say that it was.
+    for (const act of [() => harness.requests.close(card.id, "done"), () => harness.requests.link(card.id, "url:https://example.com")]) {
+      expect(act).toThrow(`${card.id} only groups jobs that were started without a request`);
+    }
   });
 });

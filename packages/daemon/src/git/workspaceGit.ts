@@ -53,7 +53,7 @@ export async function prepareWorktree(opts: {
  */
 export async function releaseWorkspaceGit(
   ws: Workspace,
-  opts: WorktreeRemovalRule & { worktreeInUse?: () => boolean; keepReason?: () => string | undefined } = {}
+  opts: WorktreeRemovalRule & { worktreeInUse?: () => boolean; keepReason?: () => Promise<string | undefined> } = {}
 ): Promise<string | undefined> {
   try {
     const { worktree } = ws;
@@ -61,7 +61,7 @@ export async function releaseWorkspaceGit(
       // Asked under the lock: a round that wants the worktree back either is seen here or restores it afterwards.
       const res = await withWorktreeLock(worktree.repoRoot, async () => {
         if (opts.worktreeInUse?.()) return null;
-        const keep = opts.keepReason?.();
+        const keep = await opts.keepReason?.();
         return keep ? { removed: false, warning: `Kept worktree ${worktree.path} (branch ${worktree.branch}): ${keep}` } : removeNakhodaWorktree(worktree, opts);
       });
       if (res && !res.removed) {

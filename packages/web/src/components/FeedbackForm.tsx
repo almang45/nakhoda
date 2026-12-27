@@ -1,9 +1,18 @@
-import { useState } from "react";
+import { useEffect, useRef } from "react";
+import { useKept } from "../kept";
 
-/** `onSend` resolves to true once the text was taken; otherwise the text stays in the form. */
-export function FeedbackForm({ hint, onSend }: Readonly<{ hint: string; onSend: (text: string) => Promise<boolean> }>) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
+/** `onSend` resolves to true once the text was taken; otherwise the text stays in the form. `id` is who it is for: its text is kept. */
+export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: string; onSend: (text: string) => Promise<boolean> }>) {
+  const [text, setText] = useKept(`text:${id}`, "");
+  const [busy, setBusy] = useKept(`sending:${id}`, false);
+  const box = useRef<HTMLTextAreaElement>(null);
+  // Also when its card was drawn anew under the user's hands, but never away from another field.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || document.activeElement?.matches("input, textarea")) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
   const send = async () => {
     if (busy || !text.trim()) return;
     setBusy(true);
@@ -22,7 +31,7 @@ export function FeedbackForm({ hint, onSend }: Readonly<{ hint: string; onSend: 
       }}
     >
       <textarea
-        autoFocus
+        ref={box}
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label="What should be changed?"

@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { Workspace } from "@nakhoda/shared";
 import { Bot, FolderOpen, Inbox, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEscape } from "../escape";
-import { requestsNeedYou } from "../requestText";
+import { needYou } from "../requestText";
 import { RequestsBadge } from "./RequestsBadge";
 import { childStatusSummary, descendantsOf, workspaceLabel } from "../workspaceTree";
 
@@ -50,11 +50,12 @@ interface Props {
   stop: ReactNode;
   /** The button for the requests; `shown` is undefined where it leads to their page. */
   requests?: { waiting: number; shown?: boolean; onClick: () => void };
+  requestsButton?: RefObject<HTMLButtonElement | null>;
   /** The controls other chats have in their header, for the menu. */
   children: ReactNode;
 }
 
-export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onClose, stop, requests, children }: Readonly<Props>) {
+export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onClose, stop, requests, requestsButton, children }: Readonly<Props>) {
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const menu = useRef<HTMLDivElement | null>(null);
@@ -90,13 +91,15 @@ export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onC
         {stop}
         {requests && (
           <button
+            ref={requestsButton}
             onClick={requests.onClick}
             aria-expanded={requests.shown}
-            title={requests.waiting > 0 ? requestsNeedYou(requests.waiting) : "Requests"}
+            title={requests.waiting > 0 ? needYou(requests.waiting) : "Requests"}
             className={`flex items-center gap-1 rounded border px-2 py-1 text-[11px] hover:bg-slate-700 ${requests.shown ? "border-indigo-500/60 bg-slate-800 text-slate-100" : "border-slate-700 text-slate-300"}`}
           >
             <Inbox className="h-3 w-3" /> Requests
-            {requests.waiting > 0 && <RequestsBadge count={requests.waiting} />}
+            {/* The open panel has the number itself. */}
+            {requests.waiting > 0 && !requests.shown && <RequestsBadge count={requests.waiting} short />}
           </button>
         )}
         <div ref={menu}>

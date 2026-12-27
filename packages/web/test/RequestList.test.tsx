@@ -16,6 +16,7 @@ vi.mock("../src/api", () => ({
 
 const { api } = await import("../src/api");
 const { RequestList } = await import("../src/components/RequestList");
+const { forgetKept } = await import("../src/kept");
 
 const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
 const rina = { id: "crew-1", name: "Rina", role: "Reviewer", avatarColor: "#6366f1", engine: "claude" } as CrewMember;
@@ -61,7 +62,10 @@ const openWith = async (jobs: CrewJob[], over: Partial<RequestCard> = {}, detail
   await waitFor(() => expect(screen.queryByText("Loading jobs…")).toBeNull());
 };
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  forgetKept();
+});
 afterEach(cleanup);
 
 describe("lanes", () => {
@@ -111,6 +115,25 @@ describe("lanes", () => {
     fireEvent.click(button("Open Lead"));
     expect(onOpen).toHaveBeenCalledWith("ws-live");
     expect(screen.getByText("Outside any request").parentElement?.textContent).toContain("Stray");
+    // The number above is what stands below it.
+    expect(lane("Needs you").getByRole("heading", { level: 2 }).textContent).toBe("Needs you 2");
+  });
+
+  it("says that a request is ready to close, and makes Approve the strong button only when it is due", () => {
+    render(list([card("a", { lane: "needs_you", needs: [{ kind: "close", title: "Request a" }] }), card("b")]));
+    expect(lane("Needs you").getByText("Ready to close").parentElement?.textContent).toBe("Ready to close");
+    const solid = (id: string) => button(`Approve request Request ${id}`).className.includes("bg-emerald-600/90");
+    expect([solid("a"), solid("b")]).toEqual([true, false]);
+  });
+
+  it("leads from a group of jobs to the job that waits, which stands first", async () => {
+    vi.mocked(api.getRequest).mockResolvedValue({ ...card("a"), jobs: [job("x"), job("y", { status: "done" })] });
+    render(list([card("a", { synthetic: true, lane: "needs_you", needs: [{ kind: "review", title: "Job x", jobId: "x" }] })]));
+    fireEvent.click(button("Show the jobs of Request a"));
+    await screen.findByRole("button", { name: "Approve Job x" });
+    expect(screen.queryByRole("button", { name: "Show the jobs of Request a" })).toBeNull();
+    const shown = screen.getAllByRole("button", { name: /^(Approve|Archive) Job/ }).map((b) => b.getAttribute("aria-label"));
+    expect(shown).toEqual(["Approve Job x", "Archive Job y"]);
   });
 
   it("explains an empty page and an older daemon", () => {
@@ -155,8 +178,10 @@ describe("jobs of an open card", () => {
     expect(screen.getByText("Chat closed")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /^Send back Job/ })).toHaveLength(1);
     cleanup();
-    await openWith(jobs);
-    expect(screen.getAllByRole("button", { name: /^Send back Job/ })).toHaveLength(2);
+    forgetKept();
+    // Nobody is left to resume the session of c.
+    await openWith([...jobs, job("c", { workspaceId: "ws-gone", crewId: "crew-gone" })]);
+    expect(screen.getAllByRole("button", { name: /^Send back Job/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Send back Job a", "Send back Job b"]);
   });
 
   it("sends one job back with feedback", async () => {
@@ -214,13 +239,35 @@ describe("jobs of an open card", () => {
     expect(document.querySelector("[onerror]")).toBeNull();
   });
 
-  it("reads the jobs again when its card changes", async () => {
+  it("shows the task of a job that has run", async () => {
+    await openWith([job("a", { instructions: "Build the **form**", rounds: [{ round: 1, kind: "implement", startedAt: 1 }] })]);
+    fireEvent.click(button("Task"));
+    expect(screen.getByText("form").tagName).toBe("STRONG");
+  });
+
+  it("reads the jobs again when its card changes, not when another one does", async () => {
     vi.mocked(api.getRequest).mockResolvedValue({ ...card("a"), jobs: [] });
-    const { rerender } = render(list([card("a")]));
+    const { rerender } = render(list([card("a"), card("b")]));
     fireEvent.click(button("Request a"));
     await screen.findByText("No jobs yet.");
-    rerender(list([card("a", { updatedAt: 2 })]));
+    for (let i = 2; i < 5; i++) rerender(list([card("a"), card("b", { updatedAt: i })]));
+    expect(api.getRequest).toHaveBeenCalledTimes(1);
+    rerender(list([card("a", { updatedAt: 2 }), card("b")]));
     await waitFor(() => expect(api.getRequest).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows what it has read while newer reads are under way, and never an older one after that", async () => {
+    const answers: Array<(jobs: CrewJob[]) => void> = [];
+    vi.mocked(api.getRequest).mockImplementation(() => new Promise((resolve) => answers.push((jobs) => resolve({ ...card("a"), jobs }))));
+    const { rerender } = render(list([card("a")]));
+    fireEvent.click(button("Request a"));
+    for (const updatedAt of [2, 3]) rerender(list([card("a", { updatedAt })]));
+    await act(async () => answers[0]([job("first")]));
+    expect(screen.getByText("Job first")).toBeTruthy();
+    await act(async () => answers[2]([job("last")]));
+    await act(async () => answers[1]([job("late")]));
+    expect(screen.getByText("Job last")).toBeTruthy();
+    expect(screen.queryByText("Job late")).toBeNull();
   });
 });
 
@@ -258,7 +305,10 @@ describe("decisions on a request", () => {
 
   it("does not approve while an agent runs", async () => {
     const dialog = await openDialog("Approve request Request a", plan({ running: [{ id: "ws-1", name: "Builder" }] }));
-    expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Approve and close" }).disabled).toBe(true);
+    const act = dialog.getByRole("button", { name: "Approve and close" });
+    expect(act.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(act);
+    expect(api.settleRequest).not.toHaveBeenCalled();
   });
 
   it("stops only the agents it named, and asks again when another one runs", async () => {
@@ -272,11 +322,62 @@ describe("decisions on a request", () => {
     vi.mocked(api.getSettlePlan).mockResolvedValueOnce(plan({ decision: "cancel", running: both }));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel the request" }));
     await dialog.findByText("Tester");
-    expect(vi.mocked(api.settleRequest).mock.calls).toEqual([["a", "cancel", ["ws-1"]]]);
-    await waitFor(() => expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Cancel the request" }).disabled).toBe(false));
+    expect(vi.mocked(api.settleRequest).mock.calls).toEqual([["a", expect.objectContaining({ running: [{ id: "ws-1", name: "Builder" }] })]]);
+    await waitFor(() => expect(dialog.getByRole("button", { name: "Cancel the request" }).getAttribute("aria-disabled")).toBe("false"));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel the request" }));
     expect(await dialog.findByText("kept /repo/wt-b")).toBeTruthy();
-    expect(api.settleRequest).toHaveBeenLastCalledWith("a", "cancel", ["ws-1", "ws-2"]);
+    expect(api.settleRequest).toHaveBeenLastCalledWith("a", expect.objectContaining({ decision: "cancel", running: both }));
+  });
+
+  it("stays open with its result when the card moves away meanwhile, and keeps the focus", async () => {
+    vi.mocked(api.getSettlePlan).mockResolvedValue(plan({ decision: "cancel" }));
+    let finish!: (result: { closed: number; warnings: string[] }) => void;
+    vi.mocked(api.settleRequest).mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const { rerender } = render(list([card("a")]));
+    fireEvent.click(button("Cancel request Request a"));
+    await screen.findByText(/Nothing is merged/);
+    const confirm = button("Cancel the request");
+    confirm.focus();
+    fireEvent.click(confirm);
+    expect(document.activeElement).toBe(button("Working…"));
+    rerender(list([card("a", { lane: "done", status: "cancelled" })]));
+    await act(async () => finish({ closed: 1, warnings: ["left open, it started again meanwhile"] }));
+    expect(within(screen.getByRole("alertdialog")).getByText(/started again meanwhile/)).toBeTruthy();
+    expect(document.activeElement).toBe(button("Close"));
+    fireEvent.click(button("Close"));
+    // Its button went with the card.
+    expect(document.activeElement?.contains(screen.getByRole("searchbox"))).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("offers to close what a closed request left open", async () => {
+    vi.mocked(api.getSettlePlan).mockResolvedValue(plan({ decision: "cancel", running: [{ id: "ws-1", name: "Builder" }] }));
+    render(list([card("a", { lane: "in_progress", status: "cancelled", leftOpen: true })]));
+    fireEvent.click(button("Close the agents of Request a"));
+    expect(await screen.findByText("Builder")).toBeTruthy();
+    expect(button("Close them").getAttribute("aria-disabled")).toBe("false");
+  });
+
+  it("says that ignored files go with a removed worktree", async () => {
+    const dialog = await openDialog("Approve request Request a", plan({ worktrees: [{ path: "/repo/wt", branch: "b" }] }));
+    expect(dialog.getByText(/files git ignores/)).toBeTruthy();
+  });
+
+  it("keeps what was typed and opened when the card changes lane or its Orchestrator goes", async () => {
+    vi.mocked(api.getRequest).mockResolvedValue({ ...card("a"), jobs: [job("j", { workspaceId: "ws-live" })] });
+    const boxes = () => screen.getAllByLabelText<HTMLTextAreaElement>("What should be changed?").map((b) => b.value);
+    const { rerender } = render(list([card("a", { lane: "needs_you", orchestrator: "Lead" })]));
+    fireEvent.click(button("Request a"));
+    fireEvent.click(button("Send back request Request a"));
+    fireEvent.change(screen.getByLabelText("What should be changed?"), { target: { value: "for the lead" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Send back Job j" }));
+    fireEvent.change(screen.getAllByLabelText("What should be changed?")[1], { target: { value: "for the job" } });
+    rerender(list([card("a", { orchestrator: "Lead" })]));
+    await screen.findByRole("button", { name: "Send back Job j" });
+    expect(boxes()).toEqual(["for the lead", "for the job"]);
+    rerender(list([card("a")]));
+    expect(boxes()).toEqual(["for the lead", "for the job"]);
+    expect(screen.getByText(/Orchestrator is not open any more/)).toBeTruthy();
   });
 
   it("sends feedback to the Orchestrator only on the click, and keeps the text when that fails", async () => {
