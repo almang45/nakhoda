@@ -108,7 +108,8 @@ import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
-import { INTERRUPTED, START_FAILED, answerCommand } from "./orchestratorCommands.js";
+import { answerCommand } from "./orchestratorCommands.js";
+import { INTERRUPTED, START_FAILED, requestsView } from "./requestLanes.js";
 import { MemoryStore } from "./memory.js";
 import {
   ContextFiles,
@@ -137,6 +138,7 @@ export type EventListener = (event: ServerEvent) => void;
 const OPS_POLL_MS = 15_000;
 // Coalesces a burst of status changes (hook events arrive in clusters) into one lamp update.
 const ANDON_SYNC_MS = 250;
+const REQUESTS_DEBOUNCE_MS = 150;
 // Screen rules need a quick look after output stops; list-sessions is cheap enough for this cadence.
 const STATUS_POLL_MS = 3_000;
 // One `claude agents` call takes 0.1-0.5 s and about 0.13 s of CPU (2.1.357, 45 sessions), so 1-2% of a core per account.
@@ -320,6 +322,8 @@ export class NakhodaHarness {
   private andonTimer: NodeJS.Timeout | null = null;
   private listingTimer: NodeJS.Timeout | null = null;
   private andonKey = "";
+  private requestsTimer: NodeJS.Timeout | null = null;
+  private requestsKey = "";
   private stopped = false;
   private serverUrl: string;
   /** `<dataDir>/bin` holding a `nakhoda` link to the desktop app's bundled CLI; prepended to agents' PATH. */
@@ -455,9 +459,15 @@ export class NakhodaHarness {
         if (this.syncScheduleSpaces()) this.emitSchedules();
       },
     });
+    this.subscribe((event) => {
+      if (event.type === "jobs_updated" || event.type === "workspace_updated" || event.type === "workspace_removed") this.scheduleRequests();
+    });
     this.requests = new RequestService({
       state: () => this.store.getState(),
-      save: () => this.store.scheduleSave(),
+      save: () => {
+        this.store.scheduleSave();
+        this.scheduleRequests();
+      },
       findWorkspace: (ref) => this.findWorkspace(ref),
     });
     this.delivery = new ScheduleDelivery(new ChannelRegistry(this.store.dataDir));
@@ -646,6 +656,20 @@ export class NakhodaHarness {
     }, OPS_POLL_MS);
   }
 
+  /** Streamed messages update workspaces many times a second, so the view is built at most once per interval and sent when it changed. */
+  private scheduleRequests(): void {
+    if (this.requestsTimer || this.stopped) return;
+    this.requestsTimer = setTimeout(() => {
+      this.requestsTimer = null;
+      const requests = requestsView(this.store.getState());
+      const key = JSON.stringify(requests);
+      if (key === this.requestsKey) return;
+      this.requestsKey = key;
+      this.emit({ type: "requests_updated", requests });
+    }, REQUESTS_DEBOUNCE_MS);
+    this.requestsTimer.unref();
+  }
+
   private scheduleAndonSync(): void {
     if (this.stopped || this.andonTimer || !this.opsCache) return;
     this.andonTimer = setTimeout(() => {
@@ -746,6 +770,7 @@ export class NakhodaHarness {
     if (this.opsTimer) clearTimeout(this.opsTimer);
     if (this.statusTimer) clearTimeout(this.statusTimer);
     if (this.andonTimer) clearTimeout(this.andonTimer);
+    if (this.requestsTimer) clearTimeout(this.requestsTimer);
     if (this.listingTimer) clearTimeout(this.listingTimer);
     this.agentStatus.stop();
     this.watches.dispose();
@@ -838,6 +863,7 @@ export class NakhodaHarness {
       spaces: s.spaces,
       crew: s.crew,
       jobs: s.jobs.map(withoutRounds),
+      requests: requestsView(s),
       schedules: s.schedules,
       ops: this.opsCache,
       keymap: this.keymap.current(),

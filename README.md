@@ -150,7 +150,7 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 
   | Command | Answer |
   | --- | --- |
-  | `/status` | what needs you, open requests with their jobs, closed ones counted |
+  | `/status` | what needs you (see [Requests](#requests-and-job-rounds)), open requests with their jobs, closed ones counted |
   | `/reviews` | jobs in review with their result |
   | `/jobs [crew]` | jobs that are not archived, of one crew member if named |
   | `/request <id>` | one request: source, links, outcome, jobs |
@@ -172,6 +172,7 @@ nakhoda job add "Fix it" "…" --crew <id> --request <id>     # also: nakhoda ne
 
 - Without `--request`, a job or child agent joins the newest open request of its parent workspace, or the request that workspace works for. With none, it has no request until the next daemon start files it (see migration).
 - `--source` takes `PROJ-123` (jira), `owner/repo#N` (github) or `<kind>:<ref>` with kind `jira`, `slack`, `teams`, `github` or `chat`; URLs must be http(s). Jobs and workspaces inherit the source of their request or parent; `job add` and `new` take `--source` too.
+- **What needs you** is one rule (`packages/daemon/src/requestLanes.ts`), behind `/status` and each request's lane: a request that needs a decision; a workspace the andon lamp counts; a job or round that waits to be started; a failed job whose error you have not opened; a job with three or more finished review rounds that is still not approved; and a job in review once no other job of its request runs. Archived jobs, and jobs from before their request was closed, do not count. A request with one of these is in the lane **Needs you**; else an open one is **In progress** and a closed one **Done**. A synthetic request is in progress while one of its jobs is open. Clients get the lanes as `requests` in the snapshot and in `requests_updated` events, without summaries, job texts or rounds.
 - `done` and `cancel` only record the outcome: running jobs, workspaces and worktrees are left alone.
 - Each run of a job is a **round** (`implement`, `review`, `fix`, `re-review`, `research`) with its feedback, full result and tokens. Rounds are appended, so a send-back no longer overwrites the last result. Each text is kept up to 16 KiB (`MAX_ROUND_TEXT_BYTES`), so a round adds at most about 32 KiB of text to `state.json`, before JSON escaping. Job lists, events and command output leave rounds out; read them with `request show`.
 - **One session per crew member per request.** `job add --request <id>` for a crew member that already has a job in that request adds the next round to that job, in the same session, and the result goes to the workspace that asked. `job send-back` works the same way; a retry reports to whoever asked for the round it repeats.

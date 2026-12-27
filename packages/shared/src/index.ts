@@ -321,6 +321,34 @@ export interface RequestDetail extends WorkRequest {
   jobs: CrewJob[];
 }
 
+/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back. */
+export const NEEDS_YOU_KINDS = ["decision", "workspace", "waiting", "failed", "rounds", "review"] as const;
+export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
+/** One thing that waits for the user. Every string can come from an agent: render it as text only. */
+export interface NeedsYouItem {
+  kind: NeedsYouKind;
+  title: string;
+  jobId?: string;
+  workspaceId?: string;
+  text?: string;
+  /** Epoch ms of the quota reset a job waits for. */
+  until?: number;
+}
+export type RequestLane = "needs_you" | "in_progress" | "done";
+/** A request as the Requests view lists it; summary, jobs and rounds come with GET /api/requests/:id. */
+export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions"> {
+  lane: RequestLane;
+  /** Empty outside the "needs_you" lane. */
+  needs: NeedsYouItem[];
+  /** Sum over its jobs. */
+  usage: TokenUsage;
+}
+export interface RequestsView {
+  cards: RequestCard[];
+  /** What waits for the user outside any request. */
+  other: NeedsYouItem[];
+}
+
 /** What it takes to continue an agent's conversation after its workspace is closed. */
 export interface JobSession {
   engine: AgentEngine;
@@ -669,6 +697,8 @@ export type ServerEvent =
       spaces: Space[];
       crew: CrewMember[];
       jobs: CrewJob[];
+      /** Absent from daemons without the Requests view. */
+      requests?: RequestsView;
       schedules: ScheduledPrompt[];
       ops: OpsSnapshot;
       /** keymap.json overrides; absent from daemons before keymap support (the UI then uses its defaults). */
@@ -683,6 +713,7 @@ export type ServerEvent =
   | { type: "workspace_removed"; id: string }
   | { type: "crew_updated"; crew: CrewMember[] }
   | { type: "jobs_updated"; jobs: CrewJob[] }
+  | { type: "requests_updated"; requests: RequestsView }
   | { type: "schedules_updated"; schedules: ScheduledPrompt[] }
   | { type: "ops_updated"; ops: OpsSnapshot }
   | { type: "toast"; toast: NotificationToast };
