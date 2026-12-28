@@ -10,7 +10,7 @@ interface Props {
   onTaken: () => void;
 }
 
-const buttonClass = "rounded border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-700";
+const buttonClass = "rounded border border-slate-700 px-2 py-1 text-slate-200 hover:bg-slate-700 disabled:opacity-40";
 
 /** One notice per built-in template the user changed that has a newer version. */
 export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
@@ -18,6 +18,7 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
   const [shown, setShown] = useState<{ slug: string; diff: string } | null>(null);
   const [backup, setBackup] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,10 +37,13 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
 
   const run = async (action: () => Promise<void>) => {
     setError(null);
+    setBusy(true);
     try {
       await action();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -85,10 +89,10 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
             <button aria-expanded={shown?.slug === slug} aria-label={`Show changes in ${slug}`} onClick={() => void run(() => toggleDiff(slug))} className={buttonClass}>
               Show changes
             </button>
-            <button aria-label={`Take the new ${slug}`} title="Your version is kept as a .bak file" onClick={() => void run(() => take(slug))} className={buttonClass}>
+            <button disabled={busy} aria-label={`Take the new ${slug}`} title="Your version is kept as a .bak file" onClick={() => void run(() => take(slug))} className={buttonClass}>
               Take new version
             </button>
-            <button aria-label={`Dismiss the new ${slug}`} onClick={() => void run(() => dismiss(slug))} className={buttonClass}>
+            <button disabled={busy} aria-label={`Dismiss the new ${slug}`} onClick={() => void run(() => dismiss(slug))} className={buttonClass}>
               Dismiss
             </button>
           </div>

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -354,31 +355,203 @@ describe("built-in template updates", () => {
     }
   });
 
-  it("keeps an old built-in text the user put back", async () => {
+  describe("file state x version step", () => {
+    const sha = (text: string) => crypto.createHash("sha256").update(text).digest("hex");
+    const [A, B, C] = ["A", "B", "C"].map((v) => `---\nname: Reviewer\n---\nversion ${v}\n`);
+    /** Daemons whose newest reviewer text is B, and one release later C. */
+    const daemon = (texts: string[]) => async () => {
+      const text = texts.at(-1)!;
+      const store = new TemplateStore(dir, new Map([["reviewer", { text, hash: sha(text), known: texts.map(sha) }]]));
+      await store.list();
+      return store;
+    };
+    const startB = daemon([A, B]);
+    const startC = daemon([A, B, C]);
+    const write = (text: string) => fs.writeFile(file("reviewer"), text);
+
+    /** What ran before the user touched the file, then what runs after. */
+    const STEPS = {
+      first: { before: [], after: [startB] },
+      same: { before: [startB], after: [startB] },
+      newer: { before: [startB], after: [startC] },
+      older: { before: [startB, startC], after: [startB] },
+      "up again": { before: [startB, startC], after: [startB, startC] },
+    };
+    type Step = keyof typeof STEPS;
+    const STATES: Record<string, () => Promise<unknown>> = {
+      untouched: async () => undefined,
+      "read-only": () => fs.chmod(file("reviewer"), 0o444),
+      "old text put back": () => write(A),
+      changed: () => write(MINE),
+      malformed: () => write("no frontmatter"),
+      deleted: () => fs.rm(file("reviewer")),
+      "changed, versions unreadable": async () => {
+        await write(MINE);
+        await fs.writeFile(path.join(dir, ".builtin.json"), "{");
+      },
+      "old text, versions unreadable": async () => {
+        await write(A);
+        await fs.writeFile(path.join(dir, ".builtin.json"), '{"reviewer": 1}');
+      },
+    };
+    type Cell = "updated" | "stays" | "offered";
+    // On the first start an old text cannot be told from an untouched one, so it is updated.
+    const TABLE: Record<string, Record<Step, Cell>> = {
+      untouched: { first: "updated", same: "stays", newer: "updated", older: "stays", "up again": "stays" },
+      "read-only": { first: "offered", same: "stays", newer: "offered", older: "stays", "up again": "stays" },
+      "old text put back": { first: "updated", same: "stays", newer: "offered", older: "stays", "up again": "stays" },
+      changed: { first: "offered", same: "stays", newer: "offered", older: "stays", "up again": "stays" },
+      malformed: { first: "offered", same: "stays", newer: "offered", older: "stays", "up again": "stays" },
+      deleted: { first: "stays", same: "stays", newer: "stays", older: "stays", "up again": "stays" },
+      "changed, versions unreadable": { first: "offered", same: "offered", newer: "offered", older: "offered", "up again": "offered" },
+      "old text, versions unreadable": { first: "offered", same: "offered", newer: "offered", older: "offered", "up again": "offered" },
+    };
+    const cells = Object.entries(TABLE).flatMap(([state, row]) => Object.entries(row).map(([step, cell]) => ({ state, step: step as Step, cell })));
+
+    beforeEach(async () => {
+      await fs.rm(dir, { recursive: true, force: true });
+      await fs.mkdir(dir);
+      await fs.writeFile(path.join(dir, ".seeded"), "2026-01-01T00:00:00.000Z\nreviewer\norchestrator\n");
+      await write(A);
+    });
+
+    const onDisk = () => read("reviewer").catch(() => null);
+
+    it.each(cells)("$state, $step: $cell", async ({ state, step, cell }) => {
+      for (const start of STEPS[step].before) await start();
+      await STATES[state]();
+      const before = await onDisk();
+      let store!: TemplateStore;
+      for (const start of STEPS[step].after) store = await start();
+      expect(await onDisk()).toBe(cell === "updated" ? (step === "first" ? B : C) : before);
+      expect(await store.updates()).toEqual(cell === "offered" ? ["reviewer"] : []);
+    });
+
+    it("a dismissed version stays dismissed through a downgrade, also when dismissed again there", async () => {
+      await write(MINE);
+      await (await startC()).dismissUpdate("reviewer");
+      const older = await startB();
+      expect(await older.updates()).toEqual([]);
+      await older.dismissUpdate("reviewer");
+      expect(await (await startC()).updates()).toEqual([]);
+    });
+
+    it("offers a version that was not settled before the downgrade once more", async () => {
+      await startB();
+      await write(MINE);
+      expect(await (await startC()).updates()).toEqual(["reviewer"]);
+      expect(await (await startB()).updates()).toEqual([]);
+      expect(await (await startC()).updates()).toEqual(["reviewer"]);
+    });
+
+    it("keeps an older text taken after a downgrade", async () => {
+      await startC();
+      await (await startB()).takeBuiltIn("reviewer");
+      expect(await (await startC()).updates()).toEqual([]);
+      expect(await read("reviewer")).toBe(B);
+    });
+  });
+
+  /** Runs `act` when the new text of a template is about to be written, after the file was read. */
+  const duringWrite = (act: () => Promise<unknown>) => {
+    const original = fs.writeFile;
+    return vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+      if (String(args[0]).startsWith(`${file("reviewer")}.tmp`)) await act();
+      return original(...args);
+    });
+  };
+
+  it.each([
+    ["an edit", () => fs.appendFile(file("reviewer"), "- mine\n")],
+    ["a deletion", () => fs.rm(file("reviewer"))],
+  ])("keeps %s made while the file is being updated or taken", async (_what, act) => {
     await release("v0.2.0");
-    const old = await read("reviewer");
-    await start();
-    await fs.writeFile(file("reviewer"), old);
-    const store = await start();
-    expect(await read("reviewer")).toBe(old);
-    expect(await store.updates()).toEqual([]);
+    let write = duringWrite(act);
+    try {
+      const store = await start();
+      const after = await read("reviewer").catch(() => null);
+      expect(after === null || after.endsWith("- mine\n")).toBe(true);
+      expect(await store.updates()).toEqual(after === null ? [] : ["reviewer"]);
+
+      write.mockRestore();
+      await fs.writeFile(file("reviewer"), MINE);
+      write = duringWrite(act);
+      await expect(store.takeBuiltIn("reviewer")).rejects.toThrow(/changed or deleted meanwhile/);
+      expect(await read("reviewer").catch(() => null)).toBe(after === null ? null : `${MINE}- mine\n`);
+    } finally {
+      write.mockRestore();
+    }
   });
 
-  it("offers nothing older after a downgrade", async () => {
+  it("keeps the notice when a dismissal cannot be saved", async () => {
+    await release("v0.2.0");
     await fs.writeFile(file("reviewer"), MINE);
-    const hash = crypto.createHash("sha256").update(MINE).digest("hex");
-    await fs.writeFile(path.join(dir, ".builtin.json"), JSON.stringify({ reviewer: hash }));
     const store = await start();
-    expect(await store.updates()).toEqual([]);
-    expect(await read("reviewer")).toBe(MINE);
+    const write = vi.spyOn(fs, "writeFile").mockRejectedValue(new Error("EACCES"));
+    try {
+      await expect(store.dismissUpdate("reviewer")).rejects.toThrow(/EACCES/);
+    } finally {
+      write.mockRestore();
+    }
+    expect(await store.updates()).toEqual(["reviewer"]);
   });
 
-  it("treats an unreadable version file as nothing seen", async () => {
+  it("saves dismissals that arrive together", async () => {
+    await release("v0.3.12");
+    for (const slug of ["reviewer", "implementer"]) await fs.writeFile(file(slug), MINE);
+    const store = await start();
+    const original = fs.rename;
+    // The first save is the slowest, so without a queue it would land last.
+    const rename = vi.spyOn(fs, "rename").mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return original(...args);
+    });
+    try {
+      await Promise.all(["reviewer", "implementer"].map((slug) => store.dismissUpdate(slug)));
+    } finally {
+      rename.mockRestore();
+    }
+    expect(await (await start()).updates()).toEqual([]);
+  });
+
+  it("takes once when asked twice at the same time", async () => {
+    await release("v0.3.12");
     await fs.writeFile(file("reviewer"), MINE);
-    for (const broken of ["{", "null"]) {
-      await fs.writeFile(path.join(dir, ".builtin.json"), broken);
-      expect(await (await start()).updates()).toEqual(["reviewer"]);
-      expect(await read("reviewer")).toBe(MINE);
+    const store = await start();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const backups = await Promise.all([store.takeBuiltIn("reviewer"), store.takeBuiltIn("reviewer")]);
+      expect(backups).toEqual([expect.stringMatching(/\.bak$/), null]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the permissions of a file it updates or takes", async () => {
+    await release("v0.2.0");
+    const mode = async (slug: string) => (await fs.stat(file(slug))).mode & 0o777;
+    await fs.writeFile(file("implementer"), MINE);
+    for (const slug of ["reviewer", "implementer"]) await fs.chmod(file(slug), 0o600);
+    const store = await start();
+    await store.takeBuiltIn("implementer");
+    expect(await read("reviewer")).toBe(current.reviewer);
+    expect([await mode("reviewer"), await mode("implementer")]).toEqual([0o600, 0o600]);
+  });
+
+  it("shows a change of line endings only, whatever the user's git config says", async () => {
+    const crlf = current.reviewer.replaceAll("\n", "\r\n");
+    await fs.writeFile(file("reviewer"), crlf);
+    const config = path.join(path.dirname(dir), "gitconfig");
+    await fs.writeFile(path.join(path.dirname(dir), "attributes"), "* text=auto\n");
+    await fs.writeFile(config, `[core]\n\tautocrlf = true\n\tattributesFile = ${path.join(path.dirname(dir), "attributes")}\n`);
+    // A dotfiles repo around the folder with its own attributes.
+    execFileSync("git", ["init", "-q", dir]);
+    await fs.writeFile(path.join(dir, ".gitattributes"), "* text=auto\n");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    try {
+      expect(await (await start()).diffBuiltIn("reviewer")).toContain('\n-name: "Reviewer"\r\n');
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
