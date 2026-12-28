@@ -62,7 +62,7 @@ type Decide = (card: RequestCard, decision: SettleDecision) => void;
 function Actions({ card, onExpand, onDecide }: Readonly<{ card: RequestCard; onExpand: () => void; onDecide: Decide }>) {
   const [asking, setAsking] = useKept(`asking:${card.id}`, false);
   const [error, setError] = useKept(`error:${card.id}`, "");
-  const [sent, setSent] = useState("");
+  const [sent, setSent] = useKept(`sent:${card.id}`, "");
   // The one thing left to do; else an approval may well be refused.
   const due = card.needs.some((n) => n.kind === "review" || n.kind === "close");
   const send = async (message: string): Promise<boolean> => {
@@ -86,7 +86,15 @@ function Actions({ card, onExpand, onDecide }: Readonly<{ card: RequestCard; onE
         </button>
         {/* Also without an Orchestrator while the form is open: this button closes it. */}
         {card.orchestrator || asking ? (
-          <button onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label={`Send back request ${card.title}`} className={SEND_BACK_BUTTON}>
+          <button
+            onClick={() => {
+              setAsking(!asking);
+              setSent("");
+            }}
+            aria-expanded={asking}
+            aria-label={`Send back request ${card.title}`}
+            className={SEND_BACK_BUTTON}
+          >
             <RotateCcw className="h-3 w-3" /> Send back
           </button>
         ) : (
