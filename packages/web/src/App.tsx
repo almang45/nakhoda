@@ -46,7 +46,7 @@ import { BackgroundAgentsDialog, ago } from "./components/BackgroundAgentsDialog
 import { SchedulesSkillsView } from "./components/SchedulesSkillsView";
 import { OpsDrawer } from "./components/OpsDrawer";
 import { maybeOsNotify, requestOsNotifyPermissionOnFirstGesture } from "./osNotify";
-import { canOrchestrate, firstRoot, flattenWorkspaceTree, foldWorkspaceTree, splitPinned } from "./workspaceTree";
+import { canOrchestrate, firstRoot, flattenWorkspaceTree, foldWorkspaceTree, pruneWorkspaceTree, splitPinned } from "./workspaceTree";
 import { SpaceBar } from "./components/SpaceBar";
 import { SpaceDialog } from "./components/SpaceDialog";
 import { SpaceSelect, knownSpace } from "./components/SpaceSelect";
@@ -204,21 +204,15 @@ export function App() {
     null;
   const shownId = activeWs ? activeWs.id : null;
   const shownSecondaryId = splitMode && secondaryWs ? secondaryWs.id : null;
-  // Child jobs fold with their parent instead; a root crew job on screen (e.g. opened from its request) stays listed.
   const allRows = useMemo(() => flattenWorkspaceTree(visibleWorkspaces), [visibleWorkspaces]);
   // Plain per-render filter over a few dozen rows; a useMemo here trips react-hooks/preserve-manual-memoization.
-  const sidebarRows = foldWorkspaceTree(allRows, expandedTrees).filter(
-    // A crew job with children stays as their parent row (foldable) rather than orphaning them.
-    ({ workspace: w, depth, children }) =>
-      showCrewJobs ||
-      depth > 0 ||
-      children.length > 0 ||
-      !isQuietCrewJob(w) ||
-      ops?.andon.needsYou?.includes(w.id) ||
-      w.id === shownId ||
-      w.id === shownSecondaryId
+  const listed = pruneWorkspaceTree(
+    allRows,
+    // One on screen (e.g. opened from its request) stays listed.
+    (w) => showCrewJobs || !isQuietCrewJob(w) || ops?.andon.needsYou?.includes(w.id) || w.id === shownId || w.id === shownSecondaryId
   );
-  const crewJobCount = useMemo(() => allRows.filter((r) => r.depth === 0 && r.workspace.jobId).length, [allRows]);
+  const sidebarRows = foldWorkspaceTree(listed, expandedTrees);
+  const crewJobCount = useMemo(() => allRows.filter((r) => r.workspace.jobId).length, [allRows]);
   // Its subtree stays with it, above the space sections and never folded with them.
   const orchestratorId = ops?.orchestrator?.workspaceId;
   const { pinned: pinnedRows, rest: otherRows } = splitPinned(sidebarRows, orchestratorId);
@@ -904,7 +898,7 @@ export function App() {
                 type="button"
                 onClick={toggleCrewJobs}
                 aria-pressed={showCrewJobs}
-                title={showCrewJobs ? "Hide crew job workspaces (they stay in Requests)" : "Show crew job workspaces"}
+                title={showCrewJobs ? "Hide crew job workspaces (they stay in Requests)" : "Show every crew job workspace, not only those that need you"}
                 className="shrink-0 rounded px-1 font-normal normal-case tracking-normal text-slate-500 hover:bg-slate-800/60 hover:text-slate-200"
               >
                 {showCrewJobs ? "Hide crew jobs" : `Crew jobs (${crewJobCount})`}
