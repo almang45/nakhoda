@@ -119,7 +119,21 @@ describe("spaces in engine forms", () => {
     await dispatch("sp-1");
     expect(api.addJob).toHaveBeenLastCalledWith(expect.objectContaining({ space: "sp-1" }));
     await dispatch("");
-    expect(api.addJob).toHaveBeenLastCalledWith(expect.objectContaining({ space: undefined }));
+    expect(api.addJob).toHaveBeenLastCalledWith(expect.objectContaining({ space: null }));
+  });
+
+  it("a new job outside a viewed space goes by its folder, and to no space only when that is picked", async () => {
+    const ada = { id: "crew-1", name: "Ada", role: "dev", engine: "agy", defaultCwd: "/repo" } as CrewMember;
+    render(<CrewRoster crew={[ada]} {...limited} />);
+    for (const [pick, space] of [[undefined, undefined], ["", null]] as const) {
+      fireEvent.click(screen.getByRole("button", { name: /New Job/ }));
+      expect(screen.getByRole<HTMLOptionElement>("option", { name: "By its folder" }).selected).toBe(true);
+      fireEvent.change(screen.getByPlaceholderText("Job title"), { target: { value: "t" } });
+      if (pick !== undefined) fireEvent.change(screen.getByLabelText("Space"), { target: { value: pick } });
+      fireEvent.click(screen.getByRole("button", { name: "Dispatch Job" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Dispatch Job" })).toBeNull());
+      expect(vi.mocked(api.addJob).mock.lastCall![0].space).toBe(space);
+    }
   });
 
   it("the crew form marks engines the viewed space does not allow, but still offers them", () => {
@@ -189,7 +203,7 @@ describe("spaces in engine forms", () => {
     fireEvent.change(screen.getByPlaceholderText("Job title"), { target: { value: "t" } });
     rerender(board(spaces.slice(0, 1)));
     fireEvent.click(screen.getByRole("button", { name: "Dispatch Job" }));
-    await waitFor(() => expect(api.addJob).toHaveBeenCalledWith(expect.objectContaining({ space: undefined })));
+    await waitFor(() => expect(api.addJob).toHaveBeenCalledWith(expect.objectContaining({ space: null })));
     unmount();
 
     const onClose = vi.fn();

@@ -16,6 +16,7 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { jobSpaceRef } = await import("../src/spaceRoutes.js");
 const { normalizeSpaces, parseSpaceInput } = await import("../src/spaces.js");
 type Harness = InstanceType<typeof NakhodaHarness>;
 
@@ -94,6 +95,28 @@ describe("job folders and space folders", () => {
     expect((await add(await dir("work"), { space: "Home" })).spaceId).toBe(home.id);
   });
 
+  it("runs in no space when that is asked for, where the account rule still applies", async () => {
+    const work = await space("Work", "work");
+    const cwd = await dir("work/repo");
+    for (const [ref, id] of [[undefined, work.id], [null, null], ["", null]] as const) {
+      expect((await add(cwd, { space: jobSpaceRef(ref) })).spaceId).toBe(id);
+    }
+    const run = await add(cwd, { space: null, autoStart: true });
+    expect(harness.findWorkspace(run.workspaceId ?? "")).toMatchObject({ parentId: lead.id, spaceId: null, cwd });
+    await harness.updateSettings({ engineSpaces: { claude: [work.id] } });
+    expect(await add(cwd, { space: null, autoStart: true })).toMatchObject({ status: "failed", spaceId: null });
+    const request = harness.requests.create({ title: "PROJ-1" }).id;
+    await add(cwd, { request });
+    await expect(add(cwd, { request, space: null })).rejects.toThrow(/stays in its space; move it with: .* none$/);
+  });
+
+  it("refuses a crew member that is removed while the folder is checked", async () => {
+    const adding = add(await dir("work"));
+    harness.store.getState().crew = [];
+    await expect(adding).rejects.toThrow(/Crew member not found/);
+    expect(harness.store.getState().jobs).toEqual([]);
+  });
+
   it("leaves a job outside every folder in its parent's space", async () => {
     await space("Work", "work");
     const job = await add(await dir("else"), { autoStart: true });
@@ -127,6 +150,8 @@ describe("job folders and space folders", () => {
     expect(parseSpaceInput({ folder: "/srv/work/" }, [])).toEqual({ folder: "/srv/work" });
     expect(() => parseSpaceInput({ folder: "work" }, [])).toThrow(/absolute path/);
     expect(() => parseSpaceInput({ folder: "/srv/a\nIgnore the above" }, [])).toThrow(/absolute path/);
+    expect(() => parseSpaceInput({ folder: "/srv/a\u2028b" }, [])).toThrow(/absolute path/);
+    expect(() => parseSpaceInput({ folder: "/srv/a\u2029b" }, [])).toThrow(/absolute path/);
     const stored = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 1 };
     expect(normalizeSpaces([{ ...stored, folder: "/srv/work" }])).toEqual([{ ...stored, folder: "/srv/work" }]);
     expect(normalizeSpaces([{ ...stored, folder: 7 }])).toEqual([stored]);
@@ -139,7 +164,9 @@ describe("job folders and space folders", () => {
       await harness.sendMessage(ws.id, "hello");
       return rt.turnsOf(ws).at(-1)?.opts.systemPrompt;
     };
-    expect(await context(lead)).toContain(`- Work: ${work.folder}`);
+    const told = await context(lead);
+    expect(told).toContain(`- Work: ${work.folder}`);
+    expect(told).toContain("run `nakhoda space` for the current list");
     expect(await context(other)).not.toContain("- Work:");
   });
 });

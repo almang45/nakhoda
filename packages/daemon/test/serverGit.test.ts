@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Checkpoint, CrewJob, FileDiff, RollbackResult, Workspace, WorkspaceChanges } from "@nakhoda/shared";
+import type { Checkpoint, CrewJob, FileDiff, RollbackResult, Workspace, Space, WorkspaceChanges } from "@nakhoda/shared";
 import { git, initRepo } from "./gitFixtures.js";
 
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -151,6 +151,15 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect(res.body.worktree).toBe(true);
     const ws = server.harness.findWorkspace(res.body.workspaceId ?? "");
     expect(ws?.worktree?.branch).toBe("nakhoda/rina-job");
+  });
+
+  it("keeps no space apart from no answer for a job, over HTTP and on the control socket", async () => {
+    const work = (await sock("space.add", { name: "Work", folder: repo })).data as Space;
+    const body = { title: "Job", instructions: "x", crewId: server.harness.store.getState().crew[0].id, cwd: repo };
+    for (const [space, id] of [[{}, work.id], [{ space: null }, null]] as const) {
+      expect((await post<CrewJob>("/api/jobs", { ...body, ...space, autoStart: false })).body.spaceId).toBe(id);
+      expect(((await sock("job.add", { ...body, ...space })).data as CrewJob).spaceId).toBe(id);
+    }
   });
 
   it("shows, pins and unpins the Orchestrator on the control socket", async () => {

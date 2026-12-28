@@ -4,7 +4,7 @@ import type { AgentEngine, CrewMember, NakhodaSettings, RoleTemplate, Space } fr
 import { FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
-import { SpaceSelect, knownSpace } from "./SpaceSelect";
+import { AUTO_SPACE, SpaceSelect, knownSpace } from "./SpaceSelect";
 import { WorkdirInput } from "./WorkdirInput";
 
 interface Props {
@@ -83,8 +83,8 @@ export function CrewRoster({
   const [jobTitle, setJobTitle] = useState("");
   const [jobInstructions, setJobInstructions] = useState("");
   const [jobWorktree, setJobWorktree] = useState(false);
-  const [pickedJobSpace, setJobSpace] = useState("");
-  const jobSpace = knownSpace(spaces, pickedJobSpace);
+  const [pickedJobSpace, setJobSpace] = useState(AUTO_SPACE);
+  const jobSpace = pickedJobSpace === AUTO_SPACE ? AUTO_SPACE : knownSpace(spaces, pickedJobSpace);
   const [jobFormError, setJobFormError] = useState<string | null>(null);
   const [jobCrewId, setJobCrewId] = useState(crew[0]?.id ?? "");
 
@@ -226,7 +226,7 @@ export function CrewRoster({
         instructions: jobInstructions.trim(),
         crewId,
         worktree: jobWorktree || undefined,
-        space: jobSpace || undefined,
+        space: spaces.length === 0 || jobSpace === AUTO_SPACE ? undefined : jobSpace || null,
       });
     } catch (err) {
       // The job is still recorded (as failed); show why it could not start.
@@ -253,7 +253,7 @@ export function CrewRoster({
           <button
             onClick={() => {
               setJobCrewId(crew[0]?.id ?? "");
-              setJobSpace(currentSpaceId ?? "");
+              setJobSpace(currentSpaceId ?? AUTO_SPACE);
               setShowNewJob(true);
             }}
             className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
@@ -521,6 +521,7 @@ export function CrewRoster({
               spaces={spaces}
               value={jobSpace}
               onChange={setJobSpace}
+              auto="By its folder"
               ariaLabel="Space"
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             />

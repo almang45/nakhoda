@@ -196,6 +196,37 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
       expect(() => harness.adoptWorkspaces({ workspaces: [ws.id], request: request.id })).toThrow(/has its own request/);
     });
 
+    it("stays a job to its parent when it runs one", async () => {
+      const member = await harness.hireCrew({ name: "Ada", engine: "claude" });
+      const job = await harness.addJob({ title: "T", instructions: "x", crewId: member.id, cwd: rt.dir });
+      const ws = harness.findWorkspace(job.workspaceId!)!;
+      adopt(ws);
+      expect(ws).toMatchObject({ parentId: lead.id, outliveParent: true, adopted: undefined });
+      expect(await harness.buildAgentContext(ws)).toContain("You are a child agent");
+      const waiting = harness.hierarchy.waitChildren(lead.id, "all", { timeoutMs: 50 });
+      await expect(waiting).resolves.toMatchObject({ children: [expect.objectContaining({ id: ws.id })] });
+    });
+
+    it("takes no request when its parent started it, as it would close with that", async () => {
+      const request = harness.requests.create({ title: "PROJ-1" });
+      const kid = await open({ parent: lead.id });
+      const move = () => harness.adoptWorkspaces({ workspaces: [kid.id], request: request.id });
+      expect(move).toThrow(`nakhoda adopt --release ${kid.id}`);
+      expect(kid.requestId).toBeUndefined();
+      harness.releaseWorkspace(kid.id);
+      move();
+      expect(kid).toMatchObject({ requestId: request.id, adopted: true });
+    });
+
+    it.runIf(backend === "tmux")("is not told of a parent that is gone by then", async () => {
+      const ws = await open();
+      adopt(ws);
+      await pin(null);
+      await harness.removeWorkspace(lead.id);
+      await harness.sendMessage(ws.id, "hello");
+      expect(vi.mocked(harness.tmux.sendText).mock.lastCall![1]).toBe("hello");
+    });
+
     it("keeps its parent, space and quiet notes over a daemon restart", async () => {
       const ws = await open({ name: "mine", space: home.id });
       adopt(ws);
