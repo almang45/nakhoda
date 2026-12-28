@@ -495,12 +495,17 @@ export class TemplateStore {
   }
 
   private async updateUnchanged(slug: string): Promise<void> {
-    if (!this.hasNewer(slug)) return;
     const current = this.builtIn(slug);
     const file = this.fileFor(slug);
     const read = await readRegularFile(file, TEMPLATE_LIMITS.fileBytes);
     if (!read) return;
     const hash = sha256(read.text);
+    if (!this.hasNewer(slug)) {
+      const seen = this.seen.get(slug);
+      // A downgrade, or a folder that an unreleased build ran on: the only trace of why nothing happens.
+      if (seen !== current.hash && hash !== current.hash) logEvent("warn", "templates", "builtin_version_unknown", { slug, seen });
+      return;
+    }
     if (hash !== current.hash) {
       // An old text other than the one Nakhoda gave last is one the user put back.
       const seen = this.seen.get(slug);

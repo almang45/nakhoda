@@ -62,6 +62,37 @@ describe("built-in template updates", () => {
     expect(await screen.findByText("/data/templates/reviewer.y.bak")).toBeTruthy();
   });
 
+  it("leaves Take and Dismiss alone when a diff is shown or fails", async () => {
+    await open();
+    let finish!: (r: { backup: string }) => void;
+    vi.mocked(api.takeTemplate).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const take = screen.getByRole("button", { name: "Take the new reviewer" });
+    const show = screen.getByRole("button", { name: "Show changes in implementer" });
+    fireEvent.click(take);
+    fireEvent.click(show);
+    await screen.findByText("+new rule");
+    fireEvent.click(show);
+    vi.mocked(api.diffTemplate).mockRejectedValueOnce(new Error("too large"));
+    fireEvent.click(show);
+    expect((await screen.findByRole("alert")).textContent).toBe("too large");
+    fireEvent.click(take);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the new implementer" }));
+    expect(api.takeTemplate).toHaveBeenCalledTimes(1);
+    expect(api.dismissTemplate).not.toHaveBeenCalled();
+    finish({ backup: "/data/templates/reviewer.z.bak" });
+    expect(await screen.findByText("/data/templates/reviewer.z.bak")).toBeTruthy();
+  });
+
+  it("keeps the message of a failed take while a diff is looked at", async () => {
+    await open();
+    vi.mocked(api.takeTemplate).mockRejectedValueOnce(new Error("disk full"));
+    fireEvent.click(screen.getByRole("button", { name: "Take the new reviewer" }));
+    await screen.findByText("disk full");
+    fireEvent.click(screen.getByRole("button", { name: "Show changes in reviewer" }));
+    await screen.findByText("+new rule");
+    expect(screen.getByRole("alert").textContent).toBe("disk full");
+  });
+
   it("dismisses a notice, and keeps it when that fails", async () => {
     await open();
     vi.mocked(api.dismissTemplate).mockRejectedValueOnce(new Error("disk full"));

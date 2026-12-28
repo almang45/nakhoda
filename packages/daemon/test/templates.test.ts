@@ -409,7 +409,8 @@ describe("built-in template updates", () => {
       },
     };
     type Cell = "updated" | "stays" | "offered";
-    // On the first start an old text cannot be told from an untouched one, so it is updated.
+    // On the first start an old text cannot be told from an untouched one, so it is updated. "Old text put back" is
+    // after the newer version was settled; the text last given, put back while the notice is open, is untouched again.
     const TABLE: Record<string, Record<Step, Cell>> = {
       untouched: { first: "updated", same: "stays", newer: "updated", older: "stays", "up again": "stays" },
       "read-only": { first: "offered", same: "stays", newer: "offered", older: "stays", "up again": "stays" },
@@ -456,6 +457,27 @@ describe("built-in template updates", () => {
       expect(await (await startC()).updates()).toEqual(["reviewer"]);
       expect(await (await startB()).updates()).toEqual([]);
       expect(await (await startC()).updates()).toEqual(["reviewer"]);
+    });
+
+    it("updates the text last given when it is put back while the notice is still open", async () => {
+      await startB();
+      await write(MINE);
+      expect(await (await startC()).updates()).toEqual(["reviewer"]);
+      await write(B);
+      expect(await (await startC()).updates()).toEqual([]);
+      expect(await read("reviewer")).toBe(C);
+    });
+
+    it("logs a settled version it does not know, only when that holds the running one back", async () => {
+      const logged = () => vi.mocked(process.stderr.write).mock.calls.filter(([line]) => String(line).includes("builtin_version_unknown"));
+      await startC();
+      expect(logged()).toEqual([]);
+      await startB();
+      expect(logged()).toHaveLength(1);
+      expect(logged()[0][0]).toContain(`"slug":"reviewer","seen":"${sha(C)}"`);
+      await write(B);
+      await startB();
+      expect(logged()).toHaveLength(1);
     });
 
     it("keeps an older text taken after a downgrade", async () => {
