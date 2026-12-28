@@ -2,15 +2,20 @@ import { useEffect, useState } from "react";
 
 const CLOCK: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
 
+// Made once: a formatter costs far more than a time, and a long chat shows hundreds.
+// shortcut: they keep the time zone the page was opened in, make them again if that must follow a traveller.
+const clock = new Intl.DateTimeFormat([], CLOCK);
+const full = new Intl.DateTimeFormat([], { dateStyle: "full", timeStyle: "short" });
+
 /** False for a time that is missing or out of a date's range, as in old or damaged state. */
 export const isTime = (ms: number | undefined): ms is number => ms !== undefined && ms > 0 && !Number.isNaN(new Date(ms).getTime());
 
 /** The local day, to compare with another one; not for display. */
 export const dayOf = (ms: number): string => new Date(ms).toDateString();
 
-export const clockTime = (ms: number): string => new Date(ms).toLocaleTimeString([], CLOCK);
+export const clockTime = (ms: number): string => clock.format(ms);
 
-export const fullTime = (ms: number): string => new Date(ms).toLocaleString([], { dateStyle: "full", timeStyle: "short" });
+export const fullTime = (ms: number): string => full.format(ms);
 
 /** The time alone for today, else with its day. */
 export function shortTime(ms: number): string {

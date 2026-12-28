@@ -4,8 +4,19 @@ import type { ChatMessage, Workspace } from "@nakhoda/shared";
 import { ChatPane } from "../src/components/ChatPane";
 import { dayName, isTime, shortTime } from "../src/time";
 
-// 7 hours ahead of UTC, so that the local day is not the UTC one.
-vi.stubEnv("TZ", "Asia/Jakarta");
+const formatters = vi.hoisted(() => {
+  // 7 hours ahead of UTC, so that the local day is not the UTC one. Before the import: time.ts makes its formatters once.
+  process.env.TZ = "Asia/Jakarta";
+  const made = { count: 0 };
+  // The page follows the browser's language; the tests pin one with a 24-hour clock.
+  Intl.DateTimeFormat = class extends Intl.DateTimeFormat {
+    constructor(_locale?: unknown, options?: Intl.DateTimeFormatOptions) {
+      super("en-GB", options);
+      made.count++;
+    }
+  } as unknown as typeof Intl.DateTimeFormat;
+  return made;
+});
 const at = (local: string): number => new Date(`${local}+07:00`).getTime();
 const NOW = at("2026-03-10T23:58:00");
 
@@ -16,7 +27,7 @@ globalThis.ResizeObserver = class {
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });
-  // The page follows the browser's language; the tests pin one with a 24-hour clock.
+  // The formats that time.ts leaves to Date.
   for (const name of ["toLocaleString", "toLocaleTimeString", "toLocaleDateString"] as const) {
     const original = Date.prototype[name] as (this: Date, locale: string, options?: Intl.DateTimeFormatOptions) => string;
     vi.spyOn(Date.prototype, name).mockImplementation(function (this: Date, _locale?: unknown, options?: Intl.DateTimeFormatOptions) {
@@ -71,6 +82,17 @@ describe("times in a chat", () => {
     expect(words(time.title)).toBe("Monday 9 March 2026 23:59");
     expect(within(time).getByText(time.title).className).toBe("sr-only");
     expect(time.dateTime).toBe("2026-03-09T16:59:00.000Z");
+  });
+
+  it("makes no formatter for a message: hundreds of them slow down the opening of a long chat", () => {
+    const before = formatters.count;
+    const own = [vi.mocked(Date.prototype.toLocaleTimeString), vi.mocked(Date.prototype.toLocaleString)];
+    for (const format of own) format.mockClear();
+    render(<ChatPane workspace={chat(Array.from({ length: 50 }, (_, i) => ({ timestamp: NOW - i * 1000 })))} />);
+    expect(shown()).toHaveLength(51);
+    // These make one for each call.
+    for (const format of own) expect(format).not.toHaveBeenCalled();
+    expect(formatters.count).toBe(before);
   });
 
   it("shows it on note cards and command answers too", () => {
