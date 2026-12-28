@@ -3,6 +3,7 @@ import type { MemoryFile, MemoryKind, RoleTemplate, TranscriptSearchHit } from "
 import { Brain, Pencil, Plus, Save, Search } from "lucide-react";
 import { api } from "../api";
 import { TemplateEditor } from "./TemplateEditor";
+import { TemplateUpdates } from "./TemplateUpdates";
 
 interface Props {
   onOpenWorkspace: (workspaceId: string) => void;
@@ -198,6 +199,12 @@ export function MemoryView({ onOpenWorkspace, accounts, defaultAccount }: Props)
           using the template. Crew members also keep the skills copied at hire time; saving the crew member again
           refreshes them.
         </p>
+        <TemplateUpdates
+          templates={templates}
+          onTaken={() => {
+            api.listTemplates().then(setTemplates, (err: unknown) => setLoadError(errorText(err)));
+          }}
+        />
         <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
           {templates.map((t) => (
             <div key={t.slug} className="rounded-lg border border-slate-800 bg-[#101521] p-3 text-xs">

@@ -279,6 +279,28 @@ describe("role templates, memory and transcripts", () => {
   });
 
   describe("control socket", () => {
+    it("reports, shows, takes and dismisses built-in template updates", async () => {
+      const sock = harness().store.socketPath;
+      const templates = path.join(dir, "templates");
+      await fs.mkdir(templates, { recursive: true });
+      for (const slug of ["reviewer", "implementer"]) await fs.writeFile(path.join(templates, `${slug}.md`), "---\nname: Mine\n---\nmine\n");
+      expect(await (await api("/api/template-updates")).json()).toEqual(["reviewer", "implementer"]);
+      expect(await socketCommand(sock, { cmd: "template.updates" })).toEqual({ ok: true, data: ["reviewer", "implementer"] });
+
+      const { diff } = (await (await api("/api/templates/reviewer/diff")).json()) as { diff: string };
+      expect(diff).toContain("\n-mine\n");
+      expect(await socketCommand(sock, { cmd: "template.diff", args: { slug: "reviewer" } })).toEqual({ ok: true, data: { diff } });
+
+      const taken = (await (await api("/api/templates/reviewer/take", { method: "POST" })).json()) as { backup: string };
+      expect(await fs.readFile(taken.backup, "utf8")).toContain("mine");
+      expect(await socketCommand(sock, { cmd: "template.take", args: { slug: "reviewer" } })).toEqual({ ok: true, data: { backup: null } });
+      expect(await socketCommand(sock, { cmd: "template.dismiss", args: { slug: "implementer" } })).toEqual({ ok: true, data: { ok: true } });
+      expect((await api("/api/templates/implementer/dismiss", { method: "POST" })).status).toBe(200);
+      expect(await (await api("/api/template-updates")).json()).toEqual([]);
+      expect((await api("/api/templates/ops/take", { method: "POST" })).status).toBe(400);
+      expect((await api("/api/templates/orchestrator/diff")).status).toBe(404);
+    });
+
     it("handles template, memory and search commands", async () => {
       const sock = harness().store.socketPath;
       const list = await socketCommand(sock, { cmd: "template.list" });

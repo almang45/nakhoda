@@ -1,9 +1,13 @@
+import crypto from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ORCHESTRATOR_SLUG, type AgentPersonality, type RoleTemplate } from "@nakhoda/shared";
 import { ValidationError, parseEngine } from "./runtime/engines.js";
+import { runGit } from "./git/gitExec.js";
+import { serialized } from "./git/repoLock.js";
 import { errorCode, errorMessage, logEvent } from "./log.js";
-import { readRegularFile, writeFileAtomic } from "./safeFs.js";
+import { readRegularFile, writeFileAtomic, type BoundedRead } from "./safeFs.js";
 
 // The slug is the file name, so it is restricted to a path-safe subset.
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
@@ -21,6 +25,8 @@ export const TEMPLATE_LIMITS = {
 } as const;
 
 const SEED_MARKER = ".seeded";
+/** Slug to the hash of the newest built-in version the user has been given, took or dismissed. */
+const SEEN_FILE = ".builtin.json";
 /** Older marker files hold only a date; these are the roles that were seeded with them. */
 const FIRST_SEED: readonly string[] = ["reviewer", "implementer", "researcher"];
 
@@ -355,19 +361,215 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
   },
 ];
 
-/** CRUD over `<dataDir>/templates/*.md`; each default role is seeded once. */
+/**
+ * SHA-256 of the file of every built-in version so far, the current one last. A file that matches is one the user
+ * never changed. Append only: a dropped hash makes untouched files of that version count as changed.
+ */
+export const BUILT_IN_HASHES: Readonly<Record<string, readonly string[]>> = {
+  reviewer: [
+    "135abfa5009cb115c0c762b700191b713cdd6cf4844ddfdf077bdbc27c034401", // v0.2.0
+    "bded38d64018df99a33aca7169634d4a91e47b3fe417d3148c55eb796651899a", // v0.3.12
+  ],
+  implementer: [
+    "4d64248c85bcd5b3cb35d1e5a631c27adaf37d4a23de1be0edfa81187fb78073", // v0.2.0
+    "9a9927f43695ad8553c317b3aea154beec2dcc858553547df2be3de57f072b41", // v0.3.12
+  ],
+  researcher: [
+    "2ab938f3fb355e10a76493d266a56385de935d38717e23725c6c026e24efdfe6", // v0.2.0
+  ],
+  [ORCHESTRATOR_SLUG]: [
+    "ee5c78590cb7e83904248a81397ccb8545ee1abf2d82e3e230717f2a46d7c0cb", // v0.3.12
+    "5011a29bd2d3215b9e64afae945bcffa50d3c33e719c9cbe58f30e05341fe2f9", // after v0.3.12
+  ],
+};
+
+const sha256 = (text: string): string => crypto.createHash("sha256").update(text).digest("hex");
+
+interface BuiltIn {
+  text: string;
+  hash: string;
+  /** Hashes of every version up to this one. */
+  known: readonly string[];
+}
+
+const BUILT_INS: ReadonlyMap<string, BuiltIn> = new Map(
+  DEFAULT_TEMPLATES.map((t) => {
+    const text = serializeTemplate({ ...t, updatedAt: 0 });
+    return [t.slug, { text, hash: sha256(text), known: BUILT_IN_HASHES[t.slug] }];
+  })
+);
+
+/** Stands for a settled version that can no longer be read: nothing is replaced by itself, everything is offered. */
+const SEEN_UNKNOWN = "unknown";
+
+/** CRUD over `<dataDir>/templates/*.md`; each default role is seeded once, and kept current while the user leaves it unchanged. */
 export class TemplateStore {
   private ready: Promise<void> | null = null;
+  private seen = new Map<string, string>();
 
-  constructor(readonly dir: string) {}
+  constructor(
+    readonly dir: string,
+    private readonly builtIns: ReadonlyMap<string, BuiltIn> = BUILT_INS
+  ) {}
 
   private ensureReady(): Promise<void> {
     // A failed seed is retried on the next call instead of being cached forever.
-    this.ready ??= this.seedDefaults().catch((err: unknown) => {
+    this.ready ??= this.prepare().catch((err: unknown) => {
       this.ready = null;
       throw err;
     });
     return this.ready;
+  }
+
+  private async prepare(): Promise<void> {
+    await this.seedDefaults();
+    this.seen = await this.loadSeen();
+    const before = JSON.stringify([...this.seen]);
+    for (const slug of this.builtIns.keys()) {
+      try {
+        await this.updateUnchanged(slug);
+      } catch (err) {
+        // The old text still works, for example in a read-only folder; updates() reports it and the next start tries again.
+        logEvent("warn", "templates", "builtin_not_updated", { slug, error: errorMessage(err) });
+      }
+    }
+    if (JSON.stringify([...this.seen]) === before) return;
+    try {
+      await this.saveSeen(this.seen);
+    } catch (err) {
+      logEvent("warn", "templates", "builtin_versions_not_saved", { dir: this.dir, error: errorMessage(err) });
+    }
+  }
+
+  private builtIn(slug: string): BuiltIn {
+    const builtIn = this.builtIns.get(slug);
+    if (!builtIn) throw new ValidationError(`${slug} is not a built-in template`);
+    return builtIn;
+  }
+
+  /**
+   * `seen` is the version last settled for a file: given by Nakhoda, taken or dismissed. It never goes back, so after a
+   * downgrade it is one this daemon does not know, and there is nothing newer to give or to offer.
+   */
+  private hasNewer(slug: string): boolean {
+    const { hash, known } = this.builtIn(slug);
+    const seen = this.seen.get(slug);
+    return seen === undefined || seen === SEEN_UNKNOWN || (seen !== hash && known.includes(seen));
+  }
+
+  private async updateUnchanged(slug: string): Promise<void> {
+    if (!this.hasNewer(slug)) return;
+    const current = this.builtIn(slug);
+    const file = this.fileFor(slug);
+    const read = await readRegularFile(file, TEMPLATE_LIMITS.fileBytes);
+    if (!read) return;
+    const hash = sha256(read.text);
+    if (hash !== current.hash) {
+      // An old text other than the one Nakhoda gave last is one the user put back.
+      const seen = this.seen.get(slug);
+      if (!current.known.includes(hash) || (seen !== undefined && seen !== hash)) return;
+      // The rename would replace a file the user made read-only.
+      await fs.access(file, fsConstants.W_OK);
+      await this.replace(slug, read, current.text);
+      logEvent("info", "templates", "builtin_updated", { slug });
+    }
+    this.seen.set(slug, current.hash);
+  }
+
+  /** Writes over the file, unless it is no longer what `read` saw. shortcut: an edit between the check and the rename is lost, which takes a file lock editors do not honour. */
+  private async replace(slug: string, read: BoundedRead, text: string): Promise<void> {
+    const file = this.fileFor(slug);
+    await writeFileAtomic(file, text, {
+      mode: read.mode,
+      beforeRename: async () => {
+        const now = await readRegularFile(file, TEMPLATE_LIMITS.fileBytes);
+        if (!now || now.text !== read.text || now.size !== read.size || now.mtimeMs !== read.mtimeMs) {
+          throw new ValidationError(`template ${slug} was changed or deleted meanwhile and is left as it is; try again`);
+        }
+      },
+    });
+  }
+
+  private async loadSeen(): Promise<Map<string, string>> {
+    try {
+      const read = await readRegularFile(path.join(this.dir, SEEN_FILE), TEMPLATE_LIMITS.fileBytes);
+      const data: unknown = read ? JSON.parse(read.text) : {};
+      if (typeof data !== "object" || data === null || Array.isArray(data)) throw new Error("not an object");
+      const entries = Object.entries(data);
+      if (!entries.every((e): e is [string, string] => typeof e[1] === "string")) throw new Error("not a map of strings");
+      return new Map(entries);
+    } catch (err) {
+      logEvent("warn", "templates", "builtin_versions_unreadable", { dir: this.dir, error: errorMessage(err) });
+      return new Map([...this.builtIns.keys()].map((slug) => [slug, SEEN_UNKNOWN]));
+    }
+  }
+
+  private async saveSeen(seen: ReadonlyMap<string, string>): Promise<void> {
+    await writeFileAtomic(path.join(this.dir, SEEN_FILE), `${JSON.stringify(Object.fromEntries(seen), null, 2)}\n`);
+  }
+
+  /** Built-in templates whose file the user changed (or made read-only) and that have a newer version they have not seen. */
+  async updates(): Promise<string[]> {
+    await this.ensureReady();
+    const out: string[] = [];
+    for (const [slug, current] of this.builtIns) {
+      if (!this.hasNewer(slug)) continue;
+      const read = await readRegularFile(this.fileFor(slug), TEMPLATE_LIMITS.fileBytes);
+      if (read && sha256(read.text) !== current.hash) out.push(slug);
+    }
+    return out;
+  }
+
+  /** Unified diff from the user's file to the built-in version; empty when they are the same. */
+  async diffBuiltIn(slug: string): Promise<string> {
+    await this.ensureReady();
+    const current = this.builtIn(slug);
+    const file = this.fileFor(slug);
+    const read = await readRegularFile(file, TEMPLATE_LIMITS.fileBytes);
+    if (!read) throw new TemplateNotFoundError(slug);
+    if (read.size > TEMPLATE_LIMITS.fileBytes) throw new ValidationError(`template ${slug} exceeds ${TEMPLATE_LIMITS.fileBytes} bytes`);
+    if (read.text === current.text) return "";
+    // Git would hide CRLF line endings if the user's config or the attributes of a repo around the folder say so.
+    const config = ["-c", "core.autocrlf=false", "-c", "core.attributesFile=/dev/null"];
+    const out = await runGit([...config, "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color", "--text", "--", file, "-"], {
+      cwd: "/",
+      input: current.text,
+      okExitCode: 1,
+    });
+    return `--- ${slug}.md (yours)\n+++ ${slug}.md (built-in)\n${out.slice(out.indexOf("\n@@") + 1)}`;
+  }
+
+  /** Replaces the user's file with the built-in version; returns the path of the backup, null when they were the same. */
+  async takeBuiltIn(slug: string): Promise<string | null> {
+    await this.ensureReady();
+    return serialized(this.dir, async () => {
+      const current = this.builtIn(slug);
+      const file = this.fileFor(slug);
+      const read = await readRegularFile(file, TEMPLATE_LIMITS.fileBytes);
+      if (!read) throw new TemplateNotFoundError(slug);
+      let backup: string | null = null;
+      if (read.text !== current.text) {
+        backup = path.join(this.dir, `${slug}.${new Date().toISOString().replace(/[:.]/g, "-")}.bak`);
+        await fs.copyFile(file, backup, fsConstants.COPYFILE_EXCL);
+        await this.replace(slug, read, current.text);
+        logEvent("info", "templates", "builtin_taken", { slug, backup });
+      }
+      await this.settle(slug);
+      return backup;
+    });
+  }
+
+  /** Keeps the user's file and says nothing until the next built-in version. */
+  async dismissUpdate(slug: string): Promise<void> {
+    await this.ensureReady();
+    await serialized(this.dir, () => this.settle(slug));
+  }
+
+  private async settle(slug: string): Promise<void> {
+    if (!this.hasNewer(slug)) return;
+    const seen = new Map(this.seen).set(slug, this.builtIn(slug).hash);
+    await this.saveSeen(seen);
+    this.seen = seen;
   }
 
   /** Seeds an empty directory, and gives an already seeded one the roles added to Nakhoda since. */
@@ -457,7 +659,7 @@ export class TemplateStore {
     } else {
       // Existence only, not validity: an update is how a malformed hand-edited file gets fixed.
       if (!(await exists(file))) throw new TemplateNotFoundError(slug);
-      await writeFileAtomic(file, text);
+      await serialized(this.dir, () => writeFileAtomic(file, text));
     }
     logEvent("info", "templates", opts.create ? "template_created" : "template_updated", { slug });
     return template;
@@ -466,7 +668,7 @@ export class TemplateStore {
   async remove(slug: string): Promise<void> {
     await this.ensureReady();
     try {
-      await fs.unlink(this.fileFor(slug));
+      await serialized(this.dir, () => fs.unlink(this.fileFor(slug)));
     } catch (err) {
       if (errorCode(err) === "ENOENT") throw new TemplateNotFoundError(slug);
       throw err;

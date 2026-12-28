@@ -45,7 +45,7 @@ nakhoda/
 │   │       ├── stateMigration.ts # One-shot removal of legacy herdr state + viewer sessions
 │   │       ├── legacyEnv.ts     # Imported first: adopts JIDOKA_* env vars as NAKHODA_* (0.2 → 0.3 rename)
 │   │       ├── legacyDataDir.ts # Moves the 0.2 data dir to its nakhoda path (symlink left behind), rewrites stored paths
-│   │       ├── templates.ts     # Role templates (frontmatter parse/validate, CRUD, default seeds)
+│   │       ├── templates.ts     # Role templates (frontmatter parse/validate, CRUD, default seeds and their updates: append to BUILT_IN_HASHES when a built-in text changes)
 │   │       ├── memory.ts        # MEMORY.md / USER.md with byte caps and serialized appends
 │   │       ├── keymap.ts        # keymap.json (UI key overrides): load/validate, atomic save, debounced fs.watch → keymap_updated
 │   │       ├── agentContext.ts  # Context assembly + tmux context files
@@ -136,7 +136,7 @@ nakhoda login-url   # Web UI login URL (contains the API token)
 nakhoda new --template reviewer --backend tmux
 nakhoda new --space Work "Triage the inbox"  # a child joins its parent's space; only the pinned Orchestrator's may name another
 nakhoda space [list] | add <name> [--color #hex] [--account NAME] [--folder DIR] | edit <space> [...] | rm <space> | move <ws|job-id|schedule-id> <space|none>
-nakhoda template list | show <slug>
+nakhoda template list | show <slug> | diff|take|dismiss <slug>   # the last three: a newer built-in version of a file the user changed
 nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> "<fact>"
 nakhoda search "<query>" [-n N]
 nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]   # symbol index of the current repo; works without the daemon
