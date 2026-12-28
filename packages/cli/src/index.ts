@@ -39,6 +39,8 @@ Usage:
                             group workspaces; a space's account pins plain \`claude\` for workspaces created in it,
                             and jobs in its folder open in it
   nakhoda adopt --workspace <id|name>... [--parent TARGET] [--request ID] | adopt --release <id|name>
+  nakhoda adopt --resume <session-id|title> [--fork] [--force] [--account NAME] [--cwd DIR] [--parent TARGET] [--request ID]
+                            open an old Claude session as a child, in its own folder and account; --fork continues a copy
                             move open workspaces under a parent (this one by default), or let one go again; their
                             process, space and account stay (another space: only under the pinned Orchestrator)
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]

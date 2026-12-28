@@ -276,6 +276,13 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   The agent hears of its parent with the next message sent through Nakhoda; one typed into the terminal itself says nothing.
   `nakhoda adopt --release <id|name>` lets a child go again. HTTP: `POST /api/adopt` with
   `{"workspaces": [...], "parent"?, "request"?}` or `{"release": "<id|name>"}`.
+- `nakhoda adopt --resume <session-id|title>` opens an old Claude session as a new child terminal, in the folder and
+  account it belongs to; both are read from its transcript, and `--account NAME` / `--cwd DIR` only narrow the search or refuse
+  a mismatch. The title must match exactly, and only one session may have it. Under the pinned Orchestrator it opens in
+  the space whose folder holds it. Refused while the session is open anywhere or belongs to a workspace or a job; `--fork`
+  continues a copy instead and leaves the original alone. `--force` goes on when Claude could not say what is open.
+  It is a child like any other (notes, `wait`), but stays open when its parent closes. HTTP: `POST /api/adopt` with
+  `{"resume": "<id|title>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited. It is a daemon-side waiter
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.

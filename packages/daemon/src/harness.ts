@@ -95,7 +95,7 @@ import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./claudeBackground.js";
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
-import { describeSessions, findClaudeSessions, hasConversation } from "./claudeSessions.js";
+import { describeSessions, findClaudeSessions, hasConversation, storedSessions, type StoredSession } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertDirectory, assertWorkdirsExist, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, normalizeWorkdir, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, mayBeUnder, settingsForSpace } from "./spaces.js";
@@ -1073,12 +1073,13 @@ export class NakhodaHarness {
     ws: Pick<Workspace, "id" | "name" | "engine" | "herdr" | "claudeBg" | "crewId" | "jobId" | "parentId">,
     contextFile: string,
     promptFile?: string,
-    resumeSessionId?: string
+    resumeSessionId?: string,
+    fork = false
   ): Promise<string[]> {
     // Attached terminals keep running elsewhere: detaching ends the pane, so the user can reattach.
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
     if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
-    const resume = resumeSessionId ? [`--resume=${resumeSessionId}`] : [];
+    const resume = resumeSessionId ? [`--resume=${resumeSessionId}`, ...(fork ? ["--fork-session"] : [])] : [];
     return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile, resume, promptFile));
   }
 
@@ -1754,6 +1755,8 @@ export class NakhodaHarness {
     round?: RoundStart;
     /** Claude session to continue; the caller checked that it exists for this engine and cwd. */
     resumeSessionId?: string;
+    /** Continue a copy of that session; Claude reports the copy's id once it runs. */
+    forkSession?: boolean;
     /** Workspace this one takes the place of; it does not count against the parent's child limit. */
     replaces?: string;
     /** Schedule this workspace runs for. */
@@ -1850,7 +1853,7 @@ export class NakhodaHarness {
       jobId: opts.jobId,
       ...(request ? { requestId: request.id } : {}),
       ...(source ? { source } : {}),
-      ...(opts.resumeSessionId ? { sessionId: opts.resumeSessionId } : {}),
+      ...(opts.resumeSessionId && !opts.forkSession ? { sessionId: opts.resumeSessionId } : {}),
       parentId: parent?.id ?? null,
       ...(parent && opts.notifyParent === false ? { notifyParent: false } : {}),
       ...(parent && opts.outliveParent ? { outliveParent: true } : {}),
@@ -1890,7 +1893,7 @@ export class NakhodaHarness {
       const promptFile = promptAsArg && prompt ? await this.contextFiles.write(`${id}-prompt`, prompt) : undefined;
       try {
         await this.paneMarkers.reset(id);
-        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile, promptFile, opts.resumeSessionId));
+        const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile, promptFile, opts.resumeSessionId, opts.forkSession));
         // The agent starts on its prompt at once, so the checkpoint cannot wait until the workspace is listed.
         if (promptAsArg && checkpointLabel) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
         await timed("tmuxSession", () =>
@@ -3049,11 +3052,9 @@ export class NakhodaHarness {
    * space and account stay as they are, and nothing is sent to them.
    */
   adoptWorkspaces(opts: { workspaces: string[]; parent?: string; request?: string }): Workspace[] {
-    const parentRef = opts.parent ?? this.orchestrator()?.id;
-    if (!parentRef) throw new ValidationError("No Orchestrator is pinned; pin one, or name a parent with --parent");
     if (opts.workspaces.length === 0) throw new ValidationError("At least one workspace is required");
     const request = opts.request ? this.requests.requireOpen(opts.request) : undefined;
-    const parent = this.requireWorkspace(parentRef);
+    const parent = this.adoptingParent(opts.parent);
     const adopted = [...new Set(opts.workspaces.map((ref) => this.requireWorkspace(ref)))];
     for (const ws of adopted) this.assertAdoptable(ws, parent, request);
     for (const ws of adopted) {
@@ -3075,11 +3076,92 @@ export class NakhodaHarness {
     return adopted;
   }
 
+  private adoptingParent(ref: string | undefined): Workspace {
+    const parentRef = ref ?? this.orchestrator()?.id;
+    if (!parentRef) throw new ValidationError("No Orchestrator is pinned; pin one, or name a parent with --parent");
+    const parent = this.requireWorkspace(parentRef);
+    if (!acceptsNotes(parent)) throw new ValidationError(`Parent workspace cannot receive notes: ${parent.name}`);
+    return parent;
+  }
+
+  /** Opens an old Claude session, named by id or title, as a child: in its own folder and account, or as a copy with `fork`. */
+  async adoptOldSession(opts: { resume: string; fork?: boolean; force?: boolean; account?: string; cwd?: string; parent?: string; request?: string }): Promise<Workspace> {
+    const parent = this.adoptingParent(opts.parent);
+    const session = await this.findStoredSession(opts);
+    // The copy gets an id of its own, so it does not matter who has the original open.
+    if (!opts.fork) await this.assertNotRunning(session, opts.force === true);
+    // Only the pinned Orchestrator has children outside its own space.
+    const space = this.isOrchestrator(parent.id) ? await this.spaces.forFolder(session.cwd) : null;
+    // No await from here to the claim.
+    if (!opts.fork) this.claimStored(session.id);
+    try {
+      return await this.createWorkspace({
+        engine: backgroundEngine(session.account),
+        backend: "tmux",
+        name: session.title ?? `session-${session.id.slice(0, 8)}`,
+        cwd: session.cwd,
+        resumeSessionId: session.id,
+        forkSession: opts.fork,
+        parent: parent.id,
+        outliveParent: true,
+        request: opts.request,
+        ...(space ? { space: space.id } : {}),
+      });
+    } finally {
+      if (!opts.fork) this.resuming.delete(session.id);
+    }
+  }
+
+  /** The one session `ref` names among the accounts' transcripts, or a refusal: Claude finds it only from its own folder and account. */
+  private async findStoredSession({ resume, account, cwd }: { resume: string; account?: string; cwd?: string }): Promise<StoredSession & { account: string; cwd: string }> {
+    const accounts = await this.backgroundAccounts();
+    if (account !== undefined && !accounts.includes(account)) throw new ValidationError("account must be a discovered Claude account");
+    const all = (await Promise.all(accounts.map(async (a) => (await storedSessions(backgroundEngine(a), resume)).map((s) => ({ ...s, account: a }))))).flat();
+    const found = account === undefined ? all : all.filter((s) => s.account === account);
+    if (found.length === 0) {
+      if (all.length > 0) throw new ValidationError(`That Claude session belongs to account ${all[0].account}, not ${account}`);
+      throw new ValidationError(`No Claude session "${resume}" in ${account ? `account ${account}` : "any account"}`);
+    }
+    if (found.length > 1) {
+      const ids = found.slice(0, 5).map((s) => `${s.id} (${s.account})`).join(", ");
+      throw new ValidationError(`${found.length} Claude sessions match: ${ids}; name one by its id, and --account when the id is the same`);
+    }
+    const [session] = found;
+    if (!session.cwd) throw new ValidationError("The session's transcript does not name the folder it lies under, so Claude could not find it again");
+    await assertDirectory(session.cwd, "The session's folder");
+    if (cwd !== undefined) {
+      const asked = await this.existingFolder(cwd, "The folder (--cwd)");
+      if ((await fs.realpath(asked)) !== (await fs.realpath(session.cwd))) throw new ValidationError(`That Claude session belongs to ${session.cwd}, not ${asked}`);
+    }
+    return { ...session, cwd: session.cwd };
+  }
+
+  private async assertNotRunning({ id, account }: { id: string; account: string }, force: boolean): Promise<void> {
+    const listed = await this.listSessions(account, { fresh: true }).catch((err: unknown) => {
+      logEvent("warn", "claude_bg", "list_failed", { account, error: errorMessage(err) });
+      return undefined;
+    });
+    if (!listed && !force) throw new ValidationError("Could not check whether that Claude session is open elsewhere; --force adopts it anyway");
+    if (listed?.running.has(id)) {
+      throw new ValidationError("That Claude session is open in a terminal or in the background; close it there first, or adopt a copy with --fork");
+    }
+  }
+
+  /** The claim of claimSession for a session no workspace has: one that has it is the one to adopt. */
+  private claimStored(id: string): void {
+    const { workspaces, jobs } = this.store.getState();
+    const holder = workspaces.find((w) => this.recordedSession(w) === id || w.sessionId === id);
+    if (holder) throw new ValidationError(`That Claude session is in "${workspaceLabel(holder)}"; adopt it with: nakhoda adopt --workspace ${holder.id}`);
+    const job = jobs.find((j) => j.session?.id === id);
+    if (job) throw new ValidationError(`That Claude session belongs to job ${job.id}, whose next round continues it; adopt a copy with --fork`);
+    if (this.resuming.has(id)) throw new ValidationError("Another workspace is resuming that Claude session");
+    this.resuming.add(id);
+  }
+
   private assertAdoptable(ws: Workspace, parent: Workspace, request: WorkRequest | undefined): void {
     if (ws.engine === "shell") throw new ValidationError(`${ws.name} is a plain shell; only an agent can have a parent`);
     if (ws.claudeBg) throw new ValidationError(`${ws.name} only shows a background session, which cannot report to a parent`);
     if (this.isOrchestrator(ws.id)) throw new ValidationError(`${ws.name} is the pinned Orchestrator, which stands on its own`);
-    if (!acceptsNotes(parent)) throw new ValidationError(`Parent workspace cannot receive notes: ${parent.name}`);
     if (ws.parentId && ws.parentId !== parent.id) {
       const current = this.findWorkspace(ws.parentId);
       throw new ValidationError(`${ws.name} works under ${current ? workspaceLabel(current) : ws.parentId}; release it first: nakhoda adopt --release ${ws.id}`);
@@ -3711,7 +3793,7 @@ export class NakhodaHarness {
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
     // Bounds the report header so the 16 KiB result cap always has room.
     if (opts.title.length > MAX_JOB_TITLE_CHARS) throw new ValidationError(`Job title exceeds ${MAX_JOB_TITLE_CHARS} characters`);
-    if (opts.cwd) opts = { ...opts, cwd: await this.jobFolder(opts.cwd) };
+    if (opts.cwd) opts = { ...opts, cwd: await this.existingFolder(opts.cwd, "The job's folder") };
     const cwd = opts.cwd || member.defaultCwd;
     // Every await comes before the look at what the crew member already has, or two adds could both pass it.
     const noRepo = opts.worktree === true && !(await gitTopLevel(cwd));
@@ -3775,10 +3857,10 @@ export class NakhodaHarness {
     return job;
   }
 
-  private async jobFolder(cwd: string): Promise<string> {
+  private async existingFolder(cwd: string, what: string): Promise<string> {
     const folder = normalizeWorkdir(cwd);
-    if (!folder) throw new ValidationError("The job's folder (--cwd) must be an absolute path");
-    await assertDirectory(folder, "The job's folder");
+    if (!folder) throw new ValidationError(`${what} must be an absolute path`);
+    await assertDirectory(folder, what);
     return folder;
   }
 
