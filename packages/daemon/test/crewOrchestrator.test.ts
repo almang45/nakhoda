@@ -455,6 +455,33 @@ describe("a crew member as the Orchestrator", () => {
       expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBe(ws.id);
     });
 
+    it.each(["itself", "with a child that closes first"])("a job that starts while the old one closes, %s, goes to the next one", async (how) => {
+      const old = await lead();
+      const first = how === "itself" ? old : await create({ name: "doomed", parent: old.id });
+      const job = await waiting(old);
+      const released = await harness.addJob({ title: "U", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: old.id });
+      harness.releaseWorkspace(released.workspaceId!);
+      const contexts = (harness as unknown as { contextFiles: { remove(id: string): Promise<void> } }).contextFiles;
+      vi.spyOn(contexts, "remove").mockImplementation(async (id) => {
+        if (id === first.id && !job.workspaceId) await harness.startJob(job.id);
+      });
+      await harness.removeWorkspace(old.id);
+      const ws = harness.findWorkspace(job.workspaceId!)!;
+      expect(ws.parentId).toBeNull();
+      const next = await harness.startOrchestrator(nova.id);
+      expect([ws.parentId, job.parentId]).toEqual([next.id, next.id]);
+      expect(harness.findWorkspace(released.workspaceId!)?.parentId).toBeNull();
+    });
+
+    it("a job that its open parent has no room for stays without one", async () => {
+      vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+      const old = await lead();
+      await create({ name: "kid", parent: old.id });
+      const job = await waiting(old);
+      await harness.startJob(job.id);
+      expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+    });
+
     it("an agent that is still starting goes along to one that has all its children already", async () => {
       vi.stubEnv("NAKHODA_MAX_CHILDREN", "3");
       const closed = await lead();

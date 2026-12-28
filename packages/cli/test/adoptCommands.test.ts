@@ -2,8 +2,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runAdopt } from "../src/adoptCommands.js";
 
-function run(argv: string[], from?: string) {
-  const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => [{ id: "ws-1", name: "mine", parentId: "ws-9" }]);
+function run(argv: string[], from?: string, parentId: string | null = "ws-9") {
+  const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => [{ id: "ws-1", name: "mine", parentId }]);
   const lines: string[] = [];
   const io = { log: (l: string) => lines.push(l), error: (l: string) => lines.push(l) };
   return { call, lines, done: runAdopt(["adopt", ...argv], from, call, io) };
@@ -31,6 +31,12 @@ describe("nakhoda adopt", () => {
     const full = run(["--resume", "x", "--fork", "--force", "--account", "work", "--cwd", "some/dir", "--parent", "lead", "--request", "req-1"], "ws-9");
     await full.done;
     expect(full.call).toHaveBeenCalledWith("adopt", { resume: "x", fork: true, force: true, account: "work", cwd: path.resolve("some/dir"), parent: "lead", request: "req-1", fromWorkspace: "ws-9" });
+  });
+
+  it("says that a session was opened without a parent", async () => {
+    const { lines, done } = run(["--resume", "x"], "ws-9", null);
+    await done;
+    expect(lines).toEqual([expect.stringContaining("Opened mine (ws-1) without a parent")]);
   });
 
   it("takes a background session over", async () => {
