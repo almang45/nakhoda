@@ -466,7 +466,8 @@ export class NakhodaHarness {
       () => this.store.getState().schedules,
       async (sched) => {
         await this.triggerSchedule(sched.id);
-      }
+      },
+      () => this.emitSchedules()
     );
     this.hierarchy = new AgentHierarchy({
       workspaces: () => this.store.getState().workspaces,

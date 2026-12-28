@@ -214,7 +214,7 @@ describe("PromptScheduler", () => {
       sched({ id: "b", enabled: false }),
       sched({ id: "c", cron: "5 * * * *" }),
     ];
-    const scheduler = new PromptScheduler(() => schedules, onTrigger);
+    const scheduler = new PromptScheduler(() => schedules, onTrigger, vi.fn());
     scheduler.start();
 
     // Four 15s ticks inside the same minute fire only once.
@@ -232,7 +232,7 @@ describe("PromptScheduler", () => {
 
   it("is idempotent on start and stops cleanly", async () => {
     const onTrigger = vi.fn().mockResolvedValue(undefined);
-    const scheduler = new PromptScheduler(() => [sched({})], onTrigger);
+    const scheduler = new PromptScheduler(() => [sched({})], onTrigger, vi.fn());
     scheduler.start();
     scheduler.start();
     await vi.advanceTimersByTimeAsync(15_000);
@@ -252,7 +252,8 @@ describe("PromptScheduler", () => {
       .mockResolvedValue(undefined);
     const scheduler = new PromptScheduler(
       () => [sched({ id: "a" }), sched({ id: "b" })],
-      onTrigger
+      onTrigger,
+      vi.fn()
     );
     scheduler.start();
     await vi.advanceTimersByTimeAsync(15_000);
@@ -268,7 +269,8 @@ describe("PromptScheduler", () => {
     const onTrigger = vi.fn().mockResolvedValue(undefined);
     const scheduler = new PromptScheduler(
       () => [sched({ id: "bad", cron: "5- * * * *" }), sched({ id: "good" })],
-      onTrigger
+      onTrigger,
+      vi.fn()
     );
     scheduler.start();
     await vi.advanceTimersByTimeAsync(15_000);
@@ -278,5 +280,77 @@ describe("PromptScheduler", () => {
       expect.objectContaining({ event: "invalid_stored_cron", scheduleId: "bad" }),
     ]);
     scheduler.stop();
+  });
+
+  describe("missed slots", () => {
+    const nine = at(2025, 1, 1, 9).getTime();
+    const tomorrow = at(2025, 1, 2, 9).getTime();
+    /** A trigger that uses the slot, as the harness does. */
+    const run = () =>
+      vi.fn(async (s: ScheduledPrompt) => {
+        s.lastRunAt = Date.now();
+        s.nextRunAt = nextCronRun(s.cron);
+      });
+
+    it("shows the next slot at once when one passed while the daemon was off, without running it late", async () => {
+      vi.setSystemTime(at(2025, 1, 1, 12));
+      const onTrigger = run();
+      const onAdvanced = vi.fn();
+      const missed = sched({ cron: "0 9 * * *", nextRunAt: nine });
+      const ahead = sched({ id: "ahead", cron: "0 9 * * *", nextRunAt: tomorrow + 1 });
+      const paused = sched({ id: "paused", enabled: false, nextRunAt: nine });
+      const scheduler = new PromptScheduler(() => [missed, ahead, paused], onTrigger, onAdvanced);
+      scheduler.start();
+      expect(missed.nextRunAt).toBe(tomorrow);
+      expect([ahead.nextRunAt, paused.nextRunAt]).toEqual([tomorrow + 1, nine]);
+      expect(onAdvanced).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(onTrigger).not.toHaveBeenCalled();
+      expect(onAdvanced).toHaveBeenCalledTimes(1);
+      scheduler.stop();
+    });
+
+    it("moves on after a sleep over the slot, and runs the next one once", async () => {
+      vi.setSystemTime(at(2025, 1, 1, 8, 50));
+      const onTrigger = run();
+      const onAdvanced = vi.fn();
+      const s = sched({ cron: "0 9 * * *", nextRunAt: nine });
+      const scheduler = new PromptScheduler(() => [s], onTrigger, onAdvanced);
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(15_000);
+      // Timers stand still while the machine sleeps; only the clock moves.
+      vi.setSystemTime(at(2025, 1, 1, 11, 3));
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(s.nextRunAt).toBe(tomorrow);
+      expect(onTrigger).not.toHaveBeenCalled();
+      expect(onAdvanced).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(at(2025, 1, 2, 8, 59));
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(onTrigger).toHaveBeenCalledTimes(1);
+      expect(s.nextRunAt).toBe(at(2025, 1, 3, 9).getTime());
+      expect(onAdvanced).toHaveBeenCalledTimes(1);
+      scheduler.stop();
+    });
+
+    it("runs a slot once when the daemon restarts within its minute, whether it ran before or not", async () => {
+      vi.setSystemTime(nine + 20_000);
+      const onTrigger = run();
+      const ran = sched({ id: "ran", cron: "0 9 * * *", lastRunAt: nine + 5_000, nextRunAt: tomorrow });
+      const waiting = sched({ id: "waiting", cron: "0 9 * * *", lastRunAt: nine - 86_400_000, nextRunAt: nine });
+      const scheduler = new PromptScheduler(() => [ran, waiting], onTrigger, vi.fn());
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(onTrigger.mock.calls.map(([s]) => s.id)).toEqual(["waiting"]);
+      scheduler.stop();
+    });
+
+    it("clears the time of an invalid stored cron, which can never fire", () => {
+      const bad = sched({ cron: "5- * * * *", nextRunAt: 1 });
+      const scheduler = new PromptScheduler(() => [bad], run(), vi.fn());
+      scheduler.start();
+      expect(bad.nextRunAt).toBeUndefined();
+      scheduler.stop();
+    });
   });
 });

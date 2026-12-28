@@ -261,6 +261,19 @@ describe("NakhodaHarness", () => {
       await harness.init();
       expect(harness.findWorkspace(ws.id)?.messages.map((m) => m.id)).toEqual(["m3", "m4", "m5"]);
     });
+
+    it("shows the next slot of a schedule that missed one while the daemon was off, and does not run it", async () => {
+      harness.addSchedule({ name: "nightly", cron: "0 3 1 1 *", prompt: "p", engine: "claude" });
+      await restart((s) => {
+        s.schedules[0].nextRunAt = 1;
+      });
+      events.length = 0;
+      await harness.init();
+      const [sched] = harness.store.getState().schedules;
+      expect(sched.nextRunAt).toBeGreaterThan(Date.now());
+      expect(sched.lastRunAt).toBeUndefined();
+      expect(eventsOf("schedules_updated")).toHaveLength(1);
+    });
   });
 
   describe("external terminal sync", () => {
