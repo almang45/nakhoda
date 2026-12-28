@@ -68,6 +68,9 @@ describe("runJobCommand parent", () => {
     const { call, done } = run(["job", "add", "T", "--space", "Work"]);
     await done;
     expect(call).toHaveBeenCalledWith("job.add", expect.objectContaining({ space: "Work" }));
+    const none = run(["job", "add", "T", "--space", "none"]);
+    await none.done;
+    expect(none.call).toHaveBeenCalledWith("job.add", expect.objectContaining({ space: null }));
     await expect(run(["job", "add", "T", "--space", "--worktree"]).done).rejects.toThrow("--space needs a space");
   });
 

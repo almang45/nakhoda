@@ -39,7 +39,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
   - **Infra Chip**: Live `kubectl` context/namespace + `gcloud` project indicator that flashes **red** on prod (`prod`/`prd`/`production`, excluding `nonprod`/`preprod`), with one-click switcher.
   - **Ops Drawer**: Git `.claude/worktrees` + Nakhoda `.nakhoda/worktrees` board, Claude background jobs, and bots (`launchd` jobs on macOS, systemd user units on Linux).
 - **Inter-Agent Control Socket & CLI**: Unix domain socket (mode `0600`, see [Data & socket paths](#data--socket-paths)) so every agent can spawn, message, read, and coordinate sibling agents.
-- **Parent/Child Agents**: agents spawned from inside a workspace become its children (hidden in the sidebar behind a count and status summary on the parent's row; click it to show them). Children `report` to their parent, the parent gets a tagged note when a child is blocked/done/errored/exits, `wait --children any|all` blocks daemon-side, and killing a parent kills its subtree.
+- **Parent/Child Agents**: agents spawned from inside a workspace become its children (hidden in the sidebar behind a count and status summary on the parent's row; click it to show them). A crew job is listed, there too, only while it waits for you (blocked, a question or an approval) or has an error you have not seen; finished ones are in **Requests**, and **Crew jobs** above the list shows them all. Children `report` to their parent, the parent gets a tagged note when a child is blocked/done/errored/exits, `wait --children any|all` blocks daemon-side, and killing a parent kills its subtree.
 
 ## Quick Start
 
@@ -227,7 +227,7 @@ node packages/cli/dist/index.js list                          # grouped by space
 
 Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space until that parent closes, then stays there; asked for from another space, or moved out of its parent's, it stays in its own and still reports back; it is top-level there unless its parent is the pinned Orchestrator. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
 
-**Folders.** A space can have one folder. A new job without `--space` opens in the space whose folder holds the job's folder (`--cwd`), and in its parent's space when none does. The deepest folder wins, links are followed, and an explicit `--space` always wins. A folder that cannot be read (an unmounted volume) is skipped. The Orchestrator is told the spaces and their folders. An older Nakhoda drops the folders when it saves.
+**Folders.** A space can have one folder. A new job without `--space` opens in the space whose folder holds the job's folder (`--cwd`), and in its parent's space when none does. The deepest folder wins, links are followed, and an explicit `--space` always wins; `--space none` (HTTP: `"space": null`) opens the job in no space. In the New Job form these are **By its folder** and **No space**. A folder that cannot be read (an unmounted volume) is skipped. The Orchestrator is told the spaces and their folders. An older Nakhoda drops the folders when it saves.
 
 A child lives in its parent's space. Only the pinned Orchestrator has children in other spaces: `new --parent <orchestrator> --space X`, its jobs in another space, and workspaces moved under it stay in their own space, where the sidebar lists them with a mark. Each of them can be moved on its own, and stays when the Orchestrator moves. When the Orchestrator is unpinned they stand on their own; when another workspace is pinned they go to that one as far as it has room. An older Nakhoda moves them to the Orchestrator's space on its next start.
 
@@ -270,8 +270,9 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   `--parent <target>`; from outside a workspace, the pinned Orchestrator. In the web UI right-click one: **Move under the
   Orchestrator** / **Release from the Orchestrator**. Their process, history, space and account stay, no turn starts, and
   they stay open when the parent or their request (`--request ID`) closes. All move or none does. Refused: a plain shell, an
-  attached background session, the pinned Orchestrator, one that has another parent, and one in another space unless the
-  parent is the pinned Orchestrator. They do not count against `NAKHODA_MAX_CHILDREN`, and their parent gets no note when
+  attached background session, the pinned Orchestrator, one that has another parent, one in another space unless the
+  parent is the pinned Orchestrator, and `--request` for an agent that the parent started itself: that one closes with its
+  request, so release it first. A crew job's workspace stays a child like the parent's other jobs: it counts, and `wait` waits for it. The others do not count against `NAKHODA_MAX_CHILDREN`, and their parent gets no note when
   a turn is done (blocked, error, exit and `nakhoda report` do reach it), so `wait --children` skips them.
   The agent hears of its parent with the next message sent through Nakhoda; one typed into the terminal itself says nothing.
   `nakhoda adopt --release <id|name>` lets a child go again. HTTP: `POST /api/adopt` with

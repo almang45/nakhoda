@@ -13,7 +13,7 @@ interface CommandIo {
 /** `job add` created the job but it is not running: queued (every profile over cap), or refused for its space. */
 export const EXIT_JOB_QUEUED = 75;
 
-const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--cwd DIR] [--worktree] [--parent TARGET | --no-parent] [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  --cwd DIR: the job's folder (default: this one); without --space the job opens in the space whose folder holds it, else in its parent's\n  --request ID where the crew member already has a job: the work becomes that job's next round, in the same session, folder and worktree\n  without --request that is refused; for other work run `nakhoda request new` first\n  exit 75: job created but not running (all profiles over cap, or no engine allowed in its space); run it later with `nakhoda job start <job-id>`";
+const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--cwd DIR] [--worktree] [--parent TARGET | --no-parent] [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  --cwd DIR: the job's folder (default: this one); without --space the job opens in the space whose folder holds it, else in its parent's; --space none: in no space\n  --request ID where the crew member already has a job: the work becomes that job's next round, in the same session, folder and worktree\n  without --request that is refused; for other work run `nakhoda request new` first\n  exit 75: job created but not running (all profiles over cap, or no engine allowed in its space); run it later with `nakhoda job start <job-id>`";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
 const APPROVE_USAGE = "Usage: nakhoda job approve <job-id>\n  accepts the result of a job in review; do this before `nakhoda request done`";
 const START_USAGE = "Usage: nakhoda job start <job-id> [--fresh]\n  runs a queued or failed job, or a follow-up that could not start\n  --fresh: in a new session with the task, the last result and the pending feedback, for a session that cannot go on (e.g. \"prompt is too long\")";
@@ -43,7 +43,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   let crewId: string | undefined;
   let worktree = false;
   let parent: string | undefined;
-  let space: string | undefined;
+  let space: string | null | undefined;
   let noParent = false;
   let parentImplicit = false;
   const work: Record<string, unknown> = {};
@@ -58,6 +58,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
     } else if (rest[i] === "--space") {
       space = rest[++i];
       if (!space || space.startsWith("-")) throw new Error(`--space needs a space\n${JOB_USAGE}`);
+      if (space === "none") space = null;
     } else if (rest[i] === "--cwd") {
       const dir = rest[++i];
       if (!dir || dir.startsWith("-")) throw new Error(`--cwd needs a folder\n${JOB_USAGE}`);

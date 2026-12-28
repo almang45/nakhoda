@@ -131,9 +131,10 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
   });
 
   it("refuses work for a crew member whose job is running or queued, and leaves that job alone", async () => {
-    const [first, second] = await Promise.allSettled([add(), add({ title: "Too soon" })]);
-    expect(first.status).toBe("fulfilled");
-    expect(second).toMatchObject({ status: "rejected", reason: { message: expect.stringMatching(/still running/) } });
+    // Either may win: each looks its folder up on disk first.
+    const both = await Promise.allSettled([add(), add({ title: "Too soon" })]);
+    expect(both.map((r) => r.status).sort((a, b) => a.localeCompare(b))).toEqual(["fulfilled", "rejected"]);
+    expect(both.find((r) => r.status === "rejected")).toMatchObject({ status: "rejected", reason: { message: expect.stringMatching(/still running/) } });
     const other = rt.harness.requests.create({ title: "queued" });
     const queued = await add({ request: other.id, autoStart: false });
     await expect(add({ request: other.id })).rejects.toThrow(`nakhoda job start ${queued.id}`);

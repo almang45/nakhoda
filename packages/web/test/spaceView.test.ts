@@ -7,6 +7,7 @@ import {
   filterForDigit,
   groupRowsBySpace,
   isQuietCrewJob,
+  needsYou,
   isSpaceFilter,
   loadCollapsedSpaces,
   loadExpandedTrees,
@@ -103,7 +104,8 @@ describe("filter persistence", () => {
 describe("sidebar folding and crew jobs", () => {
   it("treats a crew job as quiet unless it waits on a decision", () => {
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done" }))).toBe(true);
-    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done", unread: 1 }))).toBe(false);
+    expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "done", unread: 1 }))).toBe(true);
+    expect(needsYou(ws("plain", { unread: 1 }))).toBe(true);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", status: "blocked" }))).toBe(false);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", needsAttention: true }))).toBe(false);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", pendingApprovals: [{ id: "p" } as never] }))).toBe(false);

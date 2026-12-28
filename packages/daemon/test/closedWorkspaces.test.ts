@@ -703,13 +703,15 @@ describe("reopening closed workspaces", () => {
     ]);
   });
 
-  it("says that it left its space with its parent, not that the space was deleted", async () => {
-    await harness.spaces.create({ name: "Work" });
+  it("keeps its space and leaves its parent when that is in another one now", async () => {
+    const work = await harness.spaces.create({ name: "Work" });
     const top = await open(S1, { name: "top", space: "Work" });
     const kid = await open(S2, { parent: top.id });
     await harness.removeWorkspace(kid.id);
     top.spaceId = null;
-    expect((await harness.reopenWorkspace(kid.id)).warnings).toEqual([expect.stringMatching(/parent is in no space now/)]);
+    const back = await harness.reopenWorkspace(kid.id);
+    expect(back.workspace).toMatchObject({ parentId: null, spaceId: work.id });
+    expect(back.warnings).toEqual([expect.stringMatching(/no parent now: top is in another space/)]);
   });
 
   it("keeps the chat file while the state on disk still lists the closed workspace", async () => {

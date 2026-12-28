@@ -81,7 +81,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { ADOPTED_POINTER, AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit } from "./engineSpaces.js";
@@ -2914,20 +2914,16 @@ export class NakhodaHarness {
     if (record.parentId) {
       try {
         const parent = record.adopted ? this.hierarchy.resolveAdopter(record.parentId, ws) : this.hierarchy.resolveParent(record.parentId);
-        // The user put it in its space, so it leaves that for no parent.
-        if (record.adopted && !this.fitsUnder(parent, ws.spaceId)) throw new HierarchyError(`${parent.name} is in another space`);
+        // It leaves its space for no parent: its account may be limited to it.
+        if (!this.fitsUnder(parent, ws.spaceId)) throw new HierarchyError(`${parent.name} is in another space`);
         ws.parentId = parent.id;
-        if (!this.fitsUnder(parent, ws.spaceId)) ws.spaceId = parent.spaceId ?? null;
       } catch (err) {
         if (!(err instanceof HierarchyError)) throw err;
         logEvent("info", "harness", "reopened_without_parent", { workspaceId: ws.id, error: err.message });
         lost.push(err instanceof ParentGoneError ? "Its parent is closed, so it has none" : `It has no parent now: ${err.message}`);
       }
     }
-    if (record.spaceId && ws.spaceId !== record.spaceId) {
-      const none = this.spaceById(record.spaceId) ? "Its parent is in no space now, so it is in none either" : "Its space was deleted, so it is in none";
-      lost.push(ws.spaceId ? "It is in the space of its parent now" : none);
-    }
+    if (record.spaceId && !ws.spaceId) lost.push("Its space was deleted, so it is in none");
     if (record.crewId && !crew.some((c) => c.id === record.crewId)) {
       ws.crewId = undefined;
       lost.push("Its crew member was removed, so it has none");
@@ -3059,7 +3055,8 @@ export class NakhodaHarness {
     for (const ws of adopted) {
       if (ws.parentId !== parent.id) {
         ws.parentId = parent.id;
-        ws.adopted = true;
+        // A job's workspace is no chat of the user's: its parent waits for it like for its other jobs.
+        ws.adopted = ws.jobId ? undefined : true;
         ws.outliveParent = true;
         ws.notifyParent = undefined;
         // A chat gets its changed context with the next message anyway.
@@ -3085,6 +3082,9 @@ export class NakhodaHarness {
       throw new ValidationError(`${ws.name} works under ${current ? workspaceLabel(current) : ws.parentId}; release it first: nakhoda adopt --release ${ws.id}`);
     }
     if (request && ws.jobId) throw new ValidationError(`${ws.name} runs job ${ws.jobId}, which has its own request`);
+    if (request && ws.parentId && !ws.adopted) {
+      throw new ValidationError(`${ws.name} was started by ${parent.name}, so it would close with the request. To keep it open, release it first: nakhoda adopt --release ${ws.id}`);
+    }
     this.hierarchy.resolveAdopter(parent.id, ws);
     if (!this.fitsUnder(parent, ws.spaceId)) {
       throw new ValidationError(`${ws.name} is in another space than ${parent.name}; only the pinned Orchestrator has children in other spaces`);
@@ -3293,8 +3293,9 @@ export class NakhodaHarness {
       const ws = this.findWorkspace(id);
       const blocked = ws?.status === "blocked";
       if (blocked) changed = undefined;
-      const untold = plain && !blocked && ws?.parentUntold === true;
-      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${ADOPTED_POINTER} ` : ""}`;
+      // Its parent may have closed or been unpinned since.
+      const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
+      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws)} ` : ""}`;
       const sent = await this.tmux.sendText(sessionName, lead + text, true);
       if (untold && sent !== false) ws.parentUntold = undefined;
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
@@ -3704,18 +3705,24 @@ export class NakhodaHarness {
     request?: string;
     /** Defaults to the request's source, then the parent's. */
     source?: WorkSource;
-    /** Space id or name; by default the one whose folder holds the job's, else the parent's. A parent elsewhere still gets the result. */
-    space?: string;
+    /** Space id or name, null for none; by default the one whose folder holds the job's, else the parent's. A parent elsewhere still gets the result. */
+    space?: string | null;
   }): Promise<CrewJob> {
-    const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
-    if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
+    const memberNow = () => {
+      const found = this.store.getState().crew.find((c) => c.id === opts.crewId);
+      if (!found) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
+      return found;
+    };
+    let member = memberNow();
     // Bounds the report header so the 16 KiB result cap always has room.
     if (opts.title.length > MAX_JOB_TITLE_CHARS) throw new ValidationError(`Job title exceeds ${MAX_JOB_TITLE_CHARS} characters`);
     if (opts.cwd) opts = { ...opts, cwd: await this.jobFolder(opts.cwd) };
     const cwd = opts.cwd || member.defaultCwd;
     // Every await comes before the look at what the crew member already has, or two adds could both pass it.
     const noRepo = opts.worktree === true && !(await gitTopLevel(cwd));
-    const byFolder = opts.space ? null : await this.spaces.forFolder(cwd);
+    const byFolder = opts.space === undefined ? await this.spaces.forFolder(cwd) : null;
+    // It may have been removed meanwhile.
+    member = memberNow();
     let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
     if (opts.parent && !parent) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
@@ -3738,10 +3745,12 @@ export class NakhodaHarness {
       );
     }
     const space = this.spaces.resolveOptional(opts.space);
-    if (earlier && space && space.id !== this.jobSpace(earlier)?.id) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
+    if (earlier && opts.space !== undefined && space?.id !== this.jobSpace(earlier)?.id) {
+      throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} ${space ? `"${space.name}"` : "none"}`);
+    }
     if (earlier) return this.addRound(earlier, member, opts, parent);
     if (noRepo) throw new ValidationError(`--worktree needs a git repository, and ${cwd} is not in one; name the repo with --cwd <dir>, or leave --worktree out`);
-    const jobSpace = space ?? byFolder;
+    const spaceId = opts.space === undefined ? byFolder?.id : (space?.id ?? null);
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
@@ -3754,7 +3763,7 @@ export class NakhodaHarness {
       worktree: opts.worktree === true ? true : undefined,
       ...(request ? { requestId: request.id } : {}),
       ...(source ? { source } : {}),
-      ...(jobSpace ? { spaceId: jobSpace.id } : {}),
+      ...(spaceId === undefined ? {} : { spaceId }),
       rounds: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),

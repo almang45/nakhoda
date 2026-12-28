@@ -314,7 +314,8 @@ export const api = {
     crewId: string;
     cwd?: string;
     worktree?: boolean;
-    space?: string;
+    /** null is "No space"; without it the job's folder decides. */
+    space?: string | null;
   }) =>
     req<CrewJob>("/api/jobs", {
       method: "POST",
