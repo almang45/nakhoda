@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
+import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type CrewMember, type OpsSnapshot, type Workspace } from "@nakhoda/shared";
 import {
   ArrowDown,
   Bot,
@@ -17,6 +17,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { ChangesPanel } from "./ChangesPanel";
 import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
+import { engineLabel } from "./EngineSelect";
 import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 import { CommandButtons, useCommandList } from "./CommandList";
@@ -29,6 +30,10 @@ interface Props {
   workspace: Workspace;
   /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are cards. */
   orchestrator?: boolean;
+  /** The crew member the Orchestrator is a chat of. */
+  member?: CrewMember;
+  /** The Orchestrator's account is over its cap; `next` is the member's next engine. */
+  overCap?: OpsSnapshot["orchestratorOverCap"];
   /** The open workspaces, for the links on those cards. */
   workspaces?: Workspace[];
   onOpenWorkspace?: (id: string) => void;
@@ -87,7 +92,7 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
   );
 }
 
-export function ChatPane({ workspace, orchestrator = false, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
+export function ChatPane({ workspace, orchestrator = false, member, overCap, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
   const pane = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -207,7 +212,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Header */}
         {orchestrator ? (
-          <OrchestratorHeader workspace={workspace} workspaces={workspaces} onOpenWorkspace={onOpenWorkspace} onClose={onDelete}
+          <OrchestratorHeader workspace={workspace} workspaces={workspaces} member={member} onOpenWorkspace={onOpenWorkspace} onClose={onDelete}
             stop={stop}
             requests={requests && { waiting: requests.waiting, shown: narrow ? undefined : requestsShown, onClick: toggleRequests }}
             requestsButton={requestsButton}
@@ -247,6 +252,20 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
               )}
             </div>
           </div>
+        )}
+
+        {member && overCap?.workspaceId === workspace.id && (
+          <p role="status" className="border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
+            {engineLabel(overCap.engine)} is over its cap.{" "}
+            {overCap.next ? (
+              <>
+                The next engine of {member.name} is {engineLabel(overCap.next)}. To go on there in a new chat, which does not know this
+                conversation: <code className="font-mono">nakhoda orchestrator start --crew {member.id} --space {workspace.spaceId ?? "none"} --replace</code>
+              </>
+            ) : (
+              `No other engine of ${member.name} may run here now.`
+            )}
+          </p>
         )}
 
         {/* Transcript */}

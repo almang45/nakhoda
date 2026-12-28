@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { Workspace } from "@nakhoda/shared";
+import type { CrewMember, Workspace } from "@nakhoda/shared";
 import { Bot, FolderOpen, Inbox, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEscape } from "../escape";
 import { needYou } from "../requestText";
@@ -44,6 +44,8 @@ function TeamSummary({ team, direct, onOpen }: Readonly<{ team: Workspace[]; dir
 interface Props {
   workspace: Workspace;
   workspaces: Workspace[];
+  /** The crew member it is a chat of. */
+  member?: CrewMember;
   onOpenWorkspace?: (id: string) => void;
   onClose?: () => void;
   /** Stop, while a turn runs. */
@@ -55,7 +57,7 @@ interface Props {
   children: ReactNode;
 }
 
-export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onClose, stop, requests, requestsButton, children }: Readonly<Props>) {
+export function OrchestratorHeader({ workspace, workspaces, member, onOpenWorkspace, onClose, stop, requests, requestsButton, children }: Readonly<Props>) {
   const [open, setOpen] = useState(false);
   const menuId = useId();
   const menu = useRef<HTMLDivElement | null>(null);
@@ -78,7 +80,17 @@ export function OrchestratorHeader({ workspace, workspaces, onOpenWorkspace, onC
 
   return (
     <div className="relative flex items-center gap-2.5 border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
-      <Bot className="h-4 w-4 shrink-0 text-indigo-400" />
+      {member ? (
+        <span
+          title={member.name}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
+          style={{ backgroundColor: member.avatarColor }}
+        >
+          {member.name.slice(0, 1).toUpperCase()}
+        </span>
+      ) : (
+        <Bot className="h-4 w-4 shrink-0 text-indigo-400" />
+      )}
       <span title={workspaceLabel(workspace)} className="min-w-8 shrink-[999] truncate font-semibold text-slate-100">
         {workspaceLabel(workspace)}
       </span>

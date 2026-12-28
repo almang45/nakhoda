@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useEscape } from "../escape";
-import type { AgentEngine, CrewMember, NakhodaSettings, RoleTemplate, ScheduledPrompt, Space } from "@nakhoda/shared";
-import { FileText, Pencil, Plus, X } from "lucide-react";
+import { ORCHESTRATOR_SLUG, type AgentEngine, type CrewMember, type NakhodaSettings, type RoleTemplate, type ScheduledPrompt, type Space } from "@nakhoda/shared";
+import { Bot, FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
 import { CrewSchedules } from "./CrewSchedules";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
@@ -19,6 +19,12 @@ interface Props {
   /** Space being viewed; new entries start in it. */
   currentSpaceId?: string;
   engineSpaces?: NakhodaSettings["engineSpaces"];
+  /** The crew member the pinned Orchestrator is a chat of. */
+  orchestratorCrewId?: string;
+  /** Opens a member as the Orchestrator, or shows its chat when it is that already. */
+  onOrchestrator?: (member: CrewMember) => void;
+  /** One is being opened. */
+  orchestratorPending?: boolean;
 }
 
 const crewEngineList = (m: CrewMember): AgentEngine[] => (m.engines?.length ? m.engines : [m.engine]);
@@ -37,6 +43,9 @@ export function CrewRoster({
   spaces = [],
   currentSpaceId,
   engineSpaces,
+  orchestratorCrewId,
+  onOrchestrator,
+  orchestratorPending,
 }: Props) {
   // Without a viewed space ("All", "No space") there is nothing to compare a member's engines with.
   const viewedSpace = spaces.find((s) => s.id === currentSpaceId);
@@ -331,6 +340,15 @@ export function CrewRoster({
                     </span>
                   ))}
                 </div>
+              )}
+              {onOrchestrator && (m.templateSlug === ORCHESTRATOR_SLUG || m.id === orchestratorCrewId) && (
+                <button
+                  onClick={() => onOrchestrator(m)}
+                  disabled={orchestratorPending}
+                  className="mt-2 flex w-full items-center justify-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50"
+                >
+                  <Bot className="h-3 w-3" /> {m.id === orchestratorCrewId ? "Show the Orchestrator chat" : "Open as Orchestrator"}
+                </button>
               )}
               <CrewSchedules member={m} schedules={schedules} />
             </div>

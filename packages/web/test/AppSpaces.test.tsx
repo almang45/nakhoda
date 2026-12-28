@@ -14,6 +14,7 @@ vi.mock("../src/api", () => ({
     createWorkspace: vi.fn(async (p: { space?: string }) => ({ id: "ws-new", name: "new", spaceId: p.space ?? null })),
     moveWorkspaceToSpace: vi.fn(async () => []),
     setOrchestrator: vi.fn(async () => ({})),
+    startOrchestrator: vi.fn(async () => ({ id: "ws-nova", name: "Nova" })),
     createSpace: vi.fn(),
     updateSpace: vi.fn(),
     deleteSpace: vi.fn(),
@@ -35,7 +36,11 @@ vi.mock("../src/components/TopOpsBar", () => ({
   workspaceAccount: () => null,
 }));
 vi.mock("../src/components/OpsDrawer", () => ({ OpsDrawer: () => null }));
-vi.mock("../src/components/CrewRoster", () => ({ CrewRoster: () => null }));
+vi.mock("../src/components/CrewRoster", () => ({
+  CrewRoster: ({ onOrchestrator }: { onOrchestrator: (m: { id: string; name: string }) => void }) => (
+    <button onClick={() => onOrchestrator({ id: "crew-1", name: "Nova" })}>start nova</button>
+  ),
+}));
 vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: () => null }));
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
@@ -127,6 +132,34 @@ describe("App after a daemon restart", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("App crew Orchestrator", () => {
+  const start = () => {
+    render(<App />);
+    const old = ws("ws-old", { name: "lead", crewId: "crew-9" });
+    FakeSocket.last?.emit({ ...snapshot([old, ws("ws-mine", { crewId: "crew-1" })], []), ops: { accountGuard: { availableAccounts: [], defaultAccount: null }, disabledMods: [], orchestrator: { workspaceId: "ws-old" } } } as never);
+    fireEvent.click(screen.getByRole("button", { name: /Requests/ }));
+    fireEvent.click(screen.getByRole("button", { name: "start nova" }));
+  };
+
+  it("replaces the pinned one only after the user agrees", async () => {
+    vi.mocked(api.startOrchestrator).mockRejectedValueOnce(Object.assign(new Error("lead is the pinned Orchestrator."), { code: "orchestrator_replace" }));
+    start();
+    const dialog = await screen.findByRole("alertdialog", { name: "Replace the Orchestrator with Nova?" });
+    expect(dialog.textContent).toContain("lead is the pinned Orchestrator.");
+    expect(api.startOrchestrator).toHaveBeenCalledExactlyOnceWith("crew-1", undefined, false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Replace it" }));
+    await waitFor(() => expect(api.startOrchestrator).toHaveBeenLastCalledWith("crew-1", undefined, true));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("shows any other refusal", async () => {
+    vi.mocked(api.startOrchestrator).mockRejectedValueOnce(new Error("all profiles over cap"));
+    start();
+    expect(await screen.findByText("all profiles over cap")).toBeDefined();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 });
 
