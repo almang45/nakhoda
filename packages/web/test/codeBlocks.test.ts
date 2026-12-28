@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderMarkdown } from "../src/markdown";
 
@@ -113,4 +114,10 @@ describe("the Copy button of a code block", () => {
     expect(show('<div class="code-bar"><button>Copy</button></div>')).toHaveLength(0);
     expect(document.querySelector("[class]")).toBeNull();
   });
+});
+
+it("keeps the Copy strip below later controls, such as New messages and the buttons of a plan", () => {
+  const strip = /^\.code-bar \{[^}]*\}/m.exec(readFileSync("src/index.css", "utf8"))?.[0];
+  expect(strip).toContain("position: sticky");
+  expect(strip).not.toContain("z-index");
 });

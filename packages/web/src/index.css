@@ -42,7 +42,6 @@
   position: sticky;
   /* Sticks inside the padding of what scrolls; --code-top is that padding, taken back so that no code shows above. */
   top: var(--code-top, 0);
-  z-index: 1;
   display: flex;
   justify-content: flex-end;
   border-radius: inherit;
