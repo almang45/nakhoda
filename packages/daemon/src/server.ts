@@ -35,7 +35,7 @@ import { DeliveryError } from "./delivery/transport.js";
 import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
 import { handleAdopt } from "./adoptRoutes.js";
-import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
+import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, jobSpaceRef, optionalSpaceRef } from "./spaceRoutes.js";
 import { handleRequestRoute, handleRequestSocketCommand, isRequestCommandHandled, optionalRequestId } from "./requestRoutes.js";
 import { parseSource, withoutRounds } from "./requests.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
@@ -618,7 +618,7 @@ export async function startServer(options: {
           parentImplicit: body.parentImplicit === true,
           request: optionalRequestId(body.request),
           source: parseSource(body),
-          space: optionalSpaceRef(body.space),
+          space: jobSpaceRef(body.space),
         });
         sendJson(res, 201, withoutRounds(job));
         return;
@@ -1341,7 +1341,7 @@ async function handleSocketCommand(
         parentImplicit: args.parentImplicit === true,
         request: optionalRequestId(args.request),
         source: parseSource(args),
-        space: optionalSpaceRef(args.space),
+        space: jobSpaceRef(args.space),
       }));
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));

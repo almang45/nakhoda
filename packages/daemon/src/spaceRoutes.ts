@@ -14,6 +14,11 @@ export function optionalSpaceRef(value: unknown): string | undefined {
   return parseSpaceRef(value) ?? undefined;
 }
 
+/** For a job, where "No space" (null) is a choice of its own: without one its folder decides. */
+export function jobSpaceRef(value: unknown): string | null | undefined {
+  return value === undefined ? undefined : parseSpaceRef(value);
+}
+
 /**
  * REST routes for spaces and moving workspaces between them. Returns null when the path is not one
  * of ours. Errors are ValidationError (400) / NotFoundError (404), mapped by server.ts.

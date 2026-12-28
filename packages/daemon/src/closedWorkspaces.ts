@@ -7,8 +7,8 @@ export const MAX_CLOSED_WORKSPACES = 20;
 
 /** Maps to 409: the user can accept that the session may be open elsewhere. */
 export class SessionUncheckedError extends ValidationError {
-  constructor() {
-    super("Could not check whether that Claude session is open elsewhere");
+  constructor(advice = "") {
+    super(`Could not check whether that Claude session is open elsewhere${advice}`);
   }
 }
 

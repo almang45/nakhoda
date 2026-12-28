@@ -141,19 +141,26 @@ export interface StoredSession {
 // Claude shortens the project folder's name for a longer path.
 const MAX_SLUG_CHARS = 200;
 
+// shortcut: a transcript that names its folder only after this much counts as naming none; read it in a stream when that happens.
+const MAX_FOLDER_BYTES = 16 * 1024 * 1024;
+
 /** The folder a transcript belongs to: one it names itself, and that Claude would keep in the project folder it lies in. */
-async function folderOf(file: string): Promise<string | null> {
-  const head = await skipUnreadable(file, () => readRegularFile(file, HEAD_BYTES));
+async function folderOf(file: string, head: Entry[]): Promise<string | null> {
   const project = path.basename(path.dirname(file));
   const belongs = (cwd: unknown): cwd is string => {
     if (typeof cwd !== "string" || !path.isAbsolute(cwd)) return false;
     const slug = cwd.replaceAll(/[^a-zA-Z0-9]/g, "-");
     return slug.length > MAX_SLUG_CHARS ? project.startsWith(slug.slice(0, MAX_SLUG_CHARS)) : project === slug;
   };
-  return parseEntries(head?.text ?? "").map((e) => e.cwd).find(belongs) ?? null;
+  const folderIn = (entries: Entry[]) => entries.map((e) => e.cwd).find(belongs);
+  const early = folderIn(head);
+  if (early) return early;
+  // A large first prompt or attachment can come before it.
+  const more = await skipUnreadable(file, () => readRegularFile(file, MAX_FOLDER_BYTES));
+  return folderIn(parseEntries(more?.text ?? "")) ?? null;
 }
 
-/** The account's sessions with this id, or with exactly this title. */
+/** The account's sessions with this id, or with exactly this title; none in which nothing was said, as after a bare `/clear`. */
 export async function storedSessions(engine: AgentEngine, ref: string): Promise<StoredSession[]> {
   const id = isResumableSessionId(ref) ? ref.toLowerCase() : undefined;
   const found: StoredSession[] = [];
@@ -161,7 +168,10 @@ export async function storedSessions(engine: AgentEngine, ref: string): Promise<
     const own = path.basename(file, ".jsonl");
     if (id && own.toLowerCase() !== id) continue;
     const title = await titleOf(file);
-    if (id || title === label(ref)) found.push({ id: own, cwd: await folderOf(file), title });
+    if (!id && title !== label(ref)) continue;
+    const head = await skipUnreadable(file, () => readRegularFile(file, HEAD_BYTES));
+    const entries = parseEntries(head?.text ?? "");
+    if (head && hasSpoken(entries, head.size)) found.push({ id: own, cwd: await folderOf(file, entries), title });
   }
   return found;
 }

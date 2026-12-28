@@ -15,7 +15,7 @@ export interface SpaceSection {
 
 export interface SpaceCounts {
   total: number;
-  /** Blocked, needing attention or unread: what the orange marker on a space chip means. */
+  /** Those that `needsYou`: what the orange marker on a space chip means. */
   attention: number;
 }
 
@@ -24,8 +24,9 @@ function inSpace(w: Workspace, spaceId: string | null, known: Set<string>): bool
   return own === spaceId;
 }
 
+/** A crew job's unread result waits in the Requests view, so only a question of its counts here. */
 export function needsYou(w: Workspace): boolean {
-  return w.needsAttention || w.status === "blocked" || w.unread > 0;
+  return w.needsAttention || w.status === "blocked" || (w.unread > 0 && !w.jobId);
 }
 
 export function filterBySpace(list: Workspace[], filter: SpaceFilter, spaces: Space[]): Workspace[] {
@@ -88,7 +89,7 @@ const COLLAPSED_KEY = "nakhoda.collapsedSpaces";
 const EXPANDED_TREES_KEY = "nakhoda.expandedTrees";
 const SHOW_CREW_JOBS_KEY = "nakhoda.showCrewJobs";
 
-/** Crew job workspaces live in the Requests view; the sidebar keeps one only while it is unread or waits on a decision. */
+/** Crew job workspaces live in the Requests view; the sidebar keeps one only while it waits on a decision. An unseen error is the lamp's to say. */
 export function isQuietCrewJob(w: Workspace): boolean {
   return !!w.jobId && !needsYou(w) && (w.pendingApprovals ?? []).length === 0;
 }

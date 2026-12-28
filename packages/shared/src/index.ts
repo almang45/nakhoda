@@ -170,7 +170,7 @@ export interface Workspace {
   notifyParent?: boolean;
   /** true keeps this child alive (re-parented to null) when its parent is killed. */
   outliveParent?: boolean;
-  /** The user opened it and moved it under its parent: outside the child limit, and its finished turns are not noted there. */
+  /** The user's own session, moved or opened under its parent: outside the child limit, and its finished turns are not noted there. */
   adopted?: true;
   /** Its running terminal session does not know of its parent yet; the next message Nakhoda sends there says so. */
   parentUntold?: true;

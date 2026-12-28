@@ -189,18 +189,18 @@ const ADOPTED_NOTE =
   "The user opened this workspace and works with you directly; it now also belongs to a parent agent that coordinates the work. " +
   "Tell that agent what it has to know with `nakhoda report <message>`; your finished turns are not reported to it.";
 
+const CHILD_NOTE = "You are a child agent: send progress and results to your parent with `nakhoda report <message>`.";
+
 /** Leads the next message to a terminal session that started before it had a parent. */
-export const ADOPTED_POINTER = `[nakhoda] ${ADOPTED_NOTE}`;
+export const parentPointer = (ws: Pick<Workspace, "adopted">): string => `[nakhoda] ${ws.adopted ? ADOPTED_NOTE : CHILD_NOTE}`;
 
 /** Short note appended to every agent's system prompt so agents know the tree commands exist. */
 export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">): string {
   const base =
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish.";
-  if (ws.parentId && ws.adopted) return `${base} ${ADOPTED_NOTE}`;
-  return ws.parentId
-    ? `${base} You are a child agent: send progress and results to your parent with \`nakhoda report <message>\`.`
-    : base;
+  if (!ws.parentId) return base;
+  return `${base} ${ws.adopted ? ADOPTED_NOTE : CHILD_NOTE}`;
 }
 
 export interface HierarchyHost {
@@ -299,10 +299,11 @@ export class AgentHierarchy {
 
   // ---- Tree validation ----
 
-  /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given. */
-  resolveParent(ref: string, replaces?: string): Workspace {
+  /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given; `adopted` has no child limit. */
+  resolveParent(ref: string, { replaces, adopted }: { replaces?: string; adopted?: boolean } = {}): Workspace {
     const parent = this.liveParent(ref);
     this.assertDepth(parent, 1);
+    if (adopted) return parent;
     const maxChildren = maxChildrenPerParent();
     // Those the user opened and moved here are not the parent's own fan-out.
     if (childrenOf(parent.id, this.host.workspaces()).filter((c) => c.id !== replaces && !c.adopted).length >= maxChildren) {

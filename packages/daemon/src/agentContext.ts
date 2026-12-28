@@ -30,8 +30,10 @@ export interface AgentContextInput {
 function spacesNote(spaces: Pick<Space, "name" | "folder">[]): string {
   const list = spaces.map((s) => `- ${s.name}: ${s.folder ?? "no folder"}`);
   return [
-    "Spaces and their folders. A job opens in the space whose folder holds the job's folder (the deepest one), else in yours; `--space <name>` names another. " +
+    "Spaces and their folders. A job opens in the space whose folder holds the job's folder (the deepest one), else in yours; `--space <name>` names another, `--space none` none. " +
       "Give each job its repo with `nakhoda job add … --cwd <dir>`. Ask the user when the repo or the space is not clear.",
+    // A terminal session keeps the list it started with.
+    "They may have changed since: run `nakhoda space` for the current list.",
     ...list,
   ].join("\n");
 }

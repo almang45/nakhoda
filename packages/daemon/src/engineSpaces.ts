@@ -7,7 +7,7 @@ import { claudeConfigDir } from "./settings.js";
 export class EngineSpaceError extends ValidationError {}
 
 /** One account can have two names: a symlinked config dir, or the daemon's own CLAUDE_CONFIG_DIR behind plain `claude`. */
-function realDir(dir: string): string {
+export function realDir(dir: string): string {
   try {
     // Native, because only that one gives ~/.claude-Work and ~/.claude-work one name on a case-insensitive disk.
     return realpathSync.native(dir);
