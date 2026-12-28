@@ -47,6 +47,10 @@ const FIELDS: readonly FieldSpec[] = [
 // 2096 -> 2104 is the longest gap between Feb 29ths; anything rarer can never fire.
 const MAX_LOOKAHEAD_YEARS = 9;
 
+const MINUTE_MS = 60_000;
+/** Until the daemon listens; when it cannot (port taken), it is stopped before anything runs. */
+const FIRST_CHECK_MS = 1_000;
+
 function parseValue(token: string, spec: FieldSpec, part: string, expr: string): number {
   const alias = spec.aliases?.[token.toLowerCase()];
   if (alias !== undefined) return alias;
@@ -174,9 +178,8 @@ export function cronMatches(cron: string | ParsedCron, date: Date): boolean {
 }
 
 function findNext(c: ParsedCron, from: Date): number | undefined {
-  const probe = new Date(from.getTime());
-  probe.setSeconds(0, 0);
-  probe.setMinutes(probe.getMinutes() + 1);
+  // Minutes are counted in elapsed time: the local setters take a repeated hour of a DST change for its first pass.
+  const probe = new Date((Math.floor(from.getTime() / MINUTE_MS) + 1) * MINUTE_MS);
   const limit = new Date(probe.getTime());
   limit.setFullYear(limit.getFullYear() + MAX_LOOKAHEAD_YEARS);
 
@@ -197,7 +200,7 @@ function findNext(c: ParsedCron, from: Date): number | undefined {
       continue;
     }
     if (!c.minutes.has(probe.getMinutes())) {
-      probe.setMinutes(probe.getMinutes() + 1, 0, 0);
+      probe.setTime(probe.getTime() + MINUTE_MS);
       continue;
     }
     return probe.getTime();
@@ -213,10 +216,11 @@ export function nextCronRun(cron: string | ParsedCron, from = new Date()): numbe
   return findNext(toParsed(cron), from);
 }
 
-const sameMinute = (a: number, b: number): boolean => Math.floor(a / 60_000) === Math.floor(b / 60_000);
+const sameMinute = (a: number, b: number): boolean => Math.floor(a / MINUTE_MS) === Math.floor(b / MINUTE_MS);
 
 export class PromptScheduler {
   private timer: NodeJS.Timeout | null = null;
+  private firstCheck: NodeJS.Timeout | undefined;
   private lastMinuteKey = "";
 
   constructor(
@@ -228,22 +232,30 @@ export class PromptScheduler {
 
   start(): void {
     if (this.timer) return;
-    this.advanceMissed(new Date());
-    this.timer = setInterval(() => this.tick(), 15_000);
+    const started = new Date();
+    // Slots a run before the restart has used. Taken now: a "Run now" from here on uses up none.
+    const used = new Set(
+      this.getSchedules()
+        .filter((s) => s.lastRunAt !== undefined && sameMinute(s.lastRunAt, started.getTime()))
+        .map((s) => s.id)
+    );
+    this.advanceMissed(started);
+    // For the minute of the start, which may be over before the first interval.
+    this.firstCheck = setTimeout(() => this.tick(started, used), FIRST_CHECK_MS);
+    this.timer = setInterval(() => this.tick(new Date()), 15_000);
   }
 
   stop(): void {
+    clearTimeout(this.firstCheck);
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
   }
 
-  private tick(): void {
-    const now = new Date();
+  private tick(now: Date, used?: ReadonlySet<string>): void {
     const key = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
     if (key === this.lastMinuteKey) return;
-    const firstTick = this.lastMinuteKey === "";
     this.lastMinuteKey = key;
 
     for (const sched of this.getSchedules()) {
@@ -260,9 +272,7 @@ export class PromptScheduler {
         });
         continue;
       }
-      if (!due) continue;
-      // The daemon restarted within the minute of a run: this slot is already used.
-      if (firstTick && sched.lastRunAt !== undefined && sameMinute(sched.lastRunAt, now.getTime())) continue;
+      if (!due || used?.has(sched.id)) continue;
       this.onTrigger(sched).catch((err: unknown) => {
         logEvent("error", "scheduler", "trigger_failed", {
           scheduleId: sched.id,
