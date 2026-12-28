@@ -160,6 +160,13 @@ describe("job folders and space folders", () => {
     expect(normalizeSpaces([{ ...stored, name: "a\u2028b" }])).toEqual([{ ...stored, name: "a\u2028b" }]);
   });
 
+  it("edits a space with a line separator in its saved name without a rename", async () => {
+    const work = await space("Work", "work");
+    work.name = "a\u2028b";
+    await expect(harness.spaces.update(work.id, { name: "a\u2028b", color: "#10b981" })).resolves.toMatchObject({ name: "a\u2028b", color: "#10b981" });
+    await expect(harness.spaces.update(work.id, { name: "c\u2028d" })).rejects.toThrow(/line separators/);
+  });
+
   it("tells only the Orchestrator the spaces and their folders", async () => {
     const work = await space("Work", "work");
     const other = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir });

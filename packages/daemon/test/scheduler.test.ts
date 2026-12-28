@@ -181,6 +181,26 @@ describe("nextCronRun", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  describe("in the repeated hour of a DST change", () => {
+    beforeEach(() => vi.stubEnv("TZ", "America/New_York"));
+    // 2025-11-02: 01:00-02:00 EDT (05:00Z) is followed by 01:00-02:00 EST (06:00Z).
+    it.each([
+      ["*/30 * * * *", "05:40", "06:00"],
+      ["*/30 * * * *", "06:10", "06:30"],
+      ["30 1 * * *", "05:30", "06:30"],
+      ["0 * * * *", "06:00", "07:00"],
+      ["0 2 * * *", "06:10", "07:00"],
+    ])("%s after %sZ is at %sZ, as the ticks run it", (cron, from, next) => {
+      expect(new Date("2025-11-02T06:30:00Z").getHours()).toBe(1);
+      const start = new Date(`2025-11-02T${from}:00Z`);
+      expect(new Date(nextCronRun(cron, start)!).toISOString()).toBe(`2025-11-02T${next}:00.000Z`);
+    });
+
+    it("skips the hour that a change in spring leaves out", () => {
+      expect(new Date(nextCronRun("*/30 * * * *", new Date("2025-03-09T06:45:00Z"))!).toISOString()).toBe("2025-03-09T07:00:00.000Z");
+    });
+  });
+
   it("throws on invalid expressions", () => {
     expect(() => nextCronRun("*/x * * * *")).toThrow(CronValidationError);
   });
@@ -342,6 +362,35 @@ describe("PromptScheduler", () => {
       scheduler.start();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(onTrigger.mock.calls.map(([s]) => s.id)).toEqual(["waiting"]);
+      scheduler.stop();
+    });
+
+    it("runs the slot after a start just before it, also when Run now was used in its minute", async () => {
+      vi.setSystemTime(nine - 2_000);
+      const onTrigger = run();
+      const s = sched({ cron: "0 9 * * *", nextRunAt: nine });
+      const scheduler = new PromptScheduler(() => [s], onTrigger, vi.fn());
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onTrigger).not.toHaveBeenCalled();
+      s.lastRunAt = Date.now();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(onTrigger).toHaveBeenCalledTimes(1);
+      scheduler.stop();
+    });
+
+    it("runs a slot once when the daemon starts at the end of its minute, but not when that start fails", async () => {
+      vi.setSystemTime(nine + 59_500);
+      const onTrigger = run();
+      const s = sched({ cron: "0 9 * * *", nextRunAt: nine });
+      const failed = new PromptScheduler(() => [s], onTrigger, vi.fn());
+      failed.start();
+      failed.stop();
+      const scheduler = new PromptScheduler(() => [s], onTrigger, vi.fn());
+      scheduler.start();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(onTrigger).toHaveBeenCalledTimes(1);
+      expect(s.nextRunAt).toBe(tomorrow);
       scheduler.stop();
     });
 
