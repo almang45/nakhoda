@@ -268,6 +268,17 @@ export const api = {
 
   listTemplates: () => req<RoleTemplate[]>("/api/templates"),
 
+  /** Slugs of built-in templates the user changed that have a newer version. */
+  listTemplateUpdates: () => req<string[]>("/api/template-updates"),
+
+  diffTemplate: (slug: string) => req<{ diff: string }>(`/api/templates/${encodeURIComponent(slug)}/diff`),
+
+  takeTemplate: (slug: string) =>
+    req<{ backup: string | null }>(`/api/templates/${encodeURIComponent(slug)}/take`, { method: "POST" }),
+
+  dismissTemplate: (slug: string) =>
+    req<{ ok: boolean }>(`/api/templates/${encodeURIComponent(slug)}/dismiss`, { method: "POST" }),
+
   /** `create` POSTs a new slug; otherwise PUT replaces the whole template, so send every field. */
   saveTemplate: (t: TemplateDraft, create: boolean) =>
     create
