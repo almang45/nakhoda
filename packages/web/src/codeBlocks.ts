@@ -59,27 +59,58 @@ async function copy(code: Element, text: string): Promise<boolean> {
   return copySelected(code, text);
 }
 
-let timer: number | undefined;
-let reset: () => void = () => undefined;
+const codeOf = (button: Element): Element | null | undefined => button.closest(".code-block")?.querySelector("pre");
+/** The last line break is the markdown renderer's, not the source's. */
+const textOf = (code: Element): string => code.textContent.replace(/\n$/, "");
 
-function say(button: Element, text: string): void {
+/** The button pressed last, until its word is taken back. */
+let told: { button: Element; word: string } | null = null;
+let timer: number | undefined;
+
+function tell(button: Element, word: string): void {
+  button.textContent = word;
+  if (button.previousElementSibling) button.previousElementSibling.textContent = word === COPY ? "" : word;
+}
+
+function takeBack(): void {
   window.clearTimeout(timer);
-  reset();
-  const said = button.previousElementSibling;
-  button.textContent = text;
-  if (said) said.textContent = text;
-  reset = () => {
-    button.textContent = COPY;
-    if (said) said.textContent = "";
-  };
-  timer = window.setTimeout(() => reset(), 2000);
+  if (told) tell(told.button, COPY);
+  told = null;
 }
 
 // Delegated: the buttons live in injected HTML, not in React elements. Agents cannot write a class or a button.
 document.addEventListener("click", (e) => {
   const button = e.target instanceof Element ? e.target.closest(".code-bar button") : null;
-  const pre = button?.closest(".code-block")?.querySelector("pre");
-  if (!button || !pre) return;
-  // The last line break is the markdown renderer's, not the source's.
-  void copy(pre, pre.textContent.replace(/\n$/, "")).then((copied) => say(button, copied ? "Copied" : "Copy failed"));
+  const code = button && codeOf(button);
+  if (!button || !code) return;
+  takeBack();
+  const pressed = { button, word: COPY };
+  told = pressed;
+  void copy(code, textOf(code)).then((copied) => {
+    if (told !== pressed) return;
+    pressed.word = copied ? "Copied" : "Copy failed";
+    tell(pressed.button, pressed.word);
+    timer = window.setTimeout(takeBack, 2000);
+  });
 });
+
+/** Replaces sanitized HTML. The focus and the word on a Copy button move on to the same block of a message that grew. */
+export function showHtml(el: Element, html: string): void {
+  const buttons = () => [...el.querySelectorAll(".code-bar button")];
+  const old = buttons();
+  const focused = document.activeElement;
+  el.innerHTML = html;
+  const now = buttons();
+  const sameBlock = (button: Element | null | undefined): Element | undefined => {
+    const next = button ? now[old.indexOf(button)] : undefined;
+    const [before, after] = [button && codeOf(button), next && codeOf(next)];
+    return before && after && textOf(after).startsWith(textOf(before)) ? next : undefined;
+  };
+  const focus = sameBlock(focused);
+  if (focus instanceof HTMLElement) focus.focus({ preventScroll: true });
+  const button = sameBlock(told?.button);
+  if (told && button) {
+    told.button = button;
+    tell(button, told.word);
+  }
+}

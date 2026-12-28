@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { showHtml } from "../src/codeBlocks";
 import { renderMarkdown } from "../src/markdown";
 
 const writeText = vi.fn(async (_text: string) => undefined);
@@ -108,6 +109,27 @@ describe("the Copy button of a code block", () => {
     const buttons = show(`1. text\n   text a:\n\n${block("    ")}\n${block("\t")}\n2. b\n\n${block("    ")}\n${block("\t")}`);
     for (const button of buttons) await press(button);
     expect(writeText.mock.calls.flat()).toEqual(["a:\n    b", "a:\n\tb", "a:\n    b", "a:\n\tb"]);
+  });
+
+  it("keeps the focus and Copied on the block of a message that grows, not on another block", async () => {
+    const el = document.body.appendChild(document.createElement("div"));
+    const update = (source: string) => {
+      showHtml(el, renderMarkdown(source));
+      return [...el.querySelectorAll("button")];
+    };
+    const [, second] = update("```\na\n```\n\n```\nb");
+    second.focus();
+    await press(second);
+    const grown = update("```\na\n```\n\n```\nb\nc\n```\n\n```\nd\n```");
+    expect(document.activeElement).toBe(grown[1]);
+    expect(grown.map((b) => b.textContent)).toEqual(["Copy", "Copied", "Copy"]);
+    vi.advanceTimersByTime(2000);
+    expect(grown.map((b) => b.textContent)).toEqual(["Copy", "Copy", "Copy"]);
+
+    await press(grown[1]);
+    const other = update("```\na\n```\n\n```\nsomething else\n```");
+    expect(document.activeElement).toBe(document.body);
+    expect(other.map((b) => b.textContent)).toEqual(["Copy", "Copy"]);
   });
 
   it("cannot be written by an agent", () => {

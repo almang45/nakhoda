@@ -82,6 +82,14 @@ describe("approvals in a chat", () => {
   });
 });
 
+it("keeps the focus on the Copy button of an answer that grows", () => {
+  const { rerender } = render(<ChatPane workspace={chat([says("```\na")], { status: "working" })} />);
+  screen.getByRole("button", { name: "Copy code" }).focus();
+  rerender(<ChatPane workspace={chat([says("```\na\nb")], { status: "working" })} />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy code" }));
+  expect(document.querySelector("pre")!.textContent).toBe("a\nb\n");
+});
+
 describe("scrolling a chat", () => {
   it("opens at the end and follows new and growing messages there", () => {
     const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
