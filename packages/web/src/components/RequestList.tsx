@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CrewMember, NeedsYouItem, OpsSnapshot, RequestCard, RequestsView, SettleDecision, WorktreeItem } from "@nakhoda/shared";
 import { CheckCircle2, ChevronDown, CircleX, GitPullRequest, RotateCcw, Search } from "lucide-react";
 import { api } from "../api";
@@ -63,12 +63,19 @@ function Actions({ card, onExpand, onDecide }: Readonly<{ card: RequestCard; onE
   const [asking, setAsking] = useKept(`asking:${card.id}`, false);
   const [error, setError] = useKept(`error:${card.id}`, "");
   const [sent, setSent] = useKept(`sent:${card.id}`, "");
+  const [sentAt, setSentAt] = useKept(`sentAt:${card.id}`, 0);
+  // Its answer is there: a job of the request changed after the message.
+  const answered = sent !== "" && card.lane === "needs_you" && card.updatedAt > sentAt;
+  useEffect(() => {
+    if (answered) setSent("");
+  }, [answered, setSent]);
   // The one thing left to do; else an approval may well be refused.
   const due = card.needs.some((n) => n.kind === "review" || n.kind === "close");
   const send = async (message: string): Promise<boolean> => {
     try {
       const { queued } = await api.sendBackRequest(card.id, message);
       setSent(queued ? `${card.orchestrator} gets it after its current turn.` : `Sent to ${card.orchestrator}.`);
+      setSentAt(card.updatedAt);
       setError("");
       setAsking(false);
       return true;

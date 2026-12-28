@@ -419,7 +419,7 @@ describe("decisions on a request", () => {
     expect(api.sendBackRequest).toHaveBeenLastCalledWith("a", "Smaller");
   });
 
-  it("still says that it was sent when the card moves to another lane, until the form is opened again", async () => {
+  it("still says that it was sent when the card moves to another lane, until it needs you with a new result", async () => {
     vi.mocked(api.sendBackRequest).mockResolvedValueOnce({ queued: false });
     const { rerender } = render(list([card("a", { lane: "needs_you", orchestrator: "Lead" })]));
     fireEvent.click(button("Send back request Request a"));
@@ -428,6 +428,18 @@ describe("decisions on a request", () => {
     await screen.findByText("Sent to Lead.");
     rerender(list([card("a", { orchestrator: "Lead" })]));
     expect(lane("In progress").getByText("Sent to Lead.")).toBeTruthy();
+    // Back with a new result: the message was answered.
+    rerender(list([card("a", { lane: "needs_you", orchestrator: "Lead", updatedAt: 2 })]));
+    await waitFor(() => expect(screen.queryByText("Sent to Lead.")).toBeNull());
+  });
+
+  it("no longer says that it was sent once the form is opened again", async () => {
+    vi.mocked(api.sendBackRequest).mockResolvedValueOnce({ queued: false });
+    render(list([card("a", { lane: "needs_you", orchestrator: "Lead" })]));
+    fireEvent.click(button("Send back request Request a"));
+    fireEvent.change(screen.getByLabelText("What should be changed?"), { target: { value: "Smaller" } });
+    fireEvent.click(button("Send feedback"));
+    await screen.findByText("Sent to Lead.");
     fireEvent.click(button("Send back request Request a"));
     expect(screen.queryByText("Sent to Lead.")).toBeNull();
   });

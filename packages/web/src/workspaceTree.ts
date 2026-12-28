@@ -83,6 +83,16 @@ export function foldWorkspaceTree(rows: WorkspaceTreeRow[], expanded: ReadonlySe
   return out;
 }
 
+/** Leaves out the rows `keep` refuses, except above one that stays; a parent then counts only the children still listed. */
+export function pruneWorkspaceTree(rows: WorkspaceTreeRow[], keep: (w: Workspace) => boolean): WorkspaceTreeRow[] {
+  const kept = new Set<string>();
+  // Backwards, so children come before their parent.
+  for (const { workspace: w, children } of [...rows].reverse()) {
+    if (keep(w) || children.some((c) => kept.has(c.id))) kept.add(w.id);
+  }
+  return rows.filter((r) => kept.has(r.workspace.id)).map((r) => ({ ...r, children: r.children.filter((c) => kept.has(c.id)) }));
+}
+
 /** e.g. "3 children · 1 blocked · 2 done" */
 export function childStatusSummary(children: Workspace[]): string {
   const counts = new Map<WorkspaceStatus, number>();

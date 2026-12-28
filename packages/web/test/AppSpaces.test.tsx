@@ -175,7 +175,32 @@ describe("App spaces", () => {
     expect(within(sidebar()).queryByText("job-done")).toBeNull();
   });
 
-  it("hides a parent's child agents until asked, keeps child jobs under it and skips hidden ones with Alt+Up/Down", () => {
+  it("brings no finished crew job back through an expanded parent, a space marker or Alt+U", () => {
+    window.localStorage.setItem("nakhoda.expandedTrees", '["lead"]');
+    render(<App />);
+    const job = (id: string, over: object) => ws(id, { parentId: "lead", spaceId: "sp-1", jobId: `j-${id}`, ...over });
+    const jobs = [job("finished", { status: "done", unread: 3 }), job("asks", { status: "blocked" }), job("failed", { status: "error" })];
+    const show = (...list: ReturnType<typeof ws>[]) =>
+      FakeSocket.last?.emit({ ...snapshot([ws("lead", { spaceId: "sp-1" }), ...list], [work]), ops: { andon: { needsYou: ["asks", "failed"] }, accountGuard: { availableAccounts: [] } } } as unknown as ServerEvent);
+    show(...jobs);
+    expect(within(sidebar()).queryByText("finished")).toBeNull();
+    expect(within(sidebar()).getByText("asks")).toBeTruthy();
+    expect(within(sidebar()).getByText("failed")).toBeTruthy();
+    expect(within(sidebar()).getByText("2 children · 1 blocked · 1 error")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide children of lead" }));
+    // The unread count of the finished one is not on its parent either.
+    expect(within(sidebar()).queryByText("3")).toBeNull();
+    show(jobs[0]);
+    expect(screen.queryByLabelText(/need you/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /children of lead/ })).toBeNull();
+    fireEvent.keyDown(window, { altKey: true, key: "u" });
+    expect(screen.getByTestId("pane").textContent).toBe("lead");
+    fireEvent.click(screen.getByRole("button", { name: "Crew jobs (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show children of lead" }));
+    expect(within(sidebar()).getByText("finished")).toBeTruthy();
+  });
+
+  it("hides a parent's child agents until asked, keeps child jobs under it when all are shown and skips hidden ones with Alt+Up/Down", () => {
     render(<App />);
     FakeSocket.last?.emit(
       snapshot([ws("kid-job", { parentId: "boss", jobId: "job-1", status: "done" }), ws("boss"), ws("next")], [])
@@ -183,8 +208,8 @@ describe("App spaces", () => {
     // The newest workspace is a hidden child: the pane starts on its parent, whose row is listed.
     expect(screen.getByTestId("pane").textContent).toBe("boss");
     expect(within(sidebar()).queryByText("kid-job")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Crew jobs (1)" }));
     expect(within(sidebar()).getByText("1 child · 1 done")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Crew jobs/ })).toBeNull();
     fireEvent.keyDown(window, { altKey: true, key: "ArrowDown" });
     expect(screen.getByTestId("pane").textContent).toBe("next");
     fireEvent.click(screen.getByRole("button", { name: "Show children of boss" }));
