@@ -469,6 +469,18 @@ describe("a crew member as the Orchestrator", () => {
       expect(heir.parentId).toBeNull();
     });
 
+    it.each(["stays open", "was closed"])("a turn the old one started in an adopted chat is noted to the new one, when the old one %s", async (how) => {
+      const old = await lead();
+      const mine = await create({ name: "mine" });
+      harness.adoptWorkspaces({ workspaces: [mine.id], parent: old.id });
+      await harness.sendMessage(mine.id, "do it", { fromWorkspace: old.id });
+      if (how === "was closed") await harness.removeWorkspace(old.id);
+      const ws = await replace();
+      turns(mine).at(-1)!.cb.onUpdateWorkspace({ status: "done", activity: "Done" });
+      turns(mine).at(-1)!.cb.onComplete("ok");
+      await vi.waitFor(() => expect(turns(ws).at(-1)?.prompt).toContain("[from mine] status: done"));
+    });
+
     it("while the old one closes: what closes with it does, and the rest goes along", async () => {
       const old = await lead();
       const doomed = await create({ name: "doomed", parent: old.id });
