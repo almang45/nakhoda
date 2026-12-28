@@ -9,8 +9,9 @@ import type {
 } from "@nakhoda/shared";
 import { Clock, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { useScheduleActions } from "../scheduleActions";
+import { isRepeatClick, useScheduleActions } from "../scheduleActions";
 import { ChannelsPanel } from "./ChannelsPanel";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { BLOCKED_ENGINE_HINT, EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { ScheduleEditor, useScheduleEdits } from "./ScheduleEditor";
 import { SkillsPanel } from "./SkillsPanel";
@@ -85,6 +86,9 @@ export function SchedulesSkillsView({
   const { error: actionError, run, toggle, runNow } = useScheduleActions(schedules);
   const [editingId, setEditingId] = useState<string | null>(null);
   const { view: shownSchedules, submit: submitEdit } = useScheduleEdits(schedules);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Looked up, so the question goes away with a schedule that is deleted elsewhere.
+  const deleting = shownSchedules.find((s) => s.id === deletingId);
 
   const loadChannels = useCallback((reload: boolean) => {
     api
@@ -252,7 +256,11 @@ export function SchedulesSkillsView({
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
                     <button
-                      onClick={() => void run(() => api.deleteSchedule(s.id))}
+                      onClick={(e) => {
+                        if (!isRepeatClick(e)) setDeletingId(s.id);
+                      }}
+                      title="Delete"
+                      aria-label={`Delete schedule ${s.name}`}
                       className="text-slate-500 hover:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -284,6 +292,19 @@ export function SchedulesSkillsView({
 
         <SkillsPanel />
       </div>
+
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete schedule "${deleting.name}"?`}
+          text="It will not run again, and its prompt and settings are lost. The result of a run that is going on is not delivered."
+          action="Delete"
+          onCancel={() => setDeletingId(null)}
+          onConfirm={() => {
+            setDeletingId(null);
+            void run(() => api.deleteSchedule(deleting.id));
+          }}
+        />
+      )}
     </div>
   );
 }
