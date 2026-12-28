@@ -2173,9 +2173,12 @@ export class NakhodaHarness {
       const answersDialog = before.status === "blocked" || before.needsAttention;
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
+      // Before the paste: the turn may end while it is awaited.
+      const unsent = this.hierarchy.noteSender(ws, opts?.fromWorkspace);
       // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
       // A direct restore, because a transition back into "done" would toast and bump unread.
       const restore = () => {
+        unsent();
         if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
         this.emit({ type: "workspace_updated", workspace: ws });
       };
@@ -2290,6 +2293,7 @@ export class NakhodaHarness {
           },
         }
       );
+      this.hierarchy.noteSender(ws, opts?.fromWorkspace, opts?.wait);
     });
 
     if (opts?.wait) {

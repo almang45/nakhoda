@@ -247,6 +247,161 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
     });
   });
 
+  describe("a turn that the parent starts in a workspace the user opened", () => {
+    let ws: Workspace;
+    const send = (from?: string, wait = false) => harness.sendMessage(ws.id, "go on", { fromWorkspace: from, wait });
+    const waited = (parent = lead) => harness.hierarchy.waitChildren(parent.id, "all", { timeoutMs: 6000 });
+    const outcome = (wait: ReturnType<typeof waited>) => wait.then((r) => (r.timedOut ? "timed out" : r.children.map((c) => c.outcome)));
+    const pending = (wait: Promise<unknown>) => Promise.race([wait.then(() => false), new Promise((r) => setTimeout(r, 50, true))]);
+    const doneNotes = () => notes().filter((n) => n.startsWith("[from mine] status: done"));
+    /** The user's own turn, typed into the chat or the terminal. */
+    const userTurn = async () => {
+      if (backend === "chat") await send();
+      else await rt.hook(ws, "UserPromptSubmit");
+      await rt.finish(ws, "for the user");
+    };
+
+    beforeEach(async () => {
+      ws = await open({ name: "mine" });
+      adopt(ws);
+    });
+
+    it("is waited for and noted once; the user's next one is neither", async () => {
+      await send(lead.id);
+      const wait = waited();
+      status(ws, "blocked");
+      status(ws, "working");
+      expect(await pending(wait)).toBe(true);
+      await rt.finish(ws, "ok");
+      expect(await outcome(wait)).toEqual(["done"]);
+      await vi.waitFor(() => expect(doneNotes()).toHaveLength(1));
+      await userTurn();
+      await settled();
+      expect(doneNotes()).toHaveLength(1);
+      expect(await outcome(waited())).toEqual([]);
+    });
+
+    it("is the user's when anyone else sends it, also under the parent's name", async () => {
+      const other = await open({ name: "other" });
+      for (const from of [other.id, lead.name]) {
+        await send(from);
+        expect(await outcome(waited())).toEqual([]);
+        await rt.finish(ws, "ok");
+      }
+      await settled();
+      expect(notes()).toEqual([]);
+    });
+
+    it("ends a wait when it is stopped, without a note, and when it fails, with the note of the error", async () => {
+      await send(lead.id);
+      const stopped = waited();
+      await harness.interruptWorkspace(ws.id);
+      if (backend === "chat") rt.turnsOf(ws).at(-1)!.cb.onInterrupted("");
+      expect(await outcome(stopped)).toEqual(["stopped"]);
+      await settled();
+      expect(notes()).toEqual([]);
+      await send(lead.id);
+      const failed = waited();
+      status(ws, "error");
+      expect(await outcome(failed)).toEqual(["error"]);
+      await vi.waitFor(() => expect(notes()).toEqual([expect.stringContaining("status: error")]), { timeout: 4000 });
+    });
+
+    it("ends a wait when the child closes", async () => {
+      await send(lead.id);
+      const wait = waited();
+      await harness.removeWorkspace(ws.id);
+      expect(await outcome(wait)).toEqual(["exited"]);
+    });
+
+    it("is not noted once the child is released or has another parent, but still ends the wait", async () => {
+      const boss = await open({ backend: "chat", name: "boss" });
+      await send(lead.id);
+      const wait = waited();
+      harness.releaseWorkspace(ws.id);
+      harness.adoptWorkspaces({ workspaces: [ws.id], parent: boss.id });
+      expect(await outcome(waited(boss))).toEqual([]);
+      await rt.finish(ws, "ok");
+      expect(await outcome(wait)).toEqual(["done"]);
+      await settled();
+      expect([...notes(), ...boss.messages]).toEqual([]);
+    });
+
+    it("counts as the user's after a daemon restart", async () => {
+      await send(lead.id);
+      const next = await restart();
+      const same = next.findWorkspace(ws.id)!;
+      const before = notes(next);
+      expect((await next.hierarchy.waitChildren(lead.id, "all")).children).toEqual([]);
+      status(same, "working", next);
+      status(same, "done", next);
+      await settled();
+      expect(notes(next)).toEqual(before);
+    });
+
+    it.runIf(backend === "chat")("is not noted when the parent waited for the reply, done or failed", async () => {
+      for (const end of ["done", "error"] as const) {
+        const reply = send(lead.id, true);
+        await vi.waitFor(() => expect(harness.chat.isRunning(ws.id)).toBe(true));
+        const wait = waited();
+        const { cb } = rt.turnsOf(ws).at(-1)!;
+        cb.onUpdateWorkspace({ status: end, activity: end });
+        if (end === "done") cb.onComplete("the reply");
+        else cb.onError("no");
+        expect((await reply).reply).toBe(end === "done" ? "the reply" : "Error: no");
+        expect(await outcome(wait)).toEqual([end]);
+      }
+      await settled();
+      expect(notes()).toEqual([]);
+    });
+
+    describe.runIf(backend === "tmux")("in a terminal", () => {
+      it("includes a turn that follows at once, as a message sent into a running turn gets", async () => {
+        await rt.hook(ws, "UserPromptSubmit");
+        await send(lead.id);
+        await send(lead.id);
+        const wait = waited();
+        await rt.finish(ws, "for the user");
+        await rt.hook(ws, "UserPromptSubmit");
+        // Someone else's message does not end it either.
+        await send((await open()).id);
+        await settled();
+        expect(doneNotes()).toEqual([]);
+        expect(await pending(wait)).toBe(true);
+        await rt.finish(ws, "for the parent");
+        expect(await outcome(wait)).toEqual(["done"]);
+        await settled();
+        expect(doneNotes()).toHaveLength(1);
+      });
+
+      it("is over when the parent sends the next message", async () => {
+        await send(lead.id);
+        const first = waited();
+        await rt.finish(ws, "one");
+        await send(lead.id);
+        expect(await outcome(first)).toEqual(["done"]);
+        const second = waited();
+        await rt.finish(ws, "two");
+        expect(await outcome(second)).toEqual(["done"]);
+        // The second one waits until the parent's turn about the first is over.
+        await settled();
+        rt.turnsOf(lead).at(-1)!.cb.onComplete("");
+        status(lead, "done");
+        await vi.waitFor(() => expect(doneNotes()).toHaveLength(2));
+      });
+
+      it("never began when the message did not get there", async () => {
+        await rt.hook(ws, "UserPromptSubmit");
+        vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("no pane"));
+        await expect(send(lead.id)).rejects.toThrow("no pane");
+        expect(await outcome(waited())).toEqual([]);
+        await rt.finish(ws, "for the user");
+        await settled();
+        expect(notes()).toEqual([]);
+      });
+    });
+  });
+
   describe("in another space", () => {
     it("starts there, only directly under it", async () => {
       const kid = await open({ parent: lead.id, space: home.id });
