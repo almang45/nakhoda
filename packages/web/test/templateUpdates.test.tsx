@@ -69,12 +69,15 @@ describe("built-in template updates", () => {
     await act(async () => answer({ diff: "@@ -1 +1 @@\n+slow rule\n" }));
     expect(screen.queryByText("+slow rule")).toBeNull();
 
+    fireEvent.click(reviewer);
+    await screen.findByText("+new rule");
     slow();
     fireEvent.click(screen.getByRole("button", { name: "Show changes in implementer" }));
     fireEvent.click(screen.getByRole("button", { name: "Dismiss the new implementer" }));
     await waitFor(() => expect(screen.getAllByText(/a newer built-in version exists/)).toHaveLength(1));
     await act(async () => answer({ diff: "@@ -1 +1 @@\n+slow rule\n" }));
-    expect(screen.queryByText("+slow rule")).toBeNull();
+    // The diff that was open stays open.
+    expect(screen.getByText("+new rule")).toBeTruthy();
   });
 
   it("takes the new version, names the backup and reloads the templates", async () => {
