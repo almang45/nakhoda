@@ -75,7 +75,7 @@ export class MockChatRunner {
 }
 
 export class MockOpsManager {
-  snapshot = vi.fn(async (_workspaces: unknown): Promise<unknown> => ({ stub: true }));
+  snapshot = vi.fn(async (_workspaces: unknown): Promise<unknown> => ({ stub: true, accountGuard: await this.readAccountGuard() }));
   readWorktrees = vi.fn(async (_force?: boolean): Promise<unknown[]> => []);
   discoverAccounts = vi.fn(async (): Promise<string[]> => []);
   readAccountGuard = vi.fn(async (_defaultAccount?: string | null): Promise<import("@nakhoda/shared").AccountGuardState> => ({

@@ -140,6 +140,7 @@ One workspace can be pinned as the **Orchestrator**, the single entry point for 
 ```bash
 nakhoda new --template orchestrator --no-parent --name orchestrator   # pinned at once when none is pinned yet
 nakhoda orchestrator [show] | pin <workspace> | unpin
+nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew member as the Orchestrator
 ```
 
 - In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
@@ -147,6 +148,10 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 - Closing the pinned Orchestrator asks first and says what it costs: the pin, every agent under it that closes with it (and how many are running) and its open requests. `nakhoda kill` refuses it without `--force`, and `DELETE /api/workspaces/<id>` answers 409 (`orchestrator_pinned`) without `?force=1`. Every other workspace closes at once.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
+- **A crew member as the Orchestrator** (`orchestrator start --crew <id>`, `POST /api/crew/<id>/orchestrator {space?, replace?}`): a member with the role template `orchestrator` (in the web UI: **Open as Orchestrator** on its card) opens as a pinned chat of its own, without a job, in its default folder and with its personality, memory, skills, environment and tool limits. Its turns count for the member.
+  - Without `--space` it opens in the space whose folder holds that folder. It runs on the first engine of the member's list that may run there and is under its cap, and stays on it: `/api/ops` says in `orchestratorOverCap` when that account is over its cap, and which engine is next, and the chat shows it.
+  - When another Orchestrator is pinned it is refused (409 `orchestrator_replace`) until you agree with `--replace`. The old chat stays open; the agents under it, its requests, the jobs that report to it, its schedules and the notes that wait for it move to the new one.
+  - While it is pinned the member takes no jobs and cannot be removed. Edits of the member reach the chat with the next turn; it keeps its engine and the Orchestrator role.
 - In its chat the daemon answers these from its own state, with no Claude turn, also while a turn runs:
 
   | Command | Answer |

@@ -26,7 +26,17 @@ describe("nakhoda orchestrator", () => {
     expect(unpin.lines).toEqual(["No Orchestrator is pinned."]);
   });
 
-  it.each([[["pin"]], [["unpin", "lead"]], [["show", "x"]], [["pin", "a", "b"]], [["pin", "--help"]], [["drop"]]])(
+  it("starts a crew member's own chat", async () => {
+    const { call, lines, done } = run(["orchestrator", "start", "--crew", "crew-1", "--space", "Work", "--replace"]);
+    await done;
+    expect(call).toHaveBeenCalledWith("orchestrator.start", { crewId: "crew-1", space: "Work", replace: true });
+    expect(lines).toEqual(["ws-1  idle  lead"]);
+    const plain = run(["orchestrator", "start", "--crew", "crew-1", "--space", "none"]);
+    await plain.done;
+    expect(plain.call).toHaveBeenCalledWith("orchestrator.start", { crewId: "crew-1", space: null });
+  });
+
+  it.each([[["start"]], [["start", "crew-1"]], [["start", "--crew"]], [["start", "--crew", "--replace"]], [["pin"]], [["unpin", "lead"]], [["show", "x"]], [["pin", "a", "b"]], [["pin", "--help"]], [["drop"]]])(
     "refuses %j without calling the daemon",
     async (args) => {
       const { call, done } = run(["orchestrator", ...args]);

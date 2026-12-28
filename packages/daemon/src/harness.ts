@@ -54,6 +54,7 @@ import {
   type JobSession,
   type ResumeInfo,
   type ClaudeBgLink,
+  type AccountGuardState,
   type ClosedWorkspace,
   type ReopenResult,
   type Workspace,
@@ -84,7 +85,7 @@ import {
 } from "./runtime/engines.js";
 import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
-import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
+import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit, realDir } from "./engineSpaces.js";
 import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
@@ -317,10 +318,20 @@ export class JobOpenError extends ValidationError {
 
 const counted = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
+const openRequestsOf = (ws: Workspace, requests: WorkRequest[]): number =>
+  requests.filter((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r)).length;
+
 /** Maps to 409: the user has to confirm that the pinned Orchestrator closes. `impact` says what that costs. */
 export class OrchestratorPinnedError extends ValidationError {
   constructor(id: string, readonly impact: string) {
     super(`${impact} Close it anyway with: nakhoda kill ${id} --force`);
+  }
+}
+
+/** Maps to 409: the user has to agree that the new Orchestrator takes over from the pinned one. */
+export class OrchestratorReplaceError extends ValidationError {
+  constructor(readonly impact: string) {
+    super(`${impact} Go on with: --replace`);
   }
 }
 
@@ -936,8 +947,31 @@ export class NakhodaHarness {
       disabledMods: state.settings.disabledMods,
     });
     // The snapshot waited on kubectl/gcloud; a lamp counted before that could undo a newer syncAndon.
+    const orchestratorOverCap = await this.orchestratorOverCap(snap.accountGuard);
     const now = this.store.getState();
-    return { ...snap, andon: this.ops.andonState(now.workspaces), engineSpaces: now.settings.engineSpaces, orchestrator: now.settings.orchestrator };
+    return {
+      ...snap,
+      andon: this.ops.andonState(now.workspaces),
+      engineSpaces: now.settings.engineSpaces,
+      orchestrator: now.settings.orchestrator,
+      ...(orchestratorOverCap ? { orchestratorOverCap } : {}),
+    };
+  }
+
+  /** Its engine never changes by itself, so the user is told where its crew member could go on. */
+  private async orchestratorOverCap(guard: AccountGuardState): Promise<OpsSnapshot["orchestratorOverCap"]> {
+    const ws = this.orchestrator();
+    const member = ws?.crewId ? this.crewMember(ws.crewId) : undefined;
+    if (!ws || !member || firstUnderCap([ws.engine], guard)) return undefined;
+    const space = this.spaceById(ws.spaceId) ?? null;
+    const { engines } = await this.allowedCrewEngines(member, space);
+    const settings = settingsForSpace(this.store.getState().settings, space);
+    const next = firstUnderCap(await Promise.all(engines.map((e) => resolveDefaultEngine(e, settings))), guard);
+    return { workspaceId: ws.id, engine: ws.engine, ...(next ? { next } : {}) };
+  }
+
+  private crewMember(id: string): CrewMember | undefined {
+    return this.store.getState().crew.find((c) => c.id === id);
   }
 
   getSettings(): NakhodaSettings {
@@ -980,6 +1014,80 @@ export class NakhodaHarness {
   orchestrator(): Workspace | null {
     const id = this.store.getState().settings.orchestrator?.workspaceId;
     return (id && this.findWorkspace(id)) || null;
+  }
+
+  /**
+   * Opens a chat of the crew member itself, without a job, and pins it. `replace`: the user agreed that it takes over
+   * from the pinned one, which stays open.
+   */
+  startOrchestrator(crewId: string, opts: { space?: string | null; replace?: boolean } = {}): Promise<Workspace> {
+    // One at a time: a double click must not open two.
+    return serialized("orchestrator:start", async () => {
+      const member = this.crewMember(crewId);
+      if (!member) throw new ValidationError(`Crew member not found: ${crewId}`);
+      if (member.templateSlug !== ORCHESTRATOR_SLUG) throw new ValidationError(`${member.name} does not have the role template "${ORCHESTRATOR_SLUG}"`);
+      if (!opts.replace) this.assertNoOrchestrator(member);
+      const cwd = await this.existingFolder(member.defaultCwd, `The default folder of ${member.name}`);
+      const space = opts.space === undefined ? (await this.spaces.forFolder(cwd))?.id : opts.space;
+      const ws = await this.createWorkspace({
+        name: member.name,
+        crewId,
+        // Its own, so that a later edit of the member does not take the role away.
+        templateSlug: ORCHESTRATOR_SLUG,
+        backend: "chat",
+        cwd,
+        space,
+      });
+      // The launch pins it when nothing else is.
+      if (this.isOrchestrator(ws.id)) return ws;
+      try {
+        if (!opts.replace) this.assertNoOrchestrator(member);
+        if (!this.crewMember(crewId)) throw new ValidationError(`${member.name} was removed meanwhile`);
+      } catch (err) {
+        await this.removeWorkspace(ws.id);
+        throw err;
+      }
+      this.replaceOrchestrator(ws);
+      return ws;
+    });
+  }
+
+  private assertNoOrchestrator(member: CrewMember): void {
+    const ws = this.orchestrator();
+    if (!ws) return;
+    const { workspaces, requests } = this.store.getState();
+    const children = workspaces.filter((w) => w.parentId === ws.id).length;
+    const notes = this.hierarchy.waitingNotes(ws.id);
+    throw new OrchestratorReplaceError(
+      `${workspaceLabel(ws)} is the pinned Orchestrator. A new chat of ${member.name} would take its place: ${counted(children, "agent")} under it` +
+        `${notes > 0 ? `, ${counted(notes, "waiting note")}` : ""} and ${counted(openRequestsOf(ws, requests), "open request")} move there. The old chat stays open.`
+    );
+  }
+
+  /** In one step, so that no note or request goes to neither of them. */
+  private replaceOrchestrator(ws: Workspace): void {
+    const { settings, closed } = this.store.getState();
+    const before = this.orchestrator();
+    // First: only the pinned one has children in other spaces.
+    settings.orchestrator = { workspaceId: ws.id };
+    if (before) {
+      this.moveReferences(before, ws);
+      for (const c of closed) if (c.parentId === before.id) c.parentId = ws.id;
+      this.hierarchy.moveNotes(before.id, ws.id);
+    }
+    this.store.scheduleSave();
+    logEvent("info", "harness", "orchestrator_pinned", { workspaceId: ws.id, ...(before ? { replaced: before.id } : {}) });
+    this.emitOrchestrator();
+  }
+
+  /** Its chat is the way to talk to it; a job would run as a second one of the same member. */
+  private assertTakesJobs(crewId: string): void {
+    const ws = this.orchestrator();
+    if (ws?.crewId !== crewId) return;
+    throw new ValidationError(
+      `${this.crewMember(crewId)?.name ?? crewId} is the pinned Orchestrator and takes no jobs. Give the job to another crew member, ` +
+        `send it a message (nakhoda send ${ws.id} "<message>"), or unpin it first: nakhoda orchestrator unpin`
+    );
   }
 
   private isOrchestrator(id: string): boolean {
@@ -1030,7 +1138,8 @@ export class NakhodaHarness {
   /** Tells clients at once: a whole new ops snapshot can take seconds, or fail. */
   private emitOrchestrator(): void {
     if (!this.opsCache) return;
-    this.opsCache = { ...this.opsCache, orchestrator: this.store.getState().settings.orchestrator };
+    // What the snapshot said of the cap was about the one pinned then.
+    this.opsCache = { ...this.opsCache, orchestrator: this.store.getState().settings.orchestrator, orchestratorOverCap: undefined };
     this.emit({ type: "ops_updated", ops: this.opsCache });
   }
 
@@ -2756,7 +2865,7 @@ export class NakhodaHarness {
     const running = closing.filter((w) => w.status === "working" || w.status === "blocked").length;
     // Those below a closing child lose their parent as well.
     const staying = workspaces.filter((w) => w.outliveParent && w.parentId && (w.parentId === ws.id || closing.some((c) => c.id === w.parentId))).length;
-    const open = requests.filter((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r)).length;
+    const open = openRequestsOf(ws, requests);
     throw new OrchestratorPinnedError(
       ws.id,
       `${workspaceLabel(ws)} is the pinned Orchestrator. Closing it removes the pin and leaves ${counted(open, "open request")} without it. ` +
@@ -3964,7 +4073,9 @@ export class NakhodaHarness {
     // Chat workspaces rebuild persona, memory and skills from the crew member every turn.
     const live = s.workspaces.filter((w) => w.crewId === id || w.launchCrewId === id);
     if (live.length > 0) {
-      throw new ValidationError(`Crew member still has workspace(s): ${live.map((w) => w.name).join(", ")}; kill them first`);
+      const pinned = live.find((w) => this.isOrchestrator(w.id));
+      const force = pinned ? ` (${pinned.name} is the pinned Orchestrator: nakhoda kill ${pinned.id} --force)` : "";
+      throw new ValidationError(`Crew member still has workspace(s): ${live.map((w) => w.name).join(", ")}; kill them first${force}`);
     }
     const schedules = s.schedules.filter((x) => x.targetCrewId === id);
     if (schedules.length > 0) {
@@ -3977,13 +4088,10 @@ export class NakhodaHarness {
     return true;
   }
 
-  /** Allowlist order, minus engines that may not run in the space and profiles over their quota cap (see pickCrewEngine). */
-  private async pickEngineFor(member: CrewMember, space: Space | null = null, moveId?: string): Promise<AgentEngine> {
-    // Crew persisted before shell was refused at hire time must not run job text as a script.
-    for (const e of crewEngines(member)) assertCrewEngine(e);
+  /** The member's engines that may run in the space, in its order. */
+  private async allowedCrewEngines(member: CrewMember, space: Space | null, moveId?: string): Promise<{ engines: AgentEngine[]; refused: EngineSpaceError[] }> {
     // Same account rule as createWorkspace, so plain `claude` is checked on the profile it will run on.
     const settings = settingsForSpace(this.store.getState().settings, space);
-    const { defaultClaudeAccount } = settings;
     const refused: EngineSpaceError[] = [];
     const engines: AgentEngine[] = [];
     for (const e of crewEngines(member)) {
@@ -3991,6 +4099,15 @@ export class NakhodaHarness {
       if (refusal) refused.push(refusal);
       else engines.push(e);
     }
+    return { engines, refused };
+  }
+
+  /** Allowlist order, minus engines that may not run in the space and profiles over their quota cap (see pickCrewEngine). */
+  private async pickEngineFor(member: CrewMember, space: Space | null = null, moveId?: string): Promise<AgentEngine> {
+    // Crew persisted before shell was refused at hire time must not run job text as a script.
+    for (const e of crewEngines(member)) assertCrewEngine(e);
+    const { defaultClaudeAccount } = settingsForSpace(this.store.getState().settings, space);
+    const { engines, refused } = await this.allowedCrewEngines(member, space, moveId);
     // An allowed engine that is over its cap waits; only a member without any is refused.
     if (engines.length === 0) {
       const why = `No engine of ${member.name} is allowed there (member engines: ${crewEngines(member).join(", ")}): ${refused[0].message}`;
@@ -4025,6 +4142,7 @@ export class NakhodaHarness {
       return found;
     };
     let member = memberNow();
+    this.assertTakesJobs(member.id);
     // Bounds the report header so the 16 KiB result cap always has room.
     if (opts.title.length > MAX_JOB_TITLE_CHARS) throw new ValidationError(`Job title exceeds ${MAX_JOB_TITLE_CHARS} characters`);
     if (opts.cwd) opts = { ...opts, cwd: await this.existingFolder(opts.cwd, "The job's folder") };
@@ -4032,8 +4150,9 @@ export class NakhodaHarness {
     // Every await comes before the look at what the crew member already has, or two adds could both pass it.
     const noRepo = opts.worktree === true && !(await gitTopLevel(cwd));
     const byFolder = opts.space === undefined ? await this.spaces.forFolder(cwd) : null;
-    // It may have been removed meanwhile.
+    // It may have been removed or pinned meanwhile.
     member = memberNow();
+    this.assertTakesJobs(member.id);
     let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
     if (opts.parent && !parent) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
@@ -4205,6 +4324,7 @@ export class NakhodaHarness {
   private async launchJob(job: CrewJob, followUp?: FollowUp, leaveSession?: string): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === job.crewId);
     if (!member) throw new ValidationError(`Crew not found: ${job.crewId}`);
+    this.assertTakesJobs(member.id);
     // An interrupted chat can still write files until its process has closed, also when its workspace is gone.
     if (job.workspaceId && this.chat.isRunning(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
     this.settler.assertStartable(job);
@@ -4325,6 +4445,7 @@ export class NakhodaHarness {
 
   /** Runs a follow-up in the job's open workspace; false when it was interrupted before it started. */
   private async sendRound(job: CrewJob, ws: Workspace, round: FollowUp): Promise<boolean> {
+    this.assertTakesJobs(job.crewId);
     this.settler.assertStartable(job);
     // Refused like a busy chat: typed into a working terminal it queues, and its Enter could answer a permission prompt.
     if (ws.backend === "tmux" && (ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
@@ -4456,13 +4577,7 @@ export class NakhodaHarness {
 
   private async overCap(engine: AgentEngine, { defaultClaudeAccount }: Pick<NakhodaSettings, "defaultClaudeAccount">): Promise<boolean> {
     const guard = await this.ops.readAccountGuard(defaultClaudeAccount ?? null);
-    try {
-      pickCrewEngine({ engine }, guard);
-      return false;
-    } catch (err) {
-      if (err instanceof OverCapError) return true;
-      throw err;
-    }
+    return !firstUnderCap([engine], guard);
   }
 
   private async agentGone(ws: Workspace): Promise<boolean> {
