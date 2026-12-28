@@ -1141,6 +1141,7 @@ export function App() {
         <BackgroundAgentsDialog
           spaces={spaces}
           currentSpaceId={currentSpaceId}
+          canAdopt={Boolean(orchestratorId)}
           onClose={() => setShowBg(false)}
           onOpenWorkspace={(id) => openWorkspace(id)}
         />

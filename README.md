@@ -286,7 +286,13 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   From then on it is like a workspace you moved there: no note when a turn is done (blocked, error, exit and
   `nakhoda report` do reach the parent), skipped by `wait --children`, outside the child limit, and still open when its
   parent closes. It is part of a request only with `--request`. HTTP: `POST /api/adopt` with
-  `{"resume": "<id|title>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
+  `{"resume": "<id|title>"` or `"bg": "<id>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
+- `nakhoda adopt --bg <id>` does the same with a `claude --bg` session (`claude agents` lists the ids): it is stopped with
+  `claude stop`, which keeps the conversation, and resumed as a child once it is gone. One that is working or waits for an
+  answer is refused unless `--force`, by what Claude says right before the stop; one that is open in a terminal as well is always
+  refused, and nothing is stopped while Claude cannot say what is open. `--fork` leaves it running and continues a copy. In the
+  web UI: **Adopt as child** in the background session list, while an Orchestrator is pinned. **Attach (view only)** still only
+  shows the session.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited. It is a daemon-side waiter
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.

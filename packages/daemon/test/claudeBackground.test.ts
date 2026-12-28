@@ -1,5 +1,8 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { listAccountSessions, parseAgentsJson, parseBackgroundId } from "../src/claudeBackground.js";
+import { isBusy, listAccountSessions, parseAgentsJson, parseBackgroundId, stopBackgroundSession } from "../src/claudeBackground.js";
 
 describe("parseAgentsJson", () => {
   it("keeps background sessions and drops interactive or malformed rows", () => {
@@ -58,5 +61,31 @@ describe("parseBackgroundId", () => {
     for (const bad of ["", "--help", "a b", "x;y", 5, null]) {
       expect(() => parseBackgroundId(bad)).toThrow();
     }
+  });
+});
+
+describe("stopBackgroundSession", () => {
+  it("runs claude stop with a checked id, without a shell, and reports a failure", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-stop-"));
+    try {
+      await fs.writeFile(path.join(dir, "claude"), '#!/bin/sh\necho "$CLAUDE_CONFIG_DIR $#:$*" > "$OUT"\nexit "$CODE"\n', { mode: 0o755 });
+      const env = { PATH: `${dir}:/usr/bin:/bin`, OUT: path.join(dir, "out"), CLAUDE_CONFIG_DIR: "/cfg", CODE: "0" };
+      await stopBackgroundSession("ef9e1f4f", env);
+      expect(await fs.readFile(env.OUT, "utf8")).toBe("/cfg 2:stop ef9e1f4f\n");
+      await expect(stopBackgroundSession("ef9e1f4f", { ...env, CODE: "3" })).rejects.toThrow();
+      await fs.rm(env.OUT);
+      await expect(stopBackgroundSession("--all", env)).rejects.toThrow(/background session id/);
+      await expect(fs.access(env.OUT)).rejects.toThrow();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("isBusy", () => {
+  it("is a running session that is not known to rest", () => {
+    expect(["working", "blocked", "unknown", "new-state"].map((state) => isBusy({ running: true, state }))).toEqual([true, true, true, true]);
+    expect(["done", "idle", "stopped", "failed"].map((state) => isBusy({ running: true, state }))).toEqual([false, false, false, false]);
+    expect(isBusy({ running: false, state: "working" })).toBe(false);
   });
 });

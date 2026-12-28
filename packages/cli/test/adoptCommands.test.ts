@@ -33,6 +33,12 @@ describe("nakhoda adopt", () => {
     expect(full.call).toHaveBeenCalledWith("adopt", { resume: "x", fork: true, force: true, account: "work", cwd: path.resolve("some/dir"), parent: "lead", request: "req-1" });
   });
 
+  it("takes a background session over", async () => {
+    const { call, done } = run(["--bg", "ef9e1f4f", "--force"], "ws-9");
+    await done;
+    expect(call).toHaveBeenCalledWith("adopt", { bg: "ef9e1f4f", force: true, parent: "ws-9" });
+  });
+
   it("releases one", async () => {
     const { call, lines, done } = run(["--release", "mine"], "ws-9");
     await done;
@@ -40,7 +46,7 @@ describe("nakhoda adopt", () => {
     expect(lines).toEqual(["Released mine"]);
   });
 
-  it.each([[[]], [["mine"]], [["--workspace"]], [["--workspace", "--parent"]], [["--release", "a", "--parent", "b"]], [["--workspace", "a", "--nope"]], [["--resume"]], [["--resume", "x", "--workspace", "a"]], [["--workspace", "a", "--fork"]], [["--fork"]], [["--release", "a", "--account", "b"]]])(
+  it.each([[[]], [["mine"]], [["--workspace"]], [["--workspace", "--parent"]], [["--release", "a", "--parent", "b"]], [["--workspace", "a", "--nope"]], [["--resume"]], [["--resume", "x", "--workspace", "a"]], [["--workspace", "a", "--fork"]], [["--fork"]], [["--resume", "x", "--bg", "y"]], [["--bg", "x", "--workspace", "a"]], [["--release", "a", "--bg", "b"]], [["--release", "a", "--account", "b"]]])(
     "refuses %j without calling the daemon",
     async (args) => {
       const { call, done } = run(args);

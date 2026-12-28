@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useEscape } from "../escape";
-import type { BackgroundAgentList, Space } from "@nakhoda/shared";
+import type { BackgroundAgentList, Space, Workspace } from "@nakhoda/shared";
 import { RefreshCw, X } from "lucide-react";
 import { api } from "../api";
 import { SpaceSelect, knownSpace } from "./SpaceSelect";
@@ -8,6 +8,8 @@ import { SpaceSelect, knownSpace } from "./SpaceSelect";
 interface Props {
   spaces?: Space[];
   currentSpaceId?: string;
+  /** An Orchestrator is pinned, so a session can become its child. */
+  canAdopt?: boolean;
   onClose: () => void;
   /** Called with the workspace id after an attach, or with the existing one for an attached session. */
   onOpenWorkspace: (workspaceId: string) => void;
@@ -23,11 +25,11 @@ export function ago(ms: number | null): string {
   return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
 }
 
-export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClose, onOpenWorkspace }: Readonly<Props>) {
+export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", canAdopt = false, onClose, onOpenWorkspace }: Readonly<Props>) {
   const [list, setList] = useState<BackgroundAgentList | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [attaching, setAttaching] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [pickedSpace, setPickedSpace] = useState(currentSpaceId);
   const space = knownSpace(spaces, pickedSpace);
   useEscape(true, onClose);
@@ -62,17 +64,16 @@ export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClo
     };
   }, []);
 
-  const handleAttach = async (account: string, id: string) => {
-    setAttaching(`${account}/${id}`);
+  const openWith = async (key: string, open: () => Promise<Workspace>) => {
+    setBusy(key);
     setError(null);
     try {
-      const ws = await api.attachBackgroundAgent(account, id, space || undefined);
-      onOpenWorkspace(ws.id);
+      onOpenWorkspace((await open()).id);
       onClose();
     } catch (err) {
       setError(errorText(err));
     } finally {
-      setAttaching(null);
+      setBusy(null);
     }
   };
 
@@ -93,6 +94,7 @@ export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClo
         <p className="text-[11px] text-slate-400">
           Attach opens a tmux workspace running <code className="text-slate-300">claude attach</code>. The background
           session keeps running when you leave it or delete the workspace.
+          {canAdopt && " Adopt stops the background session and continues it as a child of the Orchestrator."}
         </p>
         {spaces.length > 0 && (
           <label className="flex items-center gap-2 text-slate-400">
@@ -138,13 +140,24 @@ export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", onClo
                     Open
                   </button>
                 ) : (
-                  <button
-                    onClick={() => void handleAttach(a.account, a.id)}
-                    disabled={attaching !== null}
-                    className="shrink-0 rounded bg-indigo-600 px-2 py-1 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    {attaching === key ? "Attaching…" : "Attach"}
-                  </button>
+                  <div className="flex shrink-0 gap-1.5">
+                    {canAdopt && (
+                      <button
+                        onClick={() => void openWith(`adopt:${key}`, async () => (await api.adoptBackgroundAgent(a.account, a.id))[0])}
+                        disabled={busy !== null}
+                        className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:border-indigo-500 disabled:opacity-50"
+                      >
+                        {busy === `adopt:${key}` ? "Adopting…" : "Adopt as child"}
+                      </button>
+                    )}
+                    <button
+                      onClick={() => void openWith(key, () => api.attachBackgroundAgent(a.account, a.id, space || undefined))}
+                      disabled={busy !== null}
+                      className="rounded bg-indigo-600 px-2 py-1 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                    >
+                      {busy === key ? "Attaching…" : "Attach (view only)"}
+                    </button>
+                  </div>
                 )}
               </div>
             );
