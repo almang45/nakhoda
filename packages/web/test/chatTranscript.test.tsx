@@ -111,6 +111,51 @@ describe("scrolling a chat", () => {
     expect(scroller().scrollTop).toBe(1300);
   });
 
+  it("follows again after one jump down that stops near the end, when text arrived since the last scroll", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1200;
+    rerender(<ChatPane workspace={chat([says("one"), says("two")])} />);
+    scrollTo(770);
+    expect(newMessages()).toBeNull();
+    contentHeight = 1300;
+    rerender(<ChatPane workspace={chat([says("one"), says("two"), says("three")])} />);
+    expect(scroller().scrollTop).toBe(1300);
+  });
+
+  it("does not take new text above, with the position moved along, for a jump down", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one"), says("end")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1100;
+    rerender(<ChatPane workspace={chat([says("one, longer"), says("end")])} />);
+    scrollTo(680);
+    rerender(<ChatPane workspace={chat([says("one, longer"), says("end")], { status: "working" })} />);
+    expect(scroller().scrollTop).toBe(680);
+  });
+
+  it("follows again at the very end, however the reader got there", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1200;
+    rerender(<ChatPane workspace={chat([says("one"), says("two")])} />);
+    scrollTo(800);
+    expect(newMessages()).toBeNull();
+    // Opened and closed again, tool calls leave the reader at the end without a scroll down.
+    const toggleAt = (height: number) => {
+      contentHeight = height;
+      fireEvent(scroller(), new Event("toggle"));
+    };
+    scrollTo(800);
+    toggleAt(1600);
+    toggleAt(1200);
+    contentHeight = 1300;
+    rerender(<ChatPane workspace={chat([says("one"), says("two"), says("three")])} />);
+    expect(scroller().scrollTop).toBe(1300);
+  });
+
   it("lets the reader leave the end in small steps", () => {
     const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
     scrollTo(600);

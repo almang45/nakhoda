@@ -148,7 +148,7 @@ function Row({
         (s.pendingApprovals ?? []).map((ap) => (
           <div key={`${s.id}:${ap.id}`}>
             {s !== w && <div className="truncate px-2.5 pt-1 text-[10px] text-slate-400">{workspaceLabel(s)} asks:</div>}
-            <ApprovalPrompt workspaceId={s.id} approval={ap} />
+            <ApprovalPrompt workspaceId={s.id} approval={ap} around="33rem" />
           </div>
         ))
       )}

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatMessage, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type Workspace } from "@nakhoda/shared";
 import {
   ArrowDown,
   Bot,
@@ -20,10 +20,12 @@ import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
 import { useAgentLinks } from "../agentLinks";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 import { CommandButtons, useCommandList } from "./CommandList";
+import { DayLine, MessageTime } from "./MessageTime";
 import { OrchestratorHeader } from "./OrchestratorHeader";
 import { WorkingLine, turnState } from "./WorkingLine";
 import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
 import { useStickToEnd } from "../stickToEnd";
+import { dayOf, isTime, useToday } from "../time";
 
 interface Props {
   workspace: Workspace;
@@ -67,7 +69,7 @@ const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"])
 function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
   const [label, color] = note.decision ? ["Your decision", "text-emerald-300"] : NOTE_LABELS[note.kind];
   return (
-    <section aria-label={`${label}: ${note.from}`} className="max-w-[85%] rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
+    <section aria-label={`${label}: ${note.from}`} className="w-[85%] min-w-0 rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
       <div className="flex items-center gap-2">
         <span className={`shrink-0 font-semibold ${color}`}>{label}</span>
         <span className="truncate text-slate-100">{note.jobTitle ?? note.from}</span>
@@ -85,6 +87,27 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
       )}
     </section>
   );
+}
+
+const BUBBLE: Record<ChatMessage["role"], string> = {
+  user: "bg-indigo-600/90 text-sm text-white",
+  assistant: "bg-[#121722] border border-slate-800/90 text-sm text-slate-200",
+  system: "bg-rose-500/10 border border-rose-500/30 text-rose-200 font-mono text-xs",
+  // Not used: tool calls have a line of their own.
+  tool: "",
+};
+
+/** The items that begin another day than the last one before them with a time. */
+function dayStarts(items: Array<ChatMessage | ChatMessage[]>): Map<number, number> {
+  const starts = new Map<number, number>();
+  let day = "";
+  for (const [i, item] of items.entries()) {
+    const at = (Array.isArray(item) ? item[0] : item).timestamp;
+    if (!isTime(at) || dayOf(at) === day) continue;
+    day = dayOf(at);
+    starts.set(i, at);
+  }
+  return starts;
 }
 
 export function ChatPane({ workspace, orchestrator = false, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
@@ -118,6 +141,8 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
   };
   const { ref: transcriptRef, measure, toEnd, hasNew } = useStickToEnd(workspace.messages, workspace);
   const items = groupToolCalls(workspace.messages);
+  const days = dayStarts(items);
+  const today = useToday();
   const growing = workspace.status === "working" ? lastOfTurn(items) : -1;
 
   const send = async (text: string, typed: boolean) => {
@@ -202,6 +227,42 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
     </button>
   );
 
+  const messageRow = (m: ChatMessage): ReactNode => {
+    if (m.commandAnswer) {
+      return (
+        <section aria-label="Answer from Nakhoda" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-sm text-slate-200">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold text-emerald-300">
+            <span className="uppercase">Nakhoda · no Claude turn</span>
+            <MessageTime at={m.timestamp} />
+          </div>
+          <AgentMarkdown source={m.content} />
+        </section>
+      );
+    }
+
+    if (orchestrator && m.notes) {
+      return m.notes.map((n) => {
+        const child = workspaces.find((w) => w.id === n.workspaceId);
+        return (
+          <div key={n.start} className="flex items-end gap-2">
+            <NoteCard note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />
+            <MessageTime at={m.timestamp} />
+          </div>
+        );
+      });
+    }
+
+    const isUser = m.role === "user";
+    return (
+      <div className={`flex items-end gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
+        <div className={`min-w-0 max-w-[85%] rounded-xl px-3.5 py-2.5 leading-relaxed ${BUBBLE[m.role]}`}>
+          {isUser ? <div className="whitespace-pre-wrap">{m.content}</div> : <AgentMarkdown source={m.content} />}
+        </div>
+        <MessageTime at={m.timestamp} />
+      </div>
+    );
+  };
+
   return (
     <div ref={pane} className="flex h-full bg-[#0b0e14]">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -274,50 +335,12 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
             )}
 
             {items.map((m, i) => {
-              if (Array.isArray(m)) {
-                return <ToolCalls key={toolGroupKey(items, i)} calls={m} running={i === growing} />;
-              }
-
-              if (m.commandAnswer) {
-                return (
-                  <section key={m.id} aria-label="Answer from Nakhoda" className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 text-sm text-slate-200">
-                    <div className="mb-1 text-[10px] font-semibold uppercase text-emerald-300">Nakhoda · no Claude turn</div>
-                    <AgentMarkdown source={m.content} />
-                  </section>
-                );
-              }
-
-              if (orchestrator && m.notes) {
-                return m.notes.map((n) => {
-                  const child = workspaces.find((w) => w.id === n.workspaceId);
-                  return <NoteCard key={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />;
-                });
-              }
-
-              const isUser = m.role === "user";
-              const isSystem = m.role === "system";
-
+              const day = days.get(i);
               return (
-                <div
-                  key={m.id}
-                  className={`flex ${isUser ? "justify-end" : "justify-start"}`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                      isUser
-                        ? "bg-indigo-600/90 text-white"
-                        : isSystem
-                          ? "bg-rose-500/10 border border-rose-500/30 text-rose-200 font-mono text-xs"
-                          : "bg-[#121722] border border-slate-800/90 text-slate-200"
-                    }`}
-                  >
-                    {isUser ? (
-                      <div className="whitespace-pre-wrap">{m.content}</div>
-                    ) : (
-                      <AgentMarkdown source={m.content} />
-                    )}
-                  </div>
-                </div>
+                <Fragment key={Array.isArray(m) ? toolGroupKey(items, i) : m.id}>
+                  {day !== undefined && <DayLine at={day} today={today} />}
+                  {Array.isArray(m) ? <ToolCalls calls={m} running={i === growing} /> : messageRow(m)}
+                </Fragment>
               );
             })}
             {state && <WorkingLine workspace={workspace} state={state} />}

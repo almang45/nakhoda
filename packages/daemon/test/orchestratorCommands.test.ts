@@ -154,6 +154,20 @@ describe("answerCommand", () => {
     expect(await ask("/jobs", { jobs: Array.from({ length: 23 }, (_, i) => job({ id: `job-${i}` })) })).toContain("…and 3 more");
   });
 
+  it("/jobs links the PRs of a job's request, escaped, and nothing else of it", async () => {
+    const url = "https://github.com/acme/app/pull/";
+    const links: WorkRequest["links"] = [
+      { kind: "pr", ref: "acme/app#7", url: `${url}7` },
+      { kind: "branch", ref: "feat/x" },
+      { kind: "pr", ref: "acme/my_app_[x]#8", url: `${url}8` },
+    ];
+    const text = await ask("/jobs", { requests: [request({ links }), request({ id: "req-2" })], jobs: [job({}), job({ id: "job-2", requestId: "req-2" })] });
+    expect(text.trim().split("\n").slice(2)).toEqual([
+      `- **Build** (\`job-1\`), Ada, in progress; PR [acme/app#7](<${url}7>), [acme/my\\_app\\_\\[x\\]#8](<${url}8>)`,
+      "- **Build** (`job-2`), Ada, in progress",
+    ]);
+  });
+
   it("/request shows one request with its links, outcome and jobs", async () => {
     const found = request({
       summary: "Shipped",

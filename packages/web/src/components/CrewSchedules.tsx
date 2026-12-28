@@ -1,20 +1,13 @@
 import type { CrewMember, ScheduledPrompt } from "@nakhoda/shared";
 import { Clock, Pause, Play } from "lucide-react";
 import { useScheduleActions } from "../scheduleActions";
-
-/** The time alone for a run today, else with its day. */
-function runTime(ms: number): string {
-  const at = new Date(ms);
-  const day: Intl.DateTimeFormatOptions =
-    at.toDateString() === new Date().toDateString() ? {} : { weekday: "short", day: "numeric", month: "short" };
-  return at.toLocaleString([], { ...day, hour: "2-digit", minute: "2-digit" });
-}
+import { shortTime } from "../time";
 
 /** "Paused" is about the schedule only, so it says that the member still takes jobs. */
 function scheduleState(s: ScheduledPrompt): string {
   if (s.lastStatus === "running") return s.enabled ? "Running" : "Running · paused after this run";
   if (!s.enabled) return "Paused · still takes jobs";
-  return s.nextRunAt ? `Next run ${runTime(s.nextRunAt)}` : "No next run";
+  return s.nextRunAt ? `Next run ${shortTime(s.nextRunAt)}` : "No next run";
 }
 
 const BUTTON =

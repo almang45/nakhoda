@@ -153,12 +153,14 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
   | --- | --- |
   | `/status` | what needs you (see [Requests](#requests-and-job-rounds)), open requests with their jobs, closed ones counted |
   | `/reviews` | jobs in review with their result |
-  | `/jobs [crew]` | jobs that are not archived, of one crew member if named |
+  | `/jobs [crew]` | jobs that are not archived, of one crew member if named, with the PRs of their request |
   | `/request <id>` | one request: source, links, outcome, jobs |
   | `/usage [today\|month]` | turns, cost and tokens (UTC days) |
 
   The answer is shown in the chat and is never sent to Claude. It is part of the stored chat, so `nakhoda read` and `nakhoda search` can return it to an agent that asks. Any other `/x` goes to Claude as usual, and so does a message from another agent. `nakhoda send <orchestrator> /status` from a plain terminal prints the answer.
 - Its chat header shows how many workspaces under it need you, have unread messages (click either to open the first), failed or are working; engine, folder, tokens, permission mode, changes, checkpoints and close are in the **⋯** menu. Typing `/` in an empty message lists the commands, and `/status`, `/reviews` and `/jobs` have buttons.
+- A plan to review takes up to 60% of the window's height and says when it goes on below; **Expand** shows it full screen (Esc closes that), and a note typed for sending it back stays.
+- Every chat shows the local time of its messages and a line between days; the full date is in the tooltip.
 - Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
 
 ### Requests and job rounds

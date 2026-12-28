@@ -1,12 +1,21 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ApprovalDecision, ApprovalDecisionBody, PendingApproval } from "@nakhoda/shared";
-import { ShieldAlert } from "lucide-react";
+import { Maximize2, ShieldAlert, X } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
+import { useEscape } from "../escape";
 import { renderMarkdown } from "../markdown";
 import { openExternal } from "../terminalLinks";
 
 type Extras = Omit<ApprovalDecisionBody, "decision">;
+
+interface Props {
+  workspaceId: string;
+  approval: PendingApproval;
+  /** Height of the window that a plan leaves to what is around it, so that its note and buttons stay in view. */
+  around?: string;
+}
 
 const btn = "flex-1 rounded px-1.5 py-1 font-medium disabled:opacity-50";
 const allowBtn = `${btn} bg-emerald-600 text-white hover:bg-emerald-500`;
@@ -18,7 +27,7 @@ const fieldCls = "w-full rounded bg-black/40 p-1.5 text-[11px] text-slate-200 pl
  * type answers) or ExitPlanMode (approve or send back). Agent text is rendered as React text, and
  * the plan as markdown sanitized by renderMarkdown, never as raw HTML.
  */
-export function ApprovalPrompt({ workspaceId, approval }: { workspaceId: string; approval: PendingApproval }) {
+export function ApprovalPrompt({ workspaceId, approval, around = "23rem" }: Readonly<Props>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,7 +55,7 @@ export function ApprovalPrompt({ workspaceId, approval }: { workspaceId: string;
       {approval.kind === "question" ? (
         <QuestionForm approval={approval} busy={busy} decide={decide} />
       ) : approval.kind === "plan" ? (
-        <PlanReview approval={approval} busy={busy} decide={decide} />
+        <PlanReview approval={approval} busy={busy} decide={decide} around={around} />
       ) : (
         <>
           {approval.inputSummary && (
@@ -141,24 +150,91 @@ function QuestionForm({ approval, busy, decide }: FormProps) {
   );
 }
 
-function PlanReview({ approval, busy, decide }: FormProps) {
-  const [feedback, setFeedback] = useState("");
-  const html = renderMarkdown(approval.plan ?? "");
-  const planRef = useRef<HTMLDivElement | null>(null);
+/** The plan in a box that the keyboard scrolls and that says at its lower edge when there is more. */
+function PlanText({ plan, full = false, maxHeight }: Readonly<{ plan: string; full?: boolean; maxHeight?: string }>) {
+  const box = useRef<HTMLElement | null>(null);
+  const [more, setMore] = useState(false);
+  const measure = useCallback(() => {
+    const el = box.current;
+    if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+  }, []);
+  useEffect(() => {
+    if (!box.current) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(box.current);
+    return () => ro.disconnect();
+  }, [measure]);
+  // Full screen, the text and not a button: the arrow keys scroll it at once, and an Enter still held down closes nothing.
+  useEffect(() => {
+    if (full) box.current?.focus();
+  }, [full]);
   // Outside the app, so typed feedback stays.
-  useAgentLinks(planRef, (href) => {
+  useAgentLinks(box, (href) => {
     openExternal(href).catch((err: unknown) =>
       console.warn(JSON.stringify({ component: "approval", event: "open_link_failed", error: String(err) }))
     );
   });
 
   return (
-    <div className="mt-1 space-y-1.5">
-      <div
-        ref={planRef}
-        className="prose prose-invert prose-sm max-h-64 overflow-auto rounded bg-black/40 p-2 text-[11px]"
-        dangerouslySetInnerHTML={{ __html: html }}
+    <div className="relative flex min-h-0 flex-col">
+      <section
+        ref={box}
+        aria-label="Plan"
+        tabIndex={0}
+        onScroll={measure}
+        // For a <details> in the plan, as in the transcript.
+        {...{ onToggleCapture: measure }}
+        className={`prose prose-invert prose-sm max-w-none overflow-auto rounded bg-black/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500 ${full ? "p-4" : "p-2 text-[11px]"}`}
+        style={{ maxHeight }}
+        dangerouslySetInnerHTML={{ __html: renderMarkdown(plan) }}
       />
+      {more && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 flex h-10 items-end justify-center rounded-b bg-linear-to-t from-black to-transparent pb-1 text-[10px] font-medium text-orange-200"
+        >
+          More below ↓
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FullPlan({ plan, onClose }: Readonly<{ plan: string; onClose: () => void }>) {
+  useEscape(true, onClose);
+  // On the page itself: the sidebar, which shows this card too, would clip it.
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="Full plan" className="fixed inset-0 z-50 flex flex-col gap-2 bg-[#0b0e14] p-4">
+      <div className="flex items-center justify-between text-sm font-semibold text-orange-200">
+        Plan
+        <button onClick={onClose} className="flex items-center gap-1 rounded bg-slate-700 px-2 py-1 text-xs font-medium text-slate-100 hover:bg-slate-600">
+          <X className="h-3.5 w-3.5" /> Close
+        </button>
+      </div>
+      <PlanText plan={plan} full />
+    </div>,
+    document.body
+  );
+}
+
+function PlanReview({ approval, busy, decide, around }: Readonly<FormProps & { around: string }>) {
+  const [feedback, setFeedback] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const expandButton = useRef<HTMLButtonElement | null>(null);
+  const plan = approval.plan ?? "";
+
+  return (
+    <div className="mt-1 space-y-1.5">
+      <PlanText plan={plan} maxHeight={`max(4rem, min(60vh, 100vh - ${around}))`} />
+      {expanded && (
+        <FullPlan
+          plan={plan}
+          onClose={() => {
+            setExpanded(false);
+            expandButton.current?.focus();
+          }}
+        />
+      )}
       <textarea
         aria-label="Feedback for sending the plan back"
         placeholder="What should change? (optional)"
@@ -168,7 +244,14 @@ function PlanReview({ approval, busy, decide }: FormProps) {
         rows={2}
         className={fieldCls}
       />
-      <div className="flex gap-1">
+      <div className="flex flex-wrap gap-1">
+        <button
+          ref={expandButton}
+          onClick={() => setExpanded(true)}
+          className="flex shrink-0 items-center gap-1 rounded bg-slate-700 px-1.5 py-1 font-medium text-slate-100 hover:bg-slate-600"
+        >
+          <Maximize2 className="h-3 w-3" /> Expand
+        </button>
         <button disabled={busy} onClick={() => void decide("allow")} className={allowBtn}>
           Approve
         </button>

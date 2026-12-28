@@ -36,7 +36,7 @@ describe("agent text in a command answer", () => {
     const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
     const job = { ...at, id: "job-1", title: text, instructions: "", crewId: "c1", cwd: "/r", requestId: "req-1", resultSummary: text, usage };
     const state = {
-      requests: [{ ...at, id: "req-1", title: text, status: "needs_decision", summary: text, links: [{ kind: "branch", ref: text }], source: { kind: "chat", ref: text } }] as WorkRequest[],
+      requests: [{ ...at, id: "req-1", title: text, status: "needs_decision", summary: text, links: [{ kind: "branch", ref: text }, { kind: "pr", ref: text, url: "https://github.com/acme/app/pull/7" }], source: { kind: "chat", ref: text, url: "https://example.com/t" } }] as WorkRequest[],
       jobs: [{ ...job, status: "review" }, { ...job, id: "job-2", status: "todo", waitingReason: text }, { ...job, id: "job-3", status: "failed" }] as CrewJob[],
       workspaces: [{ id: "ws-1", name: text, status: "blocked", activity: text }] as Workspace[],
       crew: [{ id: "c1", name: text }] as never[],
