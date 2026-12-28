@@ -12,6 +12,7 @@ const MAX_NAME_LENGTH = 40;
 const SPACE_KEYS = new Set(["name", "color", "account", "folder"]);
 // Control and bidi-override characters would let a name spoof the sidebar or the CLI listing.
 const UNSAFE_NAME_CHARS = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+const LINE_SEPARATORS = /[\p{Zl}\p{Zp}]/u;
 
 export interface SpaceInput {
   name?: string;
@@ -20,13 +21,14 @@ export interface SpaceInput {
   folder?: string | null;
 }
 
-export function parseSpaceName(value: unknown): string {
+/** `saved`: names from before line separators were refused; refusing one now would drop the space. */
+export function parseSpaceName(value: unknown, saved = false): string {
   if (typeof value !== "string") throw new ValidationError("Space name must be a string");
   const name = value.trim();
   if (name.length === 0 || name.length > MAX_NAME_LENGTH) {
     throw new ValidationError(`Space name must be 1-${MAX_NAME_LENGTH} characters`);
   }
-  if (UNSAFE_NAME_CHARS.test(name)) throw new ValidationError("Space name must not contain control characters");
+  if (UNSAFE_NAME_CHARS.test(name) || (!saved && LINE_SEPARATORS.test(name))) throw new ValidationError("Space name must not contain control characters or line separators");
   return name;
 }
 
@@ -54,8 +56,8 @@ function parseSpaceAccount(value: unknown, accounts: string[]): string | null {
 function parseSpaceFolder(value: unknown): string | null {
   if (value === null || value === "") return null;
   const folder = normalizeWorkdir(value);
-  // It is shown to agents, one line per space. Not checked in names: a saved space with such a name would be lost.
-  if (!folder || UNSAFE_NAME_CHARS.test(folder) || /[\p{Zl}\p{Zp}]/u.test(folder)) throw new ValidationError("Space folder must be an absolute path (or start with ~/), or null");
+  // It is shown to agents, one line per space.
+  if (!folder || UNSAFE_NAME_CHARS.test(folder) || LINE_SEPARATORS.test(folder)) throw new ValidationError("Space folder must be an absolute path (or start with ~/), or null");
   return folder;
 }
 
@@ -101,7 +103,7 @@ function isPersistedSpace(raw: unknown): raw is Space {
   if (typeof raw !== "object" || raw === null) return false;
   const s = raw as Record<string, unknown>;
   try {
-    parseSpaceName(s.name);
+    parseSpaceName(s.name, true);
   } catch {
     return false;
   }

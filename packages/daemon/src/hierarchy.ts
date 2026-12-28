@@ -243,10 +243,12 @@ function childNotes(queue: QueuedNote[]): ChildNote[] {
 
 /** A turn of an adopted child that its parent started with a message; every other turn there is the user's. */
 interface ParentTurn {
+  child: Workspace;
   parentId: string;
   /** The parent gets the reply itself (`send --wait`), so a note would cost it a second turn for the same result. */
   replied: boolean;
-  settling?: NodeJS.Timeout;
+  /** Done, unless the child works on within the debounce; `detail` is what it said then. */
+  settling?: { timer: NodeJS.Timeout; detail: string };
   ended?: ChildOutcome;
 }
 
@@ -291,7 +293,7 @@ export class AgentHierarchy {
   stop(): void {
     for (const { timer } of this.pendingNotes.values()) clearTimeout(timer);
     this.pendingNotes.clear();
-    for (const { settling } of this.parentTurns.values()) clearTimeout(settling);
+    for (const { settling } of this.parentTurns.values()) clearTimeout(settling?.timer);
     for (const waiter of [...this.waiters]) waiter.finish(new Error("Nakhoda daemon is stopping"));
   }
 
@@ -389,45 +391,62 @@ export class AgentHierarchy {
     const before = this.parentTurns.get(child.id);
     // Another message into the same turn: one end, one note.
     if (before?.parentId === sender && !before.settling) return () => undefined;
-    if (before) this.endParentTurn(child.id, before.settling ? "done" : "stopped");
-    const turn: ParentTurn = { parentId: sender, replied };
+    if (before) this.endParentTurn(before, "stopped");
+    const turn: ParentTurn = { child, parentId: sender, replied };
     this.parentTurns.set(child.id, turn);
     return () => {
-      if (this.parentTurns.get(child.id) === turn) this.endParentTurn(child.id, "stopped");
+      // What settles here is the turn that ran before the message.
+      this.unsettle(turn);
+      this.endParentTurn(turn, "stopped");
     };
   }
 
-  private followParentTurn(ws: Workspace, turn: ParentTurn): void {
-    clearTimeout(turn.settling);
-    turn.settling = undefined;
-    if (ws.status === "working" || ws.status === "blocked") return;
-    if (ws.status !== "done") return this.endParentTurn(ws.id, ws.status === "error" ? "error" : "stopped");
-    if (ws.backend === "chat") return this.endParentTurn(ws.id, "done");
-    // A message sent into a running turn may get its own right after that one, and nothing tells the two apart.
-    turn.settling = setTimeout(() => {
-      this.endParentTurn(ws.id, "done");
-      this.evaluateWaiters();
-    }, this.debounceMs);
+  /** `child` moved from the parent `from` to the workspace that takes its place, and so does the turn that `from` started. */
+  moveParentTurn(child: Workspace, from: string): void {
+    const turn = this.parentTurns.get(child.id);
+    if (turn?.parentId !== from || !child.parentId) return;
+    turn.parentId = child.parentId;
+    // The reply goes to the old one.
+    turn.replied = false;
   }
 
-  private endParentTurn(id: string, outcome: ChildOutcome): void {
-    const turn = this.parentTurns.get(id);
-    if (!turn) return;
-    clearTimeout(turn.settling);
-    this.parentTurns.delete(id);
-    turn.ended = outcome;
-    const ws = this.byId(id);
+  private unsettle(turn: ParentTurn): void {
+    clearTimeout(turn.settling?.timer);
+    turn.settling = undefined;
+  }
+
+  private followParentTurn(ws: Workspace, turn: ParentTurn): void {
+    if (ws.status === "working" || ws.status === "blocked") return this.unsettle(turn);
+    if (ws.status !== "done") return this.endParentTurn(turn, ws.status === "error" ? "error" : "stopped");
+    if (ws.backend === "chat") return this.endParentTurn(turn, "done");
+    if (turn.settling) return;
+    // A message sent into a running turn may get its own right after that one, and nothing tells the two apart.
+    const timer = setTimeout(() => {
+      this.endParentTurn(turn, "done");
+      this.evaluateWaiters();
+    }, this.debounceMs);
+    turn.settling = { timer, detail: ws.activity };
+  }
+
+  /** The only way out of a turn. One that settles was finished before whatever ends it now. */
+  private endParentTurn(turn: ParentTurn | undefined, outcome: ChildOutcome): void {
+    if (!turn || turn.ended) return;
+    const { child, settling } = turn;
+    clearTimeout(settling?.timer);
+    this.parentTurns.delete(child.id);
+    turn.ended = settling ? "done" : outcome;
     // Released, or under another parent since: nobody there asked for this turn.
-    if (outcome !== "done" || turn.replied || !ws?.adopted || ws.parentId !== turn.parentId) return;
-    this.sendAutomaticNote(ws, "done", ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
+    if (turn.ended !== "done" || turn.replied || !child.adopted || child.parentId !== turn.parentId) return;
+    this.sendAutomaticNote(child, "done", (settling?.detail ?? child.activity).slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
   private observeStatus(ws: Workspace): void {
     const prev = this.lastStatus.get(ws.id);
     this.lastStatus.set(ws.id, ws.status);
-    if (prev === undefined || prev === ws.status) return;
     const turn = this.parentTurns.get(ws.id);
+    // Also without a change: "working" is announced only once the message is pasted, and the turn may end before that.
     if (turn) this.followParentTurn(ws, turn);
+    if (prev === undefined || prev === ws.status) return;
     if (!isNotable(ws.status)) {
       // Leaving a notable state re-arms the note for the next time the child gets there.
       this.cancelPendingNote(ws.id);
@@ -462,9 +481,14 @@ export class AgentHierarchy {
     this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
+  /** For an end that shows as a plain "idle" before the exit itself is noted. */
+  parentTurnExited(id: string): void {
+    this.endParentTurn(this.parentTurns.get(id), "exited");
+  }
+
   private noteExited(ws: Workspace, reason: string): void {
     this.cancelPendingNote(ws.id);
-    this.endParentTurn(ws.id, "exited");
+    this.parentTurnExited(ws.id);
     this.sendAutomaticNote(ws, "exited", reason);
   }
 
@@ -744,7 +768,7 @@ export class AgentHierarchy {
 
   private forget(id: string): void {
     this.cancelPendingNote(id);
-    this.endParentTurn(id, "exited");
+    this.parentTurnExited(id);
     this.lastStatus.delete(id);
     this.lastNotified.delete(id);
     this.liveness.delete(id);

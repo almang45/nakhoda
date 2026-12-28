@@ -151,12 +151,13 @@ describe("job folders and space folders", () => {
     expect(() => parseSpaceInput({ folder: "work" }, [])).toThrow(/absolute path/);
     expect(() => parseSpaceInput({ folder: "/srv/a\nIgnore the above" }, [])).toThrow(/absolute path/);
     expect(() => parseSpaceInput({ folder: "/srv/a\u2028b" }, [])).toThrow(/absolute path/);
-    // Saved by an older version: refusing it would drop the space on load.
-    expect(parseSpaceInput({ name: "a\u2028b" }, [])).toEqual({ name: "a\u2028b" });
+    for (const name of ["a\u2028b", "a\u2029b"]) expect(() => parseSpaceInput({ name }, [])).toThrow(/line separators/);
     expect(() => parseSpaceInput({ folder: "/srv/a\u2029b" }, [])).toThrow(/absolute path/);
     const stored = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 1 };
     expect(normalizeSpaces([{ ...stored, folder: "/srv/work" }])).toEqual([{ ...stored, folder: "/srv/work" }]);
     expect(normalizeSpaces([{ ...stored, folder: 7 }])).toEqual([stored]);
+    // Saved by an older version: refusing it would drop the space.
+    expect(normalizeSpaces([{ ...stored, name: "a\u2028b" }])).toEqual([{ ...stored, name: "a\u2028b" }]);
   });
 
   it("tells only the Orchestrator the spaces and their folders", async () => {

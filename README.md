@@ -290,7 +290,10 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   this over a restart: the turn then counts as yours. A chat runs one turn at a time, so there it is exact. In a terminal
   the parent's turn is over once the child has been `done` for 1.5 s: what is typed while it runs, or right after it,
   belongs to it, and so does the rest of your own turn when the parent's message arrives in the middle. That is still at
-  most one note for each message of the parent.
+  most one note for each message of the parent. If your turn fails or is stopped while the parent's message waits in it,
+  the parent's turn ends with it (`error` or `stopped`): Nakhoda does not know whether Claude still runs that message, and
+  if it does, that turn counts as yours. A child that is stopped or exits after it was `done` still sends that note. When
+  the parent is reopened or replaced by the next round of its job, the turn goes with it.
 - The agent of a moved workspace hears of its parent with the next message sent through Nakhoda; one typed into the terminal itself says nothing.
   `nakhoda adopt --release <id|name>` lets a child go again. HTTP: `POST /api/adopt` with
   `{"workspaces": [...], "parent"?, "request"?}` or `{"release": "<id|name>"}`.

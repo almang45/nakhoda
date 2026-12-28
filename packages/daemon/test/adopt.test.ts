@@ -42,6 +42,13 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
   };
   const notes = (from: Harness = harness) => (from.findWorkspace(lead.id)?.messages ?? []).map((m) => m.content);
   const settled = () => new Promise((resolve) => setTimeout(resolve, NOTE_DEBOUNCE_MS + 200));
+  /** Gives it a saved session, so that it can be reopened. */
+  const talked = async (ws: Workspace) => {
+    ws.sessionId = sessionOf(ws).slice(0, 36).padEnd(36, "0");
+    const dir = path.join(rt.dir, ".claude", "projects", "-slug");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${ws.sessionId}.jsonl`), "{}\n");
+  };
   const restart = async (): Promise<Harness> => {
     await harness.store.flush();
     const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
@@ -327,6 +334,27 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
       expect([...notes(), ...boss.messages]).toEqual([]);
     });
 
+    it.each(["is reopened", "gets its next round"])("goes with its parent when that %s", async (how) => {
+      // Whoever waits for the reply is gone with the old parent, so the new one gets the note.
+      void send(lead.id, true);
+      await vi.waitFor(() => expect(ws.status).toBe("working"));
+      let next: Workspace;
+      if (how === "is reopened") {
+        await talked(lead);
+        await harness.removeWorkspace(lead.id);
+        next = (await harness.reopenWorkspace("lead")).workspace;
+      } else {
+        next = await open({ backend: "chat", name: "next" });
+        await (harness as unknown as { replaceWorkspace(old: Workspace, ws: Workspace): Promise<void> }).replaceWorkspace(lead, next);
+      }
+      expect(ws.parentId).toBe(next.id);
+      const wait = waited(next);
+      expect(await pending(wait)).toBe(true);
+      await rt.finish(ws, "ok");
+      expect(await outcome(wait)).toEqual(["done"]);
+      await vi.waitFor(() => expect(next.messages.filter((m) => m.content.startsWith("[from mine] status: done"))).toHaveLength(1));
+    });
+
     it("counts as the user's after a daemon restart", async () => {
       await send(lead.id);
       const next = await restart();
@@ -388,11 +416,76 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
         rt.turnsOf(lead).at(-1)!.cb.onComplete("");
         status(lead, "done");
         await vi.waitFor(() => expect(doneNotes()).toHaveLength(2));
+        expect(doneNotes().filter((n) => n.includes("Sent to tmux"))).toEqual([]);
+      });
+
+      it("ends also while its message is still being pasted", async () => {
+        const during = async (end: () => Promise<unknown>) => {
+          let wait!: ReturnType<typeof waited>;
+          vi.mocked(harness.tmux.sendText).mockImplementationOnce(async () => {
+            wait = waited();
+            await end();
+            return true;
+          });
+          await send(lead.id);
+          return outcome(wait);
+        };
+        expect(await during(() => harness.interruptWorkspace(ws.id))).toEqual(["stopped"]);
+        await userTurn();
+        await settled();
+        expect(notes()).toEqual([]);
+        expect(await during(() => rt.finish(ws, "ok"))).toEqual(["done"]);
+        await vi.waitFor(() => expect(doneNotes()).toHaveLength(1));
+      });
+
+      it.each(["stopped", "exited", "closed"])("stays done when the child is %s right after it", async (end) => {
+        await send(lead.id);
+        const wait = waited();
+        await rt.finish(ws, "ok");
+        if (end === "stopped") status(ws, "idle");
+        else if (end === "exited") await (harness as unknown as { markAgentExited(ws: Workspace): Promise<void> }).markAgentExited(ws);
+        else await harness.removeWorkspace(ws.id);
+        expect(await outcome(wait)).toEqual(["done"]);
+        await vi.waitFor(() => expect(doneNotes()).toHaveLength(1));
+      });
+
+      it.each(["error", "idle"] as const)("is over with the user's turn that its message waited in: %s", async (end) => {
+        await rt.hook(ws, "UserPromptSubmit");
+        await send(lead.id);
+        const wait = waited();
+        status(ws, end);
+        expect(await outcome(wait)).toEqual([end === "error" ? "error" : "stopped"]);
+        // If Claude still runs the message, that turn counts as the user's.
+        await userTurn();
+        expect(await outcome(waited())).toEqual([]);
+        await settled();
+        expect(doneNotes()).toEqual([]);
+      });
+
+      it.each(["agent", "session"])("ends as exited with the %s, with the note of the exit", async (gone) => {
+        type Internals = { markAgentExited(ws: Workspace): Promise<void>; syncExternalTerminals(): Promise<unknown> };
+        const internals = harness as unknown as Internals;
+        const exit = () => {
+          if (gone === "agent") return internals.markAgentExited(ws);
+          vi.mocked(harness.tmux.listSessions).mockResolvedValue([]);
+          return internals.syncExternalTerminals();
+        };
+        await send(lead.id);
+        const wait = waited();
+        await exit();
+        expect(await outcome(wait)).toEqual(["exited"]);
+        await settled();
+        expect(notes()).toEqual([expect.stringContaining("status: exited")]);
       });
 
       it("never began when the message did not get there", async () => {
         await rt.hook(ws, "UserPromptSubmit");
         vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("no pane"));
+        await expect(send(lead.id)).rejects.toThrow("no pane");
+        vi.mocked(harness.tmux.sendText).mockImplementationOnce(async () => {
+          await rt.hook(ws, "Stop");
+          throw new Error("no pane");
+        });
         await expect(send(lead.id)).rejects.toThrow("no pane");
         expect(await outcome(waited())).toEqual([]);
         await rt.finish(ws, "for the user");
@@ -493,12 +586,6 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
   });
 
   it("closes and reopens with its place, also when the Orchestrator was closed too", async () => {
-    const talked = async (ws: Workspace) => {
-      ws.sessionId = sessionOf(ws).slice(0, 36).padEnd(36, "0");
-      const dir = path.join(rt.dir, ".claude", "projects", "-slug");
-      await fs.mkdir(dir, { recursive: true });
-      await fs.writeFile(path.join(dir, `${ws.sessionId}.jsonl`), "{}\n");
-    };
     vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
     const far = await open({ name: "far", parent: lead.id, space: home.id });
     const [mine, stays] = [await open({ name: "mine", space: home.id }), await open({ name: "stays", space: home.id })];

@@ -651,6 +651,7 @@ export class NakhodaHarness {
 
   private async markAgentExited(ws: Workspace): Promise<void> {
     ws.agentExited = true;
+    this.hierarchy.parentTurnExited(ws.id);
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Agent exited" }, "agent exited to a shell");
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
@@ -1074,6 +1075,7 @@ export class NakhodaHarness {
             touched.add(w);
           }
         } else if (w.status !== "idle" && !lostItsJob(w)) {
+          this.hierarchy.parentTurnExited(w.id);
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, "tmux session not found");
           lost.push(w);
           touched.add(w);
@@ -3156,6 +3158,7 @@ export class NakhodaHarness {
     for (const child of workspaces) {
       if (child.parentId !== old.id || child.id === ws.id) continue;
       child.parentId = !above.includes(child.id) && this.fitsUnder(ws, child.spaceId) ? ws.id : null;
+      this.hierarchy.moveParentTurn(child, old.id);
       this.emit({ type: "workspace_updated", workspace: child });
     }
     for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
