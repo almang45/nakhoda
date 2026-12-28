@@ -9,6 +9,7 @@ import type {
 } from "@nakhoda/shared";
 import { Clock, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
+import { useScheduleActions } from "../scheduleActions";
 import { ChannelsPanel } from "./ChannelsPanel";
 import { BLOCKED_ENGINE_HINT, EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { ScheduleEditor, useScheduleEdits } from "./ScheduleEditor";
@@ -81,7 +82,7 @@ export function SchedulesSkillsView({
   const [notifyOn, setNotifyOn] = useState<ScheduleNotifyOn>("always");
   const [channels, setChannels] = useState<DeliveryChannelsState | null>(null);
   const [channelsError, setChannelsError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { error: actionError, run, toggle, runNow } = useScheduleActions();
   const [editingId, setEditingId] = useState<string | null>(null);
   const { view: shownSchedules, submit: submitEdit } = useScheduleEdits(schedules);
 
@@ -96,15 +97,6 @@ export function SchedulesSkillsView({
   }, []);
 
   useEffect(() => loadChannels(false), [loadChannels]);
-
-  const run = async (fn: () => Promise<unknown>) => {
-    try {
-      setActionError(null);
-      await fn();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const handleAdd = () =>
     run(async () => {
@@ -234,7 +226,7 @@ export function SchedulesSkillsView({
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => void run(() => api.runScheduleNow(s.id))}
+                      onClick={() => void runNow(s)}
                       disabled={s.lastStatus === "running"}
                       title="Run now"
                       className="rounded bg-emerald-600/20 border border-emerald-500/30 px-2 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-600/30 flex items-center gap-1 disabled:opacity-50"
@@ -242,7 +234,7 @@ export function SchedulesSkillsView({
                       <Play className="h-2.5 w-2.5" /> Run
                     </button>
                     <button
-                      onClick={() => void run(() => (s.enabled ? api.pauseSchedule(s.id) : api.resumeSchedule(s.id)))}
+                      onClick={() => void toggle(s)}
                       title={s.enabled ? "Pause" : "Resume"}
                       className={`rounded px-2 py-0.5 text-[10px] ${
                         s.enabled

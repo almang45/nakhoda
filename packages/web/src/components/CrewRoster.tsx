@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { useEscape } from "../escape";
-import type { AgentEngine, CrewMember, NakhodaSettings, RoleTemplate, Space } from "@nakhoda/shared";
+import type { AgentEngine, CrewMember, NakhodaSettings, RoleTemplate, ScheduledPrompt, Space } from "@nakhoda/shared";
 import { FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
+import { CrewSchedules } from "./CrewSchedules";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { AUTO_SPACE, SpaceSelect, knownSpace } from "./SpaceSelect";
 import { WorkdirInput } from "./WorkdirInput";
 
 interface Props {
   crew: CrewMember[];
+  /** Every schedule, as pushed by the daemon; a card shows those that run as its member. */
+  schedules?: ScheduledPrompt[];
   /** Claude profiles the daemon discovered; each becomes a "Claude (<name>)" engine choice. */
   accounts: string[];
   defaultAccount: string | null;
@@ -28,6 +31,7 @@ function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine 
 
 export function CrewRoster({
   crew,
+  schedules = [],
   accounts,
   defaultAccount,
   spaces = [],
@@ -322,6 +326,7 @@ export function CrewRoster({
                   ))}
                 </div>
               )}
+              <CrewSchedules memberName={m.name} schedules={schedules.filter((s) => s.targetCrewId === m.id)} />
             </div>
           );
         })}
