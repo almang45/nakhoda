@@ -429,7 +429,7 @@ describe("built-in template updates", () => {
   const duringWrite = (act: () => Promise<unknown>) => {
     const original = fs.writeFile;
     return vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
-      if (String(args[0]).startsWith(`${file("reviewer")}.tmp`)) await act();
+      if (typeof args[0] === "string" && args[0].startsWith(`${file("reviewer")}.tmp`)) await act();
       return original(...args);
     });
   };
