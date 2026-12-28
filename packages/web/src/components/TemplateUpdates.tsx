@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RoleTemplate } from "@nakhoda/shared";
 import { api } from "../api";
 import { parseDiffLines } from "../diffView";
@@ -16,6 +16,8 @@ const buttonClass = "rounded border border-slate-700 px-2 py-1 text-slate-200 ho
 export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
   const [slugs, setSlugs] = useState<string[]>([]);
   const [shown, setShown] = useState<{ slug: string; diff: string; error?: string } | null>(null);
+  /** The template whose diff was asked for last: an answer for any other one comes too late to be shown. */
+  const asked = useRef<string | null>(null);
   const [backup, setBackup] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,19 +51,25 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
   };
 
   const toggleDiff = async (slug: string) => {
-    if (shown?.slug === slug) setShown(null);
-    else {
-      try {
-        setShown({ slug, diff: (await api.diffTemplate(slug)).diff });
-      } catch (err) {
-        setShown({ slug, diff: "", error: err instanceof Error ? err.message : String(err) });
-      }
+    if (shown?.slug === slug) {
+      asked.current = null;
+      setShown(null);
+      return;
     }
+    asked.current = slug;
+    let next: { slug: string; diff: string; error?: string };
+    try {
+      next = { slug, diff: (await api.diffTemplate(slug)).diff };
+    } catch (err) {
+      next = { slug, diff: "", error: err instanceof Error ? err.message : String(err) };
+    }
+    if (asked.current === slug) setShown(next);
   };
 
   const settle = (slug: string) => {
     setSlugs((prev) => prev.filter((s) => s !== slug));
     setShown((prev) => (prev?.slug === slug ? null : prev));
+    if (asked.current === slug) asked.current = null;
   };
 
   const take = async (slug: string) => {

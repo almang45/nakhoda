@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/api", () => ({
@@ -34,6 +34,47 @@ describe("built-in template updates", () => {
     expect(await screen.findByText("+new rule")).toBeTruthy();
     fireEvent.click(show);
     await waitFor(() => expect(screen.queryByText("+new rule")).toBeNull());
+  });
+
+  it.each(["answers", "fails"])("ignores a slower diff that %s after the one asked for last", async (end) => {
+    await open();
+    let answer!: (r: { diff: string }) => void;
+    let fail!: (err: Error) => void;
+    vi.mocked(api.diffTemplate).mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        answer = resolve;
+        fail = reject;
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show changes in reviewer" }));
+    const last = screen.getByRole("button", { name: "Show changes in implementer" });
+    fireEvent.click(last);
+    await screen.findByText("+new rule");
+    await act(async () => (end === "answers" ? answer({ diff: "@@ -1 +1 @@\n+slow rule\n" }) : fail(new Error("too large"))));
+    expect(screen.queryByText("+slow rule")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("+new rule")).toBeTruthy();
+  });
+
+  it("opens no diff that arrives after another one was closed or its notice was settled", async () => {
+    await open();
+    const reviewer = screen.getByRole("button", { name: "Show changes in reviewer" });
+    fireEvent.click(reviewer);
+    await screen.findByText("+new rule");
+    let answer!: (r: { diff: string }) => void;
+    const slow = () => vi.mocked(api.diffTemplate).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    slow();
+    fireEvent.click(screen.getByRole("button", { name: "Show changes in implementer" }));
+    fireEvent.click(reviewer);
+    await act(async () => answer({ diff: "@@ -1 +1 @@\n+slow rule\n" }));
+    expect(screen.queryByText("+slow rule")).toBeNull();
+
+    slow();
+    fireEvent.click(screen.getByRole("button", { name: "Show changes in implementer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the new implementer" }));
+    await waitFor(() => expect(screen.getAllByText(/a newer built-in version exists/)).toHaveLength(1));
+    await act(async () => answer({ diff: "@@ -1 +1 @@\n+slow rule\n" }));
+    expect(screen.queryByText("+slow rule")).toBeNull();
   });
 
   it("takes the new version, names the backup and reloads the templates", async () => {
