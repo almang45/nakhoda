@@ -216,6 +216,17 @@ describe("adopting an old Claude session", () => {
     expect(harness.releaseWorkspace(own.id).requestId).toBeUndefined();
   });
 
+  it("leaves the request with its parent when the pin goes during the launch", async () => {
+    const request = harness.requests.create({ title: "R", fromWorkspace: lead.id });
+    const work = await harness.spaces.create({ name: "Work", folder: repo });
+    vi.mocked(harness.tmux.createSession).mockImplementationOnce(async () => {
+      harness.store.getState().settings.orchestrator = undefined;
+    });
+    const ws = await adopt({ request: request.id });
+    expect(ws).toMatchObject({ parentId: null, spaceId: work.id });
+    expect(ws.requestId).toBeUndefined();
+  });
+
   it("finds a session once when two accounts share a config dir, under the named one, and skips a folder that is no account", async () => {
     vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(rt.dir, ".claude-work"));
     await fs.mkdir(path.join(rt.dir, ".claude"), { recursive: true });
@@ -417,6 +428,38 @@ describe("adopting an old Claude session", () => {
       await expect(adoptBg()).rejects.toThrow(/tmux is gone\. Background session 11111111 was stopped; its conversation is kept, run the same command again/);
       await expect(adoptBg()).resolves.toMatchObject({ sessionId: ID });
       expect(stopBackgroundSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("goes on when the stop failed because the session had just ended, and else says why", async () => {
+      stopBackgroundSession.mockRejectedValueOnce(new Error("Command failed: claude stop 11111111"));
+      const refused = adoptBg();
+      await expect(refused).rejects.toThrow(/^Could not stop background session 11111111: Command failed: claude stop 11111111$/);
+      expect(children()).toEqual([]);
+      stopBackgroundSession.mockImplementationOnce(async () => {
+        running = false;
+        throw new Error("Command failed: claude stop 11111111");
+      });
+      await expect(adoptBg()).resolves.toMatchObject({ sessionId: ID });
+      expect(stopBackgroundSession).toHaveBeenCalledTimes(2);
+    });
+
+    it("says that it was stopped when a terminal turns out to have the session too", async () => {
+      // A row without a start time names no terminal, so it shows only once the background one is gone.
+      listAccountSessions.mockImplementation(async (account) => (account === "work" ? listed({ agents: [agent({ running })], running: new Set([ID]) }) : listed()));
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now + (running ? 0 : 60_000 * stopBackgroundSession.mock.calls.length * ++looks));
+      let looks = 0;
+      vi.mocked(harness.tmux.createSession).mockClear();
+      await expect(adoptBg()).rejects.toThrow(/still open in a terminal; close it there first\. Background session 11111111 was stopped; its conversation is kept/);
+      expect(harness.tmux.createSession).not.toHaveBeenCalled();
+    });
+
+    it("says that it was stopped when its parent closes meanwhile", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, name: "boss", space: home.id });
+      vi.mocked(harness.tmux.createSession).mockImplementationOnce(async () => {
+        await harness.removeWorkspace(parent.id);
+      });
+      await expect(adoptBg({ parent: parent.id })).rejects.toThrow(/Parent .*\. Background session 11111111 was stopped; its conversation is kept/);
     });
 
     it("refuses an unknown id, a wrong account and one whose list failed", async () => {

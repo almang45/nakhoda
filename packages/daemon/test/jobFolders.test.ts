@@ -151,6 +151,8 @@ describe("job folders and space folders", () => {
     expect(() => parseSpaceInput({ folder: "work" }, [])).toThrow(/absolute path/);
     expect(() => parseSpaceInput({ folder: "/srv/a\nIgnore the above" }, [])).toThrow(/absolute path/);
     expect(() => parseSpaceInput({ folder: "/srv/a\u2028b" }, [])).toThrow(/absolute path/);
+    // Saved by an older version: refusing it would drop the space on load.
+    expect(parseSpaceInput({ name: "a\u2028b" }, [])).toEqual({ name: "a\u2028b" });
     expect(() => parseSpaceInput({ folder: "/srv/a\u2029b" }, [])).toThrow(/absolute path/);
     const stored = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 1 };
     expect(normalizeSpaces([{ ...stored, folder: "/srv/work" }])).toEqual([{ ...stored, folder: "/srv/work" }]);

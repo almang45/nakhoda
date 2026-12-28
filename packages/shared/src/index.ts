@@ -499,6 +499,11 @@ export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
   return w.title ?? w.name;
 }
 
+/** An error counts until the user has seen it or settled its job; the lamp and the sidebar's markers share this rule. */
+export function hasUnseenError(w: Pick<Workspace, "status" | "statusSource" | "errorSeenAt">): boolean {
+  return w.status === "error" && (w.errorSeenAt === undefined || w.errorSeenAt < (w.statusSource?.at ?? 0));
+}
+
 /** Whether skills can be managed from the UI: skillshare's CLI, plus Nakhoda's own skills folder. */
 export interface SkillManagerState {
   skillshare: boolean;

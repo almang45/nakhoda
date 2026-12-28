@@ -247,7 +247,7 @@ interface ClaimOptions {
   /** Background agent that has it and is stopped for the launch; a busy one only with `force`. */
   takeOver?: { id: string; force: boolean; stop: () => Promise<void> };
   /** What else the user can do, for a session that is open and one nobody could check. */
-  advice?: { open: string; unchecked: string };
+  advice?: { open?: string; unchecked: string };
 }
 
 /** Runs one createWorkspace await and records its duration under `phase`. */
@@ -1163,7 +1163,7 @@ export class NakhodaHarness {
     if (listed && takeOver && this.mayTakeOver(id, listed, takeOver)) return takeOver.stop();
     if (!listed?.running.has(id)) return;
     const background = listed.agents.find((a) => a.running && a.sessionId === id);
-    if (advice && background && !takeOver) throw new SessionOpenError(`That Claude session runs in the background; adopt it with: nakhoda adopt --bg ${background.id}`);
+    if (advice?.open && background && !takeOver) throw new SessionOpenError(`That Claude session runs in the background; adopt it with: nakhoda adopt --bg ${background.id}`);
     throw new SessionOpenError(`The Claude session is open in another terminal or in the background${advice?.open ?? ""}`);
   }
 
@@ -1662,6 +1662,7 @@ export class NakhodaHarness {
       ...opts,
       list: () => this.freshSessions(account),
       view: id,
+      advice: { unchecked: `; try again once \`claude agents\` answers, or run \`claude attach ${id}\` in a terminal of your own` },
     });
   }
 
@@ -2050,6 +2051,8 @@ export class NakhodaHarness {
     // Unpinned meanwhile: it no longer has children in other spaces.
     if (parent && !this.fitsUnder(parent, ws.spaceId)) {
       ws.parentId = null;
+      // The user's own chat again, so closing that request must not close it.
+      if (ws.adopted) ws.requestId = undefined;
       ws.adopted = undefined;
     }
     const moved = this.engineRefusal(engine, ws.spaceId, { moveId });
@@ -3237,8 +3240,7 @@ export class NakhodaHarness {
     if (opts.fork) return this.openStored(parent, session, opts);
     let stopped = false;
     const stop = async () => {
-      await this.stopBackgroundAgent(id, session);
-      stopped = true;
+      await this.stopBackgroundAgent(id, session, () => (stopped = true));
     };
     try {
       return await this.openStored(parent, session, opts, { id, force: opts.force === true, stop });
@@ -3258,12 +3260,23 @@ export class NakhodaHarness {
     throw new ValidationError(failed ? `Could not list the background sessions: ${errorMessage(failed.reason)}` : `No background session ${id}`);
   }
 
-  private async stopBackgroundAgent(id: string, session: { id: string; account: string }): Promise<void> {
-    await stopBackgroundSession(id, this.backgroundListEnv(session.account));
+  /** Returns once nothing has the session open; `onStopped` also tells of a stop after which something else still has it. */
+  private async stopBackgroundAgent(id: string, session: { id: string; account: string }, onStopped: () => void): Promise<void> {
+    let failure: string | undefined;
+    try {
+      await stopBackgroundSession(id, this.backgroundListEnv(session.account));
+    } catch (err) {
+      failure = errorMessage(err);
+    }
     const deadline = Date.now() + BACKGROUND_STOP_MS;
     for (;;) {
       const listed = await this.freshSessions(session.account);
+      const gone = listed && !listed.agents.some((a) => a.id === id && a.running);
+      if (gone && failure === undefined) onStopped();
       if (listed && !listed.running.has(session.id)) break;
+      // The stop also fails when the session has just ended by itself; the list above would say so.
+      if (failure !== undefined) throw new ValidationError(`Could not stop background session ${id}: ${failure}`);
+      if (gone && Date.now() > deadline) throw new SessionOpenError("The Claude session is still open in a terminal; close it there first");
       if (Date.now() > deadline) throw new ValidationError(`Background session ${id} was asked to stop but ${listed ? "still runs" : "Claude cannot say whether it did"}; try again`);
       await delay(500, undefined, { ref: false });
     }

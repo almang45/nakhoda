@@ -1,10 +1,9 @@
-import type { AndonState, Workspace } from "@nakhoda/shared";
+import { type AndonState, type Workspace, hasUnseenError } from "@nakhoda/shared";
 
 /** One workspace's lamp colour, as written to its bridge file; red is exactly what "needs you" counts. */
 export function andonLamp(w: Workspace): AndonState["lamp"] {
   // A question waits for an answer; an error only until the user has seen it or settled its job.
-  const seen = w.errorSeenAt !== undefined && w.errorSeenAt >= (w.statusSource?.at ?? 0);
-  const red = w.status === "error" ? !seen : w.status === "blocked" || w.needsAttention;
+  const red = w.status === "error" ? hasUnseenError(w) : w.status === "blocked" || w.needsAttention;
   if (red) return "red";
   return w.status === "working" ? "yellow" : "green";
 }

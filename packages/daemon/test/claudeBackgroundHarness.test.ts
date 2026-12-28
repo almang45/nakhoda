@@ -199,6 +199,8 @@ describe("Claude background sessions", () => {
       // Its pane is gone; showing it again starts the ended agent anew.
       listAccountAgents.mockResolvedValue([ended, elsewhere]);
       await expect(harness.ensureTerminalSession(ws)).rejects.toThrow(/is open in another terminal or in the background/);
+      listAccountAgents.mockRejectedValue(new Error("no answer"));
+      await expect(harness.ensureTerminalSession(ws)).rejects.toThrow(/Could not check .*; try again once `claude agents` answers, or run `claude attach ef9e1f4f`/);
       expect(commands()).toEqual([]);
       listAccountAgents.mockResolvedValue([{ ...ended, running: true }]);
       await harness.ensureTerminalSession(ws);
