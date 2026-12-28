@@ -37,7 +37,7 @@ const keepLastLine = (token: Token): void => {
 function toHtml(source: string): string {
   const tokens = marked.lexer(source);
   if (source.includes("\t")) restoreTabs(tokens, source.split(/\r\n|\r|\n/));
-  marked.walkTokens(tokens, keepLastLine);
+  void marked.walkTokens(tokens, keepLastLine);
   return marked.parser(tokens);
 }
 

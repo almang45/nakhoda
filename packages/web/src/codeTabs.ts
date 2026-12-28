@@ -27,7 +27,8 @@ function withTabs(source: string, text: string): string | null {
 
 /** The first place from `from` on where `raw` stands in the source, line by line, and its lines with their tabs. */
 function find(lines: string[], from: number, raw: string): { at: number; found: string[] } | null {
-  const wanted = raw.replace(/\n+$/, "").split("\n");
+  const wanted = raw.split("\n");
+  while (wanted.length > 1 && wanted.at(-1) === "") wanted.pop();
   for (let at = from; at + wanted.length <= lines.length; at++) {
     const found: string[] = [];
     for (const [i, text] of wanted.entries()) {
