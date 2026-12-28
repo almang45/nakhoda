@@ -531,8 +531,8 @@ export class AgentHierarchy {
       return false;
     } catch (err) {
       const receiver = this.endDelivery(parentId);
-      // Refused for its space: moving it there, or a changed limit, sends the queue.
-      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+      // Refused for its space: moving it there, or a changed limit, sends the queue. Whoever took over gets it whatever failed.
+      if (receiver === parentId && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
         // Nothing else may send what waited behind this one.
         this.flushParent(parentId);
         throw err;
@@ -545,10 +545,14 @@ export class AgentHierarchy {
   }
 
   private endDelivery(id: string): string {
-    const receiver = this.takenOver.get(id) ?? id;
+    const receiver = this.receiverOf(id);
     this.takenOver.delete(id);
     this.flushing.delete(id);
     return receiver;
+  }
+
+  private receiverOf(id: string): string {
+    return this.takenOver.get(id) ?? id;
   }
 
   waitingNotes(id: string): number {
@@ -557,6 +561,7 @@ export class AgentHierarchy {
 
   /** `to` takes over from `from`, which stays open: what waits for it goes there, also a note in flight that does not arrive. */
   moveNotes(from: string, to: string): void {
+    for (const [id, receiver] of this.takenOver) if (receiver === from) this.takenOver.set(id, to);
     if (this.flushing.has(from)) this.takenOver.set(from, to);
     const queue = this.outbox.get(from);
     if (!queue) return;
@@ -566,6 +571,11 @@ export class AgentHierarchy {
   }
 
   private enqueue(parentId: string, notes: QueuedNote[], front = false): void {
+    // Closed while they were in flight: nothing would ever send or drop them.
+    if (!this.byId(parentId)) {
+      logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped: notes.length, reason: "removed" });
+      return;
+    }
     const queue = this.outbox.get(parentId) ?? [];
     if (front) queue.unshift(...notes);
     else queue.push(...notes);
@@ -630,12 +640,13 @@ export class AgentHierarchy {
         },
         (err: unknown) => {
           // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
-          if (err instanceof AgentExitedError) {
+          const receiver = this.receiverOf(parent.id);
+          if (receiver === parent.id && err instanceof AgentExitedError) {
             logEvent("error", "hierarchy", "queued_notes_dropped", { parentId: parent.id, count: queue.length, reason: "parent agent exited" });
             return false;
           }
           // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
-          this.enqueue(this.takenOver.get(parent.id) ?? parent.id, queue, true);
+          this.enqueue(receiver, queue, true);
           if (err instanceof ChatBusyError) return false;
           logEvent("error", "hierarchy", "queued_notes_failed", {
             parentId: parent.id,
@@ -818,7 +829,8 @@ export class AgentHierarchy {
     this.lastNotified.delete(id);
     this.liveness.delete(id);
     this.heldAfterInterrupt.delete(id);
-    this.takenOver.delete(id);
+    // Not one in flight: that delivery still has to find out who took over.
+    if (!this.flushing.has(id)) this.takenOver.delete(id);
     const queued = this.outbox.get(id);
     if (queued) {
       this.outbox.delete(id);
