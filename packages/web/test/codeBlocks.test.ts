@@ -28,6 +28,7 @@ const show = (source: string) => {
   document.body.innerHTML = renderMarkdown(source);
   return [...document.querySelectorAll("button")];
 };
+const shownCode = () => [...document.querySelectorAll("pre")].map((pre) => pre.textContent);
 const press = async (button: HTMLButtonElement) => {
   button.click();
   await vi.advanceTimersByTimeAsync(0);
@@ -109,6 +110,66 @@ describe("the Copy button of a code block", () => {
     const buttons = show(`1. text\n   text a:\n\n${block("    ")}\n${block("\t")}\n2. b\n\n${block("    ")}\n${block("\t")}`);
     for (const button of buttons) await press(button);
     expect(writeText.mock.calls.flat()).toEqual(["a:\n    b", "a:\n\tb", "a:\n    b", "a:\n\tb"]);
+  });
+
+  it("never shows a tab of another block where its own source has spaces", () => {
+    const yaml = (indent: string, blank: string) => ["```yaml", "a:", `${blank}b: 1`, "```"].map((l) => indent + l).join("\n");
+    show(`1. Wrong\n\n${yaml("   ", "\t")}\n2. Run it \n\nRight\n\n${yaml("", "    ")}\n\n- Right\n\n${yaml("  ", "    ")}`);
+    expect(shownCode()).toEqual(["a:\n\tb: 1\n", "a:\n    b: 1\n", "a:\n    b: 1\n"]);
+  });
+
+  it.each([
+    ["a list", "1. Add\n\n   ```\n   \ta\n   ```\n2. Run it "],
+    ["a list, two blanks", "1. Add\n\n   ```\n   \ta\n   ```\n2. Run it  \n\nText"],
+    ["a list, after the closing fence", "- Add\n\n  ```\n  \ta\n  ``` "],
+    ["a nested list", "- a\n  - Add\n\n    ```\n    \ta\n    ```\n  - b \n- c"],
+  ])("keeps the tabs with a blank at the end of %s", (_name, source) => {
+    show(source);
+    expect(shownCode()).toEqual(["\ta\n"]);
+  });
+
+  it("leaves a block whose source line is not certain as marked gives it", () => {
+    show("> - a\n>\n>   ```\n>   \tx\n>   ```\n> - b\nlazy\n\n- c\n\n  ```\n  \ty\n  ```");
+    expect(shownCode()).toEqual(["    x\n", "\ty\n"]);
+  });
+
+  it("gives the source of random blocks in lists and quotes, repeated with other blanks", () => {
+    let seed = 7;
+    const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const pick = (from: string[]) => from[below(from.length)];
+    const blank = () => pick(["", "", " ", "  ", "\t", " \t"]);
+    // Few words, so that blocks often differ only in tabs or spaces.
+    const row = () => pick(["\t", "    ", "", " \t", "\t\t"]) + pick(["a:", "- b", "> c"]) + pick(["", "\td", "    d"]) + blank();
+    for (let round = 0; round < 300; round++) {
+      const expected: string[] = [];
+      const blocks = (depth: number): string[] => {
+        const lines: string[] = [];
+        for (let n = 1 + below(3); n > 0; n--) {
+          const kind = below(depth ? 5 : 3);
+          if (kind === 0) lines.push(`Text a:${blank()}`);
+          else if (kind < 3) {
+            const code = [`s${row()}`, ...Array.from({ length: below(4) }, row)];
+            expected.push(`${code.join("\n")}\n`);
+            lines.push("```", ...code, `\`\`\`${pick(["", " ", "  "])}`);
+          } else {
+            const mark = pick(["- ", "1. ", "> "]);
+            for (let items = mark === "> " ? 1 : 1 + below(3); items > 0; items--) {
+              const inner = mark === "> " || below(3) ? blocks(depth - 1) : [`Run it${blank()}`];
+              lines.push(...inner.map((l, i) => (i === 0 || mark === "> " ? mark : " ".repeat(mark.length)) + l));
+            }
+            if (below(2)) lines.push("", "Text");
+          }
+          lines.push("");
+        }
+        if (below(2)) lines.pop();
+        return lines;
+      };
+      const text = blocks(3).join("\n");
+      // Only blanks in the last line would be a line without ">" of a quote before it, which is then not certain.
+      const source = /\n[> ]*$/.test(text) ? text : text + pick(["", " ", "  "]);
+      show(source);
+      expect(shownCode(), JSON.stringify(source)).toEqual(expected);
+    }
   });
 
   it("keeps the focus and Copied on the block of a message that grows, not on another block", async () => {

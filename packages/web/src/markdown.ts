@@ -1,7 +1,7 @@
 import { marked, type Token } from "marked";
 import createDOMPurify from "dompurify";
 import { addCopyButtons } from "./codeBlocks";
-import { restoreTabs } from "./codeTabs";
+import { lexWithTabs } from "./codeTabs";
 
 // Own instance: hooks are per instance, so nothing else that sanitizes can add to or lose these.
 const purifier = createDOMPurify(window);
@@ -35,8 +35,7 @@ const keepLastLine = (token: Token): void => {
 };
 
 function toHtml(source: string): string {
-  const tokens = marked.lexer(source);
-  if (source.includes("\t")) restoreTabs(tokens, source.split(/\r\n|\r|\n/));
+  const tokens = source.includes("\t") ? lexWithTabs(source) : marked.lexer(source);
   void marked.walkTokens(tokens, keepLastLine);
   return marked.parser(tokens);
 }
