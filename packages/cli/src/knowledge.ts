@@ -12,18 +12,26 @@ function printTemplate(t: RoleTemplate): void {
   console.log(`\n${t.body}`);
 }
 
+async function printUpdates(call: CallSocket): Promise<void> {
+  for (const slug of (await call("template.updates")) as string[]) {
+    console.log(`${slug}: a newer built-in version exists (nakhoda template diff|take|dismiss ${slug})`);
+  }
+}
+
 async function templateCommand(argv: string[], call: CallSocket): Promise<void> {
   const sub = argv[1] ?? "list";
   if (sub === "list" || sub === "ls") {
     const list = (await call("template.list")) as RoleTemplate[];
     if (list.length === 0) {
       console.log("No templates.");
+      await printUpdates(call);
       return;
     }
     for (const t of list) {
       const skills = t.skills.length > 0 ? ` · skills: ${t.skills.join(", ")}` : "";
       console.log(`${t.slug.padEnd(20)} ${t.engine.padEnd(12)} ${t.name} — ${t.description}${skills}`);
     }
+    await printUpdates(call);
     return;
   }
   if (sub === "show") {
@@ -31,7 +39,22 @@ async function templateCommand(argv: string[], call: CallSocket): Promise<void> 
     printTemplate((await call("template.show", { slug: argv[2] })) as RoleTemplate);
     return;
   }
-  throw new Error("Usage: nakhoda template list | show <slug>");
+  if (sub === "diff" || sub === "take" || sub === "dismiss") {
+    const slug = argv[2];
+    if (!slug) throw new Error(`Usage: nakhoda template ${sub} <slug>`);
+    const result = await call(`template.${sub}`, { slug });
+    if (sub === "diff") {
+      const { diff } = result as { diff: string };
+      console.log(diff.trimEnd() || `${slug} is the built-in version.`);
+    } else if (sub === "take") {
+      const { backup } = result as { backup: string | null };
+      console.log(backup ? `${slug} is now the built-in version. Your version: ${backup}` : `${slug} already was the built-in version.`);
+    } else {
+      console.log(`Kept your ${slug}; the next built-in version is announced again.`);
+    }
+    return;
+  }
+  throw new Error("Usage: nakhoda template list | show|diff|take|dismiss <slug>");
 }
 
 async function memoryCommand(argv: string[], call: CallSocket): Promise<void> {

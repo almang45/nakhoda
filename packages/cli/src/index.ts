@@ -92,7 +92,9 @@ Usage:
   nakhoda schedule list
   nakhoda schedule pause|resume|run <id|name>
   nakhoda ops
-  nakhoda template list | show <slug>
+  nakhoda template list | show <slug> | diff|take|dismiss <slug>
+                            a built-in template you changed is never updated by itself: diff shows what a newer
+                            version changes, take replaces yours (kept as a .bak file), dismiss keeps yours
   nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> <text>
   nakhoda search <query> [-n N]
   nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
