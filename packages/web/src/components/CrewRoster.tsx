@@ -269,7 +269,13 @@ export function CrewRoster({
 
       {/* Crew Roster Strip */}
       {/* The faded edge says that there is more; the padding keeps it off the last card. */}
-      <div className="flex gap-3 overflow-x-auto pb-3 pr-10 [mask-image:linear-gradient(to_right,black_calc(100%-2.5rem),transparent)]">
+      {/* Browsers leave a partly visible button where it is on focus. Keyboard only: a scroll on mouse down loses the click. jsdom has no scrollIntoView. */}
+      <div
+        onFocus={(e) => {
+          if (e.target.matches(":focus-visible")) e.target.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        }}
+        className="flex scroll-pr-10 gap-3 overflow-x-auto pb-3 pr-10 [mask-image:linear-gradient(to_right,black_calc(100%-2.5rem),transparent)]"
+      >
         {crew.map((m) => {
           const engineText = engineLabel(m.engine);
           return (
@@ -326,7 +332,7 @@ export function CrewRoster({
                   ))}
                 </div>
               )}
-              <CrewSchedules memberName={m.name} schedules={schedules.filter((s) => s.targetCrewId === m.id)} />
+              <CrewSchedules member={m} schedules={schedules} />
             </div>
           );
         })}
