@@ -272,7 +272,7 @@ export class AgentHierarchy {
   /** In memory only: after a restart such a turn counts as the user's, one note too few. */
   private readonly parentTurns = new Map<string, ParentTurn>();
   private readonly outbox = new Map<string, QueuedNote[]>();
-  /** Parents with a queued batch in flight: a direct note must not overtake it. */
+  /** Parents with a note or a queued batch in flight: a later note must not overtake it. */
   private readonly flushing = new Set<string>();
   private readonly liveness = new Map<string, boolean>();
   private readonly dying = new Set<string>();
@@ -520,13 +520,22 @@ export class AgentHierarchy {
       this.enqueue(parentId, [note]);
       return true;
     }
+    this.flushing.add(parentId);
     try {
       await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
+      this.flushing.delete(parentId);
       return false;
     } catch (err) {
+      this.flushing.delete(parentId);
       // Refused for its space: moving it there, or a changed limit, sends the queue.
-      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) throw err;
-      this.enqueue(parentId, [note]);
+      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+        // Nothing else may send what waited behind this one.
+        const now = this.byId(parentId);
+        if (now) this.flushOutbox(now, now.status);
+        throw err;
+      }
+      // In front: what was queued meanwhile came after it.
+      this.enqueue(parentId, [note], true);
       return true;
     }
   }

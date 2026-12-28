@@ -444,6 +444,29 @@ describe("agent hierarchy", () => {
       expect(sentTo(parent)).toEqual(["[from a] first", "[from a] second"]);
     });
 
+    it.each(["arrives", "fails"])("a note waits for the one before it, which %s", async (how) => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss" });
+      const child = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: parent.id });
+      const send = harness.sendMessage.bind(harness);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      vi.spyOn(harness, "sendMessage").mockImplementationOnce(async (...args) => {
+        await held;
+        if (how === "fails") throw new Error("no");
+        return send(...args);
+      });
+      const first = harness.hierarchy.report(child.id, "one").catch((err: Error) => err.message);
+      expect(await harness.hierarchy.report(child.id, "two")).toMatchObject({ queued: true });
+      release();
+      expect(await first).toEqual(how === "fails" ? "no" : { parentId: parent.id, queued: false });
+      if (how === "arrives") {
+        chat().turns.at(-1)?.cb.onComplete("ok");
+        setStatus(parent, "done");
+      }
+      const got = () => parent.messages.filter((m) => m.role === "user").map((m) => m.content);
+      await vi.waitFor(() => expect(got()).toEqual([...(how === "arrives" ? ["[from kid] one"] : []), "[from kid] two"]));
+    });
+
     it("delivers straight away to an idle tmux parent", async () => {
       const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
       const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
