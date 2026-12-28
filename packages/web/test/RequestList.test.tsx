@@ -53,6 +53,8 @@ const list = (cards: RequestCard[], over: Partial<RequestsView> = {}, worktrees?
 const lane = (name: string) => within(screen.getByRole("region", { name }));
 const titles = (name: string) => lane(name).queryAllByRole("heading", { level: 3 }).map((h) => h.textContent);
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+/** Jobs that came from the fetch may be on screen before their effects ran; only then does a click show at once. */
+const settled = () => act(async () => undefined);
 /** Renders one card, opened, with these jobs. */
 const openWith = async (jobs: CrewJob[], over: Partial<RequestCard> = {}, detail: Partial<RequestDetail> = {}) => {
   const shown = card("a", over);
@@ -60,6 +62,7 @@ const openWith = async (jobs: CrewJob[], over: Partial<RequestCard> = {}, detail
   render(list([shown]));
   fireEvent.click(button("Request a"));
   await waitFor(() => expect(screen.queryByText("Loading jobs…")).toBeNull());
+  await settled();
 };
 
 beforeEach(() => {
@@ -370,7 +373,9 @@ describe("decisions on a request", () => {
     fireEvent.click(button("Request a"));
     fireEvent.click(button("Send back request Request a"));
     fireEvent.change(screen.getByLabelText("What should be changed?"), { target: { value: "for the lead" } });
-    fireEvent.click(await screen.findByRole("button", { name: "Send back Job j" }));
+    await screen.findByRole("button", { name: "Send back Job j" });
+    await settled();
+    fireEvent.click(button("Send back Job j"));
     fireEvent.change(screen.getAllByLabelText("What should be changed?")[1], { target: { value: "for the job" } });
     rerender(list([card("a", { orchestrator: "Lead" })]));
     await screen.findByRole("button", { name: "Send back Job j" });
