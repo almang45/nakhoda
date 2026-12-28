@@ -715,6 +715,8 @@ export interface OpsSnapshot {
   engineSpaces?: NakhodaSettings["engineSpaces"];
   /** Copy of the setting, for the sidebar. */
   orchestrator?: NakhodaSettings["orchestrator"];
+  /** The pinned Orchestrator is a crew member's and its engine is over its cap; `next` is the member's next one that may run there. */
+  orchestratorOverCap?: { workspaceId: string; engine: AgentEngine; next?: AgentEngine };
   tools: {
     tmux: boolean;
     claude: boolean;

@@ -8,6 +8,17 @@ export class OverCapError extends ValidationError {
   }
 }
 
+/** pickCrewEngine for a question instead of a launch: undefined when every engine is over its cap, or none is given. */
+export function firstUnderCap(engines: AgentEngine[], guard: Pick<AccountGuardState, "accounts" | "defaultAccount">): AgentEngine | undefined {
+  if (engines.length === 0) return undefined;
+  try {
+    return pickCrewEngine({ engine: engines[0], engines }, guard);
+  } catch (err) {
+    if (err instanceof OverCapError) return undefined;
+    throw err;
+  }
+}
+
 const STALE_S = 15 * 60;
 
 export function crewEngines(member: Pick<CrewMember, "engine" | "engines">): AgentEngine[] {

@@ -29,6 +29,7 @@ const {
 } = await import("../src/hierarchy.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
+const { AgentExitedError } = await import("../src/runtime/paneLifecycle.js");
 
 type Harness = InstanceType<typeof NakhodaHarness>;
 
@@ -477,6 +478,74 @@ describe("agent hierarchy", () => {
       await expect(first).resolves.toMatchObject({ queued: true });
       setStatus(parent, "done");
       await vi.waitFor(() => expect(parent.messages.at(-1)?.content).toBe("[from kid] one\n[from kid] two"));
+    });
+
+    it.each(["a note", "a queued batch"])("gives %s in flight to the workspace that took over, when it is refused", async (what) => {
+      const old = await harness.createWorkspace({ engine: "claude", backend: what === "a note" ? "chat" : "tmux", name: "boss" });
+      const next = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "next" });
+      const child = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: old.id });
+      let refuse!: () => void;
+      const send = vi.spyOn(harness, "sendMessage").mockImplementationOnce(
+        () => new Promise((_, reject) => { refuse = () => reject(new ChatBusyError(old.id)); })
+      );
+      if (what === "a queued batch") setStatus(old, "working");
+      const report = harness.hierarchy.report(child.id, "one");
+      if (what === "a queued batch") {
+        // A chat is asked at once and says that it is busy; only for a terminal does the first note wait.
+        expect(harness.hierarchy.waitingNotes(old.id)).toBe(1);
+        setStatus(old, "done");
+      }
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      harness.hierarchy.moveNotes(old.id, next.id);
+      refuse();
+      await report;
+      await vi.waitFor(() => expect(next.messages.at(-1)?.content).toBe("[from kid] one"));
+      expect(old.messages).toEqual([]);
+    });
+
+    it.each([
+      ["a note", "its terminal fails"],
+      ["a queued batch", "its terminal fails"],
+      ["a queued batch", "its agent exited"],
+      ["a note", "it closes"],
+      ["a queued batch", "it closes"],
+    ])("gives %s in flight to the last one that took over, when %s", async (what, how) => {
+      const old = await harness.createWorkspace({ engine: "claude", backend: what === "a note" ? "chat" : "tmux", name: "boss" });
+      const next = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "next" });
+      const last = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "last" });
+      const child = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: old.id });
+      let refuse!: () => void;
+      const send = vi.spyOn(harness, "sendMessage").mockImplementationOnce(
+        () => new Promise((_, reject) => { refuse = () => reject(how === "its agent exited" ? new AgentExitedError("boss") : new Error("no")); })
+      );
+      if (what === "a queued batch") setStatus(old, "working");
+      const report = harness.hierarchy.report(child.id, "one");
+      if (what === "a queued batch") {
+        // A chat is asked at once and says that it is busy; only for a terminal does the first note wait.
+        expect(harness.hierarchy.waitingNotes(old.id)).toBe(1);
+        setStatus(old, "done");
+      }
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      child.parentId = last.id;
+      harness.hierarchy.moveNotes(old.id, next.id);
+      harness.hierarchy.moveNotes(next.id, last.id);
+      if (how === "it closes") await harness.removeWorkspace(old.id);
+      refuse();
+      await report;
+      await vi.waitFor(() => expect(last.messages.at(-1)?.content).toBe("[from kid] one"));
+      expect(next.messages).toEqual([]);
+    });
+
+    it("keeps no batch for a workspace that closed during the delivery", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss" });
+      const child = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: parent.id, outliveParent: true });
+      let refuse!: () => void;
+      vi.spyOn(harness, "sendMessage").mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new ChatBusyError(parent.id)); }));
+      const report = harness.hierarchy.report(child.id, "one");
+      await harness.removeWorkspace(parent.id);
+      refuse();
+      await report;
+      expect(harness.hierarchy.waitingNotes(parent.id)).toBe(0);
     });
 
     it.each(["arrives", "fails"])("a note waits for the one before it, which %s", async (how) => {

@@ -9,7 +9,7 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { SettleChangedError } from "./requestSettle.js";
-import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, parseOlderThan } from "./harness.js";
+import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
@@ -579,6 +579,17 @@ export async function startServer(options: {
         return;
       }
 
+      const crewStartMatch = /^\/api\/crew\/([^/]+)\/orchestrator$/.exec(pathname);
+      if (crewStartMatch && req.method === "POST") {
+        const body = await readBody(req);
+        const ws = await harness.startOrchestrator(decodeURIComponent(crewStartMatch[1]), {
+          space: jobSpaceRef(body.space),
+          replace: parseOptionalBool(body.replace, "replace"),
+        });
+        sendJson(res, 201, ws);
+        return;
+      }
+
       const crewMemMatch = pathname.match(/^\/api\/crew\/([^/]+)\/memory$/);
       if (crewMemMatch) {
         const crewId = decodeURIComponent(crewMemMatch[1]);
@@ -942,6 +953,10 @@ export async function startServer(options: {
       }
       if (err instanceof OrchestratorPinnedError) {
         sendJson(res, 409, { error: err.impact, code: "orchestrator_pinned" });
+        return;
+      }
+      if (err instanceof OrchestratorReplaceError) {
+        sendJson(res, 409, { error: err.impact, code: "orchestrator_replace" });
         return;
       }
       if (err instanceof HttpError || err instanceof ValidationError) {
@@ -1362,6 +1377,8 @@ async function handleSocketCommand(
       await harness.updateSettings({ orchestrator: target === null ? null : { workspaceId: target } });
       return harness.orchestrator();
     }
+    case "orchestrator.start":
+      return harness.startOrchestrator(String(args.crewId || ""), { space: jobSpaceRef(args.space), replace: parseOptionalBool(args.replace, "replace") });
     case "schedule.list":
       return harness.store.getState().schedules;
     case "schedule.pause":

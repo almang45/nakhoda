@@ -83,6 +83,9 @@ Usage:
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
                             show lists every round of every job (--json: with the full results)
   nakhoda orchestrator [show] | pin <workspace> | unpin
+  nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]
+                            open a crew member (role template \`orchestrator\`) as the Orchestrator; --replace: it takes
+                            over from the pinned one, whose agents, requests and waiting notes move to it
                             the one workspace work comes in through; \`new --template orchestrator --no-parent\` creates
                             it, and pins it when none is pinned
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)

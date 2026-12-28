@@ -140,6 +140,7 @@ One workspace can be pinned as the **Orchestrator**, the single entry point for 
 ```bash
 nakhoda new --template orchestrator --no-parent --name orchestrator   # pinned at once when none is pinned yet
 nakhoda orchestrator [show] | pin <workspace> | unpin
+nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew member as the Orchestrator
 ```
 
 - In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
@@ -148,6 +149,12 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 - It never closes work you have not seen. When a job of a request changed files, the Orchestrator stops after a clean review and tells you what changed and where. The jobs stay in review, so the request waits in **Needs you** until you approve it on the **Requests** page, or tell the Orchestrator to. A request that changed nothing, such as research or a review, it approves and closes itself. After three review rounds without a clean result it leaves the decision to you. These rules are in the role template, so an `orchestrator.md` you changed has them only after you [take the new version](#role-templates-memory--transcripts).
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
+- **A crew member as the Orchestrator** (`orchestrator start --crew <id>`, `POST /api/crew/<id>/orchestrator {space?, replace?}`): a member with the role template `orchestrator` (in the web UI: **Open as Orchestrator** on its card) opens as a pinned chat of its own, without a job, in its default folder and with its personality, memory, skills, environment and tool limits. Its turns count for the member.
+  - Without `--space` it opens in the space whose folder holds that folder. It runs on the first engine of the member's list that may run there and is under its cap, and stays on it: `/api/ops` says in `orchestratorOverCap` when that account is over its cap, and which engine is next, and the chat shows it.
+  - When another Orchestrator is pinned it is refused (409 `orchestrator_replace`) until you agree with `--replace`. The old chat stays open; the agents under it, its requests, the jobs that report to it, the schedules that send to it and the notes that wait for it move to the new one, and so does what was still starting under it. Each keeps its space. What the old chat starts afterwards is its own, and a schedule that used that chat for its runs goes on there.
+  - Open requests, jobs and agents that a closed Orchestrator left behind go to the next one started this way, unless the closed one is reopened first. One pinned by hand does not take them over.
+  - A second start of the same member while its chat is opening is refused, also with `--replace`.
+  - While it is pinned the member takes no jobs and cannot be removed. Edits of the member reach the chat with the next turn; it keeps its engine and the Orchestrator role.
 - In its chat the daemon answers these from its own state, with no Claude turn, also while a turn runs:
 
   | Command | Answer |
@@ -304,6 +311,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   the space whose folder holds it. Refused while the session is open anywhere or belongs to a workspace or a job; `--fork`
   continues a copy instead and leaves the original alone. `--force` goes on when Claude could not say what is open.
   Claude is asked again right before the terminal starts, so a session opened in the meantime is refused as well.
+  A crew member's session keeps that member's environment and tool limits, and an agent of another member with limits cannot adopt it.
   From then on it is like a workspace you moved there: only turns that the parent starts are noted when done and waited
   for by `wait --children`, it is outside the child limit, and it stays open when its parent closes. It is part of a request only with `--request`. HTTP: `POST /api/adopt` with
   `{"resume": "<id|title>"` or `"bg": "<id>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
@@ -504,9 +512,10 @@ for your next message.
 - **Comes back**: name, space, crew member, role, parent, the chat as it was shown (command answers and note cards
   included), and the Orchestrator pin when nothing else is pinned. Children that stayed open and still have no parent go
   back under it; requests, jobs and schedules that still name it point to it again.
-  A space, crew member or parent that is gone, a full parent and a pin taken meanwhile are named in the answer.
+  A space or parent that is gone, a full parent and a pin taken meanwhile are named in the answer.
 - **Does not come back**: checkpoints, watches, scrollback and token totals (`nakhoda usage` keeps those).
-- **Refused, with the reason**: the session is open in another process or workspace, its transcript or folder is gone, its
+- **Refused, with the reason**: the crew member whose environment and tool limits it ran with was removed, itself or as a
+  sub-agent of that member (the same goes for the next turn, **Resume** and a job's next round), the session is open in another process or workspace, its transcript or folder is gone, its
   space no longer allows the engine, or its worktree was removed. A worktree with uncommitted changes is kept on close, so that one
   can be reopened. When Claude cannot say whether the session is open elsewhere, `--unchecked` (`{"unchecked": true}`) goes on anyway.
 - **Not listed**: job workspaces (use `nakhoda job send-back`), shells, agents without a Claude session or with one that has no message yet, and terminals
