@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AgentEngine,
   DeliveryChannelsState,
@@ -89,6 +89,15 @@ export function SchedulesSkillsView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   // Looked up, so the question goes away with a schedule that is deleted elsewhere.
   const deleting = shownSchedules.find((s) => s.id === deletingId);
+  const list = useRef<HTMLElement | null>(null);
+  /** The schedule in the question, until it is gone or kept. */
+  const asked = useRef<string | null>(null);
+  useEffect(() => {
+    if (asked.current === null || shownSchedules.some((s) => s.id === asked.current)) return;
+    asked.current = null;
+    // Its Delete button had the focus.
+    if (document.activeElement === document.body) list.current?.focus();
+  }, [shownSchedules]);
 
   const loadChannels = useCallback((reload: boolean) => {
     api
@@ -209,7 +218,7 @@ export function SchedulesSkillsView({
           <div className="mb-2 rounded bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300">{actionError}</div>
         )}
 
-        <div className="space-y-2 overflow-y-auto">
+        <section ref={list} tabIndex={-1} aria-label="Schedules" className="space-y-2 overflow-y-auto rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500">
           {shownSchedules.length === 0 ? (
             <div className="text-center text-xs text-slate-500 py-8">
               No scheduled prompts yet.
@@ -257,7 +266,9 @@ export function SchedulesSkillsView({
                     </button>
                     <button
                       onClick={(e) => {
-                        if (!isRepeatClick(e)) setDeletingId(s.id);
+                        if (isRepeatClick(e)) return;
+                        asked.current = s.id;
+                        setDeletingId(s.id);
                       }}
                       title="Delete"
                       aria-label={`Delete schedule ${s.name}`}
@@ -284,7 +295,7 @@ export function SchedulesSkillsView({
               </div>
             ))
           )}
-        </div>
+        </section>
       </div>
 
       <div className="flex flex-col gap-5">
@@ -298,7 +309,10 @@ export function SchedulesSkillsView({
           title={`Delete schedule "${deleting.name}"?`}
           text="It will not run again, and its prompt and settings are lost. The result of a run that is going on is not delivered."
           action="Delete"
-          onCancel={() => setDeletingId(null)}
+          onCancel={() => {
+            asked.current = null;
+            setDeletingId(null);
+          }}
           onConfirm={() => {
             setDeletingId(null);
             void run(() => api.deleteSchedule(deleting.id));

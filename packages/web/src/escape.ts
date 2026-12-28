@@ -24,6 +24,8 @@ function onKeyDown(e: KeyboardEvent): void {
   // Escape typed into a terminal belongs to the program there (vim, Claude's interrupt).
   if (e.target instanceof Element && e.target.closest(".xterm")) return;
   e.preventDefault();
+  // Still held from closing the one above.
+  if (e.repeat) return;
   stack[stack.length - 1].close();
 }
 

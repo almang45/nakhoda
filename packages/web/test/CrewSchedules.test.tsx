@@ -266,10 +266,30 @@ describe("schedules on a crew card", () => {
     fireEvent.click(confirm(), { detail: 1 });
     await waitFor(() => expect(api.deleteSchedule).toHaveBeenCalledWith("sched-1"));
     expect(api.deleteSchedule).toHaveBeenCalledTimes(1);
+    // Still there, as when the delete is refused.
+    expect(document.activeElement).toBe(remove());
 
     fireEvent.click(remove());
     update(nightly);
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Not lost with the button: Tab goes on from the list.
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Schedules" }));
+  });
+
+  it("opens and closes the question once for an Enter that is held down", () => {
+    openCrew(sched());
+    fireEvent.click(screen.getByRole("button", { name: /^Schedules & Skills/ }));
+    // A browser presses the focused button for each keydown that nobody prevented.
+    const enter = (repeat: boolean) => {
+      if (fireEvent.keyDown(document.activeElement!, { key: "Enter", repeat })) fireEvent.click(document.activeElement!);
+    };
+    const asked = [false, true, true, false, true, true].map((repeat, i) => {
+      if (i === 0) screen.getByRole("button", { name: "Delete schedule Triage" }).focus();
+      enter(repeat);
+      return screen.queryByRole("alertdialog") !== null;
+    });
+    expect(asked).toEqual([true, true, true, false, false, false]);
+    fireEvent.keyUp(document.activeElement!, { key: "Enter" });
   });
 
   it("keeps a refused pause through a run, until the schedule is paused elsewhere", async () => {

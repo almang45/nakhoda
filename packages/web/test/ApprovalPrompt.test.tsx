@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PendingApproval } from "@nakhoda/shared";
 
@@ -6,6 +6,25 @@ const decideApproval = vi.fn(async () => ({ ok: true }));
 vi.mock("../src/api", () => ({ api: { decideApproval: (...a: unknown[]) => decideApproval(...(a as [])) } }));
 
 import { ApprovalPrompt } from "../src/components/ApprovalPrompt";
+
+// jsdom has no modal dialogs.
+const showModal = vi.fn(function (this: HTMLDialogElement) {
+  this.open = true;
+});
+HTMLDialogElement.prototype.showModal = showModal;
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
+
+// jsdom has no layout: the tests set the heights of the plan's box.
+let resized: () => void = () => undefined;
+globalThis.ResizeObserver = class {
+  constructor(callback: () => void) {
+    resized = callback;
+  }
+  observe = () => undefined;
+  disconnect = () => undefined;
+} as unknown as typeof ResizeObserver;
 
 const base: PendingApproval = { id: "ap1", toolName: "AskUserQuestion", inputSummary: "", createdAt: 0, expiresAt: 60_000 };
 
@@ -51,6 +70,91 @@ describe("ApprovalPrompt", () => {
     fireEvent.change(screen.getByLabelText("Feedback for sending the plan back"), { target: { value: "split step 2" } });
     fireEvent.click(screen.getByRole("button", { name: "Send back" }));
     expect(decideApproval).toHaveBeenCalledWith("w1", "ap1", "deny", { message: "split step 2" });
+  });
+
+  const planCard = (plan: string) => render(<ApprovalPrompt workspaceId="w1" approval={{ ...base, toolName: "ExitPlanMode", kind: "plan", plan }} />);
+
+  it("shows the plan full screen and keeps the typed note; Escape closes only that", () => {
+    planCard("# Steps");
+    const note = screen.getByLabelText<HTMLTextAreaElement>("Feedback for sending the plan back");
+    fireEvent.change(note, { target: { value: "split step 2" } });
+    const expand = screen.getByRole("button", { name: "Expand" });
+    const full = () => screen.queryByRole("dialog", { name: "Full plan" });
+
+    for (const close of [() => fireEvent.keyDown(document.activeElement!, { key: "Escape" }), () => fireEvent.click(within(full()!).getByRole("button", { name: "Close" }))]) {
+      fireEvent.click(expand);
+      expect(within(full()!).getByRole("heading", { name: "Steps" })).toBeTruthy();
+      expect(document.activeElement).toBe(within(full()!).getByRole("region", { name: "Plan" }));
+      close();
+      expect(full()).toBeNull();
+      expect(document.activeElement).toBe(expand);
+      expect(note.value).toBe("split step 2");
+    }
+    fireEvent.keyDown(expand, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(decideApproval).not.toHaveBeenCalled();
+  });
+
+  it("covers the page as a modal dialog, which keeps the focus and the shortcuts from what is behind", () => {
+    showModal.mockClear();
+    planCard("# Steps");
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(document.querySelector("dialog[open]")).toBe(screen.getByRole("dialog", { name: "Full plan" }));
+  });
+
+  it("does not open the plan again for the Enter that closed it and is still held", () => {
+    planCard("# Steps");
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    const expand = document.activeElement!;
+    // False when prevented: the browser then does not press the button.
+    expect(fireEvent.keyDown(expand, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(expand, { key: "Enter" });
+    expect(fireEvent.keyDown(expand, { key: "Enter" })).toBe(true);
+  });
+
+  it("moves on to the message box of its pane when the plan is answered elsewhere while it is full screen", () => {
+    const panes = (approvals: PendingApproval[]) => (
+      <main>
+        <textarea data-message-box aria-label="Other" />
+        <div data-pane="w1">
+          {approvals.map((a) => (
+            <ApprovalPrompt key={a.id} workspaceId="w1" approval={a} />
+          ))}
+          <textarea data-message-box aria-label="Mine" />
+        </div>
+      </main>
+    );
+    const { rerender } = render(panes([{ ...base, kind: "plan", plan: "# Steps" }]));
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    rerender(panes([]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Mine"));
+  });
+
+  it("says that the plan goes on until its end is reached, in a box the keyboard scrolls", () => {
+    planCard("long");
+    const box = screen.getByRole("region", { name: "Plan" });
+    expect(box.tabIndex).toBe(0);
+    expect(screen.queryByText(/More below/)).toBeNull();
+    Object.defineProperty(box, "scrollHeight", { value: 900 });
+    Object.defineProperty(box, "clientHeight", { value: 300 });
+    act(() => resized());
+    expect(screen.getByText(/More below/)).toBeTruthy();
+    box.scrollTop = 600;
+    fireEvent.scroll(box);
+    expect(screen.queryByText(/More below/)).toBeNull();
+  });
+
+  it("gives the plan most of the window's height, less where more is around it, and the card's width", () => {
+    planCard("long");
+    const box = () => screen.getByRole("region", { name: "Plan" });
+    expect(box().getAttribute("style")).toMatch(/60vh.*23rem/);
+    expect(box().className).toContain("max-w-none");
+    cleanup();
+    render(<ApprovalPrompt workspaceId="w1" approval={{ ...base, kind: "plan", plan: "long" }} around="33rem" />);
+    expect(box().getAttribute("style")).toContain("33rem");
   });
 
   it("opens plan links in a new tab, never in place of the app", () => {

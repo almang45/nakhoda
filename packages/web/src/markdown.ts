@@ -1,5 +1,7 @@
-import { marked } from "marked";
+import { marked, type Token } from "marked";
 import createDOMPurify from "dompurify";
+import { addCopyButtons } from "./codeBlocks";
+import { lexWithTabs } from "./codeTabs";
 
 // Own instance: hooks are per instance, so nothing else that sanitizes can add to or lose these.
 const purifier = createDOMPurify(window);
@@ -27,9 +29,21 @@ purifier.addHook("afterSanitizeAttributes", (node) => {
   node.replaceWith(link);
 });
 
-/** Agent markdown to safe HTML. The one way agent-written HTML gets into the page. */
+/** marked drops an empty line at the end of a code block and adds one line break; Copy takes that one off again. */
+const keepLastLine = (token: Token): void => {
+  if (token.type === "code" && token.text.endsWith("\n")) token.text += "\n";
+};
+
+function toHtml(source: string): string {
+  const tokens = source.includes("\t") ? lexWithTabs(source) : marked.lexer(source);
+  void marked.walkTokens(tokens, keepLastLine);
+  return marked.parser(tokens);
+}
+
+/** Agent markdown to safe HTML, with a Copy button on each code block. The one way agent-written HTML gets into the page. */
 export function renderMarkdown(source: string): string {
-  return purifier.sanitize(marked.parse(source, { async: false }), {
+  const body = purifier.sanitize(toHtml(source), {
+    RETURN_DOM: true,
     ALLOWED_TAGS: [
       "a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "col", "colgroup", "dd", "del", "details", "dfn",
       "div", "dl", "dt", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "i", "img", "ins",
@@ -44,4 +58,7 @@ export function renderMarkdown(source: string): string {
     ALLOW_ARIA_ATTR: false,
     ALLOW_DATA_ATTR: false,
   });
+  if (!body) return "";
+  addCopyButtons(body);
+  return body.innerHTML;
 }

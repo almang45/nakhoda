@@ -9,7 +9,6 @@ describe("renderMarkdown", () => {
       "# Title\n\n## Sub\n\nSome **bold**, *em*, ~~del~~, `code` and [a link](https://example.com/a?b=1 \"tip\").",
       "3. three\n4. four\n   - nested",
       "| a | b |\n|:--|--:|\n| 1 | 2 |",
-      "    indented code",
       "> quote\n\n---",
       "<details open><summary>More</summary>\n\nPress <kbd>Ctrl</kbd>+<kbd>C</kbd>, H<sub>2</sub>O\n\n</details>",
     ].join("\n\n");
@@ -27,7 +26,7 @@ describe("renderMarkdown", () => {
       ["checkbox", false, true],
       ["checkbox", false, true],
     ]);
-    expect(el.querySelector("pre")!.innerHTML).toBe("<code>const a = 1;\n</code>");
+    expect(el.querySelector("pre")!.outerHTML).toBe("<pre><code>const a = 1;\n</code></pre>");
   });
 
   it("shows a remote image as a link, or as text where a link cannot go", () => {

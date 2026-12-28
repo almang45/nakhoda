@@ -66,6 +66,30 @@ const scrollTo = (top: number) => {
 };
 const newMessages = () => screen.queryByRole("button", { name: "New messages" });
 
+describe("approvals in a chat", () => {
+  const plan = { toolName: "ExitPlanMode", inputSummary: "", createdAt: 0, expiresAt: 1, kind: "plan" as const, plan: "long" };
+
+  it("scrolls them in an area of their own, so that the message box stays, and counts them", () => {
+    const pendingApprovals = [{ ...plan, id: "a" }, { ...plan, id: "b" }];
+    const { rerender } = render(<ChatPane workspace={chat([], { status: "blocked", pendingApprovals })} />);
+    const area = screen.getByRole("region", { name: "Approvals" });
+    expect(area.className).toMatch(/min-h-0.*overflow-y-auto/);
+    expect(area.querySelectorAll("button")).toHaveLength(6);
+    expect(area.contains(screen.getByLabelText("Message agent"))).toBe(false);
+    expect(screen.getByText("2 approvals wait here")).toBeTruthy();
+    rerender(<ChatPane workspace={chat([], { status: "blocked", pendingApprovals: [pendingApprovals[1]] })} />);
+    expect(screen.queryByText(/wait here/)).toBeNull();
+  });
+});
+
+it("keeps the focus on the Copy button of an answer that grows", () => {
+  const { rerender } = render(<ChatPane workspace={chat([says("```\na")], { status: "working" })} />);
+  screen.getByRole("button", { name: "Copy code" }).focus();
+  rerender(<ChatPane workspace={chat([says("```\na\nb")], { status: "working" })} />);
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy code" }));
+  expect(document.querySelector("pre")!.textContent).toBe("a\nb\n");
+});
+
 describe("scrolling a chat", () => {
   it("opens at the end and follows new and growing messages there", () => {
     const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
@@ -106,6 +130,51 @@ describe("scrolling a chat", () => {
     rerender(<ChatPane workspace={chat([says("one"), says("two")])} />);
     scrollTo(580);
     expect(newMessages()).toBeNull();
+    contentHeight = 1300;
+    rerender(<ChatPane workspace={chat([says("one"), says("two"), says("three")])} />);
+    expect(scroller().scrollTop).toBe(1300);
+  });
+
+  it("follows again after one jump down that stops near the end, when text arrived since the last scroll", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1200;
+    rerender(<ChatPane workspace={chat([says("one"), says("two")])} />);
+    scrollTo(770);
+    expect(newMessages()).toBeNull();
+    contentHeight = 1300;
+    rerender(<ChatPane workspace={chat([says("one"), says("two"), says("three")])} />);
+    expect(scroller().scrollTop).toBe(1300);
+  });
+
+  it("does not take new text above, with the position moved along, for a jump down", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one"), says("end")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1100;
+    rerender(<ChatPane workspace={chat([says("one, longer"), says("end")])} />);
+    scrollTo(680);
+    rerender(<ChatPane workspace={chat([says("one, longer"), says("end")], { status: "working" })} />);
+    expect(scroller().scrollTop).toBe(680);
+  });
+
+  it("follows again at the very end, however the reader got there", () => {
+    const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);
+    scrollTo(600);
+    scrollTo(580);
+    contentHeight = 1200;
+    rerender(<ChatPane workspace={chat([says("one"), says("two")])} />);
+    scrollTo(800);
+    expect(newMessages()).toBeNull();
+    // Opened and closed again, tool calls leave the reader at the end without a scroll down.
+    const toggleAt = (height: number) => {
+      contentHeight = height;
+      fireEvent(scroller(), new Event("toggle"));
+    };
+    scrollTo(800);
+    toggleAt(1600);
+    toggleAt(1200);
     contentHeight = 1300;
     rerender(<ChatPane workspace={chat([says("one"), says("two"), says("three")])} />);
     expect(scroller().scrollTop).toBe(1300);

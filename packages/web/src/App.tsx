@@ -276,13 +276,17 @@ export function App() {
   /** Space new workspaces land in: the one being viewed, if any. */
   const currentSpaceId = spaces.some((s) => s.id === spaceFilter) ? spaceFilter : undefined;
 
+  // Keys, the File menu (⌘T / ⌘W) and the palette run the same actions; the ref keeps once-registered listeners on this render's state.
+  const actionCtx = useRef<ActionContext | null>(null);
 
   // "Settings…" in the macOS app menu (⌘,) and the tray.
   useEffect(() => {
     if (!isDesktop()) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    onOpenSettings(() => setNav("settings")).then(
+    onOpenSettings(() => {
+      if (!actionCtx.current?.confirmOpen()) setNav("settings");
+    }).then(
       (stop) => {
         if (cancelled) stop();
         else unlisten = stop;
@@ -295,8 +299,6 @@ export function App() {
     };
   }, []);
 
-  // Keys, the File menu (⌘T / ⌘W) and the palette run the same actions; the ref keeps once-registered listeners on this render's state.
-  const actionCtx = useRef<ActionContext | null>(null);
   useEffect(() => {
     if (!isDesktop()) return;
     const stops: Array<() => void> = [];
@@ -309,7 +311,10 @@ export function App() {
     const run = (id: UiActionId) => () => {
       if (actionCtx.current) UI_ACTIONS[id].run(actionCtx.current);
     };
-    void subscribe(NEW_WORKSPACE_EVENT, run("workspace.new"));
+    // Menu items do not pass the keymap, which holds them back while a dialog covers the app.
+    void subscribe(NEW_WORKSPACE_EVENT, () => {
+      if (!actionCtx.current?.confirmOpen()) run("workspace.new")();
+    });
     void subscribe(CLOSE_WORKSPACE_EVENT, run("workspace.close"));
     return () => {
       cancelled = true;
@@ -758,7 +763,7 @@ export function App() {
       navigate,
       openPalette,
       paletteOpen: () => palette !== null,
-      confirmOpen: () => confirmClose !== null,
+      confirmOpen: () => confirmClose !== null || document.querySelector("dialog[open]") !== null,
     };
   });
   useKeymap(keymap, actionCtx, IS_MAC);
@@ -1041,7 +1046,7 @@ export function App() {
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <main className="flex-1 min-w-0 h-full overflow-hidden">
             {nav === "crew" ? (
-              <div className="h-full overflow-y-auto bg-[#0b0e14] p-5">
+              <div className="h-full overflow-y-auto bg-[#0b0e14] p-5 [--code-top:-1.25rem]">
                 <h1 className="flex items-center gap-2 text-lg font-semibold text-slate-100">
                   <Inbox className="h-5 w-5 text-indigo-400" /> Requests
                 </h1>

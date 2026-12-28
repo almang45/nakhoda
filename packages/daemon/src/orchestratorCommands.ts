@@ -112,16 +112,24 @@ function reviewsAnswer({ jobs, crew }: CommandState): string {
   return [...heading("Jobs in review"), ...rows(inReview, (j) => jobRowWithResult(j, crew))].join("\n");
 }
 
-function jobsAnswer({ jobs, crew }: CommandState, arg: string): string {
+function jobRowWithPrs(job: CrewJob, { requests, crew }: CommandState): string {
+  const prs = requests.find((r) => r.id === job.requestId)?.links.filter((l) => l.kind === "pr") ?? [];
+  return jobRow(job, crew) + (prs.length > 0 ? `; PR ${prs.map((l) => link(l.ref, l.url)).join(", ")}` : "");
+}
+
+function jobsAnswer(state: CommandState, arg: string): string {
+  const { jobs, crew } = state;
   const member = crew.find((c) => c.id === arg || c.name.toLowerCase() === arg.toLowerCase());
   if (arg && !member) {
     return `No crew member "${literal(arg)}". The crew: ${crew.map((c) => literal(c.name)).join(", ") || "nobody yet"}.`;
   }
   const found = jobs.filter((j) => j.archivedAt === undefined && (!member || j.crewId === member.id));
-  return found.length > 0 ? [...heading("Jobs"), ...rows(found, (j) => jobRow(j, crew))].join("\n") : "No jobs.";
+  return found.length > 0 ? [...heading("Jobs"), ...rows(found, (j) => jobRowWithPrs(j, state))].join("\n") : "No jobs.";
 }
 
-const link = (text: string, url?: string): string => (url ? `[${literal(text)}](<${url}>)` : literal(text));
+/** The page's renderer reads escaped brackets inside a label as a link of their own, unless the "(" is escaped as well. */
+const label = (text: string): string => literal(text).replaceAll("(", String.raw`\(`);
+const link = (text: string, url?: string): string => (url ? `[${label(text)}](<${url}>)` : literal(text));
 
 function requestAnswer({ requests, jobs, crew }: CommandState, id: string): string {
   const found = requests.find((r) => r.id === id);

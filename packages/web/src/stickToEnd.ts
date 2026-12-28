@@ -19,15 +19,15 @@ export function useStickToEnd(messages: ChatMessage[], update: unknown) {
   /** What was newest when the reader left the end; null while they are there. */
   const [leftAt, setLeftAt] = useState<string | null>(null);
   const atEnd = leftAt === null;
-  /** Position and distance to the end when last measured. */
-  const last = useRef({ top: 0, gap: 0 });
+  /** Position, distance to the end and newest text when last measured. */
+  const last = useRef({ top: 0, gap: 0, newest });
 
   const scrollToEnd = useCallback(() => {
     const el = ref.current;
     // Not smooth: the positions on the way would read as scrolled away.
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-    last.current = { top: el.scrollTop, gap: 0 };
+    last.current = { ...last.current, top: el.scrollTop, gap: 0 };
   }, []);
 
   useLayoutEffect(() => {
@@ -49,10 +49,12 @@ export function useStickToEnd(messages: ChatMessage[], update: unknown) {
     if (!el) return;
     const top = el.scrollTop;
     const gap = el.scrollHeight - top - el.clientHeight;
-    const up = top < last.current.top;
+    const before = last.current;
+    const up = top < before.top;
     // The browser also moves the position when text above grows; the end is then as far away as before.
-    const down = top > last.current.top && gap < last.current.gap;
-    last.current = { top, gap };
+    // After new text at the end, a jump down may still stop further from it than the reader was.
+    const down = top > before.top && (gap < before.gap || (gap !== before.gap && newest !== before.newest));
+    last.current = { top, gap, newest };
     if (gap <= 1 || (down && gap <= END_MARGIN_PX)) setLeftAt(null);
     else if (up || gap > END_MARGIN_PX) setLeftAt((left) => left ?? newest);
   };

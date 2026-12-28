@@ -321,7 +321,8 @@ describe("finding the commands", () => {
     expect(box().getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
     type("/re");
     expect(options()).toEqual(["/reviews", "/request <id>"]);
-    for (const text of ["", "see /", "/status now", "/compact", "/tatus"]) {
+    // "/review" is Claude's own: Enter sends it, so nothing may be marked.
+    for (const text of ["", "see /", "/status now", "/compact", "/tatus", "/review"]) {
       type(text);
       expect(options()).toEqual([]);
     }
@@ -436,6 +437,15 @@ describe("finding the commands", () => {
     });
     expect(sent()).toEqual(["/status", "/reviews", "/jobs"]);
     expect(box().value).toBe("a draft");
+  });
+
+  it("does not repeat the command of a button on which Enter is held", () => {
+    render(<ChatPane workspace={chat([])} orchestrator />);
+    const status = screen.getByRole("button", { name: "/status" });
+    // The browser clicks a button on each keydown of Enter that is not prevented.
+    expect(fireEvent.keyDown(status, { key: "Enter" })).toBe(true);
+    expect(fireEvent.keyDown(status, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(status, { key: "Tab", repeat: true })).toBe(true);
   });
 
   it("changes nothing in other chats", () => {
