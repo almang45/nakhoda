@@ -32,6 +32,16 @@ export function parseBackgroundId(value: unknown): string {
   return value;
 }
 
+// Between turns, or over: stopping it there loses no work and no open question.
+const RESTING_STATES = new Set(["done", "idle", "stopped", "failed"]);
+
+export const isBusy = (agent: Pick<BackgroundAgent, "running" | "state">): boolean => agent.running && !RESTING_STATES.has(agent.state);
+
+/** Ends the background process; Claude keeps the conversation for `--resume`. */
+export async function stopBackgroundSession(id: string, env: Record<string, string>): Promise<void> {
+  await execFileAsync("claude", ["stop", parseBackgroundId(id)], { env, timeout: AGENTS_TIMEOUT_MS, killSignal: "SIGKILL" });
+}
+
 const label = (value: unknown): string | null =>
   typeof value === "string" ? (cleanPaneTitle(value, new Set())?.slice(0, MAX_LABEL_CHARS) ?? null) : null;
 

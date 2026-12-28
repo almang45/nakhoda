@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Space, Workspace } from "@nakhoda/shared";
+import type { BackgroundAgent, Space, Workspace } from "@nakhoda/shared";
 import type { AccountSessions } from "../src/claudeBackground.js";
 import { JobRuntime } from "./jobRuntime.js";
 
-const listAccountSessions = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+const listAccountSessions = vi.hoisted(() => vi.fn<(account: string) => Promise<unknown>>());
+const stopBackgroundSession = vi.hoisted(() => vi.fn<(id: string, env: Record<string, string>) => Promise<void>>());
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
   TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
@@ -17,6 +18,7 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
   listAccountSessions,
+  stopBackgroundSession,
 }));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
@@ -46,6 +48,7 @@ describe("adopting an old Claude session", () => {
     ];
     await fs.writeFile(path.join(dir, `${id}.jsonl`), entries.map((e) => JSON.stringify(e)).join("\n"));
   };
+  const agent = (over: Partial<BackgroundAgent> = {}) => ({ id: "11111111", name: null, cwd: repo, state: "done", startedAt: 1, sessionId: ID, running: true, account: "work", ...over });
   const adopt = async (body: Record<string, unknown> = {}): Promise<Workspace> =>
     (await handleAdopt(harness, { resume: ID, parent: lead.id, ...body }))[0];
   const launched = () => vi.mocked(harness.tmux.createSession).mock.calls.at(-1)?.[0];
@@ -128,7 +131,7 @@ describe("adopting an old Claude session", () => {
 
   it("refuses one that is open elsewhere, and one nobody could check unless forced", async () => {
     listAccountSessions.mockImplementation(async () => listed({ running: new Set([ID]) }));
-    await expect(adopt({ force: true })).rejects.toThrow(/is open in a terminal or in the background/);
+    await expect(adopt({ force: true })).rejects.toThrow(/is open in a terminal/);
     listAccountSessions.mockRejectedValue(new Error("no answer"));
     await expect(adopt()).rejects.toThrow(/Could not check/);
     await expect(adopt({ force: true })).resolves.toMatchObject({ sessionId: ID });
@@ -173,6 +176,108 @@ describe("adopting an old Claude session", () => {
     await expect(adopt({ request: request.id })).resolves.toMatchObject({ requestId: request.id });
   });
 
+  it("points to --bg for one that runs in the background", async () => {
+    listAccountSessions.mockImplementation(async () => listed({ agents: [agent()], running: new Set([ID]) }));
+    await expect(adopt()).rejects.toThrow(/nakhoda adopt --bg 11111111/);
+  });
+
+  describe("from the background", () => {
+    let running: boolean;
+    const adoptBg = (body: Record<string, unknown> = {}) => adopt({ resume: undefined, bg: "11111111", ...body });
+    const lists = (over: Partial<BackgroundAgent> = {}) =>
+      listAccountSessions.mockImplementation(async (account) =>
+        account === "work" ? listed({ agents: [agent({ running, ...over })], running: new Set(running ? [ID] : []) }) : listed()
+      );
+
+    beforeEach(() => {
+      running = true;
+      lists();
+      stopBackgroundSession.mockReset().mockImplementation(async () => {
+        running = false;
+      });
+    });
+
+    it("stops it in its account before it is resumed", async () => {
+      const ws = await adoptBg();
+      expect(ws).toMatchObject({ parentId: lead.id, sessionId: ID, account: "work", cwd: repo, name: "Old work" });
+      expect(ws.claudeBg).toBeUndefined();
+      expect(command()).toContain(`--resume=${ID}`);
+      expect(stopBackgroundSession).toHaveBeenCalledTimes(1);
+      expect(stopBackgroundSession).toHaveBeenCalledWith("11111111", expect.objectContaining({ CLAUDE_CONFIG_DIR: path.join(rt.dir, ".claude-work") }));
+      expect(stopBackgroundSession.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(harness.tmux.createSession).mock.invocationCallOrder[0]);
+    });
+
+    it("waits until it is gone", async () => {
+      stopBackgroundSession.mockImplementation(async () => {
+        setTimeout(() => (running = false), 300);
+      });
+      vi.mocked(harness.tmux.createSession).mockImplementation(async () => {
+        expect(running).toBe(false);
+      });
+      await expect(adoptBg()).resolves.toMatchObject({ sessionId: ID });
+    });
+
+    it.each(["working", "blocked", "unknown"])("leaves a session that is %s alone, unless forced", async (state) => {
+      lists({ state });
+      await expect(adoptBg()).rejects.toThrow(new RegExp(`is ${state}; .*--force`));
+      expect(stopBackgroundSession).not.toHaveBeenCalled();
+      await expect(adoptBg({ force: true })).resolves.toMatchObject({ sessionId: ID });
+      expect(stopBackgroundSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not stop one that has ended, or one it copies", async () => {
+      lists({ state: "working" });
+      await adoptBg({ fork: true });
+      expect(command()).toContain("--fork-session");
+      running = false;
+      await adoptBg();
+      expect(command()).not.toContain("--fork-session");
+      expect(stopBackgroundSession).not.toHaveBeenCalled();
+    });
+
+    it("stops nothing for a launch that would be refused", async () => {
+      const work = await harness.spaces.create({ name: "Work" });
+      await harness.updateSettings({ engineSpaces: { "claude:work": [work.id] } });
+      await expect(adoptBg()).rejects.toThrow(/claude:work/);
+      await harness.updateSettings({ engineSpaces: {} });
+      await expect(adoptBg({ request: "req-gone" })).rejects.toThrow(/req-gone/);
+      vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+      await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+      await expect(adoptBg()).rejects.toThrow(/already has 1 children/);
+      expect(stopBackgroundSession).not.toHaveBeenCalled();
+    });
+
+    it("names the workspace that shows it, and is not adopted twice", async () => {
+      const shown = await harness.attachBackgroundAgent("work", "11111111");
+      await expect(adoptBg()).rejects.toThrow(/shows that Claude session; close that workspace first/);
+      await harness.removeWorkspace(shown.id);
+      const both = await Promise.allSettled([adoptBg(), adoptBg()]);
+      expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(stopBackgroundSession).toHaveBeenCalledTimes(1);
+    });
+
+    it("cannot be attached while it is taken over", async () => {
+      let attached: Promise<unknown> | undefined;
+      stopBackgroundSession.mockImplementation(async () => {
+        attached = harness.attachBackgroundAgent("work", "11111111").catch((err: Error) => err.message);
+        await attached;
+        running = false;
+      });
+      await adoptBg();
+      expect(await attached).toMatch(/already being attached/);
+    });
+
+    it("refuses an unknown id, a wrong account and one whose list failed", async () => {
+      await expect(adoptBg({ bg: "22222222" })).rejects.toThrow(/No background session 22222222/);
+      await expect(adoptBg({ account: "personal" })).rejects.toThrow(/No background session/);
+      await expect(adoptBg({ bg: "-x; rm" })).rejects.toThrow(/background session id/);
+      lists({ sessionId: undefined });
+      await expect(adoptBg()).rejects.toThrow(/does not say which session/);
+      listAccountSessions.mockRejectedValue(new Error("no answer"));
+      await expect(adoptBg()).rejects.toThrow(/Could not list the background sessions: no answer/);
+    });
+  });
+
   it.each([
     [{ resume: "" }, /session id or name/],
     [{ resume: 7 }, /session id or name/],
@@ -180,7 +285,7 @@ describe("adopting an old Claude session", () => {
     [{ fork: "yes" }, /true or false/],
     [{ cwd: 7 }, /cwd must be/],
     [{ cwd: "src" }, /absolute path/],
-    [{ workspaces: ["a"] }, /not both/],
+    [{ workspaces: ["a"] }, /one Claude session/],
     [{ resume: undefined, workspaces: ["a"], fork: true }, /fork is only for a Claude session/],
   ])("refuses %j", async (body, message) => {
     await expect(adopt(body)).rejects.toThrow(message);

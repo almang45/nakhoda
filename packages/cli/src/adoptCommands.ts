@@ -4,10 +4,10 @@ import type { CommandIo, SocketCall } from "./hierarchyCommands.js";
 
 const ADOPT_USAGE =
   "Usage: nakhoda adopt --workspace <id|name>... [--parent TARGET] [--request ID] | " +
-  "adopt --resume <session-id|title> [--fork] [--force] [--account NAME] [--cwd DIR] [--parent TARGET] [--request ID] | adopt --release <id|name>";
-const VALUE_FLAGS = ["--workspace", "--parent", "--request", "--release", "--resume", "--account", "--cwd"];
+  "adopt (--resume <session-id|title> | --bg <id>) [--fork] [--force] [--account NAME] [--cwd DIR] [--parent TARGET] [--request ID] | adopt --release <id|name>";
+const VALUE_FLAGS = ["--workspace", "--parent", "--request", "--release", "--resume", "--bg", "--account", "--cwd"];
 
-/** `nakhoda adopt`: moves open workspaces, or an old Claude session, under a parent (the caller by default), or releases one. */
+/** `nakhoda adopt`: moves open workspaces, or an old or background Claude session, under a parent (the caller by default), or releases one. */
 export async function runAdopt(argv: readonly string[], fromWorkspace: string | undefined, call: SocketCall, io: CommandIo): Promise<void> {
   const workspaces: string[] = [];
   const values: Record<string, string> = {};
@@ -24,18 +24,18 @@ export async function runAdopt(argv: readonly string[], fromWorkspace: string | 
     else if (workspaces.length > 0 && !arg.startsWith("-")) workspaces.push(arg);
     else throw new Error(ADOPT_USAGE);
   }
-  const { release, parent = fromWorkspace, request, resume, account, cwd } = values;
+  const { release, parent = fromWorkspace, request, resume, bg, account, cwd } = values;
   const forSession = Object.keys(flags).length > 0 || account !== undefined || cwd !== undefined;
   if (release) {
-    if (workspaces.length > 0 || values.parent || request || resume || forSession) throw new Error(ADOPT_USAGE);
+    if (workspaces.length > 0 || values.parent || request || resume || bg || forSession) throw new Error(ADOPT_USAGE);
     const [ws] = (await call("adopt", { release })) as Workspace[];
     io.log(`Released ${ws.name}`);
     return;
   }
   const under = { ...(parent ? { parent } : {}), ...(request ? { request } : {}) };
-  if (resume) {
-    if (workspaces.length > 0) throw new Error(ADOPT_USAGE);
-    const session = { resume, ...flags, ...(account ? { account } : {}), ...(cwd ? { cwd: path.resolve(cwd) } : {}) };
+  if (resume || bg) {
+    if (workspaces.length > 0 || (resume && bg)) throw new Error(ADOPT_USAGE);
+    const session = { ...(bg ? { bg } : { resume }), ...flags, ...(account ? { account } : {}), ...(cwd ? { cwd: path.resolve(cwd) } : {}) };
     const [ws] = (await call("adopt", { ...session, ...under })) as Workspace[];
     io.log(`Opened ${ws.name} (${ws.id}) under ${ws.parentId}`);
     return;

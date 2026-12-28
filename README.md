@@ -282,7 +282,11 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   the space whose folder holds it. Refused while the session is open anywhere or belongs to a workspace or a job; `--fork`
   continues a copy instead and leaves the original alone. `--force` goes on when Claude could not say what is open.
   It is a child like any other (notes, `wait`), but stays open when its parent closes. HTTP: `POST /api/adopt` with
-  `{"resume": "<id|title>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
+  `{"resume": "<id|title>"` or `"bg": "<id>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
+- `nakhoda adopt --bg <id>` does the same with a `claude --bg` session (`claude agents` lists the ids): it is stopped with
+  `claude stop`, which keeps the conversation, and resumed as a child once it is gone. One that is working or waits for an
+  answer is refused unless `--force`; `--fork` leaves it running and continues a copy. In the web UI: **Adopt as child** in the
+  background session list, while an Orchestrator is pinned. **Attach (view only)** still only shows the session.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited. It is a daemon-side waiter
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.

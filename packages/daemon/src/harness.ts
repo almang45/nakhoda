@@ -93,7 +93,7 @@ import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
-import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./claudeBackground.js";
+import { isBusy, listAccountSessions, parseBackgroundId, stopBackgroundSession, type AccountSessions } from "./claudeBackground.js";
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation, storedSessions, type StoredSession } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
@@ -208,6 +208,19 @@ const ownAccount = (ws: Workspace): string | undefined => (isClaudeEngine(ws.eng
 /** Where a Claude in the foreground can only have been started by the user. */
 const isUsersShell = (ws: Workspace): boolean =>
   ws.backend === "tmux" && !ws.herdr && !ws.claudeBg && (ws.engine === "shell" || Boolean(ws.agentExited));
+
+/** Claude needs a moment to end a session it was asked to stop. */
+const BACKGROUND_STOP_MS = 15_000;
+
+/** What every way to adopt a Claude session takes; see adoptRoutes.ts for the checks. */
+interface AdoptOptions {
+  fork?: boolean;
+  force?: boolean;
+  account?: string;
+  cwd?: string;
+  parent?: string;
+  request?: string;
+}
 
 /** Runs one createWorkspace await and records its duration under `phase`. */
 type Timed = <T>(phase: string, work: () => Promise<T>) => Promise<T>;
@@ -3085,16 +3098,69 @@ export class NakhodaHarness {
   }
 
   /** Opens an old Claude session, named by id or title, as a child: in its own folder and account, or as a copy with `fork`. */
-  async adoptOldSession(opts: { resume: string; fork?: boolean; force?: boolean; account?: string; cwd?: string; parent?: string; request?: string }): Promise<Workspace> {
+  async adoptOldSession(opts: AdoptOptions & { resume: string }): Promise<Workspace> {
     const parent = this.adoptingParent(opts.parent);
     const session = await this.findStoredSession(opts);
     // The copy gets an id of its own, so it does not matter who has the original open.
     if (!opts.fork) await this.assertNotRunning(session, opts.force === true);
+    return this.openStored(parent, session, opts);
+  }
+
+  /** Takes a `claude --bg` session over as a child: stopped first, because `--resume` of a running one makes a copy. */
+  async adoptBackgroundAgent(opts: AdoptOptions & { bg: string }): Promise<Workspace> {
+    const parent = this.adoptingParent(opts.parent);
+    const agent = await this.findBackgroundAgent(parseBackgroundId(opts.bg), opts.account);
+    const { id, account, sessionId, running } = agent;
+    if (!sessionId) throw new ValidationError(`Claude does not say which session background agent ${id} runs`);
+    const session = await this.findStoredSession({ ...opts, resume: sessionId, account });
+    if (opts.fork) return this.openStored(parent, session, opts);
+    if (isBusy(agent) && !opts.force) {
+      throw new ValidationError(`Background session ${id} is ${agent.state}; let it finish, stop it anyway with --force, or adopt a copy with --fork`);
+    }
+    const key = `${account}/${id}`;
+    if (this.backgroundAttaches.has(key)) throw new ValidationError(`Background session ${id} is already being attached`);
+    this.backgroundAttaches.add(key);
+    try {
+      return await this.openStored(parent, session, opts, running ? () => this.stopBackgroundAgent(id, session) : undefined);
+    } finally {
+      this.backgroundAttaches.delete(key);
+    }
+  }
+
+  private async findBackgroundAgent(id: string, account: string | undefined): Promise<Omit<BackgroundAgent, "importedAs">> {
+    const accounts = await this.backgroundAccounts();
+    if (account !== undefined && !accounts.includes(account)) throw new ValidationError("account must be a discovered Claude account");
+    const lists = await Promise.allSettled((account ? [account] : accounts).map((a) => this.listSessions(a, { fresh: true })));
+    const found = lists.flatMap((l) => (l.status === "fulfilled" ? l.value.agents.filter((a) => a.id === id) : []));
+    if (found.length > 1) throw new ValidationError(`Several accounts have a background session ${id}; name one with --account`);
+    if (found.length === 1) return found[0];
+    const failed = lists.find((l) => l.status === "rejected");
+    throw new ValidationError(failed ? `Could not list the background sessions: ${errorMessage(failed.reason)}` : `No background session ${id}`);
+  }
+
+  private async stopBackgroundAgent(id: string, session: { id: string; account: string }): Promise<void> {
+    await stopBackgroundSession(id, this.backgroundListEnv(session.account));
+    const deadline = Date.now() + BACKGROUND_STOP_MS;
+    while ((await this.listSessions(session.account, { fresh: true })).running.has(session.id)) {
+      if (Date.now() > deadline) throw new ValidationError(`Background session ${id} was asked to stop but still runs; try again`);
+      await delay(500, undefined, { ref: false });
+    }
+    logEvent("info", "claude_bg", "stopped", { account: session.account, id });
+  }
+
+  /** Opens it under the parent. `stop` ends the process that has it, once nothing else can refuse the launch. */
+  private async openStored(parent: Workspace, session: StoredSession & { account: string; cwd: string }, opts: AdoptOptions, stop?: () => Promise<void>): Promise<Workspace> {
     // Only the pinned Orchestrator has children outside its own space.
     const space = this.isOrchestrator(parent.id) ? await this.spaces.forFolder(session.cwd) : null;
+    if (stop) {
+      this.hierarchy.resolveParent(parent.id);
+      if (opts.request) this.requests.requireOpen(opts.request);
+      this.assertEngineAllowed(this.engineRefusal(backgroundEngine(session.account), space?.id ?? parent.spaceId), {});
+    }
     // No await from here to the claim.
     if (!opts.fork) this.claimStored(session.id);
     try {
+      await stop?.();
       return await this.createWorkspace({
         engine: backgroundEngine(session.account),
         backend: "tmux",
@@ -3142,8 +3208,10 @@ export class NakhodaHarness {
       return undefined;
     });
     if (!listed && !force) throw new ValidationError("Could not check whether that Claude session is open elsewhere; --force adopts it anyway");
+    const background = listed?.agents.find((a) => a.running && a.sessionId === id);
+    if (background) throw new ValidationError(`That Claude session runs in the background; adopt it with: nakhoda adopt --bg ${background.id}`);
     if (listed?.running.has(id)) {
-      throw new ValidationError("That Claude session is open in a terminal or in the background; close it there first, or adopt a copy with --fork");
+      throw new ValidationError("That Claude session is open in a terminal; close it there first, or adopt a copy with --fork");
     }
   }
 
@@ -3151,6 +3219,7 @@ export class NakhodaHarness {
   private claimStored(id: string): void {
     const { workspaces, jobs } = this.store.getState();
     const holder = workspaces.find((w) => this.recordedSession(w) === id || w.sessionId === id);
+    if (holder?.claudeBg) throw new ValidationError(`"${workspaceLabel(holder)}" shows that Claude session; close that workspace first, the session is kept`);
     if (holder) throw new ValidationError(`That Claude session is in "${workspaceLabel(holder)}"; adopt it with: nakhoda adopt --workspace ${holder.id}`);
     const job = jobs.find((j) => j.session?.id === id);
     if (job) throw new ValidationError(`That Claude session belongs to job ${job.id}, whose next round continues it; adopt a copy with --fork`);

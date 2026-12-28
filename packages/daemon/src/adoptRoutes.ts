@@ -1,22 +1,23 @@
 import type { Workspace } from "@nakhoda/shared";
+import { parseBackgroundId } from "./claudeBackground.js";
 import type { NakhodaHarness } from "./harness.js";
 import { optionalRequestId } from "./requestRoutes.js";
 import { ValidationError } from "./runtime/engines.js";
 
-const ADOPT_KEYS = new Set(["workspaces", "parent", "request", "release", "resume", "fork", "force", "account", "cwd"])
+const ADOPT_KEYS = new Set(["workspaces", "parent", "request", "release", "resume", "bg", "fork", "force", "account", "cwd"])
 const SESSION_KEYS = ["fork", "force", "account", "cwd"];
 
 const isRef = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 
 /**
  * `POST /api/adopt` and the socket's `adopt`: `{workspaces, parent?, request?}` moves them under a parent,
- * `{resume, …}` opens an old Claude session there, `{release}` lets one go.
+ * `{resume, …}` and `{bg, …}` open an old or a background Claude session there, `{release}` lets one go.
  */
 export async function handleAdopt(harness: NakhodaHarness, body: Record<string, unknown>): Promise<Workspace[]> {
   // An ignored field would adopt something else than was asked for.
   const unknown = Object.keys(body).filter((k) => !ADOPT_KEYS.has(k));
   if (unknown.length > 0) throw new ValidationError(`Unknown adopt field: ${unknown.join(", ")}`);
-  const { workspaces, parent, release, resume } = body;
+  const { workspaces, parent, release, resume, bg } = body;
   if (release !== undefined) {
     if (!isRef(release)) throw new ValidationError("release must be a workspace id or name");
     if (Object.keys(body).length > 1) throw new ValidationError("release takes no other field");
@@ -24,8 +25,9 @@ export async function handleAdopt(harness: NakhodaHarness, body: Record<string, 
   }
   if (parent !== undefined && !isRef(parent)) throw new ValidationError("parent must be a workspace id or name");
   const request = optionalRequestId(body.request);
+  if ([workspaces, resume, bg].filter((v) => v !== undefined).length > 1) throw new ValidationError("Adopt either workspaces or one Claude session");
+  if (bg !== undefined) return [await harness.adoptBackgroundAgent({ ...sessionOptions(body), bg: parseBackgroundId(bg), parent, request })];
   if (resume !== undefined) {
-    if (workspaces !== undefined) throw new ValidationError("Adopt either workspaces or a Claude session, not both");
     return [await harness.adoptOldSession({ ...sessionOptions(body), resume: sessionRef(resume), parent, request })];
   }
   const extra = SESSION_KEYS.filter((k) => body[k] !== undefined);

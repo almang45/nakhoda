@@ -161,6 +161,9 @@ export const api = {
   /** Moves open workspaces under the pinned Orchestrator; their process and space stay. */
   adoptWorkspaces: (workspaces: string[]) => req<Workspace[]>("/api/adopt", { method: "POST", body: JSON.stringify({ workspaces }) }),
 
+  /** Stops a background session and continues it as a child of the pinned Orchestrator. */
+  adoptBackgroundAgent: (account: string, bg: string) => req<Workspace[]>("/api/adopt", { method: "POST", body: JSON.stringify({ bg, account }) }),
+
   releaseWorkspace: (id: string) => req<Workspace[]>("/api/adopt", { method: "POST", body: JSON.stringify({ release: id }) }),
 
   /** Rejects with code "session_unchecked" when nobody could say whether its session is open elsewhere, unless `unchecked` is set. */

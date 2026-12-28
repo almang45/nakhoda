@@ -104,6 +104,7 @@ nakhoda notify "Build and tests passed"
 nakhoda new --name tests "Run the suite"   # inside a workspace: becomes a child (--parent X / --no-parent)
 nakhoda adopt --workspace my-chat other-chat  # move open workspaces under this one (--parent X); --release my-chat lets one go
 nakhoda adopt --resume <session-id|title>  # open an old Claude session as a child; --fork continues a copy
+nakhoda adopt --bg <id>  # stop a background session and continue it as a child; --force when it is busy
 nakhoda report "Suite green"               # child -> parent, tagged [from tests]
 nakhoda wait --children all --timeout 600  # daemon-side waiter; exit 124 on timeout
 nakhoda crew
