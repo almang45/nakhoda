@@ -413,7 +413,7 @@ export async function startServer(options: {
       }
 
       if (pathname === "/api/adopt" && req.method === "POST") {
-        sendJson(res, 200, handleAdopt(harness, await readBody(req)));
+        sendJson(res, 200, await handleAdopt(harness, await readBody(req)));
         return;
       }
 

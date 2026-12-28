@@ -299,10 +299,11 @@ export class AgentHierarchy {
 
   // ---- Tree validation ----
 
-  /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given. */
-  resolveParent(ref: string, replaces?: string): Workspace {
+  /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given; `adopted` has no child limit. */
+  resolveParent(ref: string, { replaces, adopted }: { replaces?: string; adopted?: boolean } = {}): Workspace {
     const parent = this.liveParent(ref);
     this.assertDepth(parent, 1);
+    if (adopted) return parent;
     const maxChildren = maxChildrenPerParent();
     // Those the user opened and moved here are not the parent's own fan-out.
     if (childrenOf(parent.id, this.host.workspaces()).filter((c) => c.id !== replaces && !c.adopted).length >= maxChildren) {

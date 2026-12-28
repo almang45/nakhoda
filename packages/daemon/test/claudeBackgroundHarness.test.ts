@@ -28,7 +28,7 @@ const { startServer } = await import("../src/server.js");
 type MockOps = InstanceType<typeof import("./runtimeMocks.js").MockOpsManager>;
 type MockTmux = InstanceType<typeof import("./runtimeMocks.js").MockTmuxBackend>;
 
-const row = (account: string, id = "ef9e1f4f") => ({ id, name: "JCA", cwd: null, state: "done", startedAt: 1, account });
+const row = (account: string, id = "ef9e1f4f") => ({ id, name: "JCA", cwd: null, state: "done", startedAt: 1, running: true, account });
 
 describe("Claude background sessions", () => {
   let home: string;
@@ -156,7 +156,10 @@ describe("Claude background sessions", () => {
       expect(await harness.resumeInfo(other.id)).toEqual({ live: false, resumable: true });
     });
 
-    it("checks a resume once, before it stops the shell", async () => {
+    it.each([
+      ["nobody can say what is open", () => listAccountAgents.mockRejectedValue(new Error("claude not found")), /Could not check/],
+      ["the session was opened meanwhile", () => listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: first }]), /is open in another terminal/],
+    ])("checks a resume again right before it stops the shell, which stays when %s", async (_case, later, message) => {
       listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId: first, running: false }]);
       const { harness } = server;
       const tmux = harness.tmux as unknown as MockTmux;
@@ -166,10 +169,40 @@ describe("Claude background sessions", () => {
       let alive = true;
       tmux.hasSession.mockImplementation(async () => alive);
       tmux.killSession.mockImplementation(async () => void (alive = false));
-      // A second check could fail with the shell already gone.
-      listAccountAgents.mockReset().mockResolvedValueOnce([]).mockRejectedValue(new Error("claude not found"));
+      listAccountAgents.mockReset();
+      later();
+      listAccountAgents.mockResolvedValueOnce([]);
+      await expect(harness.ensureTerminalSession(ws, "resume")).rejects.toThrow(message);
+      expect(tmux.killSession).not.toHaveBeenCalled();
+      expect(commands()).toEqual([]);
+      listAccountAgents.mockReset().mockResolvedValue([]);
       await harness.ensureTerminalSession(ws, "resume");
       expect(commands()).toEqual([`--resume=${first}`]);
+    });
+
+    it("attaches an ended agent only while nobody has its session open, right up to the launch", async () => {
+      const { harness } = server;
+      const ended = { ...row("work"), sessionId: first, running: false };
+      const elsewhere = { ...row("work", "aaaa1111"), sessionId: first };
+      const attach = () => harness.attachBackgroundAgent("work", "ef9e1f4f");
+      listAccountAgents.mockResolvedValueOnce([ended]).mockResolvedValue([ended, elsewhere]);
+      await expect(attach()).rejects.toThrow(/is open in another terminal or in the background/);
+      listAccountAgents.mockReset().mockResolvedValueOnce([ended]).mockRejectedValue(new Error("no answer"));
+      await expect(attach()).rejects.toThrow(/Could not check/);
+      listAccountAgents.mockReset().mockResolvedValueOnce([ended]).mockResolvedValue([]);
+      await expect(attach()).rejects.toThrow(/is gone/);
+      listAccountAgents.mockResolvedValue([{ ...ended, sessionId: undefined }]);
+      await expect(attach()).rejects.toThrow(/does not say/);
+      expect(harness.store.getState().workspaces).toEqual([]);
+      listAccountAgents.mockResolvedValue([ended]);
+      const ws = await attach();
+      // Its pane is gone; showing it again starts the ended agent anew.
+      listAccountAgents.mockResolvedValue([ended, elsewhere]);
+      await expect(harness.ensureTerminalSession(ws)).rejects.toThrow(/is open in another terminal or in the background/);
+      expect(commands()).toEqual([]);
+      listAccountAgents.mockResolvedValue([{ ...ended, running: true }]);
+      await harness.ensureTerminalSession(ws);
+      expect(commands()).toEqual(["ef9e1f4f"]);
     });
   });
 
@@ -336,6 +369,7 @@ describe("Claude background sessions", () => {
       listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId, state: "working" }]);
       await poll();
       tmux().ensureSession.mockResolvedValue(true);
+      listAccountAgents.mockResolvedValue([{ ...row("work"), sessionId, running: false }]);
       await server.harness.ensureTerminalSession(ws, "resume");
       expect(ws).toMatchObject({ sessionId, claudeBg: undefined, status: "idle" });
       tmux().captureScreen.mockResolvedValue("Do you want to proceed?");
@@ -474,9 +508,8 @@ describe("Claude background sessions", () => {
   it("refuses a second attach of the same session while the first is in flight", async () => {
     ops().discoverAccounts.mockResolvedValue(["gdn"]);
     let release: (() => void) | undefined;
-    listAccountAgents.mockImplementation(
-      (account: string) => new Promise((resolve) => (release = () => resolve([row(account)])))
-    );
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    listAccountAgents.mockImplementation(async (account: string) => gate.then(() => [row(account)]));
     const first = server.harness.attachBackgroundAgent("gdn", "ef9e1f4f");
     await vi.waitFor(() => expect(listAccountAgents).toHaveBeenCalled());
     await expect(server.harness.attachBackgroundAgent("gdn", "ef9e1f4f")).rejects.toThrow(/being attached/);

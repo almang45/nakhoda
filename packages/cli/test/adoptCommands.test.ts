@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { runAdopt } from "../src/adoptCommands.js";
 
@@ -22,6 +23,16 @@ describe("nakhoda adopt", () => {
     expect(outside.call).toHaveBeenCalledWith("adopt", { workspaces: ["a"] });
   });
 
+  it("opens an old session under the caller", async () => {
+    const plain = run(["--resume", "Old work"], "ws-9");
+    await plain.done;
+    expect(plain.call).toHaveBeenCalledWith("adopt", { resume: "Old work", parent: "ws-9" });
+    expect(plain.lines).toEqual(["Opened mine (ws-1) under ws-9"]);
+    const full = run(["--resume", "x", "--fork", "--force", "--account", "work", "--cwd", "some/dir", "--parent", "lead", "--request", "req-1"], "ws-9");
+    await full.done;
+    expect(full.call).toHaveBeenCalledWith("adopt", { resume: "x", fork: true, force: true, account: "work", cwd: path.resolve("some/dir"), parent: "lead", request: "req-1" });
+  });
+
   it("releases one", async () => {
     const { call, lines, done } = run(["--release", "mine"], "ws-9");
     await done;
@@ -29,7 +40,7 @@ describe("nakhoda adopt", () => {
     expect(lines).toEqual(["Released mine"]);
   });
 
-  it.each([[[]], [["mine"]], [["--workspace"]], [["--workspace", "--parent"]], [["--release", "a", "--parent", "b"]], [["--workspace", "a", "--nope"]]])(
+  it.each([[[]], [["mine"]], [["--workspace"]], [["--workspace", "--parent"]], [["--release", "a", "--parent", "b"]], [["--workspace", "a", "--nope"]], [["--resume"]], [["--resume", "x", "--workspace", "a"]], [["--workspace", "a", "--fork"]], [["--fork"]], [["--release", "a", "--account", "b"]]])(
     "refuses %j without calling the daemon",
     async (args) => {
       const { call, done } = run(args);

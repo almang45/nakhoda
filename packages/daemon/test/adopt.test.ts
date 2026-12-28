@@ -238,11 +238,11 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
 
     it("is adopted and released over the API with checked input", async () => {
       const ws = await open({ name: "mine" });
-      expect(handleAdopt(harness, { workspaces: ["mine", ws.id] })).toEqual([ws]);
-      expect(handleAdopt(harness, { release: "mine" })).toEqual([ws]);
+      expect(await handleAdopt(harness, { workspaces: ["mine", ws.id] })).toEqual([ws]);
+      expect(await handleAdopt(harness, { release: "mine" })).toEqual([ws]);
       expect(ws.parentId).toBeNull();
       for (const body of [{}, { workspaces: [] }, { workspaces: "mine" }, { workspaces: [7] }, { workspaces: ["mine"], parent: 7 }, { release: "" }, { release: "mine", parent: "lead" }, { resume: "x" }]) {
-        expect(() => handleAdopt(harness, body), JSON.stringify(body)).toThrow();
+        await expect(handleAdopt(harness, body), JSON.stringify(body)).rejects.toThrow();
       }
     });
   });
