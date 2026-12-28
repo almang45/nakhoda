@@ -85,9 +85,9 @@ describe("nakhoda checkpoint / checkpoints / rollback", () => {
     expect(out.error).toHaveBeenCalledWith("warning: left untouched: sub (kept: nested repository)");
   });
 
-  it("gives git-backed commands a socket timeout above the daemon's 120s git timeout", () => {
+  it("gives slow commands a socket timeout above the daemon's 120s git timeout", () => {
     expect(GIT_REQUEST_TIMEOUT_MS).toBeGreaterThan(120_000);
-    for (const cmd of ["checkpoint", "checkpoints", "rollback", "new", "kill"]) {
+    for (const cmd of ["checkpoint", "checkpoints", "rollback", "new", "kill", "adopt"]) {
       expect(requestTimeoutMs(cmd, 60_000)).toBe(GIT_REQUEST_TIMEOUT_MS);
     }
     expect(requestTimeoutMs("list", 60_000)).toBe(60_000);

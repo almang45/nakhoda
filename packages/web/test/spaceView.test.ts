@@ -110,6 +110,10 @@ describe("sidebar folding and crew jobs", () => {
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", needsAttention: true }))).toBe(false);
     expect(isQuietCrewJob(ws("j", { jobId: "job-1", pendingApprovals: [{ id: "p" } as never] }))).toBe(false);
     expect(isQuietCrewJob(ws("plain"))).toBe(false);
+    const failed = (over: Partial<Workspace>) => ws("j", { status: "error", statusSource: { kind: "runtime", detail: "x", at: 100 }, ...over });
+    expect(needsYou(failed({ jobId: "job-1" }))).toBe(true);
+    expect(needsYou(failed({ jobId: "job-1", errorSeenAt: 100 }))).toBe(false);
+    expect(needsYou(failed({}))).toBe(false);
   });
 
   it("round-trips collapsed sections and the crew job toggle, tolerating bad storage", () => {

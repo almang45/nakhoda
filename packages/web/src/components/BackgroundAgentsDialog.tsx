@@ -11,8 +11,8 @@ interface Props {
   /** An Orchestrator is pinned, so a session can become its child. */
   canAdopt?: boolean;
   onClose: () => void;
-  /** Called with the workspace id after an attach, or with the existing one for an attached session. */
-  onOpenWorkspace: (workspaceId: string) => void;
+  /** Called with the new workspace, which the caller's list may not have yet, or with the id of the one that shows the session already. */
+  onOpenWorkspace: (target: Workspace | string) => void;
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -68,7 +68,7 @@ export function BackgroundAgentsDialog({ spaces = [], currentSpaceId = "", canAd
     setBusy(key);
     setError(null);
     try {
-      onOpenWorkspace((await open()).id);
+      onOpenWorkspace(await open());
       onClose();
     } catch (err) {
       setError(errorText(err));

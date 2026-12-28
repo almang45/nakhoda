@@ -170,7 +170,7 @@ export interface Workspace {
   notifyParent?: boolean;
   /** true keeps this child alive (re-parented to null) when its parent is killed. */
   outliveParent?: boolean;
-  /** The user's own session, moved or opened under its parent: outside the child limit, and its finished turns are not noted there. */
+  /** The user's own session, moved or opened under its parent: outside the child limit, and only the turns that the parent starts are noted there and waited for. */
   adopted?: true;
   /** Its running terminal session does not know of its parent yet; the next message Nakhoda sends there says so. */
   parentUntold?: true;
@@ -497,6 +497,11 @@ export function isSkillFolderName(name: string): boolean {
 /** What the UI and notifications call a workspace: the session name its agent set, else its own name. */
 export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
   return w.title ?? w.name;
+}
+
+/** An error counts until the user has seen it or settled its job; the lamp and the sidebar's markers share this rule. */
+export function hasUnseenError(w: Pick<Workspace, "status" | "statusSource" | "errorSeenAt">): boolean {
+  return w.status === "error" && (w.errorSeenAt === undefined || w.errorSeenAt < (w.statusSource?.at ?? 0));
 }
 
 /** Whether skills can be managed from the UI: skillshare's CLI, plus Nakhoda's own skills folder. */
@@ -828,8 +833,11 @@ export interface StatusExplanation {
 
 // ---- Agent hierarchy (parent/child workspaces, `nakhoda report` / `nakhoda wait --children`) ----
 
-/** A child counts as settled once it is done, errored, or its process/workspace is gone. */
-export type ChildOutcome = "done" | "error" | "exited";
+/**
+ * A child counts as settled once it is done, errored, or its process/workspace is gone. "stopped": the turn that the
+ * parent started in an adopted child was interrupted, or the child was given to another parent.
+ */
+export type ChildOutcome = "done" | "error" | "exited" | "stopped";
 
 export type ChildWaitMode = "any" | "all";
 

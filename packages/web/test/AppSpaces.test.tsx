@@ -6,6 +6,8 @@ vi.mock("../src/api", () => ({
   getWsBase: () => "ws://test",
   api: {
     checkAuth: vi.fn(async () => undefined),
+    listBackgroundAgents: vi.fn(async () => ({ agents: [{ id: "a1", name: null, cwd: null, state: "done", running: true, startedAt: null, account: "work", importedAs: null }], errors: [] })),
+    attachBackgroundAgent: vi.fn(async () => ({ id: "ws-bg", name: "bg", spaceId: "sp-2" })),
     markRead: vi.fn(async () => ({ ok: true })),
     listTemplates: vi.fn(async () => []),
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
@@ -337,6 +339,28 @@ describe("App spaces", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("b input"));
   });
 
+  it("marks a crew job with an error nobody has seen on its space, and Alt+U opens it", () => {
+    window.localStorage.setItem("nakhoda.spaceFilter", "sp-1");
+    render(<App />);
+    const failed = ws("b", { spaceId: "sp-2", jobId: "job-1", status: "error" });
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), { ...failed, errorSeenAt: 1 }], [work, pro]));
+    expect(screen.queryByLabelText(/need you/)).toBeNull();
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1" }), failed], [work, pro]));
+    expect(within(screen.getByTitle("Pro (Alt+2)")).getByLabelText("1 need you")).toBeTruthy();
+    fireEvent.keyDown(window, { altKey: true, key: "u" });
+    expect(screen.getByTestId("pane").textContent).toBe("b");
+  });
+
+  it("shows a background session it opens in another space, before the list has it", async () => {
+    window.localStorage.setItem("nakhoda.spaceFilter", "sp-1");
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a", { spaceId: "sp-1", cwd: "/repo" })], [work, pro]));
+    fireEvent.click(screen.getByTitle("New Agent or Terminal"));
+    fireEvent.click(screen.getByText("Attach background…"));
+    fireEvent.click(await screen.findByRole("button", { name: "Attach (view only)" }));
+    await waitFor(() => expect(screen.getByTitle("Pro (Alt+2)").getAttribute("aria-pressed")).toBe("true"));
+  });
+
   it("jumps to urgent work in another space with Alt+U", () => {
     window.localStorage.setItem("nakhoda.spaceFilter", "sp-1");
     render(<App />);
@@ -588,7 +612,7 @@ describe("App spaces", () => {
 describe("App errors", () => {
   it("lists a failed crew job while the lamp counts it, and acknowledges its error when opened", () => {
     render(<App />);
-    const jobs = [ws("counted", { jobId: "j1", status: "error" }), ws("seen", { jobId: "j2", status: "error" })];
+    const jobs = [ws("counted", { jobId: "j1", status: "error" }), ws("seen", { jobId: "j2", status: "error", errorSeenAt: 1 })];
     const event = snapshot([ws("a"), ...jobs], []);
     FakeSocket.last?.emit({ ...event, ops: { andon: { needsYou: ["counted"] }, accountGuard: { availableAccounts: [] } } } as unknown as ServerEvent);
     expect(within(sidebar()).queryByText("seen")).toBeNull();

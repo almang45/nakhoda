@@ -187,7 +187,8 @@ export function normalizeHierarchy(workspaces: Workspace[]): HierarchyRepairRepo
 
 const ADOPTED_NOTE =
   "The user opened this workspace and works with you directly; it now also belongs to a parent agent that coordinates the work. " +
-  "Tell that agent what it has to know with `nakhoda report <message>`; your finished turns are not reported to it.";
+  "It is told when a turn that it started with a message to you is done, but not of the turns the user starts: " +
+  "report from those what it has to know with `nakhoda report <message>`.";
 
 const CHILD_NOTE = "You are a child agent: send progress and results to your parent with `nakhoda report <message>`.";
 
@@ -240,10 +241,22 @@ function childNotes(queue: QueuedNote[]): ChildNote[] {
   });
 }
 
+/** A turn of an adopted child that its parent started with a message; every other turn there is the user's. */
+interface ParentTurn {
+  child: Workspace;
+  parentId: string;
+  /** The parent gets the reply itself (`send --wait`), so a note would cost it a second turn for the same result. */
+  replied: boolean;
+  /** Done, unless the child works on within the debounce; `detail` is what it said then. */
+  settling?: { timer: NodeJS.Timeout; detail: string };
+  ended?: ChildOutcome;
+}
+
 interface Waiter {
   parentId: string;
   mode: ChildWaitMode;
-  children: Map<string, { name: string; status: WorkspaceStatus }>;
+  /** `turn`: an adopted child is waited for only until that turn has ended. */
+  children: Map<string, { name: string; status: WorkspaceStatus; turn?: ParentTurn }>;
   finish: (result: ChildWaitResult | Error) => void;
 }
 
@@ -256,8 +269,10 @@ export class AgentHierarchy {
   private readonly lastStatus = new Map<string, WorkspaceStatus>();
   private readonly lastNotified = new Map<string, NotableStatus>();
   private readonly pendingNotes = new Map<string, { status: NotableStatus; timer: NodeJS.Timeout }>();
+  /** In memory only: after a restart such a turn counts as the user's, one note too few. */
+  private readonly parentTurns = new Map<string, ParentTurn>();
   private readonly outbox = new Map<string, QueuedNote[]>();
-  /** Parents with a queued batch in flight: a direct note must not overtake it. */
+  /** Parents with a note or a queued batch in flight: a later note must not overtake it. */
   private readonly flushing = new Set<string>();
   private readonly liveness = new Map<string, boolean>();
   private readonly dying = new Set<string>();
@@ -278,6 +293,7 @@ export class AgentHierarchy {
   stop(): void {
     for (const { timer } of this.pendingNotes.values()) clearTimeout(timer);
     this.pendingNotes.clear();
+    for (const { settling } of this.parentTurns.values()) clearTimeout(settling?.timer);
     for (const waiter of [...this.waiters]) waiter.finish(new Error("Nakhoda daemon is stopping"));
   }
 
@@ -369,9 +385,67 @@ export class AgentHierarchy {
     return this.deliverTo(to, { text, fromName, card, fromUser });
   }
 
+  /** `sender` (a workspace id) sends `child` a message. Returns the undo for one that did not get there. */
+  noteSender(child: Workspace, sender: string | undefined, replied = false): () => void {
+    if (!child.adopted || !child.parentId || sender !== child.parentId) return () => undefined;
+    const before = this.parentTurns.get(child.id);
+    // Another message into the same turn: one end, one note.
+    if (before?.parentId === sender && !before.settling) return () => undefined;
+    if (before) this.endParentTurn(before, "stopped");
+    const turn: ParentTurn = { child, parentId: sender, replied };
+    this.parentTurns.set(child.id, turn);
+    return () => {
+      // What settles here is the turn that ran before the message.
+      this.unsettle(turn);
+      this.endParentTurn(turn, "stopped");
+    };
+  }
+
+  /** `child` moved from the parent `from` to the workspace that takes its place, and so does the turn that `from` started. */
+  moveParentTurn(child: Workspace, from: string): void {
+    const turn = this.parentTurns.get(child.id);
+    if (turn?.parentId !== from || !child.parentId) return;
+    turn.parentId = child.parentId;
+    // The reply goes to the old one.
+    turn.replied = false;
+  }
+
+  private unsettle(turn: ParentTurn): void {
+    clearTimeout(turn.settling?.timer);
+    turn.settling = undefined;
+  }
+
+  private followParentTurn(ws: Workspace, turn: ParentTurn): void {
+    if (ws.status === "working" || ws.status === "blocked") return this.unsettle(turn);
+    if (ws.status !== "done") return this.endParentTurn(turn, ws.status === "error" ? "error" : "stopped");
+    if (ws.backend === "chat") return this.endParentTurn(turn, "done");
+    if (turn.settling) return;
+    // A message sent into a running turn may get its own right after that one, and nothing tells the two apart.
+    const timer = setTimeout(() => {
+      this.endParentTurn(turn, "done");
+      this.evaluateWaiters();
+    }, this.debounceMs);
+    turn.settling = { timer, detail: ws.activity };
+  }
+
+  /** The only way out of a turn. One that settles was finished before whatever ends it now. */
+  private endParentTurn(turn: ParentTurn | undefined, outcome: ChildOutcome): void {
+    if (!turn || turn.ended) return;
+    const { child, settling } = turn;
+    clearTimeout(settling?.timer);
+    this.parentTurns.delete(child.id);
+    turn.ended = settling ? "done" : outcome;
+    // Released, or under another parent since: nobody there asked for this turn.
+    if (turn.ended !== "done" || turn.replied || !child.adopted || child.parentId !== turn.parentId) return;
+    this.sendAutomaticNote(child, "done", (settling?.detail ?? child.activity).slice(0, MAX_NOTE_DETAIL_CHARS));
+  }
+
   private observeStatus(ws: Workspace): void {
     const prev = this.lastStatus.get(ws.id);
     this.lastStatus.set(ws.id, ws.status);
+    const turn = this.parentTurns.get(ws.id);
+    // Also without a change: "working" is announced only once the message is pasted, and the turn may end before that.
+    if (turn) this.followParentTurn(ws, turn);
     if (prev === undefined || prev === ws.status) return;
     if (!isNotable(ws.status)) {
       // Leaving a notable state re-arms the note for the next time the child gets there.
@@ -383,7 +457,9 @@ export class AgentHierarchy {
     // A lost job is reported by its failure.
     if (!ws.parentId || ws.notifyParent === false || ws.agentExited || lostItsJob(ws)) return;
     // The user's own chat with it: every turn ends in "done", and each note would cost the parent one of its own.
+    // The end of a turn that the parent started is noted by endParentTurn.
     if (ws.adopted && ws.status === "done") return;
+    if (turn?.replied && ws.status === "error") return;
     this.cancelPendingNote(ws.id);
     const status = ws.status;
     const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);
@@ -405,8 +481,14 @@ export class AgentHierarchy {
     this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
+  /** For an end that shows as a plain "idle" before the exit itself is noted. */
+  parentTurnExited(id: string): void {
+    this.endParentTurn(this.parentTurns.get(id), "exited");
+  }
+
   private noteExited(ws: Workspace, reason: string): void {
     this.cancelPendingNote(ws.id);
+    this.parentTurnExited(ws.id);
     this.sendAutomaticNote(ws, "exited", reason);
   }
 
@@ -438,13 +520,22 @@ export class AgentHierarchy {
       this.enqueue(parentId, [note]);
       return true;
     }
+    this.flushing.add(parentId);
     try {
       await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
+      this.flushing.delete(parentId);
       return false;
     } catch (err) {
+      this.flushing.delete(parentId);
       // Refused for its space: moving it there, or a changed limit, sends the queue.
-      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) throw err;
-      this.enqueue(parentId, [note]);
+      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+        // Nothing else may send what waited behind this one.
+        const now = this.byId(parentId);
+        if (now) this.flushOutbox(now, now.status);
+        throw err;
+      }
+      // In front: what was queued meanwhile came after it.
+      this.enqueue(parentId, [note], true);
       return true;
     }
   }
@@ -567,8 +658,12 @@ export class AgentHierarchy {
 
     // The set is fixed at call time so "all" has a stable meaning while children keep spawning.
     const children = new Map(
-      // One the user opened never finishes.
-      childrenOf(parent.id, this.host.workspaces()).filter((c) => !c.adopted).map((c) => [c.id, { name: c.name, status: c.status }])
+      childrenOf(parent.id, this.host.workspaces()).flatMap((c) => {
+        const turn = c.adopted ? this.parentTurns.get(c.id) : undefined;
+        // One the user works with never finishes; only a turn that this parent started does.
+        if (c.adopted && turn?.parentId !== parent.id) return [];
+        return [[c.id, { name: c.name, status: c.status, turn }] as const];
+      })
     );
 
     return new Promise<ChildWaitResult>((resolve, reject) => {
@@ -603,23 +698,25 @@ export class AgentHierarchy {
     });
   }
 
-  private outcomeOf(id: string): ChildOutcome | null {
+  private outcomeOf(id: string, turn: ParentTurn | undefined): ChildOutcome | null {
+    if (turn?.ended) return turn.ended;
     const ws = this.byId(id);
     if (!ws || ws.agentExited || this.liveness.get(id) === false) return "exited";
+    if (turn) return null;
     if (ws.status === "done" || ws.status === "error") return ws.status;
     return null;
   }
 
   private isSatisfied(waiter: Waiter): boolean {
     if (waiter.children.size === 0) return true;
-    const outcomes = [...waiter.children.keys()].map((id) => this.outcomeOf(id));
+    const outcomes = [...waiter.children].map(([id, { turn }]) => this.outcomeOf(id, turn));
     return waiter.mode === "any" ? outcomes.some((o) => o !== null) : outcomes.every((o) => o !== null);
   }
 
   private summarize(waiter: Waiter, timedOut: boolean): ChildWaitResult {
     const entries: ChildWaitEntry[] = [...waiter.children].map(([id, snap]) => {
       const ws = this.byId(id);
-      return { id, name: ws?.name ?? snap.name, status: ws?.status ?? snap.status, outcome: this.outcomeOf(id) };
+      return { id, name: ws?.name ?? snap.name, status: ws?.status ?? snap.status, outcome: this.outcomeOf(id, snap.turn) };
     });
     return { parentId: waiter.parentId, mode: waiter.mode, timedOut, children: entries };
   }
@@ -680,6 +777,7 @@ export class AgentHierarchy {
 
   private forget(id: string): void {
     this.cancelPendingNote(id);
+    this.parentTurnExited(id);
     this.lastStatus.delete(id);
     this.lastNotified.delete(id);
     this.liveness.delete(id);

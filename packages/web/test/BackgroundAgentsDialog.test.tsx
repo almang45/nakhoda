@@ -54,7 +54,7 @@ describe("BackgroundAgentsDialog", () => {
     vi.mocked(api.attachBackgroundAgent).mockResolvedValue({ id: "ws-1" } as never);
     const { onClose, onOpenWorkspace } = renderDialog();
     fireEvent.click(await screen.findByRole("button", { name: "Attach (view only)" }));
-    await waitFor(() => expect(onOpenWorkspace).toHaveBeenCalledWith("ws-1"));
+    await waitFor(() => expect(onOpenWorkspace).toHaveBeenCalledWith({ id: "ws-1" }));
     expect(api.attachBackgroundAgent).toHaveBeenCalledWith("gdn", "ef9e1f4f", undefined);
     expect(onClose).toHaveBeenCalled();
   });
@@ -69,7 +69,7 @@ describe("BackgroundAgentsDialog", () => {
     expect(screen.queryByRole("button", { name: "Adopt as child" })).toBeNull();
     rerender(dialog(true));
     fireEvent.click(screen.getByRole("button", { name: "Adopt as child" }));
-    await waitFor(() => expect(onOpenWorkspace).toHaveBeenCalledWith("ws-2"));
+    await waitFor(() => expect(onOpenWorkspace).toHaveBeenCalledWith({ id: "ws-2" }));
     expect(api.adoptBackgroundAgent).toHaveBeenCalledWith("gdn", "ef9e1f4f");
     expect(api.attachBackgroundAgent).not.toHaveBeenCalled();
   });

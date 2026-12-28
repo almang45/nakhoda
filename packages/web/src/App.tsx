@@ -209,7 +209,7 @@ export function App() {
   const listed = pruneWorkspaceTree(
     allRows,
     // One on screen (e.g. opened from its request) stays listed.
-    (w) => showCrewJobs || !isQuietCrewJob(w) || ops?.andon.needsYou?.includes(w.id) || w.id === shownId || w.id === shownSecondaryId
+    (w) => showCrewJobs || !isQuietCrewJob(w) || w.id === shownId || w.id === shownSecondaryId
   );
   const sidebarRows = foldWorkspaceTree(listed, expandedTrees);
   const crewJobCount = useMemo(() => allRows.filter((r) => r.workspace.jobId).length, [allRows]);
@@ -1144,7 +1144,7 @@ export function App() {
           currentSpaceId={currentSpaceId}
           canAdopt={Boolean(orchestratorId)}
           onClose={() => setShowBg(false)}
-          onOpenWorkspace={(id) => openWorkspace(id)}
+          onOpenWorkspace={openWorkspace}
         />
       )}
 

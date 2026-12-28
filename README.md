@@ -272,9 +272,29 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   they stay open when the parent or their request (`--request ID`) closes. All move or none does. Refused: a plain shell, an
   attached background session, the pinned Orchestrator, one that has another parent, one in another space unless the
   parent is the pinned Orchestrator, and `--request` for an agent that the parent started itself: that one closes with its
-  request, so release it first. A crew job's workspace stays a child like the parent's other jobs: it counts, and `wait` waits for it. The others do not count against `NAKHODA_MAX_CHILDREN`, and their parent gets no note when
-  a turn is done (blocked, error, exit and `nakhoda report` do reach it), so `wait --children` skips them.
-  The agent hears of its parent with the next message sent through Nakhoda; one typed into the terminal itself says nothing.
+  request, so release it first. A crew job's workspace stays a child like the parent's other jobs: it counts, and `wait` waits for it.
+  It may be moved past `NAKHODA_MAX_CHILDREN`, but then counts when the parent starts its next child. The others do not
+  count against that limit.
+- You and the parent can both work with a workspace that you moved. Who started a turn decides whether its end concerns
+  the parent; blocked, error, exit and `nakhoda report` always reach it:
+
+  | Turn started by | `done` note to the parent | `wait --children` |
+  |---|---|---|
+  | you, in the chat or the terminal | no | skips it |
+  | the parent, with `nakhoda send` | one | waits until that turn has ended |
+  | another workspace, a schedule or a watch | no | skips it |
+
+  After `send --wait` to a chat the parent has the reply already, so neither a `done` nor an error note follows. A turn
+  that is stopped sends no note and ends the wait as `stopped`; a blocked one goes on once it is answered, as with any
+  child. A child that was released or moved to another parent meanwhile sends no `done` note. The daemon does not keep
+  this over a restart: the turn then counts as yours. A chat runs one turn at a time, so there it is exact. In a terminal
+  the parent's turn is over once the child has been `done` for 1.5 s: what is typed while it runs, or right after it,
+  belongs to it, and so does the rest of your own turn when the parent's message arrives in the middle. That is still at
+  most one note for each message of the parent. If your turn fails or is stopped while the parent's message waits in it,
+  the parent's turn ends with it (`error` or `stopped`): Nakhoda does not know whether Claude still runs that message, and
+  if it does, that turn counts as yours. A child that is stopped or exits after it was `done` still sends that note. When
+  the parent is reopened or replaced by the next round of its job, the turn goes with it.
+- The agent of a moved workspace hears of its parent with the next message sent through Nakhoda; one typed into the terminal itself says nothing.
   `nakhoda adopt --release <id|name>` lets a child go again. HTTP: `POST /api/adopt` with
   `{"workspaces": [...], "parent"?, "request"?}` or `{"release": "<id|name>"}`.
 - `nakhoda adopt --resume <session-id|title>` opens an old Claude session as a new child terminal, in the folder and
@@ -283,9 +303,8 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   the space whose folder holds it. Refused while the session is open anywhere or belongs to a workspace or a job; `--fork`
   continues a copy instead and leaves the original alone. `--force` goes on when Claude could not say what is open.
   Claude is asked again right before the terminal starts, so a session opened in the meantime is refused as well.
-  From then on it is like a workspace you moved there: no note when a turn is done (blocked, error, exit and
-  `nakhoda report` do reach the parent), skipped by `wait --children`, outside the child limit, and still open when its
-  parent closes. It is part of a request only with `--request`. HTTP: `POST /api/adopt` with
+  From then on it is like a workspace you moved there: only turns that the parent starts are noted when done and waited
+  for by `wait --children`, it is outside the child limit, and it stays open when its parent closes. It is part of a request only with `--request`. HTTP: `POST /api/adopt` with
   `{"resume": "<id|title>"` or `"bg": "<id>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
 - `nakhoda adopt --bg <id>` does the same with a `claude --bg` session (`claude agents` lists the ids): it is stopped with
   `claude stop`, which keeps the conversation, and resumed as a child once it is gone. One that is working or waits for an
@@ -294,7 +313,8 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   web UI: **Adopt as child** in the background session list, while an Orchestrator is pinned. **Attach (view only)** still only
   shows the session.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
-  (default target: the calling workspace) until any/all are `done`, `error` or exited. It is a daemon-side waiter
+  (default target: the calling workspace) until any/all are `done`, `error` or exited (a workspace you moved there: only
+  while it runs a turn that the parent started). It is a daemon-side waiter
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.
   `--timeout` must be a finite positive number of seconds.
 - Killing a workspace kills its descendants depth-first; children started with `--outlive-parent` are re-parented
