@@ -314,8 +314,9 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
       await fs.writeFile(path.join(dir, `${ws.sessionId}.jsonl`), "{}\n");
     };
     vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+    const far = await open({ name: "far", parent: lead.id, space: home.id });
     const [mine, stays] = [await open({ name: "mine", space: home.id }), await open({ name: "stays", space: home.id })];
-    for (const ws of [lead, mine]) await talked(ws);
+    for (const ws of [lead, mine, far]) await talked(ws);
     adopt(mine, stays);
     await harness.removeWorkspace(mine.id);
     // The Orchestrator was told that it closed; that turn has to end before it can close itself.
@@ -332,5 +333,6 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
     await harness.removeWorkspace(back.id);
     await pin(null);
     expect((await harness.reopenWorkspace("mine")).workspace).toMatchObject({ parentId: null, spaceId: home.id });
+    expect((await harness.reopenWorkspace("far")).workspace).toMatchObject({ parentId: null, spaceId: home.id });
   });
 });
