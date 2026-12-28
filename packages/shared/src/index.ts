@@ -204,6 +204,8 @@ export interface Space {
   color: string;
   /** Claude profile plain `claude` resolves to for workspaces created here; null uses the global default. */
   account: string | null;
+  /** Jobs whose folder is in this one open here unless they name a space; the deepest wins when several spaces match. */
+  folder?: string;
   createdAt: number;
 }
 

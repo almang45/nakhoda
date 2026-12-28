@@ -325,7 +325,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "",
       '1. Create its request: `nakhoda request new "<ticket key or short title>" --source <kind>:<ref> --source-url <URL>`. Leave the source out when there is none.',
       "2. Pick the crew member with `nakhoda crew`.",
-      '3. Hand off: `cd <repo> && nakhoda job add "<title>" "<instructions>" --crew <id> --request <request-id>`. The folder you run it from becomes the job\'s folder, so always `cd` to the right repo first, and add `--worktree` when the job changes files. Always pass `--request`. The crew member sees only your instructions: give the goal, the constraints and what done means.',
+      '3. Hand off: `nakhoda job add "<title>" "<instructions>" --crew <id> --request <request-id> --cwd <repo>`. Always name the repo with `--cwd`: the folder also decides which space the job opens in. Ask the user when the repo or the space is not clear. Add `--worktree` when the job changes files. Always pass `--request`. The crew member sees only your instructions: give the goal, the constraints and what done means.',
       "4. Exit code 75 means the job exists but is not running. Do not add it again. Tell the user in this reply that it is waiting, with the printed reason: nothing starts it by itself. Run `nakhoda job start <job-id>` when the reason is gone or the user asks.",
       "5. End your turn. Do not wait or poll: results arrive as messages.",
       "",

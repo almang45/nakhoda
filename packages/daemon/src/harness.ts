@@ -97,7 +97,7 @@ import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
-import { assertWorkdirsExist, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
+import { assertDirectory, assertWorkdirsExist, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, normalizeWorkdir, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, mayBeUnder, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
@@ -3401,6 +3401,7 @@ export class NakhodaHarness {
       crew: member ?? null,
       crewMemory,
       hierarchyNote: hierarchyPromptNote(ws),
+      spaces: slug === ORCHESTRATOR_SLUG || this.isOrchestrator(ws.id) ? this.spaces.list() : undefined,
       projectBrief,
     });
   }
@@ -3691,6 +3692,7 @@ export class NakhodaHarness {
     title: string;
     instructions: string;
     crewId: string;
+    /** An existing folder; by default the crew member's own. */
     cwd?: string;
     autoStart?: boolean;
     worktree?: boolean;
@@ -3702,13 +3704,18 @@ export class NakhodaHarness {
     request?: string;
     /** Defaults to the request's source, then the parent's. */
     source?: WorkSource;
-    /** Space id or name; by default the parent's. A parent elsewhere still gets the result. */
+    /** Space id or name; by default the one whose folder holds the job's, else the parent's. A parent elsewhere still gets the result. */
     space?: string;
   }): Promise<CrewJob> {
     const member = this.store.getState().crew.find((c) => c.id === opts.crewId);
     if (!member) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
     // Bounds the report header so the 16 KiB result cap always has room.
     if (opts.title.length > MAX_JOB_TITLE_CHARS) throw new ValidationError(`Job title exceeds ${MAX_JOB_TITLE_CHARS} characters`);
+    if (opts.cwd) opts = { ...opts, cwd: await this.jobFolder(opts.cwd) };
+    const cwd = opts.cwd || member.defaultCwd;
+    // Every await comes before the look at what the crew member already has, or two adds could both pass it.
+    const noRepo = opts.worktree === true && !(await gitTopLevel(cwd));
+    const byFolder = opts.space ? null : await this.spaces.forFolder(cwd);
     let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
     if (opts.parent && !parent) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
@@ -3733,19 +3740,21 @@ export class NakhodaHarness {
     const space = this.spaces.resolveOptional(opts.space);
     if (earlier && space && space.id !== this.jobSpace(earlier)?.id) throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} "${space.name}"`);
     if (earlier) return this.addRound(earlier, member, opts, parent);
+    if (noRepo) throw new ValidationError(`--worktree needs a git repository, and ${cwd} is not in one; name the repo with --cwd <dir>, or leave --worktree out`);
+    const jobSpace = space ?? byFolder;
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
       title: opts.title,
       instructions: opts.instructions,
       crewId: member.id,
-      cwd: opts.cwd || member.defaultCwd,
+      cwd,
       status: "todo",
       ...(parent ? { parentId: parent.id } : {}),
       worktree: opts.worktree === true ? true : undefined,
       ...(request ? { requestId: request.id } : {}),
       ...(source ? { source } : {}),
-      ...(space ? { spaceId: space.id } : {}),
+      ...(jobSpace ? { spaceId: jobSpace.id } : {}),
       rounds: [],
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -3764,6 +3773,13 @@ export class NakhodaHarness {
       }
     }
     return job;
+  }
+
+  private async jobFolder(cwd: string): Promise<string> {
+    const folder = normalizeWorkdir(cwd);
+    if (!folder) throw new ValidationError("The job's folder (--cwd) must be an absolute path");
+    await assertDirectory(folder, "The job's folder");
+    return folder;
   }
 
   /** `job add` for a crew member that already has a job in the request: the work becomes that job's next round. */

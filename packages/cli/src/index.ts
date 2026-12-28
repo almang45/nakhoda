@@ -34,9 +34,10 @@ Usage:
              [--space SPACE] [--parent TARGET | --no-parent] [--no-notify] [--outlive-parent]
              [--request ID] [--source jira:PROJ-1] [--source-url URL] [prompt]
                             inside a workspace the new agent is its child (and joins its space) unless --no-parent
-  nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [--name N] [--color #hex] [--account NAME|none]
+  nakhoda space [list] | add <name> [--color #hex] [--account NAME] [--folder DIR] | edit <space> [--name N] [--color #hex] [--account NAME|none] [--folder DIR|none]
   nakhoda space rm <space> | move <workspace|job-id|schedule-id> <space|none>
-                            group workspaces; a space's account pins plain \`claude\` for workspaces created in it
+                            group workspaces; a space's account pins plain \`claude\` for workspaces created in it,
+                            and jobs in its folder open in it
   nakhoda adopt --workspace <id|name>... [--parent TARGET] [--request ID] | adopt --release <id|name>
                             move open workspaces under a parent (this one by default), or let one go again; their
                             process, space and account stay (another space: only under the pinned Orchestrator)
@@ -62,7 +63,7 @@ Usage:
                             tell whether its session is open elsewhere)
   nakhoda notify <message>
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
-  nakhoda job add <title> [instructions] [--crew ID] [--worktree] [--parent TARGET | --no-parent]
+  nakhoda job add <title> [instructions] [--crew ID] [--cwd DIR] [--worktree] [--parent TARGET | --no-parent]
              [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: created but not running: over cap, or refused for its space)
   nakhoda job start <job-id> [--fresh]
   nakhoda job send-back <job-id> <feedback>

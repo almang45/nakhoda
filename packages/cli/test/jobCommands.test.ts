@@ -71,6 +71,16 @@ describe("runJobCommand parent", () => {
     await expect(run(["job", "add", "T", "--space", "--worktree"]).done).rejects.toThrow("--space needs a space");
   });
 
+  it.each([
+    ["../other", "/other"],
+    ["/srv/app", "/srv/app"],
+  ])("--cwd %s names the job's folder", async (dir, cwd) => {
+    const { call, done } = run(["job", "add", "T", "--cwd", dir]);
+    await done;
+    expect(call).toHaveBeenCalledWith("job.add", expect.objectContaining({ cwd }));
+    await expect(run(["job", "add", "T", "--cwd", "--worktree"]).done).rejects.toThrow("--cwd needs a folder");
+  });
+
   it("refuses --parent with --no-parent", async () => {
     const { call, done } = run(["job", "add", "T", "--parent", "b", "--no-parent"]);
     await expect(done).rejects.toThrow("mutually exclusive");

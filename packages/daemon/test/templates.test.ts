@@ -157,7 +157,7 @@ describe("TemplateStore", () => {
     expect(engine).toBe("claude");
     expect(body).toContain("you never do it");
     expect(body).toContain('Act on a job only when a message says "Job ready for review" or "Job failed"');
-    expect(body).toContain("`cd` to the right repo first");
+    expect(body).toContain("Always name the repo with `--cwd`");
     expect(body).toMatch(/job send-back <job-id>.*Never use a new `job add`/);
     expect(body).toContain("Never send anything to a crew member whose status is blocked");
     expect(body).toContain("Pass every permission prompt or other blocked dialog to the user");

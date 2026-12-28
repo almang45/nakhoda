@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Space, Workspace } from "@nakhoda/shared";
 import { describe, expect, it, vi } from "vitest";
 import { formatSpaceGroups, runSpaceCommand } from "../src/spaceCommands.js";
@@ -70,6 +71,16 @@ describe("runSpaceCommand", () => {
     const edit = run(["space", "edit", "Work", "--name", "Job", "--account", "none"], work);
     await edit.done;
     expect(edit.call).toHaveBeenCalledWith("space.update", { target: "Work", name: "Job", account: null });
+  });
+
+  it("sets a space's folder from a path, and clears it with none", async () => {
+    const add = run(["space", "add", "Work", "--folder", "some/dir"], { ...work, folder: "/srv/work" });
+    await add.done;
+    expect(add.call).toHaveBeenCalledWith("space.add", { name: "Work", folder: path.resolve("some/dir") });
+    expect(add.lines[0]).toMatch(/ · \/srv\/work$/);
+    const edit = run(["space", "edit", "Work", "--folder", "none"], work);
+    await edit.done;
+    expect(edit.call).toHaveBeenCalledWith("space.update", { target: "Work", folder: null });
   });
 
   it("removes and moves", async () => {

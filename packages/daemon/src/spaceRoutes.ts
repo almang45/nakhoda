@@ -84,7 +84,7 @@ function requireRef(value: unknown): string {
 /** Only the editable fields the CLI actually passed, so an update leaves the rest unchanged. */
 function fieldsOf(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const key of ["name", "color", "account"]) {
+  for (const key of ["name", "color", "account", "folder"]) {
     if (args[key] !== undefined) out[key] = args[key];
   }
   return out;

@@ -108,6 +108,7 @@ nakhoda wait --children all --timeout 600  # daemon-side waiter; exit 124 on tim
 nakhoda crew
 nakhoda job add "Fix auth bug" "Verify token refresh flow" --crew crew-concierge
 nakhoda job send-back job-1a2b3c4d "Re-review at the new head"   # next round in the job's own session (resumed if its workspace was closed)
+nakhoda job add "Fix the form" "…" --crew crew-concierge --cwd /path/to/repo   # must exist; opens in the space whose folder holds it, unless --space
 nakhoda job add "Fix review findings" "…" --crew crew-concierge --request req-1a2b3c4d   # same crew + request: next round of its job, not a new job
 nakhoda job approve job-1a2b3c4d           # accepts a job in review; `request done` approves nothing, it only lists the jobs still open
 nakhoda job start job-1a2b3c4d             # runs a queued or failed job, or a follow-up that could not start
@@ -132,7 +133,7 @@ nakhoda schedule pause|resume|run <id|name>
 nakhoda login-url   # Web UI login URL (contains the API token)
 nakhoda new --template reviewer --backend tmux
 nakhoda new --space Work "Triage the inbox"  # a child joins its parent's space; only the pinned Orchestrator's may name another
-nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [...] | rm <space> | move <ws|job-id|schedule-id> <space|none>
+nakhoda space [list] | add <name> [--color #hex] [--account NAME] [--folder DIR] | edit <space> [...] | rm <space> | move <ws|job-id|schedule-id> <space|none>
 nakhoda template list | show <slug>
 nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> "<fact>"
 nakhoda search "<query>" [-n N]

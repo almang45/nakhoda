@@ -15,11 +15,12 @@ interface Props {
   onSaved: (space: Space | null) => void;
 }
 
-/** Create, edit or delete a space: name, color and the Claude account plain `claude` uses in it. */
+/** Create, edit or delete a space: name, color, the Claude account plain `claude` uses in it and the folder whose jobs open in it. */
 export function SpaceDialog({ space, accounts, memberCount, onClose, onSaved }: Readonly<Props>) {
   const [name, setName] = useState(space?.name ?? "");
   const [color, setColor] = useState(space?.color ?? SPACE_COLORS[0]);
   const [account, setAccount] = useState(space?.account ?? "");
+  const [folder, setFolder] = useState(space?.folder ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -41,7 +42,7 @@ export function SpaceDialog({ space, accounts, memberCount, onClose, onSaved }: 
   };
 
   const save = () => {
-    const fields = { name: name.trim(), color, account: account || null };
+    const fields = { name: name.trim(), color, account: account || null, folder: folder.trim() || null };
     return run(() => (space ? api.updateSpace(space.id, fields) : api.createSpace(fields)));
   };
 
@@ -118,6 +119,17 @@ export function SpaceDialog({ space, accounts, memberCount, onClose, onSaved }: 
           <span className="mt-1 block text-[10px] text-slate-500">
             New workspaces on plain claude in this space run on this account.
           </span>
+        </label>
+
+        <label className="block">
+          <span className="mb-1 block text-[10px] uppercase text-slate-400">Folder (optional)</span>
+          <input
+            value={folder}
+            onChange={(e) => setFolder(e.target.value)}
+            placeholder="e.g. ~/work"
+            className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-slate-100"
+          />
+          <span className="mt-1 block text-[10px] text-slate-500">New jobs in this folder open in this space unless they name another.</span>
         </label>
 
         {error && <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-300">{error}</div>}
