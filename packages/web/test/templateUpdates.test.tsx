@@ -48,6 +48,20 @@ describe("built-in template updates", () => {
     vi.mocked(api.listTemplateUpdates).mockResolvedValue(["reviewer", "implementer"]);
   });
 
+  it("accepts no second click while a version is being taken", async () => {
+    await open();
+    let finish!: (r: { backup: string }) => void;
+    vi.mocked(api.takeTemplate).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const take = screen.getByRole("button", { name: "Take the new reviewer" });
+    fireEvent.click(take);
+    fireEvent.click(take);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the new implementer" }));
+    expect(api.takeTemplate).toHaveBeenCalledTimes(1);
+    expect(api.dismissTemplate).not.toHaveBeenCalled();
+    finish({ backup: "/data/templates/reviewer.y.bak" });
+    expect(await screen.findByText("/data/templates/reviewer.y.bak")).toBeTruthy();
+  });
+
   it("dismisses a notice, and keeps it when that fails", async () => {
     await open();
     vi.mocked(api.dismissTemplate).mockRejectedValueOnce(new Error("disk full"));
