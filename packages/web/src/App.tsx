@@ -79,7 +79,7 @@ import {
   onOpenSettings,
 } from "./updater";
 import { ClosedList } from "./components/ClosedList";
-import { OrchestratorDialog } from "./components/OrchestratorDialog";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
@@ -1138,10 +1138,10 @@ export function App() {
       )}
 
       {confirmClose && (
-        <OrchestratorDialog
+        <ConfirmDialog
           title="Close the Orchestrator?"
-          confirm="Close it"
-          impact={confirmClose.impact}
+          text={confirmClose.impact}
+          action="Close it"
           onCancel={() => setConfirmClose(null)}
           onConfirm={() => {
             setConfirmClose(null);
@@ -1151,10 +1151,10 @@ export function App() {
       )}
 
       {confirmReplace && (
-        <OrchestratorDialog
+        <ConfirmDialog
           title={`Replace the Orchestrator with ${confirmReplace.member.name}?`}
-          confirm="Replace it"
-          impact={confirmReplace.impact}
+          text={confirmReplace.impact}
+          action="Replace it"
           onCancel={() => setConfirmReplace(null)}
           onConfirm={() => {
             setConfirmReplace(null);
