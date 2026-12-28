@@ -1,6 +1,7 @@
 import { marked, type Token } from "marked";
 import createDOMPurify from "dompurify";
 import { addCopyButtons } from "./codeBlocks";
+import { restoreTabs } from "./codeTabs";
 
 // Own instance: hooks are per instance, so nothing else that sanitizes can add to or lose these.
 const purifier = createDOMPurify(window);
@@ -33,9 +34,16 @@ const keepLastLine = (token: Token): void => {
   if (token.type === "code" && token.text.endsWith("\n")) token.text += "\n";
 };
 
+function toHtml(source: string): string {
+  const tokens = marked.lexer(source);
+  if (source.includes("\t")) restoreTabs(tokens, source.split(/\r\n|\r|\n/));
+  marked.walkTokens(tokens, keepLastLine);
+  return marked.parser(tokens);
+}
+
 /** Agent markdown to safe HTML, with a Copy button on each code block. The one way agent-written HTML gets into the page. */
 export function renderMarkdown(source: string): string {
-  const body = purifier.sanitize(marked.parse(source, { async: false, walkTokens: keepLastLine }), {
+  const body = purifier.sanitize(toHtml(source), {
     RETURN_DOM: true,
     ALLOWED_TAGS: [
       "a", "abbr", "b", "blockquote", "br", "caption", "cite", "code", "col", "colgroup", "dd", "del", "details", "dfn",

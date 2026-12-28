@@ -38,6 +38,15 @@ describe("the Copy button of a code block", () => {
     ["characters of HTML", "```\n<b class=\"x\">&amp;</b>\n```", '<b class="x">&amp;</b>'],
     ["an indented block", "Text\n\n    a\n      b", "a\n  b"],
     ["a block in a list", "- item\n\n  ```\n  a\n    b\n  ```", "a\n  b"],
+    ["a recipe in a list", "1. Add this:\n\n   ```make\n   all:\n   \tgcc a.c\t# x\n   \n   \t\techo\n   ```\n2. Run it", "all:\n\tgcc a.c\t# x\n\n\t\techo"],
+    ["a recipe right after the bullet", "- ```\n  all:\n  \tgcc\n  ```", "all:\n\tgcc"],
+    ["a list indented with tabs", "1. Add:\n\n\t```\n\tall:\n\t\tgcc\n\t```", "all:\n\tgcc"],
+    ["a nested list", "- a\n  - b\n    1. c\n\n       ```\n       x:\n       \ty\tz\n       ```", "x:\n\ty\tz"],
+    ["a quote in a list", "- a\n\n  > ```\n  > x:\n  > \ty\n  > ```", "x:\n\ty"],
+    ["a list in a quote", "> - a\n>\n>   ```\n>   x:\n>   \ty\n>   ```", "x:\n\ty"],
+    ["an indented block in a list", "- a\n\n      x:\n      \ty", "x:\n\ty"],
+    ["an HTML block in a list", "- a\n\n  <pre>\n  x:\n  \ty</pre>", "x:\n\ty"],
+    ["spaces beside a tab in a list", "- ```\n      four\n  \ttab\n  ```", "    four\n\ttab"],
     ["a fence that is still being written", "```sh\nmake al", "make al"],
     ["no code yet", "```sh", ""],
   ])("copies exactly the source of %s", async (_name, source, text) => {
@@ -91,6 +100,13 @@ describe("the Copy button of a code block", () => {
     const [button] = show("```\na\n```");
     await press(button);
     expect([button.textContent, button.previousElementSibling!.textContent]).toEqual(["Copy failed", "Copy failed"]);
+  });
+
+  it("takes the tabs of each block from its own place", async () => {
+    const block = (indent: string) => `   \`\`\`\n   a:\n   ${indent}b\n   \`\`\`\n`;
+    const buttons = show(`1. text\n   text a:\n\n${block("    ")}\n${block("\t")}\n2. b\n\n${block("    ")}\n${block("\t")}`);
+    for (const button of buttons) await press(button);
+    expect(writeText.mock.calls.flat()).toEqual(["a:\n    b", "a:\n\tb", "a:\n    b", "a:\n\tb"]);
   });
 
   it("cannot be written by an agent", () => {
