@@ -237,6 +237,80 @@ describe("adopting an old Claude session", () => {
     await expect(adopt({ account: "default" })).resolves.toMatchObject({ account: "default" });
   });
 
+  it.each([{}, { fork: true }])("keeps the limits a closed crew session had, and is refused without its member (%o)", async (over) => {
+    const member = await harness.hireCrew({ name: "Ops", engines: ["claude:work"], defaultCwd: repo, env: { REGION: "x1" }, disallowedTools: ["WebSearch"] });
+    const had = await harness.createWorkspace({ engine: "claude:work", backend: "chat", cwd: repo, crewId: member.id });
+    had.sessionId = ID;
+    await harness.removeWorkspace(had.id);
+    const ws = await adopt(over);
+    expect(ws).toMatchObject({ parentId: lead.id, launchCrewId: member.id });
+    expect(command()).toContain("WebSearch");
+    expect(launched()?.sessionEnv).toMatchObject({ REGION: "x1" });
+    await harness.removeWorkspace(ws.id);
+    expect(harness.removeCrew(member.id)).toBe(true);
+    await expect(adopt(over)).rejects.toThrow(/crew member behind .* was removed/);
+  });
+
+  describe("a session of another member", () => {
+    const LIMITED = { disallowedTools: ["WebSearch"] };
+    const setup = async (limits: object, sessionLimits: object = {}) => {
+      const free = await harness.hireCrew({ name: "Free", engines: ["claude:work"], defaultCwd: repo, ...sessionLimits });
+      const nova = await harness.hireCrew({ name: "Nova", engines: ["claude:work"], defaultCwd: repo, ...limits });
+      const had = await harness.createWorkspace({ engine: "claude:work", backend: "chat", cwd: repo, crewId: free.id });
+      had.sessionId = ID;
+      await harness.removeWorkspace(had.id);
+      const chat = await harness.createWorkspace({ engine: "claude:work", backend: "chat", cwd: repo, crewId: nova.id, space: home.id });
+      const kid = await harness.createWorkspace({ engine: "claude:work", backend: "chat", cwd: repo, parent: chat.id });
+      return { free, chat, kid };
+    };
+
+    it.each([
+      [{}, LIMITED],
+      [{ fork: true }, LIMITED],
+      [{}, { allowedTools: ["Read"] }],
+      [{}, { env: { REGION: "x1" } }],
+    ])("is refused to an agent with limits, as the parent and as the one that asks (%o, %o)", async (over, limits) => {
+      // Limits of its own do not help: they are not the same ones.
+      const { chat, kid } = await setup(limits, { disallowedTools: ["Bash"] });
+      const refusal = /limits of Free, and .* has those of Nova, so it cannot adopt it.*--parent <id>/;
+      for (const by of [chat, kid]) {
+        await expect(adopt({ ...over, parent: by.id })).rejects.toThrow(refusal);
+        await expect(adopt({ ...over, fromWorkspace: by.id })).rejects.toThrow(refusal);
+      }
+      expect(harness.tmux.createSession).not.toHaveBeenCalled();
+    });
+
+    it("is not stopped for it when it runs in the background", async () => {
+      const { chat } = await setup(LIMITED);
+      listAccountSessions.mockImplementation(async (account) => listed(account === "work" ? { agents: [agent()], running: new Set([ID]) } : {}));
+      await expect(adopt({ resume: undefined, bg: "11111111", parent: chat.id })).rejects.toThrow(/cannot adopt it/);
+      expect(stopBackgroundSession).not.toHaveBeenCalled();
+    });
+
+    it("opens for a member without limits, with its own", async () => {
+      const { free, chat } = await setup({}, LIMITED);
+      expect(await adopt({ parent: chat.id })).toMatchObject({ parentId: chat.id, launchCrewId: free.id });
+      expect(command()).toContain("WebSearch");
+    });
+
+    it("the user's own session gets the limits of the agent that asks, also under another parent", async () => {
+      const { chat } = await setup(LIMITED);
+      await transcript(OTHER, { title: "Mine" });
+      expect(await adopt({ resume: OTHER, fromWorkspace: chat.id })).toMatchObject({ parentId: lead.id, launchCrewId: chat.crewId });
+      await expect(adopt({ resume: OTHER, fromWorkspace: 1 })).rejects.toThrow(/fromWorkspace must be/);
+    });
+  });
+
+  it("goes to the workspace that takes over from its parent while the session is looked up", async () => {
+    const next = await harness.hireCrew({ name: "Nova", templateSlug: "orchestrator", defaultCwd: rt.dir });
+    vi.mocked(harness.ops.discoverAccounts).mockImplementationOnce(async () => {
+      await harness.startOrchestrator(next.id, { replace: true });
+      return ["work", "personal"];
+    });
+    expect((await adopt()).parentId).toBe(harness.orchestrator()?.id);
+    expect(harness.orchestrator()?.id).not.toBe(lead.id);
+  });
+
   it("narrows a title to the folder that is asked for", async () => {
     const other = path.join(root, "other");
     await fs.mkdir(other);

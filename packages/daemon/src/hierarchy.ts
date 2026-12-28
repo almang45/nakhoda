@@ -274,6 +274,8 @@ export class AgentHierarchy {
   private readonly outbox = new Map<string, QueuedNote[]>();
   /** Parents with a note or a queued batch in flight: a later note must not overtake it. */
   private readonly flushing = new Set<string>();
+  /** Who gets a delivery that fails, once another workspace took over from its receiver. */
+  private readonly takenOver = new Map<string, string>();
   private readonly liveness = new Map<string, boolean>();
   private readonly dying = new Set<string>();
   /** Parents the user interrupted: their notes are held so a note cannot restart what the user just stopped. */
@@ -523,25 +525,57 @@ export class AgentHierarchy {
     this.flushing.add(parentId);
     try {
       await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
-      this.flushing.delete(parentId);
+      this.endDelivery(parentId);
       // Its turn may have ended while the note was pasted; nothing else sends what was queued meanwhile.
       this.flushParent(parentId);
       return false;
     } catch (err) {
-      this.flushing.delete(parentId);
-      // Refused for its space: moving it there, or a changed limit, sends the queue.
-      if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+      const receiver = this.endDelivery(parentId);
+      // Refused for its space: moving it there, or a changed limit, sends the queue. Whoever took over gets it whatever failed.
+      if (receiver === parentId && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
         // Nothing else may send what waited behind this one.
         this.flushParent(parentId);
         throw err;
       }
       // In front: what was queued meanwhile came after it.
-      this.enqueue(parentId, [note], true);
+      this.enqueue(receiver, [note], true);
+      if (receiver !== parentId) this.flushParent(receiver);
       return true;
     }
   }
 
+  private endDelivery(id: string): string {
+    const receiver = this.receiverOf(id);
+    this.takenOver.delete(id);
+    this.flushing.delete(id);
+    return receiver;
+  }
+
+  private receiverOf(id: string): string {
+    return this.takenOver.get(id) ?? id;
+  }
+
+  waitingNotes(id: string): number {
+    return this.outbox.get(id)?.length ?? 0;
+  }
+
+  /** `to` takes over from `from`, which stays open: what waits for it goes there, also a note in flight that does not arrive. */
+  moveNotes(from: string, to: string): void {
+    for (const [id, receiver] of this.takenOver) if (receiver === from) this.takenOver.set(id, to);
+    if (this.flushing.has(from)) this.takenOver.set(from, to);
+    const queue = this.outbox.get(from);
+    if (!queue) return;
+    this.outbox.delete(from);
+    this.enqueue(to, queue);
+    this.flushParent(to);
+  }
+
   private enqueue(parentId: string, notes: QueuedNote[], front = false): void {
+    // Closed while they were in flight: nothing would ever send or drop them.
+    if (!this.byId(parentId)) {
+      logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped: notes.length, reason: "removed" });
+      return;
+    }
     const queue = this.outbox.get(parentId) ?? [];
     if (front) queue.unshift(...notes);
     else queue.push(...notes);
@@ -606,12 +640,13 @@ export class AgentHierarchy {
         },
         (err: unknown) => {
           // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
-          if (err instanceof AgentExitedError) {
+          const receiver = this.receiverOf(parent.id);
+          if (receiver === parent.id && err instanceof AgentExitedError) {
             logEvent("error", "hierarchy", "queued_notes_dropped", { parentId: parent.id, count: queue.length, reason: "parent agent exited" });
             return false;
           }
           // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
-          this.enqueue(parent.id, queue, true);
+          this.enqueue(receiver, queue, true);
           if (err instanceof ChatBusyError) return false;
           logEvent("error", "hierarchy", "queued_notes_failed", {
             parentId: parent.id,
@@ -622,9 +657,9 @@ export class AgentHierarchy {
         }
       )
       .then((sent) => {
-        this.flushing.delete(parent.id);
+        const receiver = this.endDelivery(parent.id);
         // As after a single note. Not after a failure: the same batch would fail again at once.
-        if (sent) this.flushParent(parent.id);
+        if (sent || receiver !== parent.id) this.flushParent(receiver);
       });
   }
 
@@ -794,6 +829,8 @@ export class AgentHierarchy {
     this.lastNotified.delete(id);
     this.liveness.delete(id);
     this.heldAfterInterrupt.delete(id);
+    // Not one in flight: that delivery still has to find out who took over.
+    if (!this.flushing.has(id)) this.takenOver.delete(id);
     const queued = this.outbox.get(id);
     if (queued) {
       this.outbox.delete(id);

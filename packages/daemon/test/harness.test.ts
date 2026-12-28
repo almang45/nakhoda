@@ -1116,6 +1116,16 @@ describe("NakhodaHarness", () => {
         expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
       });
 
+      it("does not offer a closed session that ran with the limits of a crew member", async () => {
+        await said(1);
+        const limited = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir, crewId: "crew-concierge" });
+        limited.sessionId = session(1);
+        await harness.removeWorkspace(limited.id);
+        expect((await harness.resumeInfo(ws.id)).candidates).toBeUndefined();
+        ws.crewId = "crew-concierge";
+        expect((await harness.resumeInfo(ws.id)).candidates?.map((c) => c.id)).toEqual([session(1)]);
+      });
+
       it("leaves out sessions open in another process, and warns when it cannot know", async () => {
         await said(1);
         await said(2);
@@ -2081,7 +2091,7 @@ describe("NakhodaHarness", () => {
 
       const job = await harness.addJob({ title: "T", instructions: "I", crewId: "crew-concierge", autoStart: false });
       job.crewId = "crew-gone";
-      await expect(harness.startJob(job.id)).rejects.toThrow("Crew not found: crew-gone");
+      await expect(harness.startJob(job.id)).rejects.toThrow(/crew member of job .* was removed/);
     });
 
     it("edits a crew member, taking skills from a new template and dropping them on detach", async () => {

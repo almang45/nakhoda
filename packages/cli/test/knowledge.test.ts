@@ -47,11 +47,12 @@ describe("runKnowledgeCommand", () => {
   describe("template", () => {
     it("lists templates, with skills when present", async () => {
       const plain = { ...reviewer, slug: "plain", skills: [] };
-      const call = vi.fn<Call>().mockResolvedValue([reviewer, plain]);
+      const call = vi.fn<Call>().mockImplementation(async (cmd) => (cmd === "template.list" ? [reviewer, plain] : ["reviewer"]));
       await expect(runKnowledgeCommand(["template"], call)).resolves.toBe(true);
       expect(call).toHaveBeenCalledWith("template.list");
       expect(out[0]).toMatch(/^reviewer +claude +Reviewer — Careful code reviewer · skills: code-review$/);
       expect(out[1]).not.toContain("skills");
+      expect(out.slice(2)).toEqual(["reviewer: a newer built-in version exists (nakhoda template diff|take|dismiss reviewer)"]);
     });
 
     it("says when there are no templates", async () => {
@@ -78,9 +79,31 @@ describe("runKnowledgeCommand", () => {
       expect(out).toEqual(["Reviewer (reviewer) [claude]", "\nReview carefully."]);
     });
 
+    it("shows, takes and dismisses a newer built-in version", async () => {
+      const run = (sub: string, answer: unknown) => {
+        const call = vi.fn<Call>().mockResolvedValue(answer);
+        return runKnowledgeCommand(["template", sub, "reviewer"], call).then(() =>
+          expect(call).toHaveBeenCalledWith(`template.${sub}`, { slug: "reviewer" })
+        );
+      };
+      await run("diff", { diff: "@@ -1 +1 @@\n-a\n+b\n" });
+      await run("diff", { diff: "" });
+      await run("take", { backup: "/t/reviewer.x.bak" });
+      await run("take", { backup: null });
+      await run("dismiss", { ok: true });
+      expect(out).toEqual([
+        "@@ -1 +1 @@\n-a\n+b",
+        "reviewer is the built-in version.",
+        "reviewer is now the built-in version. Your version: /t/reviewer.x.bak",
+        "reviewer already was the built-in version.",
+        "Kept your reviewer; the next built-in version is announced again.",
+      ]);
+    });
+
     it("rejects a missing slug and unknown subcommands", async () => {
       const call = vi.fn<Call>();
       await expect(runKnowledgeCommand(["template", "show"], call)).rejects.toThrow("template show <slug>");
+      await expect(runKnowledgeCommand(["template", "take"], call)).rejects.toThrow("template take <slug>");
       await expect(runKnowledgeCommand(["template", "nope"], call)).rejects.toThrow("template list | show");
       expect(call).not.toHaveBeenCalled();
     });

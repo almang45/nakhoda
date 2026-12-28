@@ -4,8 +4,8 @@ import type { NakhodaHarness } from "./harness.js";
 import { optionalRequestId } from "./requestRoutes.js";
 import { ValidationError } from "./runtime/engines.js";
 
-const ADOPT_KEYS = new Set(["workspaces", "parent", "request", "release", "resume", "bg", "fork", "force", "account", "cwd"])
-const SESSION_KEYS = ["fork", "force", "account", "cwd"];
+const ADOPT_KEYS = new Set(["workspaces", "parent", "request", "release", "resume", "bg", "fork", "force", "account", "cwd", "fromWorkspace"])
+const SESSION_KEYS = ["fork", "force", "account", "cwd", "fromWorkspace"];
 
 const isRef = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 
@@ -46,10 +46,11 @@ function sessionRef(value: unknown): string {
   return value.trim();
 }
 
-function sessionOptions(body: Record<string, unknown>): { fork?: boolean; force?: boolean; account?: string; cwd?: string } {
-  const { fork, force, account, cwd } = body;
+function sessionOptions(body: Record<string, unknown>): { fork?: boolean; force?: boolean; account?: string; cwd?: string; creator?: string } {
+  const { fork, force, account, cwd, fromWorkspace: creator } = body;
   if ((fork !== undefined && typeof fork !== "boolean") || (force !== undefined && typeof force !== "boolean")) throw new ValidationError("fork and force must be true or false");
   if (account !== undefined && !isRef(account)) throw new ValidationError("account must be a discovered Claude account");
   if (cwd !== undefined && !isRef(cwd)) throw new ValidationError("cwd must be an absolute path");
-  return { fork, force, account, cwd };
+  if (creator !== undefined && !isRef(creator)) throw new ValidationError("fromWorkspace must be a workspace id or name");
+  return { fork, force, account, cwd, creator };
 }

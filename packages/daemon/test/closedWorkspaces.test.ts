@@ -682,7 +682,7 @@ describe("reopening closed workspaces", () => {
     expect(harness.orchestrator()).toBe(kid);
   });
 
-  it("names the parent, space and crew member it could not restore", async () => {
+  it("names the parent and space it could not restore", async () => {
     const space = await harness.spaces.create({ name: "Work" });
     const top = await open(sessionNo(1), { name: "top" });
     const full = await open(S1, { name: "full", parent: top.id });
@@ -691,15 +691,13 @@ describe("reopening closed workspaces", () => {
     await open(sessionNo(2), { parent: top.id });
     expect((await harness.reopenWorkspace(full.id)).warnings).toEqual([expect.stringMatching(/no parent now: top already has 1 children/)]);
 
-    const ws = await open(S2, { name: "lost", space: "Work", crewId: "crew-concierge" });
+    const ws = await open(S2, { name: "lost", space: "Work" });
     await harness.removeWorkspace(ws.id);
     closed()[0].parentId = "ws-gone";
-    state().crew = [];
     harness.spaces.remove(space.id);
     expect((await harness.reopenWorkspace(ws.id)).warnings).toEqual([
       expect.stringMatching(/parent is closed/),
       expect.stringMatching(/space was deleted/),
-      expect.stringMatching(/crew member was removed/),
     ]);
   });
 

@@ -215,6 +215,7 @@ export function App() {
   const crewJobCount = useMemo(() => allRows.filter((r) => r.workspace.jobId).length, [allRows]);
   // Its subtree stays with it, above the space sections and never folded with them.
   const orchestratorId = ops?.orchestrator?.workspaceId;
+  const pinnedOrchestrator = workspaces.find((w) => w.id === orchestratorId);
   const { pinned: pinnedRows, rest: otherRows } = splitPinned(sidebarRows, orchestratorId);
   // Sidebar rendering and Alt+Up/Down must walk the same order: the Orchestrator, then the pre-order tree, sectioned by space when grouped.
   const treeRows = [
@@ -612,6 +613,19 @@ export function App() {
   // A reopen can take seconds, in which the space filter may change.
   const openLatest = useRef(openWorkspace);
   const openById = useCallback((id: string) => openLatest.current(id), []);
+  const [confirmReplace, setConfirmReplace] = useState<{ member: CrewMember; impact: string } | null>(null);
+  const crewStart = useInFlight();
+  const openAsOrchestrator = (member: CrewMember, replace = false) =>
+    crewStart.run(member.id, async () => {
+      try {
+        openLatest.current(await api.startOrchestrator(member.id, currentSpaceId, replace));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if ((err as { code?: string }).code === "orchestrator_replace") setConfirmReplace({ member, impact: message });
+        else pushToast({ id: `orchestrator-${Date.now()}`, title: `Could not open ${member.name} as the Orchestrator`, body: message, level: "error" });
+      }
+    });
+
   const reopenWorkspace = async (id: string, unchecked = false) => {
     // Only the palette gets here: the buttons are disabled meanwhile.
     if (reopens.pending !== null) {
@@ -820,6 +834,8 @@ export function App() {
         key={ws.id}
         workspace={ws}
         orchestrator={ws.id === orchestratorId}
+        member={ws.id === orchestratorId ? crew.find((m) => m.id === ws.crewId) : undefined}
+        overCap={ops?.orchestratorOverCap}
         workspaces={workspaces}
         onOpenWorkspace={openWorkspace}
         onDelete={onDelete}
@@ -1043,6 +1059,9 @@ export function App() {
                   spaces={spaces}
                   currentSpaceId={currentSpaceId}
                   engineSpaces={ops?.engineSpaces}
+                  orchestratorCrewId={pinnedOrchestrator?.crewId}
+                  orchestratorPending={crewStart.pending !== null}
+                  onOrchestrator={(m) => (pinnedOrchestrator?.crewId === m.id ? openWorkspace(pinnedOrchestrator) : void openAsOrchestrator(m))}
                 />
                 {requestList}
               </div>
@@ -1132,6 +1151,19 @@ export function App() {
           onConfirm={() => {
             setConfirmClose(null);
             void closeWorkspace(confirmClose.id, true);
+          }}
+        />
+      )}
+
+      {confirmReplace && (
+        <ConfirmDialog
+          title={`Replace the Orchestrator with ${confirmReplace.member.name}?`}
+          text={confirmReplace.impact}
+          action="Replace it"
+          onCancel={() => setConfirmReplace(null)}
+          onConfirm={() => {
+            setConfirmReplace(null);
+            void openAsOrchestrator(confirmReplace.member, true);
           }}
         />
       )}

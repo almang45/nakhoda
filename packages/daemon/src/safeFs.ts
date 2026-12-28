@@ -8,6 +8,8 @@ export interface BoundedRead {
   /** Size on disk, which may exceed the bytes actually read. */
   size: number;
   mtimeMs: number;
+  /** Permission bits. */
+  mode: number;
 }
 
 /**
@@ -31,7 +33,7 @@ export async function readRegularFile(file: string, maxBytes: number, from: "sta
     const length = Math.min(stat.size, maxBytes);
     const buf = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buf, 0, length, from === "end" ? stat.size - length : 0);
-    return { text: buf.subarray(0, bytesRead).toString("utf8"), size: stat.size, mtimeMs: stat.mtimeMs };
+    return { text: buf.subarray(0, bytesRead).toString("utf8"), size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode & 0o777 };
   } finally {
     await handle.close();
   }
@@ -41,11 +43,13 @@ export async function readRegularFile(file: string, maxBytes: number, from: "sta
  * Writes via a temp file and rename so readers never see a partial file. The temp name is unique per
  * call: concurrent writers to the same path would otherwise rename each other's temp file away.
  */
-export async function writeFileAtomic(file: string, content: string, opts: { mode?: number } = {}): Promise<void> {
+export async function writeFileAtomic(file: string, content: string, opts: { mode?: number; beforeRename?: () => Promise<void> } = {}): Promise<void> {
   const tmp = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
   try {
     // "wx": a leftover or planted file at the temp path is never followed or truncated.
     await fs.writeFile(tmp, content, { encoding: "utf8", mode: opts.mode ?? 0o666, flag: "wx" });
+    // A last check by the caller: throwing keeps the old file.
+    await opts.beforeRename?.();
     await fs.rename(tmp, file);
   } catch (err) {
     await fs.rm(tmp, { force: true }).catch((cleanupErr: unknown) => {

@@ -83,6 +83,9 @@ Usage:
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
                             show lists every round of every job (--json: with the full results)
   nakhoda orchestrator [show] | pin <workspace> | unpin
+  nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]
+                            open a crew member (role template \`orchestrator\`) as the Orchestrator; --replace: it takes
+                            over from the pinned one, whose agents, requests and waiting notes move to it
                             the one workspace work comes in through; \`new --template orchestrator --no-parent\` creates
                             it, and pins it when none is pinned
   nakhoda checkpoint <target> [label]     snapshot the workspace's files (HEAD/index/stash untouched)
@@ -93,7 +96,9 @@ Usage:
   nakhoda schedule list
   nakhoda schedule pause|resume|run <id|name>
   nakhoda ops
-  nakhoda template list | show <slug>
+  nakhoda template list | show <slug> | diff|take|dismiss <slug>
+                            a built-in template you changed is never updated by itself: diff shows what a newer
+                            version changes, take replaces yours (kept as a .bak file), dismiss keeps yours
   nakhoda memory show [MEMORY|USER] | edit-path [MEMORY|USER] | append <MEMORY|USER> <text>
   nakhoda search <query> [-n N]
   nakhoda map build [--force] | stats | find <name> [--kind K] | outline <path> | uses <name> [--path P] | tree [path]
