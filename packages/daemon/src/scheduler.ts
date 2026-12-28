@@ -213,17 +213,22 @@ export function nextCronRun(cron: string | ParsedCron, from = new Date()): numbe
   return findNext(toParsed(cron), from);
 }
 
+const sameMinute = (a: number, b: number): boolean => Math.floor(a / 60_000) === Math.floor(b / 60_000);
+
 export class PromptScheduler {
   private timer: NodeJS.Timeout | null = null;
   private lastMinuteKey = "";
 
   constructor(
     private getSchedules: () => ScheduledPrompt[],
-    private onTrigger: (schedule: ScheduledPrompt) => Promise<void>
+    private onTrigger: (schedule: ScheduledPrompt) => Promise<void>,
+    /** Some `nextRunAt` moved past a slot that did not run. */
+    private onAdvanced: () => void
   ) {}
 
   start(): void {
     if (this.timer) return;
+    this.advanceMissed(new Date());
     this.timer = setInterval(() => this.tick(), 15_000);
   }
 
@@ -238,6 +243,7 @@ export class PromptScheduler {
     const now = new Date();
     const key = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
     if (key === this.lastMinuteKey) return;
+    const firstTick = this.lastMinuteKey === "";
     this.lastMinuteKey = key;
 
     for (const sched of this.getSchedules()) {
@@ -255,6 +261,8 @@ export class PromptScheduler {
         continue;
       }
       if (!due) continue;
+      // The daemon restarted within the minute of a run: this slot is already used.
+      if (firstTick && sched.lastRunAt !== undefined && sameMinute(sched.lastRunAt, now.getTime())) continue;
       this.onTrigger(sched).catch((err: unknown) => {
         logEvent("error", "scheduler", "trigger_failed", {
           scheduleId: sched.id,
@@ -263,5 +271,22 @@ export class PromptScheduler {
         });
       });
     }
+    this.advanceMissed(now);
+  }
+
+  /** A slot missed while the daemon was off or the machine slept is not run late; the next one is shown instead. */
+  private advanceMissed(now: Date): void {
+    let advanced = false;
+    for (const sched of this.getSchedules()) {
+      if (!sched.enabled || sched.nextRunAt === undefined || sched.nextRunAt > now.getTime()) continue;
+      try {
+        sched.nextRunAt = nextCronRun(sched.cron, now);
+      } catch {
+        // An invalid stored cron never fires; tick() logs it.
+        sched.nextRunAt = undefined;
+      }
+      advanced = true;
+    }
+    if (advanced) this.onAdvanced();
   }
 }
