@@ -341,6 +341,10 @@ export class AgentHierarchy {
     return parent;
   }
 
+  isRemoving(id: string): boolean {
+    return this.dying.has(id);
+  }
+
   private liveParent(ref: string): Workspace {
     const parent = this.host.findWorkspace(ref);
     if (!parent) throw new ParentGoneError(`Parent workspace not found: ${ref}`);

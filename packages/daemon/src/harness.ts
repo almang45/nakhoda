@@ -207,6 +207,8 @@ const backgroundEngine = (account: string): AgentEngine =>
 const resumedByHand = (ws: Workspace, hand: Workspace["handSession"]): Workspace =>
   hand ? { ...ws, engine: backgroundEngine(hand.account), account: hand.account, sessionId: hand.id, transcriptPath: undefined } : ws;
 type LaunchedAs = Pick<Workspace, "name" | "crewId" | "launchCrewId" | "sessionId" | "cwd">;
+/** The crew member whose env and tool limits it runs with. */
+const memberIdOf = (ws: Pick<Workspace, "crewId" | "launchCrewId">): string | undefined => ws.crewId ?? ws.launchCrewId;
 /** Its agent would run with fewer limits than it had. */
 const limitsGone = (ws: LaunchedAs): string =>
   `The crew member behind ${ws.name} was removed, and its environment and tool limits with it, so ${ws.name} does not start. ` +
@@ -2092,16 +2094,35 @@ export class NakhodaHarness {
     return opts.adopted ? undefined : this.requests.activeFor(parent ?? undefined);
   }
 
-  /** An agent with limits must not reach a session with those of another member, which may be fewer. */
-  private assertKeepsLimits(asker: Workspace, sessionCrewId: string): void {
-    const own = asker.crewId ?? asker.launchCrewId;
-    if (own === sessionCrewId) return;
+  /** `asker` has limits, and `crewId` is not the member they come from: what runs as that one may have fewer. */
+  private losesLimits(asker: Workspace, crewId: string | undefined): boolean {
+    if (memberIdOf(asker) === crewId) return false;
     const limits = this.crewLaunchFor(asker);
-    if (!limits || Object.values(limits).every((l) => Object.keys(l).length === 0)) return;
-    const name = (id: string | undefined): string => this.crewMember(id ?? "")?.name ?? "a member that was removed";
+    return limits !== undefined && Object.values(limits).some((l) => Object.keys(l).length > 0);
+  }
+
+  private memberName(id: string | undefined): string {
+    return this.crewMember(id ?? "")?.name ?? "a member that was removed";
+  }
+
+  /** An agent with limits must not reach a session with those of another member. */
+  private assertKeepsLimits(asker: Workspace, sessionCrewId: string): void {
+    if (!this.losesLimits(asker, sessionCrewId)) return;
+    const own = this.memberName(memberIdOf(asker));
     throw new ValidationError(
-      `That Claude session ran with the environment and tool limits of ${name(sessionCrewId)}, and ${asker.name} has those of ${name(own)}, so it cannot adopt it. ` +
-        `Adopt it yourself, outside of an agent, under a parent without limits (--parent <id>), or give the work to ${name(own)} in a new agent`
+      `That Claude session ran with the environment and tool limits of ${this.memberName(sessionCrewId)}, and ${asker.name} has those of ${own}, so it cannot adopt it. ` +
+        `Adopt it yourself, outside of an agent, under a parent without limits (--parent <id>), or give the work to ${own} in a new agent`
+    );
+  }
+
+  /** What starts under a parent gets the limits of the parent's member, so one that asks and has its own cannot name another member's. */
+  private assertAsksOwnMember(asker: Workspace, parent: Workspace): void {
+    const theirs = memberIdOf(parent);
+    if (!theirs || !this.losesLimits(asker, theirs)) return;
+    const own = this.memberName(memberIdOf(asker));
+    throw new ValidationError(
+      `${asker.name} has the environment and tool limits of ${own}, and ${parent.name} runs as ${this.memberName(theirs)}, so ${asker.name} cannot open an agent under it. ` +
+        `Leave --parent out, name a parent that runs as ${own}, or do it yourself, outside of an agent`
     );
   }
 
@@ -2115,8 +2136,10 @@ export class NakhodaHarness {
     const space = this.workspaceSpace(parent, opts.space);
     // A crew agent's sub-agents keep its env and tool rules, even with --no-parent or after the parent is gone.
     const creator = opts.creator ? this.findWorkspace(opts.creator) : undefined;
+    if (opts.creator && !creator) throw new ValidationError(`The workspace that asks for this does not exist or was closed: ${opts.creator}. Its limits are not known, so nothing was started`);
     if (opts.launchCrewId) for (const asker of [parent, creator]) if (asker) this.assertKeepsLimits(asker, opts.launchCrewId);
-    const launchCrewId = opts.launchCrewId ?? [parent, creator].map((w) => w?.crewId ?? w?.launchCrewId).find(Boolean);
+    if (creator && parent) this.assertAsksOwnMember(creator, parent);
+    const launchCrewId = opts.launchCrewId ?? [parent, creator].map((w) => (w ? memberIdOf(w) : undefined)).find(Boolean);
     const crosses = parent !== null && (parent.spaceId ?? null) !== (space?.id ?? null);
     const request = this.workspaceRequest(opts, parent);
     // A request without a source is work of its own: the parent's ticket is not its ticket.
@@ -2241,9 +2264,15 @@ export class NakhodaHarness {
       // The awaits above leave room for the space to be deleted or the root moved; spaces only fix stored workspaces.
       if (parent && !crosses) ws.spaceId = parent.spaceId ?? null;
       else if (ws.spaceId && this.spaces.find(ws.spaceId)?.id !== ws.spaceId) ws.spaceId = null;
+      const otherLimits = under !== undefined && under !== parent && opts.adopted === true && this.losesLimits(under, launchCrewId);
       // Unpinned meanwhile: it no longer has children in other spaces.
-      if (under && !this.fitsUnder(under, ws.spaceId)) {
+      if (under && (otherLimits || !this.fitsUnder(under, ws.spaceId))) {
         ws.parentId = null;
+        if (otherLimits) {
+          logEvent("info", "hierarchy", "adoption_without_parent", { workspaceId: id, parentId: under.id });
+          const content = `${under.name} took over from the parent during the adoption and has other environment and tool limits, so this workspace has no parent. It keeps the limits it was opened with.`;
+          this.appendMessage(ws, { id: crypto.randomUUID(), role: "system", content, timestamp: Date.now() });
+        }
         // The user's own chat again, so closing that request must not close it.
         if (ws.adopted) ws.requestId = undefined;
         ws.adopted = undefined;
@@ -2277,6 +2306,12 @@ export class NakhodaHarness {
       openRound(job, { kind: "implement", ...opts.round, workspaceId: ws.id });
       const owner = this.requests.ownerOf(job);
       if (owner) owner.crewSessions = { ...owner.crewSessions, [job.crewId]: ws.id };
+      // Refused by a parent that is closing: under it until then, it goes where the rest of what stays open goes.
+      const closing = !ws.parentId && job.parentId && this.hierarchy.isRemoving(job.parentId) ? this.findWorkspace(job.parentId) : undefined;
+      if (closing && this.fitsUnder(closing, ws.spaceId)) {
+        ws.parentId = closing.id;
+        ws.outliveParent = true;
+      }
       // Started after its parent closed: the next Orchestrator takes it over with what that one left.
       const left = ws.parentId ? undefined : this.store.getState().closedOrchestrators?.find((o) => o.id === job.parentId);
       if (left) left.childIds = [...left.childIds, ws.id];

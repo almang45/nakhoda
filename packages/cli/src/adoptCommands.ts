@@ -36,10 +36,10 @@ export async function runAdopt(argv: readonly string[], fromWorkspace: string | 
   if (resume || bg) {
     if (workspaces.length > 0 || (resume && bg)) throw new Error(ADOPT_USAGE);
     const session = { ...(bg ? { bg } : { resume }), ...flags, ...(account ? { account } : {}), ...(cwd ? { cwd: path.resolve(cwd) } : {}) };
-    // Under another parent, the limits of the agent that asks still count.
+    // The daemon refuses another parent when that would drop the limits of the agent that asks.
     const by = fromWorkspace && parent !== fromWorkspace ? { fromWorkspace } : {};
     const [ws] = (await call("adopt", { ...session, ...under, ...by })) as Workspace[];
-    io.log(`Opened ${ws.name} (${ws.id}) under ${ws.parentId}`);
+    io.log(`Opened ${ws.name} (${ws.id}) ${ws.parentId ? `under ${ws.parentId}` : "without a parent: the one it was opened for changed meanwhile"}`);
     return;
   }
   if (workspaces.length === 0 || forSession) throw new Error(ADOPT_USAGE);
