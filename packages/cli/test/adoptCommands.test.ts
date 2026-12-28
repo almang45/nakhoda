@@ -30,7 +30,7 @@ describe("nakhoda adopt", () => {
     expect(plain.lines).toEqual(["Opened mine (ws-1) under ws-9"]);
     const full = run(["--resume", "x", "--fork", "--force", "--account", "work", "--cwd", "some/dir", "--parent", "lead", "--request", "req-1"], "ws-9");
     await full.done;
-    expect(full.call).toHaveBeenCalledWith("adopt", { resume: "x", fork: true, force: true, account: "work", cwd: path.resolve("some/dir"), parent: "lead", request: "req-1" });
+    expect(full.call).toHaveBeenCalledWith("adopt", { resume: "x", fork: true, force: true, account: "work", cwd: path.resolve("some/dir"), parent: "lead", request: "req-1", fromWorkspace: "ws-9" });
   });
 
   it("takes a background session over", async () => {

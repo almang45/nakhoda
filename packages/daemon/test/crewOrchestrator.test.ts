@@ -281,6 +281,18 @@ describe("a crew member as the Orchestrator", () => {
       expect(harness.tmux.ensureSession).not.toHaveBeenCalled();
     });
 
+    it("still opens a plain shell, with the member's env while there is one", async () => {
+      const term = await create({ engine: "claude:one", crewId: nova.id, backend: "tmux" });
+      const env = () => vi.mocked(harness.tmux.ensureSession).mock.calls.at(-1)?.[0].sessionEnv;
+      await harness.ensureTerminalSession(term, "shell");
+      expect(env()).toMatchObject({ REGION: "x1" });
+      removeNova();
+      await harness.ensureTerminalSession(term, "shell");
+      expect(harness.tmux.ensureSession).toHaveBeenCalledTimes(2);
+      expect(env()).not.toHaveProperty("REGION");
+      await expect(harness.ensureTerminalSession(term, "agent")).rejects.toThrow(gone);
+    });
+
     it("stops a terminal whose member is removed while it starts", async () => {
       vi.mocked(harness.tmux.createSession).mockImplementationOnce(async () => void harness.removeCrew(nova.id));
       await expect(create({ engine: "claude:one", crewId: nova.id, backend: "tmux" })).rejects.toThrow(gone);
@@ -435,11 +447,133 @@ describe("a crew member as the Orchestrator", () => {
 
     it("a job of a closed one that runs in a newer workspace since goes to the next one too", async () => {
       const old = await lead();
-      const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: old.id });
+      const job = await waiting(old);
       await harness.removeWorkspace(old.id);
-      state().closedOrchestrators![0].childIds = [];
+      await harness.startJob(job.id);
+      expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBeNull();
       const ws = await harness.startOrchestrator(nova.id);
       expect(harness.findWorkspace(job.workspaceId!)?.parentId).toBe(ws.id);
+    });
+
+    it("an agent that is still starting goes along to one that has all its children already", async () => {
+      vi.stubEnv("NAKHODA_MAX_CHILDREN", "3");
+      const closed = await lead();
+      for (const name of ["a", "b"]) await create({ name, parent: closed.id, outliveParent: true });
+      await harness.removeWorkspace(closed.id);
+      const old = await lead();
+      for (const name of ["c", "d"]) await create({ name, parent: old.id });
+      let next!: Workspace;
+      vi.mocked(harness.tmux.createSession).mockImplementationOnce(async () => void (next = await replace()));
+      expect((await create({ name: "kid", backend: "tmux", parent: old.id })).parentId).toBe(next.id);
+      expect(harness.tmux.killSession).not.toHaveBeenCalled();
+      // One that is asked for now is one too many.
+      await expect(create({ parent: next.id })).rejects.toThrow(/already has 3 children/);
+      // It still has to be there.
+      vi.mocked(harness.tmux.createSession).mockImplementationOnce(async () => {
+        await harness.removeWorkspace((await replace()).id);
+      });
+      vi.stubEnv("NAKHODA_MAX_CHILDREN", "9");
+      await expect(create({ backend: "tmux", parent: next.id })).rejects.toThrow(/Parent workspace not found/);
+    });
+
+    it.each(["open", "closed since"])("a workspace the user released stays on its own, when it is %s", async (how) => {
+      await transcript();
+      const old = await lead();
+      const kid = await create({ name: "kid", engine: "claude:one", parent: old.id, outliveParent: true });
+      kid.sessionId = SESSION;
+      const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: old.id });
+      const jobWs = harness.findWorkspace(job.workspaceId!)!;
+      await harness.removeWorkspace(old.id);
+      const byHand = await create({ name: "by hand" });
+      harness.adoptWorkspaces({ workspaces: [kid.id, jobWs.id], parent: byHand.id });
+      harness.releaseWorkspace(kid.id);
+      harness.releaseWorkspace(jobWs.id);
+      if (how === "closed since") await harness.removeWorkspace(kid.id);
+      const ws = await replace();
+      const now = how === "open" ? kid : (await harness.reopenWorkspace(kid.id)).workspace;
+      expect([now.parentId, jobWs.parentId]).toEqual([null, null]);
+      // The job itself still reports.
+      expect(job.parentId).toBe(ws.id);
+    });
+
+    it("a released workspace is not taken back by a closed parent that is reopened", async () => {
+      await transcript();
+      const old = await create({ name: "lead", engine: "claude:one" });
+      old.sessionId = SESSION;
+      const kid = await create({ name: "kid", parent: old.id, outliveParent: true });
+      await harness.removeWorkspace(old.id);
+      const other = await create({ name: "other" });
+      harness.adoptWorkspaces({ workspaces: [kid.id], parent: other.id });
+      harness.releaseWorkspace(kid.id);
+      await harness.reopenWorkspace(old.id);
+      expect(kid.parentId).toBeNull();
+    });
+
+    it("a child that was closed since comes back under the next one, but not one that was the Orchestrator", async () => {
+      await transcript();
+      const old = await lead();
+      const kid = await create({ name: "kid", engine: "claude:one", parent: old.id, outliveParent: true });
+      const heir = await create({ name: "heir", engine: "claude:one", parent: old.id, outliveParent: true });
+      const taken = await create({ name: "taken", engine: "claude:one", parent: old.id, outliveParent: true });
+      for (const ws of [kid, heir, taken]) ws.sessionId = SESSION;
+      await harness.removeWorkspace(old.id);
+      const other = await create({ name: "other" });
+      harness.adoptWorkspaces({ workspaces: [taken.id], parent: other.id });
+      await harness.updateSettings({ orchestrator: { workspaceId: heir.id } });
+      for (const ws of [kid, heir, taken]) await harness.removeWorkspace(ws.id);
+      const ws = await harness.startOrchestrator(nova.id);
+      const parentOf = (id: string) => state().closed.find((c) => c.id === id)?.parentId ?? null;
+      expect([parentOf(kid.id), parentOf(heir.id), parentOf(taken.id)]).toEqual([ws.id, null, other.id]);
+      expect((await harness.reopenWorkspace(kid.id)).workspace.parentId).toBe(ws.id);
+    });
+
+    describe("a job that is added just then", () => {
+      /** Replaces the Orchestrator while the job's folder is looked up. */
+      const during = (space?: string) => {
+        const forFolder = harness.spaces.forFolder.bind(harness.spaces);
+        const next: { ws?: Workspace } = {};
+        vi.spyOn(harness.spaces, "forFolder").mockImplementationOnce(async (cwd) => {
+          next.ws = await harness.startOrchestrator(nova.id, { replace: true, space });
+          return forFolder(cwd);
+        });
+        return next;
+      };
+
+      it.each(["Work", "Home"])("goes to the new one in %s, and keeps the space it was asked in", async (space) => {
+        const work = await harness.spaces.create({ name: "Work" });
+        await harness.spaces.create({ name: "Home" });
+        const old = await create({ name: "lead", templateSlug: "orchestrator", space: work.id });
+        const next = during(space);
+        const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: old.id });
+        expect(job.parentId).toBe(next.ws!.id);
+        expect(harness.findWorkspace(job.workspaceId!)).toMatchObject({ parentId: next.ws!.id, spaceId: work.id });
+      });
+
+      it("goes there as the next round of a job too", async () => {
+        const old = await lead();
+        const { id: request } = harness.requests.create({ title: "R", fromWorkspace: old.id });
+        const add = () => harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: old.id, request });
+        const job = await add();
+        const ws = harness.findWorkspace(job.workspaceId!)!;
+        turns(ws).at(-1)!.cb.onUpdateWorkspace({ status: "done", activity: "Done" });
+        turns(ws).at(-1)!.cb.onComplete("done");
+        const next = during();
+        expect((await add()).id).toBe(job.id);
+        expect(turns(ws)).toHaveLength(2);
+        expect([job.parentId, ws.parentId]).toEqual([next.ws!.id, next.ws!.id]);
+      });
+
+      it("has no parent when that one was closed instead", async () => {
+        const old = await lead();
+        const forFolder = harness.spaces.forFolder.bind(harness.spaces);
+        const close = () => vi.spyOn(harness.spaces, "forFolder").mockImplementationOnce(async (cwd) => {
+          await harness.removeWorkspace(old.id);
+          return forFolder(cwd);
+        });
+        close();
+        const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: old.id, parentImplicit: true, autoStart: false });
+        expect(job.parentId).toBeUndefined();
+      });
     });
 
     it("a closed one that is reopened first takes its things back itself", async () => {

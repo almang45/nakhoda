@@ -220,8 +220,30 @@ const isUsersShell = (ws: Workspace): boolean =>
 /** Claude needs a moment to end a session it was asked to stop. */
 const BACKGROUND_STOP_MS = 15_000;
 
+interface AddJobOptions {
+  title: string;
+  instructions: string;
+  crewId: string;
+  /** An existing folder; by default the crew member's own. */
+  cwd?: string;
+  autoStart?: boolean;
+  worktree?: boolean;
+  /** Workspace id or name that gets the result reported back. */
+  parent?: string;
+  /** The parent was defaulted by the client (CLI: NAKHODA_WORKSPACE); a stale one is dropped, not an error. */
+  parentImplicit?: boolean;
+  /** Open request the job belongs to; by default the parent's active one. */
+  request?: string;
+  /** Defaults to the request's source, then the parent's. */
+  source?: WorkSource;
+  /** Space id or name, null for none; by default the one whose folder holds the job's, else the parent's. A parent elsewhere still gets the result. */
+  space?: string | null;
+}
+
 /** What every way to adopt a Claude session takes; see adoptRoutes.ts for the checks. */
 interface AdoptOptions {
+  /** Workspace that asked for it, when that is not the parent. */
+  creator?: string;
   fork?: boolean;
   force?: boolean;
   account?: string;
@@ -1093,8 +1115,9 @@ export class NakhodaHarness {
     const left = state.closedOrchestrators ?? [];
     state.closedOrchestrators = undefined;
     for (const { id, childIds } of left) {
-      const stayed = (w: Workspace): boolean => childIds.includes(w.id) || state.jobs.some((j) => j.workspaceId === w.id && j.parentId === id);
-      for (const w of state.workspaces) if (!w.parentId && w !== ws && w !== before && stayed(w)) w.parentId = id;
+      for (const w of state.workspaces) if (!w.parentId && w !== ws && w !== before && childIds.includes(w.id)) w.parentId = id;
+      // Those closed since come back under the new one; one that was the Orchestrator itself stands on its own.
+      for (const c of state.closed) if (!c.parentId && !c.pinned && childIds.includes(c.id)) c.parentId = id;
       this.moveReferences({ id }, ws, true);
     }
     if (before) {
@@ -2069,6 +2092,19 @@ export class NakhodaHarness {
     return opts.adopted ? undefined : this.requests.activeFor(parent ?? undefined);
   }
 
+  /** An agent with limits must not reach a session with those of another member, which may be fewer. */
+  private assertKeepsLimits(asker: Workspace, sessionCrewId: string): void {
+    const own = asker.crewId ?? asker.launchCrewId;
+    if (own === sessionCrewId) return;
+    const limits = this.crewLaunchFor(asker);
+    if (!limits || Object.values(limits).every((l) => Object.keys(l).length === 0)) return;
+    const name = (id: string | undefined): string => this.crewMember(id ?? "")?.name ?? "a member that was removed";
+    throw new ValidationError(
+      `That Claude session ran with the environment and tool limits of ${name(sessionCrewId)}, and ${asker.name} has those of ${name(own)}, so it cannot adopt it. ` +
+        `Adopt it yourself, outside of an agent, under a parent without limits (--parent <id>), or give the work to ${name(own)} in a new agent`
+    );
+  }
+
   private async launchWorkspace(
     opts: Parameters<NakhodaHarness["createWorkspace"]>[0],
     above: UnderWay,
@@ -2079,6 +2115,7 @@ export class NakhodaHarness {
     const space = this.workspaceSpace(parent, opts.space);
     // A crew agent's sub-agents keep its env and tool rules, even with --no-parent or after the parent is gone.
     const creator = opts.creator ? this.findWorkspace(opts.creator) : undefined;
+    if (opts.launchCrewId) for (const asker of [parent, creator]) if (asker) this.assertKeepsLimits(asker, opts.launchCrewId);
     const launchCrewId = opts.launchCrewId ?? [parent, creator].map((w) => w?.crewId ?? w?.launchCrewId).find(Boolean);
     const crosses = parent !== null && (parent.spaceId ?? null) !== (space?.id ?? null);
     const request = this.workspaceRequest(opts, parent);
@@ -2199,7 +2236,8 @@ export class NakhodaHarness {
     ws.parentId = under?.id ?? null;
     try {
       // Re-check after the await: a concurrent create may have used the last child slot or killed the parent.
-      if (under) this.hierarchy.resolveParent(under.id, opts);
+      // It passed the child limit of the parent it was started under; one that took over since has to take it.
+      if (under) this.hierarchy.resolveParent(under.id, under === parent ? opts : { ...opts, adopted: true });
       // The awaits above leave room for the space to be deleted or the root moved; spaces only fix stored workspaces.
       if (parent && !crosses) ws.spaceId = parent.spaceId ?? null;
       else if (ws.spaceId && this.spaces.find(ws.spaceId)?.id !== ws.spaceId) ws.spaceId = null;
@@ -2239,6 +2277,9 @@ export class NakhodaHarness {
       openRound(job, { kind: "implement", ...opts.round, workspaceId: ws.id });
       const owner = this.requests.ownerOf(job);
       if (owner) owner.crewSessions = { ...owner.crewSessions, [job.crewId]: ws.id };
+      // Started after its parent closed: the next Orchestrator takes it over with what that one left.
+      const left = ws.parentId ? undefined : this.store.getState().closedOrchestrators?.find((o) => o.id === job.parentId);
+      if (left) left.childIds = [...left.childIds, ws.id];
     }
     if (ws.externalRef) {
       this.hierarchy.markSessionStarted(ws.id);
@@ -2841,6 +2882,9 @@ export class NakhodaHarness {
     const read: ContextRead = { degraded: false };
     const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(target, read));
     const command = await this.relaunchCommand(target, contextFile, launch, sessionId);
+    // A plain shell gets the member's env while there is one, but is no agent that needs its limits.
+    const needsLimits = (launch !== "shell" && ws.engine !== "shell") || this.crewMember(ws.crewId ?? ws.launchCrewId ?? "");
+    const crewEnv = needsLimits ? this.crewLaunchFor(ws)?.env : undefined;
     // Only now, with everything a launch can be refused for behind it: a refusal leaves the shell running.
     if (replacesShell) await this.saveTranscript(ws);
     await claim?.confirm();
@@ -2861,7 +2905,7 @@ export class NakhodaHarness {
       sessionName,
       cwd,
       command,
-      sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env),
+      sessionEnv: sessionEnv(agentEnv, crewEnv),
     });
     if (this.isClosed(ws)) {
       // The close may have looked for the session before tmux had it.
@@ -3485,6 +3529,7 @@ export class NakhodaHarness {
         outliveParent: true,
         adopted: true,
         launchCrewId: this.sessionMember(session.id),
+        creator: opts.creator,
         request: opts.request,
         beforeLaunch: claim?.confirm,
         ...(space ? { space: space.id } : {}),
@@ -3587,6 +3632,9 @@ export class NakhodaHarness {
     logEvent("info", "hierarchy", "workspace_released", { workspaceId: ws.id, parentId: ws.parentId });
     // The user's own chat again, so closing that request must not close it.
     if (!ws.jobId) ws.requestId = undefined;
+    const { closed, closedOrchestrators = [] } = this.store.getState();
+    // Nor does an earlier parent, or whoever takes over from it, get it back.
+    for (const left of [...closed, ...closedOrchestrators]) left.childIds = left.childIds.filter((id) => id !== ws.id);
     ws.parentId = null;
     ws.adopted = undefined;
     ws.outliveParent = undefined;
@@ -4185,25 +4233,14 @@ export class NakhodaHarness {
     return pickCrewEngine({ engine: engines[0], engines }, guard);
   }
 
-  async addJob(opts: {
-    title: string;
-    instructions: string;
-    crewId: string;
-    /** An existing folder; by default the crew member's own. */
-    cwd?: string;
-    autoStart?: boolean;
-    worktree?: boolean;
-    /** Workspace id or name that gets the result reported back. */
-    parent?: string;
-    /** The parent was defaulted by the client (CLI: NAKHODA_WORKSPACE); a stale one is dropped, not an error. */
-    parentImplicit?: boolean;
-    /** Open request the job belongs to; by default the parent's active one. */
-    request?: string;
-    /** Defaults to the request's source, then the parent's. */
-    source?: WorkSource;
-    /** Space id or name, null for none; by default the one whose folder holds the job's, else the parent's. A parent elsewhere still gets the result. */
-    space?: string | null;
-  }): Promise<CrewJob> {
+  /** In `underWay`, so that a job added while its parent is replaced goes to the one that takes over. */
+  async addJob(opts: AddJobOptions): Promise<CrewJob> {
+    const parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
+    return this.underWay(parent, (above) => this.addJobUnder(above, opts));
+  }
+
+  private async addJobUnder(above: UnderWay, opts: AddJobOptions): Promise<CrewJob> {
+    const asked = above.parent;
     const memberNow = () => {
       const found = this.store.getState().crew.find((c) => c.id === opts.crewId);
       if (!found) throw new ValidationError(`Crew member not found: ${opts.crewId}`);
@@ -4221,7 +4258,8 @@ export class NakhodaHarness {
     // It may have been removed or pinned meanwhile.
     member = memberNow();
     this.assertTakesJobs(member.id);
-    let parent = opts.parent ? this.findWorkspace(opts.parent) : undefined;
+    // Read again: it can have been closed meanwhile.
+    let parent = above.parent && this.findWorkspace(above.parent.id);
     if (opts.parent && !parent) {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
       logEvent("warn", "harness", "job_implicit_parent_gone", { parent: opts.parent });
@@ -4246,9 +4284,12 @@ export class NakhodaHarness {
     if (earlier && opts.space !== undefined && space?.id !== this.jobSpace(earlier)?.id) {
       throw new ValidationError(`${member.name} already has job ${earlier.id}, which stays in its space; move it with: nakhoda space move ${earlier.id} ${space ? `"${space.name}"` : "none"}`);
     }
-    if (earlier) return this.addRound(earlier, member, opts, parent);
+    above.parent = parent;
+    if (earlier) return this.addRound(earlier, member, opts, above);
     if (noRepo) throw new ValidationError(`--worktree needs a git repository, and ${cwd} is not in one; name the repo with --cwd <dir>, or leave --worktree out`);
-    const spaceId = opts.space === undefined ? byFolder?.id : (space?.id ?? null);
+    // It keeps the space of the parent it was added under, as a job that waits does.
+    const moved = parent && asked && parent.id !== asked.id ? (asked.spaceId ?? null) : undefined;
+    const spaceId = opts.space === undefined ? (byFolder?.id ?? moved) : (space?.id ?? null);
 
     const job: CrewJob = {
       id: `job-${crypto.randomBytes(4).toString("hex")}`,
@@ -4294,7 +4335,7 @@ export class NakhodaHarness {
     job: CrewJob,
     member: CrewMember,
     opts: { title: string; instructions: string; cwd?: string; autoStart?: boolean; worktree?: boolean },
-    parent: Workspace | undefined
+    above: UnderWay
   ): Promise<CrewJob> {
     const where = `${member.name} already has job ${job.id} in request ${job.requestId}`;
     if (job.status === "in_progress") {
@@ -4317,7 +4358,7 @@ export class NakhodaHarness {
       feedback: feedback + folder,
       prompt: `Next round of your job in this request: ${feedback}${folder}\n\nReply only for this round.`,
     };
-    await this.nextRound(job, round, parent);
+    await this.nextRound(job, round, above.parent);
     return job;
   }
 

@@ -311,6 +311,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   the space whose folder holds it. Refused while the session is open anywhere or belongs to a workspace or a job; `--fork`
   continues a copy instead and leaves the original alone. `--force` goes on when Claude could not say what is open.
   Claude is asked again right before the terminal starts, so a session opened in the meantime is refused as well.
+  A crew member's session keeps that member's environment and tool limits, and an agent of another member with limits cannot adopt it.
   From then on it is like a workspace you moved there: only turns that the parent starts are noted when done and waited
   for by `wait --children`, it is outside the child limit, and it stays open when its parent closes. It is part of a request only with `--request`. HTTP: `POST /api/adopt` with
   `{"resume": "<id|title>"` or `"bg": "<id>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
