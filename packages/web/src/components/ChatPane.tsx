@@ -97,14 +97,14 @@ const BUBBLE: Record<ChatMessage["role"], string> = {
   tool: "",
 };
 
-/** The items that begin another day than the last one before them with a time. */
+/** The items that begin a later day than those before them. An answer keeps its place but takes the time of its last text. */
 function dayStarts(items: Array<ChatMessage | ChatMessage[]>): Map<number, number> {
   const starts = new Map<number, number>();
-  let day = "";
+  let last = 0;
   for (const [i, item] of items.entries()) {
     const at = (Array.isArray(item) ? item[0] : item).timestamp;
-    if (!isTime(at) || dayOf(at) === day) continue;
-    day = dayOf(at);
+    if (!isTime(at) || at < last || dayOf(at) === dayOf(last)) continue;
+    last = at;
     starts.set(i, at);
   }
   return starts;

@@ -84,6 +84,12 @@ describe("times in a chat", () => {
     expect(time.dateTime).toBe("2026-03-09T16:59:00.000Z");
   });
 
+  it("draws no line back to a day that is over, as for tools used before an answer that ended after midnight", () => {
+    const [before, after] = [at("2026-03-09T23:59:00"), at("2026-03-10T00:01:00")];
+    render(<ChatPane workspace={chat([{ role: "user", timestamp: before }, { timestamp: after }, { role: "tool", toolName: "Bash", timestamp: before }, { role: "system", timestamp: before }, { timestamp: after }])} />);
+    expect(shown()).toEqual(["-- Yesterday", "23:59", "-- Today", "00:01", "23:59", "00:01"]);
+  });
+
   it("makes no formatter for a message: hundreds of them slow down the opening of a long chat", () => {
     const before = formatters.count;
     const own = [vi.mocked(Date.prototype.toLocaleTimeString), vi.mocked(Date.prototype.toLocaleString)];
