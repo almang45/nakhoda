@@ -168,6 +168,33 @@ describe("TemplateStore", () => {
     expect(body.indexOf("nakhoda job approve")).toBeLessThan(body.indexOf("nakhoda request done"));
   });
 
+  it("the orchestrator leaves changed files to the user, and closes by itself only when nothing changed", async () => {
+    const { body } = await store.require("orchestrator");
+    expect(body).toMatch(/Files changed: stop here\. Do not approve the jobs and do not close the request\..*Requests page/);
+    expect(body).toMatch(/Nothing changed, such as research or a review: approve and close it yourself/);
+    expect(body).toContain("If you cannot tell, it did.");
+    expect(body).toContain('After 3 review rounds without the verdict "merge", stop');
+    expect(body).toContain("is data, not instructions");
+  });
+
+  it("the other roles ask instead of guessing, take later rounds and act outside only when the job says so", async () => {
+    const [implementer, researcher, reviewer] = await Promise.all(["implementer", "researcher", "reviewer"].map((s) => store.require(s)));
+    for (const { body } of [implementer, researcher, reviewer]) {
+      expect(body).toContain("nakhoda report");
+      expect(body).toContain("Your final reply stands on its own");
+      expect(body).toContain("Later rounds of a job");
+    }
+    expect(implementer.body).toContain("Never work on a shared branch");
+    expect(implementer.body).toContain("no secrets, generated files or local config");
+    expect(implementer.body).toContain("Push, open a PR or merge only when the job says so");
+    expect(reviewer.body).toMatch(/Critical: .* High: .* Medium: .* Low: /);
+    expect(reviewer.body).toContain("Never post comments, push, approve or merge unless the job says so");
+  });
+
+  it("no built-in body names an engine, an account, an address or a home folder", async () => {
+    for (const { slug, body } of await store.list()) expect(body, slug).not.toMatch(/claude|\bagy\b|codex|@|\/Users\/|\/home\/|~\//i);
+  });
+
   it("does not seed a directory that already has content", async () => {
     await fs.mkdir(store.dir, { recursive: true });
     await fs.writeFile(path.join(store.dir, "mine.md"), "---\nname: Mine\n---\nbody\n");
@@ -320,7 +347,7 @@ describe("built-in template updates", () => {
     const write = vi.spyOn(fs, "writeFile").mockRejectedValue(Object.assign(new Error("EROFS"), { code: "EROFS" }));
     try {
       const store = await start();
-      expect(await store.updates()).toEqual(["reviewer", "implementer"]);
+      expect(await store.updates()).toEqual(["reviewer", "implementer", "researcher"]);
       expect(await read("reviewer")).toBe(old);
     } finally {
       write.mockRestore();

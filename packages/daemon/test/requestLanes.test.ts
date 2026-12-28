@@ -60,6 +60,12 @@ describe("requestsView", () => {
     if (ready) expect(card).toMatchObject({ lane: "needs_you", needs: [{ kind: "close", title: "Login" }] });
   });
 
+  it("waits for the user after a clean review, as long as the Orchestrator approves nothing", () => {
+    const jobs = [job({ status: "review" }), job({ id: "job-2", status: "review" })];
+    const [card] = view({ requests: [request()], jobs }).cards;
+    expect(card).toMatchObject({ lane: "needs_you", needs: [{ kind: "review", jobId: "job-1" }, { kind: "review", jobId: "job-2" }] });
+  });
+
   it("asks for each finished job of a synthetic request, also while another one runs", () => {
     const jobs = [job(), job({ id: "job-2", status: "review" }), job({ id: "job-3", status: "review" })];
     const [card] = view({ requests: [request({ synthetic: true })], jobs }).cards;
