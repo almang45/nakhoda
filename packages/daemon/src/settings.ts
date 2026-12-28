@@ -218,15 +218,18 @@ function parseWorkdirs(value: unknown): string[] {
 export async function assertWorkdirsExist(workdirs: string[], previous: string[]): Promise<void> {
   for (const dir of workdirs) {
     // Already-registered entries may be on an unmounted volume; only new ones must exist now.
-    if (previous.includes(dir)) continue;
-    let isDir = false;
-    try {
-      isDir = (await fs.stat(dir)).isDirectory();
-    } catch (err) {
-      throw new ValidationError(`Workdir ${dir} is not accessible: ${errorMessage(err)}`);
-    }
-    if (!isDir) throw new ValidationError(`Workdir ${dir} is not a directory`);
+    if (!previous.includes(dir)) await assertDirectory(dir, "Workdir");
   }
+}
+
+export async function assertDirectory(dir: string, what: string): Promise<void> {
+  let isDir = false;
+  try {
+    isDir = (await fs.stat(dir)).isDirectory();
+  } catch (err) {
+    throw new ValidationError(`${what} ${dir} is not accessible: ${errorMessage(err)}`);
+  }
+  if (!isDir) throw new ValidationError(`${what} ${dir} is not a directory`);
 }
 
 /** The config dir a profile maps to; matches engines.ts. */

@@ -74,6 +74,7 @@ export interface SpaceFields {
   name: string;
   color: string;
   account: string | null;
+  folder: string | null;
 }
 
 export function getApiBase(): string {

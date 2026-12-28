@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Space, Workspace } from "@nakhoda/shared";
 import { formatTreeLines } from "./hierarchyCommands.js";
 
@@ -8,8 +9,8 @@ interface CommandIo {
 }
 
 const SPACE_USAGE =
-  "Usage: nakhoda space [list] | add <name> [--color #hex] [--account NAME] | " +
-  "edit <space> [--name NAME] [--color #hex] [--account NAME|none] | rm <space> | move <workspace|job-id|schedule-id> <space|none>";
+  "Usage: nakhoda space [list] | add <name> [--color #hex] [--account NAME] [--folder DIR] | " +
+  "edit <space> [--name NAME] [--color #hex] [--account NAME|none] [--folder DIR|none] | rm <space> | move <workspace|job-id|schedule-id> <space|none>";
 
 /** `nakhoda list`: tree lines grouped under one header per space, "No space" last; flat when there are no spaces. */
 export function formatSpaceGroups(list: Workspace[], spaces: Space[]): string[] {
@@ -29,24 +30,25 @@ export function formatSpaceGroups(list: Workspace[], spaces: Space[]): string[] 
   return lines;
 }
 
-/** Flag values for add/edit; "none" (or "") for --account clears it back to the global default. */
+/** Flag values for add/edit; "none" (or "") clears the account (back to the global default) or the folder. */
 function parseFlags(argv: string[]): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = argv[i + 1];
-    if (!["--name", "--color", "--account"].includes(flag) || value === undefined) {
+    if (!["--name", "--color", "--account", "--folder"].includes(flag) || value === undefined) {
       throw new Error(`Unexpected argument: ${flag}\n${SPACE_USAGE}`);
     }
     const key = flag.slice(2);
-    fields[key] = key === "account" && value === "none" ? null : value;
+    const clears = (key === "account" || key === "folder") && (value === "none" || value === "");
+    fields[key] = clears ? null : key === "folder" ? path.resolve(value) : value;
     i++;
   }
   return fields;
 }
 
 function describeSpace(s: Space): string {
-  return `${s.id.padEnd(12)} ${s.color} ${s.name}${s.account ? ` · claude: ${s.account}` : ""}`;
+  return `${s.id.padEnd(12)} ${s.color} ${s.name}${s.account ? ` · claude: ${s.account}` : ""}${s.folder ? ` · ${s.folder}` : ""}`;
 }
 
 /** Handles `nakhoda space ...`; returns false for any other command. */

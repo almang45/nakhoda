@@ -107,6 +107,7 @@ node packages/cli/dist/index.js read reviewer --screen
 node packages/cli/dist/index.js explain reviewer   # status, its source (hook event / screen rule) and since when
 node packages/cli/dist/index.js notify "Build & tests passed"
 node packages/cli/dist/index.js job add "Fix auth bug" "Check token refresh" --crew crew-concierge
+node packages/cli/dist/index.js job add "Fix the form" "…" --crew crew-concierge --cwd ~/work/app   # the job's folder; default: where you run it
 node packages/cli/dist/index.js job send-back job-1a2b3c4d "Re-review at the new head"   # same workspace, keeps context
 node packages/cli/dist/index.js job rm job-1a2b3c4d      # archive finished jobs: hidden, not deleted (crew --all lists them)
 node packages/cli/dist/index.js job prune --older-than 30d --dry-run   # finished jobs older than the cutoff
@@ -219,11 +220,14 @@ node packages/cli/dist/index.js space                         # list
 node packages/cli/dist/index.js new --space Work --engine claude --backend tmux   # runs as claude:work
 node packages/cli/dist/index.js space move reviewer Personal  # moves reviewer and its children; "none" = No space
 node packages/cli/dist/index.js space edit Work --name Job --account none
+node packages/cli/dist/index.js space edit Job --folder ~/work   # new jobs in ~/work open here; "none" clears it
 node packages/cli/dist/index.js space rm Job                  # its workspaces move to No space
 node packages/cli/dist/index.js list                          # grouped by space
 ```
 
 Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space until that parent closes, then stays there; asked for from another space, or moved out of its parent's, it stays in its own and still reports back; it is top-level there unless its parent is the pinned Orchestrator. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
+
+**Folders.** A space can have one folder. A new job without `--space` opens in the space whose folder holds the job's folder (`--cwd`), and in its parent's space when none does. The deepest folder wins, links are followed, and an explicit `--space` always wins. A folder that cannot be read (an unmounted volume) is skipped. The Orchestrator is told the spaces and their folders. An older Nakhoda drops the folders when it saves.
 
 A child lives in its parent's space. Only the pinned Orchestrator has children in other spaces: `new --parent <orchestrator> --space X`, its jobs in another space, and workspaces moved under it stay in their own space, where the sidebar lists them with a mark. Each of them can be moved on its own, and stays when the Orchestrator moves. When the Orchestrator is unpinned they stand on their own; when another workspace is pinned they go to that one as far as it has room. An older Nakhoda moves them to the Orchestrator's space on its next start.
 

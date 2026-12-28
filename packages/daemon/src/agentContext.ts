@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { AgentEngine, CrewMember, RoleTemplate } from "@nakhoda/shared";
+import type { AgentEngine, CrewMember, RoleTemplate, Space } from "@nakhoda/shared";
 import { isClaudeEngine } from "./runtime/engines.js";
 import { MEMORY_LIMIT_BYTES, truncateUtf8 } from "./memory.js";
 import { errorCode } from "./log.js";
@@ -20,8 +20,20 @@ export interface AgentContextInput {
   crewMemory?: string;
   /** Sub-agent instructions (`nakhoda report`, `wait --children`) from the agent hierarchy. */
   hierarchyNote?: string;
+  /** For the Orchestrator only: where the jobs it hands out open. */
+  spaces?: Pick<Space, "name" | "folder">[];
   /** Repo brief from the project map (Claude agents only); stable per repo so the prompt cache is reused. */
   projectBrief?: string;
+}
+
+/** Also what tells an Orchestrator whose role file was seeded before `--cwd` existed. */
+function spacesNote(spaces: Pick<Space, "name" | "folder">[]): string {
+  const list = spaces.map((s) => `- ${s.name}: ${s.folder ?? "no folder"}`);
+  return [
+    "Spaces and their folders. A job opens in the space whose folder holds the job's folder (the deepest one), else in yours; `--space <name>` names another. " +
+      "Give each job its repo with `nakhoda job add … --cwd <dir>`. Ask the user when the repo or the space is not clear.",
+    ...list,
+  ].join("\n");
 }
 
 function section(tag: string, content: string): string {
@@ -46,6 +58,7 @@ export function assembleAgentContext(input: AgentContextInput): string {
       `about the user with \`nakhoda memory append USER "<fact>"\`. Keep entries short; each file is capped at ${MEMORY_LIMIT_BYTES} bytes.`,
   ];
   if (input.hierarchyNote) parts.push(input.hierarchyNote);
+  if (input.spaces?.length) parts.push(spacesNote(input.spaces));
 
   if (input.template) {
     parts.push(`## Role: ${input.template.name}\n\n${input.template.body.trim()}`.trimEnd());

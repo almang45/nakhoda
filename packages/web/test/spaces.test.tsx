@@ -78,23 +78,24 @@ describe("SpaceDialog", () => {
     fireEvent.change(screen.getByPlaceholderText("e.g. Work"), { target: { value: "  Work " } });
     fireEvent.click(screen.getByLabelText("Color #ef4444"));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "work" } });
+    fireEvent.change(screen.getByLabelText(/Folder/), { target: { value: " ~/work " } });
     fireEvent.click(create);
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(api.createSpace).toHaveBeenCalledWith({ name: "Work", color: "#ef4444", account: "work" });
+    expect(api.createSpace).toHaveBeenCalledWith({ name: "Work", color: "#ef4444", account: "work", folder: "~/work" });
     expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: "sp-9", name: "Work" }));
   });
 
   it("saves edits on Enter and keeps a stale account selectable", async () => {
     const onClose = vi.fn();
     render(
-      <SpaceDialog space={{ ...work, account: "gone" }} accounts={["work"]} memberCount={0} onClose={onClose} onSaved={vi.fn()} />
+      <SpaceDialog space={{ ...work, account: "gone", folder: "/srv/work" }} accounts={["work"]} memberCount={0} onClose={onClose} onSaved={vi.fn()} />
     );
     expect(screen.getByText("gone (not detected)")).toBeTruthy();
     const name = screen.getByDisplayValue("Work");
     fireEvent.change(name, { target: { value: "Job" } });
     fireEvent.keyDown(name, { key: "Enter" });
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(api.updateSpace).toHaveBeenCalledWith("sp-1", { name: "Job", color: "#6366f1", account: "gone" });
+    expect(api.updateSpace).toHaveBeenCalledWith("sp-1", { name: "Job", color: "#6366f1", account: "gone", folder: "/srv/work" });
   });
 
   it("asks before deleting and says where the workspaces go", async () => {

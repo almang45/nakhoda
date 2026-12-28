@@ -1,12 +1,15 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { SPACE_COLORS, type NakhodaSettings, type Space, type Workspace } from "@nakhoda/shared";
 import { CLAUDE_PROFILE_PATTERN, ValidationError } from "./runtime/engines.js";
 import { NotFoundError } from "./knowledgeRoutes.js";
-import { logEvent } from "./log.js";
+import { errorCode, logEvent } from "./log.js";
+import { assertDirectory, normalizeWorkdir } from "./settings.js";
 
 export const MAX_SPACES = 32;
 const MAX_NAME_LENGTH = 40;
-const SPACE_KEYS = new Set(["name", "color", "account"]);
+const SPACE_KEYS = new Set(["name", "color", "account", "folder"]);
 // Control and bidi-override characters would let a name spoof the sidebar or the CLI listing.
 const UNSAFE_NAME_CHARS = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
 
@@ -14,6 +17,7 @@ export interface SpaceInput {
   name?: string;
   color?: string;
   account?: string | null;
+  folder?: string | null;
 }
 
 export function parseSpaceName(value: unknown): string {
@@ -46,6 +50,15 @@ function parseSpaceAccount(value: unknown, accounts: string[]): string | null {
   return value;
 }
 
+/** An absolute folder, or null for none; whether it exists is checked when it is set. */
+function parseSpaceFolder(value: unknown): string | null {
+  if (value === null || value === "") return null;
+  const folder = normalizeWorkdir(value);
+  // It is shown to agents, one line per space.
+  if (!folder || UNSAFE_NAME_CHARS.test(folder)) throw new ValidationError("Space folder must be an absolute path (or start with ~/), or null");
+  return folder;
+}
+
 /** Validates a create/PATCH body; every field is checked before any is applied. */
 export function parseSpaceInput(body: Record<string, unknown>, accounts: string[]): SpaceInput {
   const unknownKeys = Object.keys(body).filter((k) => !SPACE_KEYS.has(k));
@@ -54,7 +67,34 @@ export function parseSpaceInput(body: Record<string, unknown>, accounts: string[
   if ("name" in body) input.name = parseSpaceName(body.name);
   if ("color" in body) input.color = parseSpaceColor(body.color);
   if ("account" in body) input.account = parseSpaceAccount(body.account, accounts);
+  if ("folder" in body) input.folder = parseSpaceFolder(body.folder);
   return input;
+}
+
+/** A damaged folder costs the space only its folder. */
+function persistedFolder(value: unknown): string | undefined {
+  try {
+    return parseSpaceFolder(value ?? null) ?? undefined;
+  } catch {
+    logEvent("warn", "spaces", "invalid_folder_dropped");
+    return undefined;
+  }
+}
+
+/** Whether `dir` is `root` or in it; both are real paths. */
+const isWithin = (root: string, dir: string): boolean => {
+  const rel = path.relative(root, dir);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`);
+};
+
+async function realFolder(dir: string): Promise<string | null> {
+  try {
+    return await fs.realpath(dir);
+  } catch (err) {
+    // For example on a volume that is not mounted.
+    logEvent("info", "spaces", "folder_unavailable", { code: errorCode(err) });
+    return null;
+  }
 }
 
 function isPersistedSpace(raw: unknown): raw is Space {
@@ -93,7 +133,8 @@ export function normalizeSpaces(raw: unknown): Space[] {
     }
     ids.add(entry.id);
     names.add(entry.name.toLowerCase());
-    spaces.push({ id: entry.id, name: entry.name, color: entry.color, account: entry.account, createdAt: entry.createdAt });
+    const folder = persistedFolder(entry.folder);
+    spaces.push({ id: entry.id, name: entry.name, color: entry.color, account: entry.account, ...(folder ? { folder } : {}), createdAt: entry.createdAt });
   }
   if (dropped > 0) logEvent("warn", "spaces", "invalid_spaces_dropped", { count: dropped });
   return spaces;
@@ -200,7 +241,8 @@ export class SpaceService {
   async create(body: Record<string, unknown>): Promise<Space> {
     if (!("name" in body)) throw new ValidationError("Space name is required");
     const input = parseSpaceInput(body, await this.deps.accounts());
-    return this.add(input.name ?? "", input.color, input.account ?? null);
+    if (input.folder) await assertDirectory(input.folder, "Space folder");
+    return this.add(input.name ?? "", input.color, input.account ?? null, input.folder ?? undefined);
   }
 
   async update(ref: string, body: Record<string, unknown>): Promise<Space> {
@@ -209,10 +251,13 @@ export class SpaceService {
     // Keeping an account whose profile has since disappeared must not block renaming or recolouring.
     const allowed = space.account && !accounts.includes(space.account) ? [...accounts, space.account] : accounts;
     const input = parseSpaceInput(body, allowed);
+    // One that was set may be on an unmounted volume, which must not block a rename.
+    if (input.folder && input.folder !== space.folder) await assertDirectory(input.folder, "Space folder");
     if (input.name !== undefined) this.assertNameFree(input.name, space.id);
     if (input.name !== undefined) space.name = input.name;
     if (input.color !== undefined) space.color = input.color;
     if (input.account !== undefined) space.account = input.account;
+    if (input.folder !== undefined) space.folder = input.folder ?? undefined;
     this.changed();
     logEvent("info", "spaces", "space_updated", { id: space.id, fields: Object.keys(input) });
     return space;
@@ -257,6 +302,20 @@ export class SpaceService {
     return moved;
   }
 
+  /** The space whose folder holds `dir` on disk, the deepest one when several do; the first of the list for the same folder. */
+  async forFolder(dir: string): Promise<Space | null> {
+    const spaces = this.list().filter((s) => s.folder);
+    const real = spaces.length > 0 ? await realFolder(dir) : null;
+    if (real === null) return null;
+    let found: { id: string; root: string } | undefined;
+    for (const { id, folder = "" } of spaces) {
+      const root = await realFolder(folder);
+      if (root !== null && isWithin(root, real) && root.length > (found?.root.length ?? 0)) found = { id, root };
+    }
+    // Asked again: it may have been deleted meanwhile.
+    return this.list().find((s) => s.id === found?.id) ?? null;
+  }
+
   /** Space for an import labelled `name`, created on first use; null when none fits or the cap is reached. */
   ensureNamed(name: string | null): Space | null {
     if (!name) return null;
@@ -269,7 +328,7 @@ export class SpaceService {
     return this.add(name, undefined, null);
   }
 
-  private add(name: string, color: string | undefined, account: string | null): Space {
+  private add(name: string, color: string | undefined, account: string | null, folder?: string): Space {
     this.assertNameFree(name);
     const state = this.deps.state();
     if (state.spaces.length >= MAX_SPACES) throw new ValidationError(`At most ${MAX_SPACES} spaces`);
@@ -278,6 +337,7 @@ export class SpaceService {
       name,
       color: color ?? this.nextColor(),
       account,
+      ...(folder ? { folder } : {}),
       createdAt: Date.now(),
     };
     state.spaces = [...state.spaces, space];
