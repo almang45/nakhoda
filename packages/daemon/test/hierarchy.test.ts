@@ -28,6 +28,7 @@ const {
   parseWaitTimeout,
 } = await import("../src/hierarchy.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
+const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
 
 type Harness = InstanceType<typeof NakhodaHarness>;
 
@@ -442,6 +443,40 @@ describe("agent hierarchy", () => {
       setStatus(parent, "done");
       await vi.advanceTimersByTimeAsync(0);
       expect(sentTo(parent)).toEqual(["[from a] first", "[from a] second"]);
+    });
+
+    it.each(["a note", "a queued batch"])("sends what was queued during the paste of %s whose turn ended meanwhile", async (what) => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      let release!: () => void;
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => { release = () => resolve(true); })
+      );
+      setStatus(parent, what === "a note" ? "idle" : "working");
+      const first = harness.hierarchy.report(a.id, "first");
+      if (what === "a queued batch") setStatus(parent, "done");
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(harness.hierarchy.report(a.id, "second")).resolves.toMatchObject({ queued: true });
+      setStatus(parent, "done");
+      release();
+      await first;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sentTo(parent)).toEqual(["[from a] first", "[from a] second"]);
+    });
+
+    it("keeps a refused note in front of those queued meanwhile", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss" });
+      const child = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "kid", parent: parent.id });
+      let refuse!: () => void;
+      vi.spyOn(harness, "sendMessage").mockImplementationOnce(
+        () => new Promise((_, reject) => { refuse = () => reject(new ChatBusyError(parent.id)); })
+      );
+      const first = harness.hierarchy.report(child.id, "one");
+      await harness.hierarchy.report(child.id, "two");
+      refuse();
+      await expect(first).resolves.toMatchObject({ queued: true });
+      setStatus(parent, "done");
+      await vi.waitFor(() => expect(parent.messages.at(-1)?.content).toBe("[from kid] one\n[from kid] two"));
     });
 
     it.each(["arrives", "fails"])("a note waits for the one before it, which %s", async (how) => {

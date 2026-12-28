@@ -524,14 +524,15 @@ export class AgentHierarchy {
     try {
       await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
       this.flushing.delete(parentId);
+      // Its turn may have ended while the note was pasted; nothing else sends what was queued meanwhile.
+      this.flushParent(parentId);
       return false;
     } catch (err) {
       this.flushing.delete(parentId);
       // Refused for its space: moving it there, or a changed limit, sends the queue.
       if (!(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
         // Nothing else may send what waited behind this one.
-        const now = this.byId(parentId);
-        if (now) this.flushOutbox(now, now.status);
+        this.flushParent(parentId);
         throw err;
       }
       // In front: what was queued meanwhile came after it.
@@ -564,10 +565,13 @@ export class AgentHierarchy {
 
   /** Tries every queue again, for parents that were refused until a setting changed. */
   flushQueued(): void {
-    for (const id of [...this.outbox.keys()]) {
-      const parent = this.byId(id);
-      if (parent) this.flushOutbox(parent, parent.status);
-    }
+    for (const id of [...this.outbox.keys()]) this.flushParent(id);
+  }
+
+  /** For a queue that no status event of its parent sends. */
+  private flushParent(id: string): void {
+    const parent = this.byId(id);
+    if (parent) this.flushOutbox(parent, parent.status);
   }
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
@@ -594,26 +598,34 @@ export class AgentHierarchy {
       queue.length === 1
         ? this.host.deliver(parent.id, first.text, first.fromName, childNotes(queue))
         : this.host.deliver(parent.id, queue.map((n) => senderPrefix(n.fromName) + n.text).join("\n"), undefined, childNotes(queue));
-    delivery
+    void delivery
       .then(
-        () => logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length }),
+        () => {
+          logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length });
+          return true;
+        },
         (err: unknown) => {
           // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
           if (err instanceof AgentExitedError) {
             logEvent("error", "hierarchy", "queued_notes_dropped", { parentId: parent.id, count: queue.length, reason: "parent agent exited" });
-            return;
+            return false;
           }
           // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
           this.enqueue(parent.id, queue, true);
-          if (err instanceof ChatBusyError) return;
+          if (err instanceof ChatBusyError) return false;
           logEvent("error", "hierarchy", "queued_notes_failed", {
             parentId: parent.id,
             count: queue.length,
             error: errorMessage(err),
           });
+          return false;
         }
       )
-      .finally(() => this.flushing.delete(parent.id));
+      .then((sent) => {
+        this.flushing.delete(parent.id);
+        // As after a single note. Not after a failure: the same batch would fail again at once.
+        if (sent) this.flushParent(parent.id);
+      });
   }
 
   /** The session exists now, so the next poll that misses it is an exit rather than a first observation. */
