@@ -92,7 +92,7 @@ function openCrew(...schedules: ScheduledPrompt[]) {
 
 const update = (...schedules: ScheduledPrompt[]) => push({ type: "schedules_updated", schedules });
 const card = () => within(screen.getByRole("list", { name: "Schedules of Lopa" }));
-const state = () => card().getByRole("status").textContent;
+const state = () => card().getByRole("status").querySelector("p")?.textContent;
 const button = (name: string) => card().getByRole("button", { name });
 
 beforeEach(() => {
@@ -188,5 +188,84 @@ describe("schedules on a crew card", () => {
     expect(alert.closest("li")).toBe(card().getAllByRole("listitem")[0]);
     fireEvent.click(button("Run now: Triage"));
     await waitFor(() => expect(card().queryByRole("alert")).toBeNull());
+  });
+
+  it("ignores the second click of a double click, on the card and in Schedules & Skills", async () => {
+    openCrew(sched());
+    const paused = sched({ enabled: false, nextRunAt: undefined });
+    fireEvent.click(button("Pause schedule Triage"), { detail: 1 });
+    update(paused);
+    fireEvent.click(button("Start schedule Triage"), { detail: 2 });
+    fireEvent.click(button("Run now: Triage"), { detail: 2 });
+    fireEvent.click(screen.getByRole("button", { name: /^Schedules & Skills/ }));
+    fireEvent.click(screen.getByTitle("Resume"), { detail: 2 });
+    fireEvent.click(screen.getByTitle("Run now"), { detail: 2 });
+    await act(async () => undefined);
+    expect(api.pauseSchedule).toHaveBeenCalledTimes(1);
+    expect(api.resumeSchedule).not.toHaveBeenCalled();
+    expect(api.runScheduleNow).not.toHaveBeenCalled();
+
+    // A deliberate click counts as a first one again.
+    fireEvent.click(screen.getByTitle("Resume"), { detail: 1 });
+    await waitFor(() => expect(api.resumeSchedule).toHaveBeenCalledTimes(1));
+  });
+
+  it.each(["card", "Schedules & Skills"])("drops a refused run once the pushed run state changes (%s)", async (view) => {
+    const refused = "Schedule is still running";
+    vi.mocked(api.runScheduleNow).mockRejectedValueOnce(new Error(refused));
+    openCrew(sched());
+    if (view !== "card") fireEvent.click(screen.getByRole("button", { name: /^Schedules & Skills/ }));
+    const other = sched({ id: "sched-2", name: "Nightly", targetCrewId: undefined });
+    // The CLI started the run just before the click; its push is still on the way.
+    fireEvent.click(view === "card" ? button("Run now: Triage") : screen.getByTitle("Run now"));
+    update(sched({ lastStatus: "running", lastRunAt: 1 }));
+    expect(await screen.findByText(refused)).toBeTruthy();
+    update(sched({ lastStatus: "running", lastRunAt: 1 }), other);
+    update(sched({ lastStatus: "running", lastRunAt: 1, enabled: false }), { ...other, lastStatus: "running" });
+    expect(screen.getByText(refused)).toBeTruthy();
+    update(sched({ lastStatus: "ok", lastRunAt: 1, lastFinishedAt: 2, enabled: false }), other);
+    expect(screen.queryByText(refused)).toBeNull();
+  });
+
+  it("keeps a refused pause through a run, until the schedule is paused elsewhere", async () => {
+    vi.mocked(api.pauseSchedule).mockRejectedValueOnce(new Error("Failed to fetch"));
+    openCrew(sched());
+    fireEvent.click(button("Pause schedule Triage"));
+    await card().findByRole("alert");
+    update(sched({ lastStatus: "running" }));
+    expect(card().getByRole("alert").textContent).toBe("Failed to fetch");
+    update(sched({ lastStatus: "running", enabled: false }));
+    expect(card().queryByRole("alert")).toBeNull();
+  });
+
+  it("reads out the name and the failure with the state, and nothing for a push without a change", async () => {
+    openCrew(sched({ lastStatus: "running" }));
+    const region = card().getByRole("status");
+    expect(region.getAttribute("aria-atomic")).toBe("true");
+    const changes = vi.fn();
+    const observer = new MutationObserver(changes);
+    observer.observe(region, { childList: true, characterData: true, attributes: true, subtree: true });
+    update(sched({ lastStatus: "running", lastDelivery: { at: 1, delivered: [], failed: [] } }));
+    await act(async () => undefined);
+    expect(changes).not.toHaveBeenCalled();
+    update(sched({ lastStatus: "error", lastError: "not allowed" }));
+    await waitFor(() => expect(changes).toHaveBeenCalled());
+    observer.disconnect();
+    expect(card().getByRole("status")).toBe(region);
+    expect(region.textContent).toMatch(/^TriageNext run .*Last run failed: not allowed$/);
+  });
+
+  it("scrolls a button into view for keyboard focus only", () => {
+    openCrew(sched());
+    const runNow = button("Run now: Triage");
+    const scroll = vi.fn();
+    runNow.scrollIntoView = scroll;
+    const visible = vi.spyOn(runNow, "matches").mockReturnValue(false);
+    fireEvent.focus(runNow);
+    expect(scroll).not.toHaveBeenCalled();
+    visible.mockReturnValue(true);
+    fireEvent.focus(runNow);
+    expect(visible).toHaveBeenCalledWith(":focus-visible");
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
   });
 });

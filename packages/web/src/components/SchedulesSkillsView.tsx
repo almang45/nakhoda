@@ -82,7 +82,7 @@ export function SchedulesSkillsView({
   const [notifyOn, setNotifyOn] = useState<ScheduleNotifyOn>("always");
   const [channels, setChannels] = useState<DeliveryChannelsState | null>(null);
   const [channelsError, setChannelsError] = useState<string | null>(null);
-  const { error: actionError, run, toggle, runNow } = useScheduleActions();
+  const { error: actionError, run, toggle, runNow } = useScheduleActions(schedules);
   const [editingId, setEditingId] = useState<string | null>(null);
   const { view: shownSchedules, submit: submitEdit } = useScheduleEdits(schedules);
 
@@ -226,7 +226,7 @@ export function SchedulesSkillsView({
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => void runNow(s)}
+                      onClick={(e) => void runNow(s, e)}
                       disabled={s.lastStatus === "running"}
                       title="Run now"
                       className="rounded bg-emerald-600/20 border border-emerald-500/30 px-2 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-600/30 flex items-center gap-1 disabled:opacity-50"
@@ -234,7 +234,7 @@ export function SchedulesSkillsView({
                       <Play className="h-2.5 w-2.5" /> Run
                     </button>
                     <button
-                      onClick={() => void toggle(s)}
+                      onClick={(e) => void toggle(s, e)}
                       title={s.enabled ? "Pause" : "Resume"}
                       className={`rounded px-2 py-0.5 text-[10px] ${
                         s.enabled
