@@ -237,6 +237,30 @@ describe("adopting an old Claude session", () => {
     await expect(adopt({ account: "default" })).resolves.toMatchObject({ account: "default" });
   });
 
+  it.each([{}, { fork: true }])("keeps the limits a closed crew session had, and is refused without its member (%o)", async (over) => {
+    const member = await harness.hireCrew({ name: "Ops", engines: ["claude:work"], defaultCwd: repo, env: { REGION: "x1" }, disallowedTools: ["WebSearch"] });
+    const had = await harness.createWorkspace({ engine: "claude:work", backend: "chat", cwd: repo, crewId: member.id });
+    had.sessionId = ID;
+    await harness.removeWorkspace(had.id);
+    const ws = await adopt(over);
+    expect(ws).toMatchObject({ parentId: lead.id, launchCrewId: member.id });
+    expect(command()).toContain("WebSearch");
+    expect(launched()?.sessionEnv).toMatchObject({ REGION: "x1" });
+    await harness.removeWorkspace(ws.id);
+    expect(harness.removeCrew(member.id)).toBe(true);
+    await expect(adopt(over)).rejects.toThrow(/crew member behind .* was removed/);
+  });
+
+  it("goes to the workspace that takes over from its parent while the session is looked up", async () => {
+    const next = await harness.hireCrew({ name: "Nova", templateSlug: "orchestrator", defaultCwd: rt.dir });
+    vi.mocked(harness.ops.discoverAccounts).mockImplementationOnce(async () => {
+      await harness.startOrchestrator(next.id, { replace: true });
+      return ["work", "personal"];
+    });
+    expect((await adopt()).parentId).toBe(harness.orchestrator()?.id);
+    expect(harness.orchestrator()?.id).not.toBe(lead.id);
+  });
+
   it("narrows a title to the folder that is asked for", async () => {
     const other = path.join(root, "other");
     await fs.mkdir(other);

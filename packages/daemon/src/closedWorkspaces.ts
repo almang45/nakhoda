@@ -56,3 +56,16 @@ export function normalizeClosed(raw: unknown): ClosedWorkspace[] {
   if (valid.length < raw.length) logEvent("warn", "store", "invalid_closed_dropped", { count: raw.length - valid.length });
   return valid.slice(0, MAX_CLOSED_WORKSPACES);
 }
+
+export interface ClosedOrchestrator {
+  id: string;
+  childIds: string[];
+}
+
+/** As above: a damaged entry only means that nobody takes over what it left. */
+export function normalizeClosedOrchestrators(raw: unknown): ClosedOrchestrator[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const valid = raw.filter((r: Partial<ClosedOrchestrator> | null): r is ClosedOrchestrator => typeof r?.id === "string" && Array.isArray(r.childIds));
+  if (valid.length < raw.length) logEvent("warn", "store", "invalid_closed_orchestrators_dropped", { count: raw.length - valid.length });
+  return valid.slice(0, MAX_CLOSED_WORKSPACES);
+}
