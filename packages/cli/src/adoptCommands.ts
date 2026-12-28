@@ -36,7 +36,9 @@ export async function runAdopt(argv: readonly string[], fromWorkspace: string | 
   if (resume || bg) {
     if (workspaces.length > 0 || (resume && bg)) throw new Error(ADOPT_USAGE);
     const session = { ...(bg ? { bg } : { resume }), ...flags, ...(account ? { account } : {}), ...(cwd ? { cwd: path.resolve(cwd) } : {}) };
-    const [ws] = (await call("adopt", { ...session, ...under })) as Workspace[];
+    // Under another parent, the limits of the agent that asks still count.
+    const by = fromWorkspace && parent !== fromWorkspace ? { fromWorkspace } : {};
+    const [ws] = (await call("adopt", { ...session, ...under, ...by })) as Workspace[];
     io.log(`Opened ${ws.name} (${ws.id}) under ${ws.parentId}`);
     return;
   }
