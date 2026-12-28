@@ -223,7 +223,9 @@ node packages/cli/dist/index.js space rm Job                  # its workspaces m
 node packages/cli/dist/index.js list                          # grouped by space
 ```
 
-Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space until that parent closes, then stays there; asked for from another space, or moved out of its parent's, it stays in its own, top-level, and still reports back. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
+Spaces are stored in `state.json` (`spaces`, at most 32; each workspace has `spaceId`). REST: `GET`/`POST /api/spaces`, `PATCH`/`DELETE /api/spaces/<id|name>`, `POST /api/workspaces/<id>/space {space: <id|name>|null}`; `POST /api/workspaces`, `/api/jobs` and `/api/schedules` take `space`. A job or schedule keeps its space when its workspace is closed (`spaceId`); `space move <job-id|schedule-id> <space>` changes it. A job without one runs in its parent's space until that parent closes, then stays there; asked for from another space, or moved out of its parent's, it stays in its own and still reports back; it is top-level there unless its parent is the pinned Orchestrator. Changes are pushed to clients as `spaces_updated` events. On load, dangling space ids are cleared and children are moved to their root's space.
+
+A child lives in its parent's space. Only the pinned Orchestrator has children in other spaces: `new --parent <orchestrator> --space X`, its jobs in another space, and workspaces moved under it stay in their own space, where the sidebar lists them with a mark. Each of them can be moved on its own, and stays when the Orchestrator moves. When the Orchestrator is unpinned they stand on their own; when another workspace is pinned they go to that one as far as it has room. An older Nakhoda moves them to the Orchestrator's space on its next start.
 
 #### Limit an engine or account to spaces
 
@@ -260,6 +262,16 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
   notes; `nakhoda report` is always delivered. A `shell` parent never receives notes (they would run as commands):
   automatic notes are skipped and `nakhoda report` to it fails; `wait --children` still works.
+- `nakhoda adopt --workspace <id|name>...` moves workspaces you already have open under a parent: the caller, or
+  `--parent <target>`; from outside a workspace, the pinned Orchestrator. In the web UI right-click one: **Move under the
+  Orchestrator** / **Release from the Orchestrator**. Their process, history, space and account stay, no turn starts, and
+  they stay open when the parent or their request (`--request ID`) closes. All move or none does. Refused: a plain shell, an
+  attached background session, the pinned Orchestrator, one that has another parent, and one in another space unless the
+  parent is the pinned Orchestrator. They do not count against `NAKHODA_MAX_CHILDREN`, and their parent gets no note when
+  a turn is done (blocked, error, exit and `nakhoda report` do reach it), so `wait --children` skips them.
+  The agent hears of its parent with the next message sent through Nakhoda; one typed into the terminal itself says nothing.
+  `nakhoda adopt --release <id|name>` lets a child go again. HTTP: `POST /api/adopt` with
+  `{"workspaces": [...], "parent"?, "request"?}` or `{"release": "<id|name>"}`.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited. It is a daemon-side waiter
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.

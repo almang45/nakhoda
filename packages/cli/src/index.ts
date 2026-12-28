@@ -11,6 +11,7 @@ import { wantsHelp } from "./help.js";
 import { resolveCliSocketPaths, resolveNakhodaPaths } from "@nakhoda/shared/paths";
 import { request, type RequestOptions } from "./socketClient.js";
 import { runHook } from "./hook.js";
+import { runAdopt } from "./adoptCommands.js";
 import { runClosed, runKill, runReopen } from "./closeCommands.js";
 import { runReport, runWait } from "./hierarchyCommands.js";
 import { runWatch } from "./watchCommands.js";
@@ -36,6 +37,9 @@ Usage:
   nakhoda space [list] | add <name> [--color #hex] [--account NAME] | edit <space> [--name N] [--color #hex] [--account NAME|none]
   nakhoda space rm <space> | move <workspace|job-id|schedule-id> <space|none>
                             group workspaces; a space's account pins plain \`claude\` for workspaces created in it
+  nakhoda adopt --workspace <id|name>... [--parent TARGET] [--request ID] | adopt --release <id|name>
+                            move open workspaces under a parent (this one by default), or let one go again; their
+                            process, space and account stay (another space: only under the pinned Orchestrator)
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout)
@@ -298,6 +302,11 @@ async function main(): Promise<void> {
 
   if (cmd === "watch") {
     await runWatch(argv.slice(1), fromWorkspace, callSocket, consoleIo);
+    return;
+  }
+
+  if (cmd === "adopt") {
+    await runAdopt(argv, fromWorkspace, callSocket, consoleIo);
     return;
   }
 

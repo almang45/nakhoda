@@ -32,6 +32,7 @@ export function closedFields(from: ClosedWorkspaceFields): ClosedWorkspaceFields
     parentId: from.parentId,
     notifyParent: from.notifyParent,
     outliveParent: from.outliveParent,
+    adopted: from.adopted,
     requestId: from.requestId,
     source: from.source,
     spaceId: from.spaceId,

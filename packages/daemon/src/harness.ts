@@ -81,7 +81,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote } from "./hierarchy.js";
+import { ADOPTED_POINTER, AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit } from "./engineSpaces.js";
@@ -98,7 +98,7 @@ import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertWorkdirsExist, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
-import { SpaceService, herdrSpaceName, settingsForSpace } from "./spaces.js";
+import { SpaceService, herdrSpaceName, mayBeUnder, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
 import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
@@ -437,11 +437,7 @@ export class NakhodaHarness {
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
-      touch: (ws) => {
-        ws.updatedAt = Date.now();
-        this.store.scheduleSave();
-        this.emit({ type: "workspace_updated", workspace: ws });
-      },
+      touch: (ws) => this.touch(ws),
     });
     this.subscribe((event) => this.hierarchy.onEvent(event));
     // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
@@ -913,6 +909,7 @@ export class NakhodaHarness {
     if (patch.workdirs) await assertWorkdirsExist(patch.workdirs, state.settings.workdirs);
     // After the awaits: a workspace closed meanwhile must not be pinned.
     if (patch.orchestrator) patch.orchestrator = { workspaceId: this.orchestratorCandidate(patch.orchestrator.workspaceId).id };
+    const pinnedBefore = this.orchestrator();
     state.settings = { ...state.settings, ...patch };
     this.store.scheduleSave();
     // Paths can name private folders; log which settings changed, not their values.
@@ -928,7 +925,10 @@ export class NakhodaHarness {
       ...("orchestrator" in patch ? { orchestrator: patch.orchestrator?.workspaceId ?? null } : {}),
     });
     if (patch.engineSpaces) this.hierarchy.flushQueued();
-    if ("orchestrator" in patch) this.emitOrchestrator();
+    if ("orchestrator" in patch) {
+      this.emitOrchestrator();
+      if (pinnedBefore) this.handOverChildren(pinnedBefore);
+    }
     await this.refreshOps();
     return this.getSettings();
   }
@@ -937,6 +937,43 @@ export class NakhodaHarness {
   orchestrator(): Workspace | null {
     const id = this.store.getState().settings.orchestrator?.workspaceId;
     return (id && this.findWorkspace(id)) || null;
+  }
+
+  private isOrchestrator(id: string): boolean {
+    return this.orchestrator()?.id === id;
+  }
+
+  /** `mayBeUnder` with the Orchestrator that is pinned now. */
+  private fitsUnder(parent: Workspace, spaceId: string | null | undefined): boolean {
+    return mayBeUnder(parent, spaceId, this.orchestrator()?.id);
+  }
+
+  /** Only the pinned Orchestrator has children in other spaces: they go to the new one, or stand on their own. */
+  private handOverChildren(before: Workspace): void {
+    const { workspaces, closed } = this.store.getState();
+    const next = this.orchestrator();
+    for (const child of workspaces) {
+      if (child.parentId !== before.id || this.fitsUnder(before, child.spaceId)) continue;
+      child.parentId = null;
+      if (next) this.placeUnder(next, child);
+      child.updatedAt = Date.now();
+      logEvent("info", "hierarchy", "orchestrator_child_moved", { workspaceId: child.id, from: before.id, to: child.parentId });
+      this.emit({ type: "workspace_updated", workspace: child });
+    }
+    // Reopened later, they would join the old one's space instead.
+    for (const c of closed) if (c.parentId === before.id && !this.fitsUnder(before, c.spaceId)) c.parentId = next?.id ?? null;
+  }
+
+  /** Leaves the child where it is when `parent` has no room for it. */
+  private placeUnder(parent: Workspace, child: Workspace): void {
+    try {
+      if (child.adopted) this.hierarchy.resolveAdopter(parent.id, child);
+      else this.hierarchy.resolveParent(parent.id);
+      child.parentId = parent.id;
+    } catch (err) {
+      if (!(err instanceof HierarchyError)) throw err;
+      logEvent("info", "hierarchy", "orchestrator_child_not_taken", { workspaceId: child.id, parentId: parent.id, error: err.message });
+    }
   }
 
   private orchestratorCandidate(ref: string): Workspace {
@@ -1365,10 +1402,11 @@ export class NakhodaHarness {
     return this.engineRefusal(ws.engine, spaceId, { configDir, moveId: this.treeRoot(ws) });
   }
 
-  /** Only the root of a tree can be moved to another space; null for a workspace that is not open yet. */
+  /** Only the root of a tree, or a child of the pinned Orchestrator, can be moved to another space; null for a workspace that is not open yet. */
   private treeRoot(ws: Workspace): string | null {
     const { workspaces } = this.store.getState();
-    return ancestorIds(ws, workspaces).at(-1) ?? (workspaces.includes(ws) ? ws.id : null);
+    const root = ancestorIds(ws, workspaces).findLast((id) => !this.isOrchestrator(id)) ?? ws.id;
+    return root !== ws.id || workspaces.includes(ws) ? root : null;
   }
 
   /**
@@ -1618,9 +1656,12 @@ export class NakhodaHarness {
     return this.store.getState().settings.projectMap ? (this.mapMcp?.file ?? null) : null;
   }
 
-  /** A child inherits its parent's space; naming a different one is an error rather than a silent override. */
-  private workspaceSpace(parent: Workspace | null, ref: string | undefined): Space | null {
-    if (!parent) return this.spaces.resolveOptional(ref);
+  /**
+   * A child inherits its parent's space; naming a different one is an error rather than a silent override, except under
+   * the pinned Orchestrator. null names "No space".
+   */
+  private workspaceSpace(parent: Workspace | null, ref: string | null | undefined): Space | null {
+    if (!parent || (ref !== undefined && this.isOrchestrator(parent.id))) return this.spaces.resolveOptional(ref);
     const inherited = parent.spaceId ? (this.spaces.find(parent.spaceId) ?? null) : null;
     if (ref && this.spaces.require(ref).id !== inherited?.id) {
       throw new ValidationError(`Child agents live in their parent's space (${inherited?.name ?? "no space"})`);
@@ -1699,8 +1740,8 @@ export class NakhodaHarness {
     templateSlug?: string;
     /** Attach a live Herdr terminal instead of starting an agent (shell engine, tmux backend only). */
     herdr?: HerdrLink;
-    /** Space id or name; a child always joins its parent's space. */
-    space?: string;
+    /** Space id or name, null for "No space"; a child joins its parent's space, and only one of the pinned Orchestrator may name another. */
+    space?: string | null;
     /** Attach a Claude Code background session instead of starting an agent (tmux backend only). */
     claudeBg?: ClaudeBgLink;
     /** Workspace that asked for this one (socket caller); its crew launch settings carry over like a parent's. */
@@ -1754,11 +1795,12 @@ export class NakhodaHarness {
     const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
     const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts.replaces) : null;
     const space = this.workspaceSpace(parent, opts.space);
+    const crosses = parent !== null && (parent.spaceId ?? null) !== (space?.id ?? null);
     const request = this.workspaceRequest(opts, parent);
     // A request without a source is work of its own: the parent's ticket is not its ticket.
     const source = opts.source ?? (request ?? parent)?.source;
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
-    const moveId = opts.jobId ?? opts.scheduleId ?? (parent ? (this.treeRoot(parent) ?? undefined) : undefined);
+    const moveId = opts.jobId ?? opts.scheduleId ?? (parent && !this.isOrchestrator(parent.id) ? (this.treeRoot(parent) ?? undefined) : undefined);
     if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space, moveId)) };
     // An attach or resume must keep the config dir that holds the session, so the default-account pin is skipped.
     const engine =
@@ -1876,8 +1918,10 @@ export class NakhodaHarness {
     }
 
     // The awaits above leave room for the space to be deleted or the root moved; spaces only fix stored workspaces.
-    if (parent) ws.spaceId = parent.spaceId ?? null;
+    if (parent && !crosses) ws.spaceId = parent.spaceId ?? null;
     else if (ws.spaceId && this.spaces.find(ws.spaceId)?.id !== ws.spaceId) ws.spaceId = null;
+    // Unpinned meanwhile: it no longer has children in other spaces.
+    if (parent && !this.fitsUnder(parent, ws.spaceId)) ws.parentId = null;
     const moved = this.engineRefusal(engine, ws.spaceId, { moveId });
     if (moved) {
       if (ws.externalRef) await this.tmux.killSession(ws.externalRef);
@@ -2869,9 +2913,11 @@ export class NakhodaHarness {
     ws.spaceId = this.spaceById(record.spaceId)?.id ?? null;
     if (record.parentId) {
       try {
-        const parent = this.hierarchy.resolveParent(record.parentId);
+        const parent = record.adopted ? this.hierarchy.resolveAdopter(record.parentId, ws) : this.hierarchy.resolveParent(record.parentId);
+        // The user put it in its space, so it leaves that for no parent.
+        if (record.adopted && !this.fitsUnder(parent, ws.spaceId)) throw new HierarchyError(`${parent.name} is in another space`);
         ws.parentId = parent.id;
-        ws.spaceId = parent.spaceId ?? null;
+        if (!this.fitsUnder(parent, ws.spaceId)) ws.spaceId = parent.spaceId ?? null;
       } catch (err) {
         if (!(err instanceof HierarchyError)) throw err;
         logEvent("info", "harness", "reopened_without_parent", { workspaceId: ws.id, error: err.message });
@@ -2905,9 +2951,11 @@ export class NakhodaHarness {
     // One with a parent was given it since, and the pinned Orchestrator has none.
     const pinnedId = this.orchestrator()?.id;
     for (const w of state.workspaces) if (record.childIds.includes(w.id) && !w.parentId && w.id !== pinnedId) w.parentId = record.id;
+    const pin = record.pinned && !state.settings.orchestrator && !ws.parentId;
+    // First: only the pinned one takes its children in other spaces back.
+    if (pin) state.settings.orchestrator = { workspaceId: ws.id };
     this.moveReferences(record, ws);
-    if (record.pinned && !state.settings.orchestrator && !ws.parentId) {
-      state.settings.orchestrator = { workspaceId: ws.id };
+    if (pin) {
       this.emitOrchestrator();
     } else if (record.pinned) {
       warnings.push("Another workspace is the pinned Orchestrator now, so this one is not pinned");
@@ -2965,7 +3013,7 @@ export class NakhodaHarness {
     const above = ancestorIds(ws, workspaces);
     for (const child of workspaces) {
       if (child.parentId !== old.id || child.id === ws.id) continue;
-      child.parentId = !above.includes(child.id) && (child.spaceId ?? null) === (ws.spaceId ?? null) ? ws.id : null;
+      child.parentId = !above.includes(child.id) && this.fitsUnder(ws, child.spaceId) ? ws.id : null;
       this.emit({ type: "workspace_updated", workspace: child });
     }
     for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
@@ -2984,7 +3032,7 @@ export class NakhodaHarness {
     try {
       this.hierarchy.resolveParent(asker.id);
       if (ancestorIds(asker, this.store.getState().workspaces).includes(ws.id)) throw new HierarchyError(`${asker.name} runs under ${ws.name}`);
-      if ((asker.spaceId ?? null) !== (ws.spaceId ?? null)) throw new HierarchyError(`${asker.name} is in another space`);
+      if (!this.fitsUnder(asker, ws.spaceId)) throw new HierarchyError(`${asker.name} is in another space`);
     } catch (err) {
       if (!(err instanceof HierarchyError)) throw err;
       logEvent("info", "harness", "round_asker_not_parent", { workspaceId: ws.id, askerId: asker.id, error: err.message });
@@ -2992,6 +3040,77 @@ export class NakhodaHarness {
     }
     ws.parentId = asker.id;
     ws.outliveParent = true;
+    ws.adopted = undefined;
+    this.emit({ type: "workspace_updated", workspace: ws });
+  }
+
+  /**
+   * Moves workspaces the user has open under a parent, by default the pinned Orchestrator. All or nothing. Their process,
+   * space and account stay as they are, and nothing is sent to them.
+   */
+  adoptWorkspaces(opts: { workspaces: string[]; parent?: string; request?: string }): Workspace[] {
+    const parentRef = opts.parent ?? this.orchestrator()?.id;
+    if (!parentRef) throw new ValidationError("No Orchestrator is pinned; pin one, or name a parent with --parent");
+    if (opts.workspaces.length === 0) throw new ValidationError("At least one workspace is required");
+    const request = opts.request ? this.requests.requireOpen(opts.request) : undefined;
+    const parent = this.requireWorkspace(parentRef);
+    const adopted = [...new Set(opts.workspaces.map((ref) => this.requireWorkspace(ref)))];
+    for (const ws of adopted) this.assertAdoptable(ws, parent, request);
+    for (const ws of adopted) {
+      if (ws.parentId !== parent.id) {
+        ws.parentId = parent.id;
+        ws.adopted = true;
+        ws.outliveParent = true;
+        ws.notifyParent = undefined;
+        // A chat gets its changed context with the next message anyway.
+        if (ws.backend === "tmux") ws.parentUntold = true;
+      }
+      if (request) {
+        ws.requestId = request.id;
+        ws.source ??= request.source;
+      }
+      logEvent("info", "hierarchy", "workspace_adopted", { workspaceId: ws.id, parentId: parent.id, requestId: request?.id });
+      this.touch(ws);
+    }
+    return adopted;
+  }
+
+  private assertAdoptable(ws: Workspace, parent: Workspace, request: WorkRequest | undefined): void {
+    if (ws.engine === "shell") throw new ValidationError(`${ws.name} is a plain shell; only an agent can have a parent`);
+    if (ws.claudeBg) throw new ValidationError(`${ws.name} only shows a background session, which cannot report to a parent`);
+    if (this.isOrchestrator(ws.id)) throw new ValidationError(`${ws.name} is the pinned Orchestrator, which stands on its own`);
+    if (!acceptsNotes(parent)) throw new ValidationError(`Parent workspace cannot receive notes: ${parent.name}`);
+    if (ws.parentId && ws.parentId !== parent.id) {
+      const current = this.findWorkspace(ws.parentId);
+      throw new ValidationError(`${ws.name} works under ${current ? workspaceLabel(current) : ws.parentId}; release it first: nakhoda adopt --release ${ws.id}`);
+    }
+    if (request && ws.jobId) throw new ValidationError(`${ws.name} runs job ${ws.jobId}, which has its own request`);
+    this.hierarchy.resolveAdopter(parent.id, ws);
+    if (!this.fitsUnder(parent, ws.spaceId)) {
+      throw new ValidationError(`${ws.name} is in another space than ${parent.name}; only the pinned Orchestrator has children in other spaces`);
+    }
+    this.assertEngineAllowed(this.workspaceRefusal(ws), { workspaceId: ws.id });
+  }
+
+  /** The workspace stands on its own again; nothing is sent to it. A job there still reports its result. */
+  releaseWorkspace(idOrName: string): Workspace {
+    const ws = this.requireWorkspace(idOrName);
+    if (!ws.parentId) throw new ValidationError(`${ws.name} has no parent to be released from`);
+    logEvent("info", "hierarchy", "workspace_released", { workspaceId: ws.id, parentId: ws.parentId });
+    // The user's own chat again, so closing that request must not close it.
+    if (ws.adopted && !ws.jobId) ws.requestId = undefined;
+    ws.parentId = null;
+    ws.adopted = undefined;
+    ws.outliveParent = undefined;
+    ws.notifyParent = undefined;
+    ws.parentUntold = undefined;
+    this.touch(ws);
+    return ws;
+  }
+
+  private touch(ws: Workspace): void {
+    ws.updatedAt = Date.now();
+    this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
   }
 
@@ -3152,17 +3271,18 @@ export class NakhodaHarness {
 
   /** Records what a tmux session just started with; an attached terminal's agent never got Nakhoda's context. */
   private rememberSessionBrief(ws: Workspace, brief: string | undefined): void {
+    ws.parentUntold = undefined;
     if (brief === undefined || ws.herdr || ws.claudeBg) this.sessionBriefs.delete(ws.id);
     else this.sessionBriefs.set(ws.id, brief);
   }
 
   /**
    * Types a message into a tmux session, led by a pointer to the context file when the repo brief is no longer the one
-   * the session knows. One at a time, so messages keep their order and only one carries the pointer.
+   * the session knows, and by a note when it got a parent since it started. One at a time, so messages keep their order and only one carries the pointer.
    * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
    */
   private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
-    if (!this.sessionBriefs.has(id)) return this.tmux.sendText(sessionName, text, true);
+    if (!this.sessionBriefs.has(id) && !this.findWorkspace(id)?.parentUntold) return this.tmux.sendText(sessionName, text, true);
     return serialized(`send:${id}`, async () => {
       const known = this.sessionBriefs.get(id);
       // The pointer waits for the next plain message: Claude Code runs /, ! and # only at the start of a line, and in
@@ -3170,8 +3290,13 @@ export class NakhodaHarness {
       const plain = !answersDialog && !/^\s*[/!#]/.test(text);
       let changed = plain ? await this.changedSessionBrief(id, known) : undefined;
       // A dialog may have opened while the brief was read.
-      if (this.findWorkspace(id)?.status === "blocked") changed = undefined;
-      const sent = await this.tmux.sendText(sessionName, changed ? `${contextChangedPointer(changed.file)} ${text}` : text, true);
+      const ws = this.findWorkspace(id);
+      const blocked = ws?.status === "blocked";
+      if (blocked) changed = undefined;
+      const untold = plain && !blocked && ws?.parentUntold === true;
+      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${ADOPTED_POINTER} ` : ""}`;
+      const sent = await this.tmux.sendText(sessionName, lead + text, true);
+      if (untold && sent !== false) ws.parentUntold = undefined;
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
       if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);
       return sent;
@@ -3246,7 +3371,7 @@ export class NakhodaHarness {
    * Without `brief` it is a launch: the brief comes from the index as it stands.
    */
   async buildAgentContext(
-    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "engine" | "cwd">,
+    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd">,
     report?: ContextRead,
     brief?: string
   ): Promise<string> {
@@ -3764,6 +3889,7 @@ export class NakhodaHarness {
     let engine: AgentEngine;
     let resume: Awaited<ReturnType<NakhodaHarness["resumableSession"]>> | undefined;
     let parent = job.parentId;
+    let crosses = false;
     // A plain rerun leaves the earlier workspace open, so there it still counts.
     const replaces = followUp && prev.workspaceId;
     try {
@@ -3772,7 +3898,8 @@ export class NakhodaHarness {
         try {
           const found = this.hierarchy.resolveParent(parent, replaces);
           if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
-          if ((found.spaceId ?? null) !== (space?.id ?? null)) throw new HierarchyError(`${found.name} is in another space`);
+          if (!this.fitsUnder(found, space?.id)) throw new HierarchyError(`${found.name} is in another space`);
+          crosses = (found.spaceId ?? null) !== (space?.id ?? null);
         } catch (err) {
           if (!(err instanceof HierarchyError)) throw err;
           logEvent("warn", "harness", "job_parent_unusable", { jobId: job.id, parentId: parent, error: err.message });
@@ -3796,8 +3923,10 @@ export class NakhodaHarness {
     const freshReason = resume && "freshReason" in resume ? resume.freshReason : undefined;
     if (freshReason) logEvent("warn", "harness", "job_session_not_resumed", { jobId: job.id, reason: freshReason });
     const fresh = freshReason ? takeoverPrompt(job, jobTask(job), freshReason, followUp?.feedback) : jobTask(job);
-    const create = (p: string | undefined) =>
-      this.createWorkspace({
+    const create = (asked: string | undefined) => {
+      // Unpinned during the engine pick: the job keeps its space, without that parent.
+      const p = crosses && asked && !this.isOrchestrator(asked) ? undefined : asked;
+      return this.createWorkspace({
         name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
         backend: this.childBackend(engine),
@@ -3814,12 +3943,13 @@ export class NakhodaHarness {
           ...(freshReason ? { freshReason } : {}),
         },
         // The orchestrator being killed must not take a running implementer with it.
-        ...(p ? { parent: p, outliveParent: true } : { space: space?.id }),
+        ...(p ? { parent: p, outliveParent: true, ...(crosses ? { space: space?.id ?? null } : {}) } : { space: space?.id }),
         worktree: job.worktree === true,
         reuseWorktree: job.worktreeInfo,
         checkpointLabel: `job start: ${job.title}`,
         prompt: session && followUp ? followUp.prompt : fresh,
       });
+    };
     try {
       ws = await create(parent);
     } catch (err) {

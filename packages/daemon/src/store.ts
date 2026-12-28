@@ -112,7 +112,7 @@ export class DataStore {
       const requestsChanged = requestsMigrated(migrateRequests(this.state));
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
-      const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces);
+      const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces, this.state.settings.orchestrator?.workspaceId);
       const unpinned = dropLostOrchestrator(this.state.settings, this.state.workspaces);
       const errorsSeen = settleOldErrors(this.state);
       if (errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();

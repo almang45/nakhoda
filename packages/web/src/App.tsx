@@ -603,6 +603,12 @@ export function App() {
     );
   };
 
+  const adoptWorkspace = (w: Workspace, under: boolean) => {
+    (under ? api.adoptWorkspaces([w.id]) : api.releaseWorkspace(w.id)).catch((err: unknown) =>
+      pushToast({ id: `adopt-${w.id}-${Date.now()}`, title: `Could not ${under ? "move" : "release"} ${w.name}`, body: err instanceof Error ? err.message : String(err), level: "error" })
+    );
+  };
+
   const reopens = useInFlight();
   // A reopen can take seconds, in which the space filter may change.
   const openLatest = useRef(openWorkspace);
@@ -925,6 +931,7 @@ export function App() {
             <WorkspaceList
               pinned={pinnedRows}
               rows={otherRows}
+              orchestratorId={orchestratorId}
               spaces={spaces}
               grouped={groupedBySpace}
               collapsed={collapsedSpaces}
@@ -936,6 +943,7 @@ export function App() {
               onSelect={handleSelectWorkspace}
               onMove={moveToSpace}
               onOrchestrator={setOrchestrator}
+              onAdopt={adoptWorkspace}
             />
           )}
           <ClosedList closed={closed} pending={reopens.pending} onReopen={(id) => void reopenWorkspace(id)} />

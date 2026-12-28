@@ -15,7 +15,7 @@ const { api } = await import("../src/api");
 const { SpaceBar } = await import("../src/components/SpaceBar");
 const { SpaceDialog } = await import("../src/components/SpaceDialog");
 const { WorkspaceList, statusDotClass } = await import("../src/components/WorkspaceList");
-const { flattenWorkspaceTree, foldWorkspaceTree, splitPinned } = await import("../src/workspaceTree");
+const { descendantsOf, flattenWorkspaceTree, foldWorkspaceTree, splitPinned } = await import("../src/workspaceTree");
 
 const work: Space = { id: "sp-1", name: "Work", color: "#6366f1", account: "work", createdAt: 0 };
 const pro: Space = { id: "sp-2", name: "Pro", color: "#10b981", account: null, createdAt: 0 };
@@ -130,6 +130,7 @@ describe("WorkspaceList", () => {
     const onSelect = vi.fn();
     const onMove = vi.fn();
     const onOrchestrator = vi.fn();
+    const onAdopt = vi.fn();
     const onToggleSection = vi.fn();
     const onToggleTree = vi.fn();
     render(
@@ -146,10 +147,11 @@ describe("WorkspaceList", () => {
         onSelect={onSelect}
         onMove={onMove}
         onOrchestrator={onOrchestrator}
+        onAdopt={onAdopt}
         {...props}
       />
     );
-    return { onSelect, onMove, onOrchestrator, onToggleSection, onToggleTree };
+    return { onSelect, onMove, onOrchestrator, onAdopt, onToggleSection, onToggleTree };
   };
 
   it("toggles a parent's children from its summary line", () => {
@@ -261,13 +263,46 @@ describe("WorkspaceList", () => {
 
   it("shows the Orchestrator above the space sections and unpins it from its menu", () => {
     const { pinned, rest } = splitPinned(flattenWorkspaceTree(list), "boss");
-    const { onOrchestrator } = renderList({ pinned, rows: rest });
+    const { onOrchestrator } = renderList({ pinned, rows: rest, orchestratorId: "boss" });
     expect(screen.queryByRole("region", { name: "Work" })).toBeNull();
     expect(screen.getAllByLabelText("Orchestrator")).toHaveLength(1);
     expect(document.querySelector("[data-workspace-id]")?.getAttribute("data-workspace-id")).toBe("boss");
     fireEvent.contextMenu(screen.getByText("boss"));
     fireEvent.click(screen.getByRole("menuitem", { name: "Unpin the Orchestrator" }));
     expect(onOrchestrator).toHaveBeenCalledWith(null);
+  });
+
+  it("lists a child of the Orchestrator in its own space with a mark, and releases or moves it there", () => {
+    const all = [ws("boss", { spaceId: "sp-1" }), ws("near", { spaceId: "sp-1", parentId: "boss" }), ws("far", { spaceId: "sp-2", parentId: "boss" }), ws("own", { spaceId: "sp-2" })];
+    expect(descendantsOf(all, "boss").map((w) => w.id)).toEqual(["near", "far"]);
+    const { pinned, rest } = splitPinned(flattenWorkspaceTree(all), "boss");
+    expect(pinned.map((r) => r.workspace.id)).toEqual(["boss", "near"]);
+    const { onAdopt, onMove } = renderList({ pinned, rows: rest, orchestratorId: "boss" });
+    const pro = screen.getByRole("region", { name: "Pro" });
+    expect(within(pro).getByText("far")).toBeTruthy();
+    expect(screen.getAllByLabelText("Under the Orchestrator")).toHaveLength(1);
+    fireEvent.contextMenu(screen.getByText("far"));
+    expect(screen.queryByRole("menuitem", { name: "Move under the Orchestrator" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Release from the Orchestrator" }));
+    expect(onAdopt).toHaveBeenCalledWith(all[2], false);
+    fireEvent.contextMenu(screen.getByText("far"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Work" }));
+    expect(onMove).toHaveBeenCalledWith(all[2], "sp-1");
+    fireEvent.contextMenu(screen.getByText("own"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move under the Orchestrator" }));
+    expect(onAdopt).toHaveBeenLastCalledWith(all[3], true);
+  });
+
+  it("offers to move under the Orchestrator only what can be, also without spaces", () => {
+    const rows = flattenWorkspaceTree([ws("boss"), ws("lead"), ws("kid", { parentId: "lead" }), ws("sh", { engine: "shell" }), ws("shown", { claudeBg: { id: "0a1b2c3d" } }), ws("job", { jobId: "job-1" })]);
+    renderList({ rows, spaces: [], grouped: false, orchestratorId: "boss" });
+    const offered = rows.map((r) => r.workspace.id).filter((id) => {
+      fireEvent.contextMenu(screen.getByText(id));
+      const item = screen.queryByRole("menuitem", { name: "Move under the Orchestrator" });
+      fireEvent.click(document.body);
+      return item !== null;
+    });
+    expect(offered).toEqual(["lead", "job"]);
   });
 
   it("says when a child has no Remote Control", () => {

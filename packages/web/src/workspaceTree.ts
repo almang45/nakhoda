@@ -13,12 +13,16 @@ export interface WorkspaceTreeRow {
 
 const SUMMARY_ORDER: WorkspaceStatus[] = ["blocked", "error", "working", "done", "idle"];
 
-/** Pre-order rows (parent then its subtree), keeping the daemon's order among siblings. */
+/** Pre-order rows (parent then its subtree), keeping the daemon's order among siblings. A child in another space is a root there. */
 export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
-  const ids = new Set(list.map((w) => w.id));
+  const byId = new Map(list.map((w) => [w.id, w]));
+  const nested = (w: Workspace): boolean => {
+    const parent = byId.get(w.parentId ?? "");
+    return parent !== undefined && (parent.spaceId ?? null) === (w.spaceId ?? null);
+  };
   const byParent = new Map<string, Workspace[]>();
   for (const w of list) {
-    if (!w.parentId || !ids.has(w.parentId)) continue;
+    if (!w.parentId || !nested(w)) continue;
     byParent.set(w.parentId, [...(byParent.get(w.parentId) ?? []), w]);
   }
   const rows: WorkspaceTreeRow[] = [];
@@ -30,7 +34,7 @@ export function flattenWorkspaceTree(list: Workspace[]): WorkspaceTreeRow[] {
     rows.push({ workspace: w, depth, children, hidden: [] });
     for (const c of children) visit(c, depth + 1);
   };
-  for (const w of list) if (!w.parentId || !ids.has(w.parentId)) visit(w, 0);
+  for (const w of list) if (!nested(w)) visit(w, 0);
   // The daemon repairs cycles on load, but never hide a workspace if one slips through.
   for (const w of list) visit(w, 0);
   return rows;
@@ -48,9 +52,15 @@ export function splitPinned(rows: WorkspaceTreeRow[], id: string | undefined): {
   return { pinned: rows.slice(start, end), rest: [...rows.slice(0, start), ...rows.slice(end)] };
 }
 
-/** Every workspace below `id`, in sidebar order. */
+/** Every workspace below `id`, in any space, each after its parent. */
 export function descendantsOf(list: Workspace[], id: string): Workspace[] {
-  return splitPinned(flattenWorkspaceTree(list), id).pinned.slice(1).map((r) => r.workspace);
+  const seen = new Set([id]);
+  const visit = (parentId: string): Workspace[] =>
+    list.filter((w) => w.parentId === parentId && !seen.has(w.id)).flatMap((w) => {
+      seen.add(w.id);
+      return [w, ...visit(w.id)];
+    });
+  return visit(id);
 }
 
 /** The workspace to show when none was picked: child agents are hidden by default, so a root comes first. */
