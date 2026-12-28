@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Space, Workspace } from "@nakhoda/shared";
+import type { BackgroundAgent, Space, Workspace } from "@nakhoda/shared";
 import type { AccountSessions } from "../src/claudeBackground.js";
 import { JobRuntime } from "./jobRuntime.js";
 
@@ -76,7 +76,7 @@ describe("adopting an old Claude session", () => {
   it("resumes it in its own folder and account as a child", async () => {
     const ws = await adopt();
     expect(ws).toMatchObject({ parentId: lead.id, spaceId: home.id, engine: "claude:work", account: "work", cwd: repo, name: "Old work", sessionId: ID, backend: "tmux", outliveParent: true });
-    expect(ws.adopted).toBeUndefined();
+    expect(ws.adopted).toBe(true);
     expect(launched()?.cwd).toBe(repo);
     expect(launched()?.sessionEnv).toMatchObject({ CLAUDE_CONFIG_DIR: path.join(rt.dir, ".claude-work"), NAKHODA_PARENT: lead.id });
     expect(command()).toContain(`--resume=${ID}`);
@@ -99,6 +99,7 @@ describe("adopting an old Claude session", () => {
     const ws = await adopt({ fork: true });
     expect(ws.sessionId).toBeUndefined();
     expect(command()).toContain(`--resume=${ID} --fork-session`);
+    expect(ws.name).toBe("Old work (copy)");
     listAccountSessions.mockImplementation(async () => listed());
     await expect(adopt()).resolves.toMatchObject({ sessionId: ID });
   });
@@ -128,9 +129,9 @@ describe("adopting an old Claude session", () => {
 
   it("refuses one that is open elsewhere, and one nobody could check unless forced", async () => {
     listAccountSessions.mockImplementation(async () => listed({ running: new Set([ID]) }));
-    await expect(adopt({ force: true })).rejects.toThrow(/is open in a terminal or in the background/);
+    await expect(adopt({ force: true })).rejects.toThrow(/is open in another terminal .*--fork/);
     listAccountSessions.mockRejectedValue(new Error("no answer"));
-    await expect(adopt()).rejects.toThrow(/Could not check/);
+    await expect(adopt()).rejects.toThrow(/Could not check.*--force/);
     await expect(adopt({ force: true })).resolves.toMatchObject({ sessionId: ID });
   });
 
@@ -140,6 +141,106 @@ describe("adopting an old Claude session", () => {
     const [ws] = children();
     await expect(adopt()).rejects.toThrow(new RegExp(`adopt it with: nakhoda adopt --workspace ${ws.id}`));
     expect(children()).toHaveLength(1);
+  });
+
+  const agent = (over: Partial<BackgroundAgent> = {}) => ({ id: "11111111", name: null, cwd: repo, state: "done", startedAt: 1, sessionId: ID, running: false, account: "work", importedAs: null, ...over });
+  /** Holds the next launch until it is let go. */
+  const heldLaunch = () => {
+    let go: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    vi.mocked(harness.tmux.createSession).mockClear().mockImplementationOnce(() => gate);
+    return { go, reached: () => vi.waitFor(() => expect(harness.tmux.createSession).toHaveBeenCalled()) };
+  };
+
+  it("shares its claim with an attach of the same session, whichever comes first", async () => {
+    listAccountSessions.mockImplementation(async () => listed({ agents: [agent()] }));
+    const attach = () => harness.attachBackgroundAgent("work", "11111111");
+    for (const [first, second] of [[adopt, attach], [attach, adopt]]) {
+      const launch = heldLaunch();
+      const opening = first();
+      await launch.reached();
+      await expect(second()).rejects.toThrow(/Another workspace is resuming that Claude session/);
+      launch.go();
+      const ws = await opening;
+      expect(children().map((w) => w.id)).toEqual([ws.id]);
+      await harness.removeWorkspace(ws.id);
+    }
+  });
+
+  it("reads Claude's list again right before the launch", async () => {
+    const build = vi.spyOn(harness, "buildAgentContext").mockImplementation(async () => {
+      listAccountSessions.mockImplementation(async () => listed({ running: new Set([ID]) }));
+      return "";
+    });
+    vi.mocked(harness.tmux.createSession).mockClear();
+    await expect(adopt()).rejects.toThrow(/is open in another terminal/);
+    expect(build).toHaveBeenCalled();
+    expect(harness.tmux.createSession).not.toHaveBeenCalled();
+    expect(children()).toEqual([]);
+  });
+
+  it("names the workspace that has the session, also while Claude lists it as open", async () => {
+    const ws = await adopt();
+    listAccountSessions.mockImplementation(async () => listed({ agents: [agent({ running: true })], running: new Set([ID]) }));
+    await expect(adopt()).rejects.toThrow(new RegExp(`adopt it with: nakhoda adopt --workspace ${ws.id}`));
+    await harness.removeWorkspace(ws.id);
+    const shell = await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: repo, name: "sh" });
+    shell.byHand = { sessionId: ID, account: "work" };
+    await expect(adopt()).rejects.toThrow(/started in the shell "sh"; close that workspace first/);
+    await harness.removeWorkspace(shell.id);
+    await harness.attachBackgroundAgent("work", "11111111");
+    await expect(adopt()).rejects.toThrow(/shows that Claude session; close that workspace first/);
+  });
+
+  it("is quiet like a moved chat: outside the child limit, without notes when a turn is done", async () => {
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+    await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    const ws = await adopt();
+    expect(ws.parentId).toBe(lead.id);
+    const { children: waited } = await harness.hierarchy.waitChildren(lead.id, "all", { timeoutMs: 20 });
+    expect(waited.map((c) => c.id)).not.toContain(ws.id);
+  });
+
+  it("is part of a request only when asked for, and of none once released", async () => {
+    const request = harness.requests.create({ title: "R", fromWorkspace: lead.id });
+    expect((await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id })).requestId).toBe(request.id);
+    const ws = await adopt();
+    expect(ws.requestId).toBeUndefined();
+    await harness.removeWorkspace(ws.id);
+    const joined = await adopt({ request: request.id });
+    expect(joined.requestId).toBe(request.id);
+    expect(harness.releaseWorkspace(joined.id).requestId).toBeUndefined();
+    const own = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    expect(harness.releaseWorkspace(own.id).requestId).toBeUndefined();
+  });
+
+  it("finds a session once when two accounts share a config dir, under the named one, and skips a folder that is no account", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(rt.dir, ".claude-work"));
+    await fs.mkdir(path.join(rt.dir, ".claude"), { recursive: true });
+    vi.mocked(harness.ops.discoverAccounts).mockResolvedValue(["_old", "work", "personal"]);
+    await expect(adopt({ account: "_old" })).rejects.toThrow(/discovered Claude account/);
+    await expect(adopt()).resolves.toMatchObject({ account: "work" });
+    await harness.removeWorkspace(children()[0].id);
+    await expect(adopt({ account: "default" })).resolves.toMatchObject({ account: "default" });
+  });
+
+  it("narrows a title to the folder that is asked for", async () => {
+    const other = path.join(root, "other");
+    await fs.mkdir(other);
+    await transcript(OTHER, { cwd: other });
+    await expect(adopt({ resume: "Old work" })).rejects.toThrow(/2 Claude sessions match/);
+    await expect(adopt({ resume: "Old work", cwd: other })).resolves.toMatchObject({ sessionId: OTHER });
+    await expect(adopt({ resume: "Old work", cwd: root })).rejects.toThrow(/belongs to/);
+  });
+
+  it("finds a folder named late, and opens nothing in which nothing was said", async () => {
+    const dir = path.join(rt.dir, ".claude-work", "projects", slugOf(repo));
+    const lines = [{ type: "user", message: { content: "x".repeat(300 * 1024) } }, { type: "user", cwd: repo, message: { content: "hi" } }];
+    await fs.writeFile(path.join(dir, `${OTHER}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n"));
+    await expect(adopt({ resume: OTHER })).resolves.toMatchObject({ cwd: repo });
+    const cleared = OTHER.replace("9", "8");
+    await fs.writeFile(path.join(dir, `${cleared}.jsonl`), JSON.stringify({ type: "user", cwd: repo, message: { content: "<command-name>/clear</command-name>" } }));
+    await expect(adopt({ resume: cleared })).rejects.toThrow(/with a conversation/);
   });
 
   it("leaves a job's session to the job", async () => {
@@ -166,7 +267,7 @@ describe("adopting an old Claude session", () => {
   it("keeps the account rule and joins the request", async () => {
     const work = await harness.spaces.create({ name: "Work" });
     await harness.updateSettings({ engineSpaces: { "claude:work": [work.id] } });
-    await expect(adopt()).rejects.toThrow(/claude:work/);
+    await expect(adopt()).rejects.toThrow(/claude:work.*nakhoda space edit "Work" --folder/);
     expect(children()).toEqual([]);
     await harness.updateSettings({ engineSpaces: {} });
     const request = harness.requests.create({ title: "R", fromWorkspace: lead.id });

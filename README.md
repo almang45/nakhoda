@@ -279,10 +279,13 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   `{"workspaces": [...], "parent"?, "request"?}` or `{"release": "<id|name>"}`.
 - `nakhoda adopt --resume <session-id|title>` opens an old Claude session as a new child terminal, in the folder and
   account it belongs to; both are read from its transcript, and `--account NAME` / `--cwd DIR` only narrow the search or refuse
-  a mismatch. The title must match exactly, and only one session may have it. Under the pinned Orchestrator it opens in
+  a mismatch. The title must match exactly, and only one session may have it. One in which nothing was said is not found. Under the pinned Orchestrator it opens in
   the space whose folder holds it. Refused while the session is open anywhere or belongs to a workspace or a job; `--fork`
   continues a copy instead and leaves the original alone. `--force` goes on when Claude could not say what is open.
-  It is a child like any other (notes, `wait`), but stays open when its parent closes. HTTP: `POST /api/adopt` with
+  Claude is asked again right before the terminal starts, so a session opened in the meantime is refused as well.
+  From then on it is like a workspace you moved there: no note when a turn is done (blocked, error, exit and
+  `nakhoda report` do reach the parent), skipped by `wait --children`, outside the child limit, and still open when its
+  parent closes. It is part of a request only with `--request`. HTTP: `POST /api/adopt` with
   `{"resume": "<id|title>", "fork"?, "force"?, "account"?, "cwd"?, "parent"?, "request"?}`.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited. It is a daemon-side waiter

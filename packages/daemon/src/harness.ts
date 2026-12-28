@@ -75,6 +75,7 @@ import {
   buildAgentEnv,
   type CrewLaunch,
   ValidationError,
+  CLAUDE_PROFILE_PATTERN,
   assertCrewEngine,
   claudeProfileFromEngine,
   engineCommand,
@@ -84,7 +85,7 @@ import {
 import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { OverCapError, crewEngines, pickCrewEngine } from "./crewEngine.js";
-import { EngineSpaceError, engineLimit } from "./engineSpaces.js";
+import { EngineSpaceError, engineLimit, realDir } from "./engineSpaces.js";
 import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
@@ -97,7 +98,7 @@ import { listAccountSessions, parseBackgroundId, type AccountSessions } from "./
 import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation, storedSessions, type StoredSession } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
-import { assertDirectory, assertWorkdirsExist, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, normalizeWorkdir, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
+import { assertDirectory, assertWorkdirsExist, claudeConfigDir, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, normalizeWorkdir, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
 import { SpaceService, herdrSpaceName, mayBeUnder, settingsForSpace } from "./spaces.js";
 import { prepareCliBinDir } from "./cliBin.js";
 import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktree, reopenWorktree, worktreeCheckout } from "./git/worktree.js";
@@ -208,6 +209,31 @@ const ownAccount = (ws: Workspace): string | undefined => (isClaudeEngine(ws.eng
 /** Where a Claude in the foreground can only have been started by the user. */
 const isUsersShell = (ws: Workspace): boolean =>
   ws.backend === "tmux" && !ws.herdr && !ws.claudeBg && (ws.engine === "shell" || Boolean(ws.agentExited));
+
+/** The right to run one Claude session; see claimRun. */
+interface SessionClaim {
+  readonly id: string;
+  /** For directly before the stop or launch: refuses when somebody opened the session since, or nobody can say. */
+  confirm: () => Promise<void>;
+  release: () => void;
+}
+
+interface ClaimOptions {
+  /** Why what is recorded says the session is not free, read in the same step as the claim. */
+  refusal?: string;
+  /** Said while another launch holds the claim. */
+  claimed?: string;
+  /** What Claude lists for the session's account, asked anew; undefined when it could not say. */
+  list: () => Promise<AccountSessions | undefined>;
+  /** The user accepts that nobody can say whether it is open elsewhere. */
+  unchecked?: boolean;
+  /** Workspace that is to run it. */
+  by?: string;
+  /** Background agent that is only shown: while it runs, nothing else is started. */
+  view?: string;
+  /** What else the user can do, for a session that is open and one nobody could check. */
+  advice?: { open: string; unchecked: string };
+}
 
 /** Runs one createWorkspace await and records its duration under `phase`. */
 type Timed = <T>(phase: string, work: () => Promise<T>) => Promise<T>;
@@ -1097,17 +1123,49 @@ export class NakhodaHarness {
   }
 
   /**
-   * The session a resume launch continues, or a refusal. It stays claimed until that launch has recorded it, so that
-   * two workspaces cannot start it at the same time. With `unchecked` the user accepts that it may be open elsewhere.
+   * The one rule for running a Claude session, whoever asks: a session has one claim, taken in the same step as the look
+   * at what is recorded, and held until the launch has recorded it or failed. Claude's list can be old by then, so
+   * `confirm` reads it again right before anything is stopped or started. A check that cannot tell refuses.
    */
-  private async claimSession(ws: Workspace, picked: string | undefined, unchecked: boolean): Promise<string> {
+  private claimRun(id: string, opts: ClaimOptions): SessionClaim {
+    if (opts.refusal) throw new ValidationError(opts.refusal);
+    if (this.resuming.has(id)) throw new ValidationError(opts.claimed ?? "Another workspace is resuming that Claude session");
+    this.resuming.add(id);
+    return { id, confirm: () => this.confirmRun(id, opts), release: () => void this.resuming.delete(id) };
+  }
+
+  private async confirmRun(id: string, { list, unchecked, by, view, advice }: ClaimOptions): Promise<void> {
+    const holder = await this.runningIn(id, by);
+    const listed = await list();
+    if (view !== undefined && listed) {
+      const agent = listed.agents.find((a) => a.id === view);
+      if (!agent) throw new ValidationError(`Background session ${view} is gone`);
+      if (agent.running) return;
+      if (agent.sessionId !== id) throw new ValidationError(`Background session ${view} has ended, and Claude does not say that it ran this session; try again`);
+    }
+    if (holder) throw new ValidationError(`The Claude session is open in "${workspaceLabel(holder)}"`);
+    if (!listed && !unchecked) throw new SessionUncheckedError(advice?.unchecked);
+    if (listed?.running.has(id)) throw new SessionOpenError(`The Claude session is open in another terminal or in the background${advice?.open ?? ""}`);
+  }
+
+  /** The workspace whose agent has the session open now. */
+  private async runningIn(id: string, except?: string): Promise<Workspace | undefined> {
+    for (const w of this.store.getState().workspaces) {
+      if (w.id !== except && !w.sessionUnused && this.recordedSession(w) === id && !(await this.agentGone(w))) return w;
+    }
+    return undefined;
+  }
+
+  /** The claim on the session a resume launch continues, or a refusal. With `unchecked` the user accepts that it may be open elsewhere. */
+  private async claimSession(ws: Workspace, picked: string | undefined, unchecked: boolean): Promise<SessionClaim> {
     let id = picked;
     let blind: boolean | undefined;
+    let target = ws;
     if (id === undefined) {
-      const target = await this.resumeTarget(ws);
-      if (!("id" in target)) throw target.open ? new SessionOpenError(target.reason) : new ValidationError(target.reason);
-      id = target.id;
-      blind = target.unchecked;
+      const found = await this.resumeTarget(ws);
+      if (!("id" in found)) throw found.open ? new SessionOpenError(found.reason) : new ValidationError(found.reason);
+      ({ id, target } = found);
+      blind = found.unchecked;
     } else {
       const found = await this.sessionCandidates(ws);
       if (!found.candidates?.some((c) => c.id === id)) throw new ValidationError("That Claude session is not one this workspace can resume");
@@ -1119,23 +1177,29 @@ export class NakhodaHarness {
     const recorded = this.store
       .getState()
       .workspaces.some((w) => w.id !== ws.id && (picked !== undefined || w.createdAt > ws.createdAt) && this.recordedSession(w) === id);
-    if (recorded || this.resuming.has(id)) throw new ValidationError("Another workspace is resuming that Claude session");
-    this.resuming.add(id);
-    return id;
+    return this.claimRun(id, {
+      refusal: recorded ? "Another workspace is resuming that Claude session" : undefined,
+      list: () => this.accountSessions(target),
+      unchecked,
+      by: ws.id,
+    });
   }
 
   /** The same claim for a job's round; the caller releases it once the new workspace has recorded the session, or failed to. */
-  private async claimJobSession(id: string): Promise<void> {
-    if (this.resuming.has(id)) throw new ValidationError("The job's Claude session is being resumed in a terminal; try again when that is open");
-    this.resuming.add(id);
+  private async claimJobSession({ id }: { id: string }): Promise<SessionClaim> {
+    const claim = this.claimRun(id, {
+      claimed: "The job's Claude session is being resumed in a terminal; try again when that is open",
+      // shortcut: a round does not ask Claude's list, which still names the agent of the round before for a moment; upgrade when a round can wait for it.
+      list: () => Promise.resolve(undefined),
+      unchecked: true,
+    });
     try {
       // A Resume that ended just before the claim has the session open now.
-      for (const w of this.store.getState().workspaces) {
-        if (w.sessionUnused || this.recordedSession(w) !== id || (await this.agentGone(w))) continue;
-        throw new ValidationError(`The job's Claude session was just resumed in "${workspaceLabel(w)}"`);
-      }
+      const holder = await this.runningIn(id);
+      if (holder) throw new ValidationError(`The job's Claude session was just resumed in "${workspaceLabel(holder)}"`);
+      return claim;
     } catch (err) {
-      this.resuming.delete(id);
+      claim.release();
       throw err;
     }
   }
@@ -1154,7 +1218,7 @@ export class NakhodaHarness {
   }
 
   /** The recorded session `--resume` can continue, or why it cannot; `unchecked` when it may be open elsewhere, `reason` when it is not the last one. */
-  private async resumeTarget(ws: Workspace): Promise<{ id: string; unchecked?: true; reason?: string } | { reason: string; open?: true }> {
+  private async resumeTarget(ws: Workspace): Promise<{ id: string; target: Workspace; unchecked?: true; reason?: string } | { reason: string; open?: true }> {
     if (ws.herdr) return { reason: "This terminal is attached to a session that runs elsewhere" };
     const hand = await this.usableHand(ws);
     const target = resumedByHand(ws, hand);
@@ -1178,7 +1242,7 @@ export class NakhodaHarness {
     const reason = await this.resumeBlocked(target, id);
     if (reason) return { reason };
     if (listed?.running.has(id)) return { reason: "The Claude session is open in another terminal or in the background", open: true };
-    return { id, ...refused, ...(listed ? {} : { unchecked: true }) };
+    return { id, target, ...refused, ...(listed ? {} : { unchecked: true }) };
   }
 
   /** Why `--resume` cannot continue this session of the workspace; undefined when it can. */
@@ -1223,10 +1287,13 @@ export class NakhodaHarness {
    * The background agents and open sessions of the workspace's account; undefined when Claude could not say.
    * Asked anew: an answer already on its way may predate a session opened since.
    */
-  private async accountSessions(ws: Workspace): Promise<AccountSessions | undefined> {
-    const account = ws.account ?? DEFAULT_BG_ACCOUNT;
+  private accountSessions(ws: Workspace): Promise<AccountSessions | undefined> {
+    return this.freshSessions(ws.account ?? DEFAULT_BG_ACCOUNT, otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath));
+  }
+
+  private async freshSessions(account: string, configDir?: string): Promise<AccountSessions | undefined> {
     try {
-      return await this.listSessions(account, { configDir: otherConfigDir(ws.engine, ws.sessionId, ws.transcriptPath), fresh: true });
+      return await this.listSessions(account, { configDir, fresh: true });
     } catch (err) {
       logEvent("warn", "claude_bg", "list_failed", { account, error: errorMessage(err) });
       return undefined;
@@ -1381,14 +1448,14 @@ export class NakhodaHarness {
    * launch, message, resume and move. `moveId` is what the user can move to the right space, null when there is nothing to move.
    * Plain `claude` counts as the account it really runs on, so resolve the default account first.
    */
-  private engineRefusal(engine: AgentEngine, spaceId: string | null | undefined, opts: { moveId?: string | null; configDir?: string } = {}): EngineSpaceError | undefined {
+  private engineRefusal(engine: AgentEngine, spaceId: string | null | undefined, opts: { moveId?: string | null; configDir?: string; wayOut?: (allowed: string) => string } = {}): EngineSpaceError | undefined {
     const limit = engineLimit(engine, this.store.getState().settings.engineSpaces, opts.configDir);
     if (!limit || (spaceId && limit.spaceIds.includes(spaceId))) return undefined;
     const space = this.spaceById(spaceId);
     const allowed = limit.spaceIds.flatMap((id) => this.spaceById(id)?.name ?? []);
     const what = limit.name === engine ? engine : `${engine} (the account of ${limit.name})`;
     const where = space ? `in space "${space.name}"` : "without a space";
-    const choose = opts.moveId === null ? "allow it there in Settings first" : "choose that space instead";
+    const choose = opts.moveId === null ? "allow it there in Settings first" : (opts.wayOut?.(allowed[0]) ?? "choose that space instead");
     const move = opts.moveId ? `move it with: nakhoda space move ${opts.moveId} "${allowed[0]}"` : choose;
     return new EngineSpaceError(
       allowed.length > 0
@@ -1557,6 +1624,15 @@ export class NakhodaHarness {
     });
   }
 
+  /** The claim on what `claude attach` shows: an agent that has ended starts its session again. */
+  private claimView(account: string, { id, sessionId }: ClaudeBgLink, opts: Pick<ClaimOptions, "refusal" | "by">): SessionClaim {
+    return this.claimRun(sessionId ?? id, {
+      ...opts,
+      list: () => this.freshSessions(account),
+      view: id,
+    });
+  }
+
   /** Creates a tmux workspace running `claude attach <id>`; the background session keeps running when it closes. */
   async attachBackgroundAgent(accountInput: unknown, idInput: unknown, space?: string): Promise<Workspace> {
     const id = parseBackgroundId(idInput);
@@ -1574,17 +1650,24 @@ export class NakhodaHarness {
       const agent = (await this.listSessions(account, { fresh: true })).agents.find((a) => a.id === id);
       if (!agent) throw new ValidationError(`No background session ${id} on account ${account}`);
       const resumed = this.resumedAs(agent);
-      if (resumed) throw new ValidationError(`Background session ${id} continues in "${workspaceLabel(resumed)}"`);
-      const ws = await this.createWorkspace({
-        engine: backgroundEngine(account),
-        backend: "tmux",
-        name: agent.name ?? `bg-${id}`,
-        cwd: agent.cwd ?? undefined,
-        claudeBg: { id, ...(agent.sessionId ? { sessionId: agent.sessionId } : {}) },
-        space,
+      const claim = this.claimView(account, agent, {
+        refusal: resumed && `Background session ${id} continues in "${workspaceLabel(resumed)}"`,
       });
-      logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
-      return ws;
+      try {
+        const ws = await this.createWorkspace({
+          engine: backgroundEngine(account),
+          backend: "tmux",
+          name: agent.name ?? `bg-${id}`,
+          cwd: agent.cwd ?? undefined,
+          claudeBg: { id, ...(agent.sessionId ? { sessionId: agent.sessionId } : {}) },
+          space,
+          beforeLaunch: claim.confirm,
+        });
+        logEvent("info", "claude_bg", "attached", { account, id, workspaceId: ws.id });
+        return ws;
+      } finally {
+        claim.release();
+      }
     } finally {
       this.backgroundAttaches.delete(key);
     }
@@ -1761,6 +1844,10 @@ export class NakhodaHarness {
     replaces?: string;
     /** Schedule this workspace runs for. */
     scheduleId?: string;
+    /** The user's own session, opened under its parent: treated like a workspace moved there (`Workspace.adopted`). */
+    adopted?: boolean;
+    /** Runs directly before the terminal starts; a throw calls the launch off. */
+    beforeLaunch?: () => Promise<void>;
   }): Promise<Workspace> {
     // Per-await durations, logged once per launch, failed ones too: a slow Launch must be attributable (#134).
     const started = Date.now();
@@ -1784,9 +1871,11 @@ export class NakhodaHarness {
     }
   }
 
-  private workspaceRequest(opts: { jobId?: string; request?: string }, parent: Workspace | null): WorkRequest | undefined {
+  private workspaceRequest(opts: { jobId?: string; request?: string; adopted?: boolean }, parent: Workspace | null): WorkRequest | undefined {
     if (opts.jobId) return this.requests.find(this.store.getState().jobs.find((j) => j.id === opts.jobId)?.requestId);
-    return opts.request ? this.requests.requireOpen(opts.request) : this.requests.activeFor(parent ?? undefined);
+    if (opts.request) return this.requests.requireOpen(opts.request);
+    // The user's own session is part of a request only when asked for.
+    return opts.adopted ? undefined : this.requests.activeFor(parent ?? undefined);
   }
 
   private async launchWorkspace(
@@ -1796,12 +1885,12 @@ export class NakhodaHarness {
   ): Promise<Workspace> {
     const templateSlug = opts.templateSlug;
     const template = templateSlug ? await timed("template", () => this.templates.require(templateSlug)) : null;
-    const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts.replaces) : null;
+    const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts) : null;
     const space = this.workspaceSpace(parent, opts.space);
     const crosses = parent !== null && (parent.spaceId ?? null) !== (space?.id ?? null);
     const request = this.workspaceRequest(opts, parent);
     // A request without a source is work of its own: the parent's ticket is not its ticket.
-    const source = opts.source ?? (request ?? parent)?.source;
+    const source = opts.source ?? (request ?? (opts.adopted ? undefined : parent))?.source;
     const crewMember = opts.crewId && !opts.engine ? this.store.getState().crew.find((c) => c.id === opts.crewId) : undefined;
     const moveId = opts.jobId ?? opts.scheduleId ?? (parent && !this.isOrchestrator(parent.id) ? (this.treeRoot(parent) ?? undefined) : undefined);
     if (crewMember) opts = { ...opts, engine: await timed("pickEngine", () => this.pickEngineFor(crewMember, space, moveId)) };
@@ -1816,7 +1905,8 @@ export class NakhodaHarness {
             )
           );
     const id = `ws-${crypto.randomBytes(4).toString("hex")}`;
-    this.assertEngineAllowed(this.engineRefusal(engine, space?.id, { moveId }), { jobId: opts.jobId, scheduleId: opts.scheduleId });
+    const wayOut = opts.adopted ? (allowed: string) => `give that space the session's folder, or one above it, first: nakhoda space edit "${allowed}" --folder <dir>` : undefined;
+    this.assertEngineAllowed(this.engineRefusal(engine, space?.id, { moveId, wayOut }), { jobId: opts.jobId, scheduleId: opts.scheduleId });
     // A crew agent's sub-agents keep its env and tool rules, even with --no-parent or after the parent is gone.
     const creator = opts.creator ? this.findWorkspace(opts.creator) : undefined;
     const launchCrewId = [parent, creator].map((w) => w?.crewId ?? w?.launchCrewId).find(Boolean);
@@ -1857,6 +1947,7 @@ export class NakhodaHarness {
       parentId: parent?.id ?? null,
       ...(parent && opts.notifyParent === false ? { notifyParent: false } : {}),
       ...(parent && opts.outliveParent ? { outliveParent: true } : {}),
+      ...(parent && opts.adopted ? { adopted: true } : {}),
       templateSlug: template?.slug,
       spaceId: space?.id ?? null,
       ...(opts.herdr ? { herdr: { address: opts.herdr.address, ...(opts.herdr.shell ? { shell: true } : {}) } } : {}),
@@ -1896,6 +1987,7 @@ export class NakhodaHarness {
         const command = await timed("sessionCommand", () => this.sessionCommand(ws, contextFile, promptFile, opts.resumeSessionId, opts.forkSession));
         // The agent starts on its prompt at once, so the checkpoint cannot wait until the workspace is listed.
         if (promptAsArg && checkpointLabel) await timed("checkpoint", () => this.startCheckpoint(ws, checkpointLabel));
+        if (opts.beforeLaunch) await timed("beforeLaunch", opts.beforeLaunch);
         await timed("tmuxSession", () =>
           this.tmux.createSession({ sessionName, cwd, command, sessionEnv: sessionEnv(agentEnv, this.crewLaunchFor(ws)?.env) })
         );
@@ -1913,7 +2005,7 @@ export class NakhodaHarness {
     if (parent) {
       // Re-check after the await: a concurrent create may have used the last child slot or killed the parent.
       try {
-        this.hierarchy.resolveParent(parent.id, opts.replaces);
+        this.hierarchy.resolveParent(parent.id, opts);
       } catch (err) {
         if (ws.externalRef) await this.tmux.killSession(ws.externalRef);
         throw err;
@@ -1924,7 +2016,10 @@ export class NakhodaHarness {
     if (parent && !crosses) ws.spaceId = parent.spaceId ?? null;
     else if (ws.spaceId && this.spaces.find(ws.spaceId)?.id !== ws.spaceId) ws.spaceId = null;
     // Unpinned meanwhile: it no longer has children in other spaces.
-    if (parent && !this.fitsUnder(parent, ws.spaceId)) ws.parentId = null;
+    if (parent && !this.fitsUnder(parent, ws.spaceId)) {
+      ws.parentId = null;
+      ws.adopted = undefined;
+    }
     const moved = this.engineRefusal(engine, ws.spaceId, { moveId });
     if (moved) {
       if (ws.externalRef) await this.tmux.killSession(ws.externalRef);
@@ -2466,7 +2561,7 @@ export class NakhodaHarness {
     return serialized(`terminal:${ws.id}`, () => this.launchTerminalSession(ws, launch, picked, unchecked));
   }
 
-  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch, picked: string | undefined, unchecked: boolean, claimed?: string): Promise<TerminalSession> {
+  private async launchTerminalSession(ws: Workspace, launch: TerminalLaunch, picked: string | undefined, unchecked: boolean, claimed?: SessionClaim): Promise<TerminalSession> {
     this.assertNotClosed(ws);
     if (ws.backend === "chat") {
       throw new ValidationError("Chat workspaces have no terminal; open them in the chat view");
@@ -2486,11 +2581,11 @@ export class NakhodaHarness {
     const replacesShell = alive && Boolean(phase) && ws.engine !== "shell" && (launch === "agent" || launch === "resume");
     let created = false;
     if (!alive || replacesShell) {
-      const sessionId = claimed ?? (launch === "resume" && !ws.herdr ? await this.claimSession(ws, picked, unchecked) : undefined);
+      const claim = claimed ?? (await this.claimLaunch(ws, launch, picked, unchecked));
       try {
-        created = await this.startTerminalSession(ws, { sessionName, launch, sessionId, replacesShell });
+        created = await this.startTerminalSession(ws, { sessionName, launch, claim, replacesShell });
       } finally {
-        if (sessionId) this.resuming.delete(sessionId);
+        claim?.release();
       }
     }
     if (created || ws.externalRef !== sessionName) {
@@ -2505,6 +2600,13 @@ export class NakhodaHarness {
     return { sessionName, created };
   }
 
+  /** The claim on the Claude session this launch continues or shows; undefined for a new one. */
+  private async claimLaunch(ws: Workspace, launch: TerminalLaunch, picked: string | undefined, unchecked: boolean): Promise<SessionClaim | undefined> {
+    if (ws.herdr || launch === "shell") return undefined;
+    if (launch === "resume") return this.claimSession(ws, picked, unchecked);
+    return ws.claudeBg && this.claimView(ws.account ?? DEFAULT_BG_ACCOUNT, ws.claudeBg, { by: ws.id });
+  }
+
   /** Also while it is closing: whatever starts after the close stopped its agent would belong to no workspace. */
   private isClosed(ws: Workspace): boolean {
     return this.closing.has(ws.id) || this.findWorkspace(ws.id) !== ws;
@@ -2517,8 +2619,9 @@ export class NakhodaHarness {
   /** (Re)creates the tmux session; false when tmux already had one. */
   private async startTerminalSession(
     ws: Workspace,
-    { sessionName, launch, sessionId, replacesShell }: { sessionName: string; launch: TerminalLaunch; sessionId?: string; replacesShell: boolean }
+    { sessionName, launch, claim, replacesShell }: { sessionName: string; launch: TerminalLaunch; claim?: SessionClaim; replacesShell: boolean }
   ): Promise<boolean> {
+    const sessionId = launch === "resume" ? claim?.id : undefined;
     const usable = sessionId === undefined ? undefined : await this.usableHand(ws);
     const hand = usable?.id === sessionId ? usable : undefined;
     const target = hand ? resumedByHand(ws, hand) : ws;
@@ -2543,8 +2646,9 @@ export class NakhodaHarness {
     const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(target, read));
     const command = await this.relaunchCommand(target, contextFile, launch, sessionId);
     // Only now, with everything a launch can be refused for behind it: a refusal leaves the shell running.
+    if (replacesShell) await this.saveTranscript(ws);
+    await claim?.confirm();
     if (replacesShell) {
-      await this.saveTranscript(ws);
       await this.tmux.killSession(sessionName);
       // killSession is best effort; clearing the marker of a surviving shell would let prompts reach it.
       if (await this.tmux.hasSession(sessionName)) throw new Error("Could not stop the old shell; close it and try again");
@@ -2862,18 +2966,18 @@ export class NakhodaHarness {
       if (messages) ws.messages = messages;
       else warnings.push("Its chat history is missing here; Claude still has the conversation");
     }
-    const session = await this.claimClosed(ws, record, unchecked);
+    const claim = await this.claimClosed(ws, record, unchecked);
     try {
       // No await until it is in the state: from then on it is found by whoever wants the same session.
       warnings.push(...this.placeReopened(ws, record));
       const { workspaces } = this.store.getState();
-      const holder = workspaces.find((w) => this.recordedSession(w) === session);
+      const holder = workspaces.find((w) => this.recordedSession(w) === claim.id);
       if (holder) throw new ValidationError(`The Claude session continues in "${workspaceLabel(holder)}"`);
       this.takeBack(record, ws, warnings);
       const launched = serialized(`terminal:${ws.id}`, async () => {
         // On disk before the terminal starts, so that a killed daemon knows whose it is.
         await this.store.flush();
-        if (ws.backend === "tmux") await this.launchTerminalSession(ws, "resume", undefined, unchecked, session);
+        if (ws.backend === "tmux") await this.launchTerminalSession(ws, "resume", undefined, unchecked, claim);
       });
       await launched.catch((err: unknown) => {
         // Closed again meanwhile: it is not open, whatever else went wrong.
@@ -2883,7 +2987,7 @@ export class NakhodaHarness {
         warnings.push(`It is open again, but not everything worked: ${errorMessage(err)}`);
       });
     } finally {
-      this.resuming.delete(session);
+      claim.release();
     }
     await this.pruneChats();
     // Closed again during one of the saves above.
@@ -2893,7 +2997,7 @@ export class NakhodaHarness {
   }
 
   /** Right after a close its own Claude may still be stopping, which is no reason to refuse. */
-  private async claimClosed(ws: Workspace, record: ClosedWorkspace, unchecked: boolean): Promise<string> {
+  private async claimClosed(ws: Workspace, record: ClosedWorkspace, unchecked: boolean): Promise<SessionClaim> {
     for (;;) {
       try {
         return await this.claimSession(ws, undefined, unchecked);
@@ -3085,40 +3189,63 @@ export class NakhodaHarness {
   async adoptOldSession(opts: { resume: string; fork?: boolean; force?: boolean; account?: string; cwd?: string; parent?: string; request?: string }): Promise<Workspace> {
     const parent = this.adoptingParent(opts.parent);
     const session = await this.findStoredSession(opts);
-    // The copy gets an id of its own, so it does not matter who has the original open.
-    if (!opts.fork) await this.assertNotRunning(session, opts.force === true);
     // Only the pinned Orchestrator has children outside its own space.
     const space = this.isOrchestrator(parent.id) ? await this.spaces.forFolder(session.cwd) : null;
-    // No await from here to the claim.
-    if (!opts.fork) this.claimStored(session.id);
+    // The copy gets an id of its own, so it does not matter who has the original open.
+    const claim = opts.fork
+      ? undefined
+      : this.claimRun(session.id, {
+          refusal: this.heldBy(session.id),
+          list: () => this.freshSessions(session.account),
+          unchecked: opts.force,
+          advice: { open: "; close it there first, or adopt a copy with --fork", unchecked: "; --force adopts it anyway" },
+        });
+    const name = session.title ?? `session-${session.id.slice(0, 8)}`;
     try {
       return await this.createWorkspace({
         engine: backgroundEngine(session.account),
         backend: "tmux",
-        name: session.title ?? `session-${session.id.slice(0, 8)}`,
+        // Told apart from the original, which may be open: messages can be sent by name.
+        name: opts.fork ? `${name} (copy)` : name,
         cwd: session.cwd,
         resumeSessionId: session.id,
         forkSession: opts.fork,
         parent: parent.id,
         outliveParent: true,
+        adopted: true,
         request: opts.request,
+        beforeLaunch: claim?.confirm,
         ...(space ? { space: space.id } : {}),
       });
     } finally {
-      if (!opts.fork) this.resuming.delete(session.id);
+      claim?.release();
     }
+  }
+
+  /** Accounts to look a session up in: each config dir once, by the name of its account rather than as the default one. */
+  private async searchedAccounts(asked: string | undefined): Promise<string[]> {
+    // A folder such as ~/.claude-_old is no account, and must not end the search.
+    const accounts = (await this.backgroundAccounts()).filter((a) => CLAUDE_PROFILE_PATTERN.test(a));
+    if (asked !== undefined && !accounts.includes(asked)) throw new ValidationError("account must be a discovered Claude account");
+    const named = accounts.filter((a) => a !== DEFAULT_BG_ACCOUNT);
+    const byDir = new Map<string, string>();
+    for (const a of [...(asked === undefined ? [] : [asked]), ...named, ...accounts]) {
+      const dir = realDir(claudeConfigDir(backgroundEngine(a)));
+      if (!byDir.has(dir)) byDir.set(dir, a);
+    }
+    return [...byDir.values()];
   }
 
   /** The one session `ref` names among the accounts' transcripts, or a refusal: Claude finds it only from its own folder and account. */
   private async findStoredSession({ resume, account, cwd }: { resume: string; account?: string; cwd?: string }): Promise<StoredSession & { account: string; cwd: string }> {
-    const accounts = await this.backgroundAccounts();
-    if (account !== undefined && !accounts.includes(account)) throw new ValidationError("account must be a discovered Claude account");
+    const accounts = await this.searchedAccounts(account);
     const all = (await Promise.all(accounts.map(async (a) => (await storedSessions(backgroundEngine(a), resume)).map((s) => ({ ...s, account: a }))))).flat();
-    const found = account === undefined ? all : all.filter((s) => s.account === account);
-    if (found.length === 0) {
+    const inAccount = account === undefined ? all : all.filter((s) => s.account === account);
+    if (inAccount.length === 0) {
       if (all.length > 0) throw new ValidationError(`That Claude session belongs to account ${all[0].account}, not ${account}`);
-      throw new ValidationError(`No Claude session "${resume}" in ${account ? `account ${account}` : "any account"}`);
+      throw new ValidationError(`No Claude session "${resume}" with a conversation in ${account ? `account ${account}` : "any account"}`);
     }
+    const found = cwd === undefined ? inAccount : await this.sessionsIn(cwd, inAccount);
     if (found.length > 1) {
       const ids = found.slice(0, 5).map((s) => `${s.id} (${s.account})`).join(", ");
       throw new ValidationError(`${found.length} Claude sessions match: ${ids}; name one by its id, and --account when the id is the same`);
@@ -3126,33 +3253,33 @@ export class NakhodaHarness {
     const [session] = found;
     if (!session.cwd) throw new ValidationError("The session's transcript does not name the folder it lies under, so Claude could not find it again");
     await assertDirectory(session.cwd, "The session's folder");
-    if (cwd !== undefined) {
-      const asked = await this.existingFolder(cwd, "The folder (--cwd)");
-      if ((await fs.realpath(asked)) !== (await fs.realpath(session.cwd))) throw new ValidationError(`That Claude session belongs to ${session.cwd}, not ${asked}`);
-    }
     return { ...session, cwd: session.cwd };
   }
 
-  private async assertNotRunning({ id, account }: { id: string; account: string }, force: boolean): Promise<void> {
-    const listed = await this.listSessions(account, { fresh: true }).catch((err: unknown) => {
-      logEvent("warn", "claude_bg", "list_failed", { account, error: errorMessage(err) });
-      return undefined;
-    });
-    if (!listed && !force) throw new ValidationError("Could not check whether that Claude session is open elsewhere; --force adopts it anyway");
-    if (listed?.running.has(id)) {
-      throw new ValidationError("That Claude session is open in a terminal or in the background; close it there first, or adopt a copy with --fork");
-    }
+  /** Those of the folder the user named; one whose folder is unknown stays, to be refused for that. */
+  private async sessionsIn<T extends StoredSession>(cwd: string, sessions: T[]): Promise<T[]> {
+    const asked = await this.existingFolder(cwd, "The folder (--cwd)");
+    const dir = realDir(asked);
+    const found = sessions.filter((s) => s.cwd !== null && realDir(s.cwd) === dir);
+    if (found.length > 0) return found;
+    const other = sessions.find((s) => s.cwd);
+    if (!other) return sessions;
+    throw new ValidationError(`That Claude session belongs to ${other.cwd}, not ${asked}`);
   }
 
-  /** The claim of claimSession for a session no workspace has: one that has it is the one to adopt. */
-  private claimStored(id: string): void {
+  /** Why a session that is to become a workspace of its own is not free: a workspace or a job has it. */
+  private heldBy(id: string): string | undefined {
     const { workspaces, jobs } = this.store.getState();
-    const holder = workspaces.find((w) => this.recordedSession(w) === id || w.sessionId === id);
-    if (holder) throw new ValidationError(`That Claude session is in "${workspaceLabel(holder)}"; adopt it with: nakhoda adopt --workspace ${holder.id}`);
+    const holder = workspaces.find((w) => [this.recordedSession(w), w.sessionId, w.byHand?.sessionId].includes(id));
+    if (holder) {
+      const label = workspaceLabel(holder);
+      if (holder.claudeBg) return `"${label}" shows that Claude session; close that workspace first, the session is kept`;
+      // A plain shell cannot have a parent.
+      if (holder.engine === "shell") return `That Claude session was started in the shell "${label}"; close that workspace first, the conversation is kept, or adopt a copy with --fork`;
+      return `That Claude session is in "${label}"; adopt it with: nakhoda adopt --workspace ${holder.id}`;
+    }
     const job = jobs.find((j) => j.session?.id === id);
-    if (job) throw new ValidationError(`That Claude session belongs to job ${job.id}, whose next round continues it; adopt a copy with --fork`);
-    if (this.resuming.has(id)) throw new ValidationError("Another workspace is resuming that Claude session");
-    this.resuming.add(id);
+    return job && `That Claude session belongs to job ${job.id}, whose next round continues it; adopt a copy with --fork`;
   }
 
   private assertAdoptable(ws: Workspace, parent: Workspace, request: WorkRequest | undefined): void {
@@ -3180,7 +3307,7 @@ export class NakhodaHarness {
     if (!ws.parentId) throw new ValidationError(`${ws.name} has no parent to be released from`);
     logEvent("info", "hierarchy", "workspace_released", { workspaceId: ws.id, parentId: ws.parentId });
     // The user's own chat again, so closing that request must not close it.
-    if (ws.adopted && !ws.jobId) ws.requestId = undefined;
+    if (!ws.jobId) ws.requestId = undefined;
     ws.parentId = null;
     ws.adopted = undefined;
     ws.outliveParent = undefined;
@@ -3999,11 +4126,12 @@ export class NakhodaHarness {
     let crosses = false;
     // A plain rerun leaves the earlier workspace open, so there it still counts.
     const replaces = followUp && prev.workspaceId;
+    let claim: SessionClaim | undefined;
     try {
       if (parent) {
         // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
         try {
-          const found = this.hierarchy.resolveParent(parent, replaces);
+          const found = this.hierarchy.resolveParent(parent, { replaces });
           if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);
           if (!this.fitsUnder(found, space?.id)) throw new HierarchyError(`${found.name} is in another space`);
           crosses = (found.spaceId ?? null) !== (space?.id ?? null);
@@ -4016,7 +4144,7 @@ export class NakhodaHarness {
       resume = followUp && (await this.resumableSession(job, prev.workspaceId, leaveSession));
       // A session lives in one account, so resuming it leaves no choice of engine.
       engine = resume && "id" in resume ? resume.engine : await this.pickEngineFor(member, space, job.id);
-      if (resume && "id" in resume) await this.claimJobSession(resume.id);
+      if (resume && "id" in resume) claim = await this.claimJobSession(resume);
     } catch (err) {
       if (err instanceof EngineSpaceError) this.failJobStart(job, prev, err);
       else this.releaseJobClaim(job, prev, err);
@@ -4075,7 +4203,7 @@ export class NakhodaHarness {
         throw err;
       }
     } finally {
-      if (session) this.resuming.delete(session.id);
+      claim?.release();
     }
     // Retried: the earlier workspaces are done with, but not one that failed right away.
     this.settleJobErrors(job, ws);
