@@ -166,6 +166,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
     if (!mustWait) void send(input.trim(), true);
   };
   const commands = useCommandList(orchestrator, input, setInput);
+  const approvals = workspace.pendingApprovals ?? [];
   const state = orchestrator ? turnState(workspace) : null;
   // Its name is its title, which can be long enough to push the hints out of the box.
   const shortName = orchestrator ? "The Orchestrator" : workspace.name;
@@ -365,12 +366,16 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
         </div>
 
         {/* Composer */}
-        <div className="border-t border-slate-800/80 bg-[#0e121a] p-3">
-          {(workspace.pendingApprovals ?? []).map((ap) => (
-            <div key={ap.id} className="mb-2">
-              <ApprovalPrompt workspaceId={workspace.id} approval={ap} />
-            </div>
-          ))}
+        <div className="flex min-h-0 flex-col border-t border-slate-800/80 bg-[#0e121a] p-3 *:shrink-0">
+          {approvals.length > 1 && <p className="mb-1 text-[11px] font-semibold text-orange-200">{approvals.length} approvals wait here</p>}
+          {approvals.length > 0 && (
+            // The one part that gives way: the message box stays, however many wait.
+            <section aria-label="Approvals" className="mb-2 min-h-0 shrink! space-y-2 overflow-y-auto">
+              {approvals.map((ap) => (
+                <ApprovalPrompt key={ap.id} workspaceId={workspace.id} approval={ap} />
+              ))}
+            </section>
+          )}
           {sendError && (
             <div role="alert" className="mb-2 rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
               {sendError}
@@ -381,6 +386,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
             {commands.list}
             <textarea
               {...commands.inputProps}
+              data-message-box
               aria-label={`Message ${workspace.name}`}
               value={input}
               onChange={(e) => {

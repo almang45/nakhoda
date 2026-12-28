@@ -42,8 +42,8 @@ function search(query: string, items: PaletteItem[]): PaletteItem[] {
     .sort((a, b) => scattered(a) - scattered(b));
 }
 
-/** Running an item moves focus at once; the Enter still held down must not reach the terminal or dialog there. */
-function swallowHeldEnter(): void {
+/** For when Enter moves the focus at once: while it is still held down, it must not press what is there. */
+export function swallowHeldEnter(): void {
   const stop = () => {
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);

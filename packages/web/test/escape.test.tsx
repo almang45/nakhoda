@@ -20,6 +20,19 @@ describe("useEscape", () => {
     expect(page).not.toHaveBeenCalled();
   });
 
+  it("closes one overlay for a key that is held down", () => {
+    const page = vi.fn();
+    renderHook(() => useEscape(true, page));
+    const top = renderHook(({ open }) => useEscape(open, () => undefined), { initialProps: { open: true } });
+    esc();
+    top.rerender({ open: false });
+    // Still prevented: the browser would close a native dialog or leave full screen.
+    expect(fireEvent.keyDown(window, { key: "Escape", repeat: true })).toBe(false);
+    expect(page).not.toHaveBeenCalled();
+    esc();
+    expect(page).toHaveBeenCalledOnce();
+  });
+
   it("moves to the next one once the top closes", () => {
     const first = vi.fn();
     const second = vi.fn();

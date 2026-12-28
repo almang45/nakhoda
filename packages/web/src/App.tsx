@@ -275,13 +275,17 @@ export function App() {
   /** Space new workspaces land in: the one being viewed, if any. */
   const currentSpaceId = spaces.some((s) => s.id === spaceFilter) ? spaceFilter : undefined;
 
+  // Keys, the File menu (⌘T / ⌘W) and the palette run the same actions; the ref keeps once-registered listeners on this render's state.
+  const actionCtx = useRef<ActionContext | null>(null);
 
   // "Settings…" in the macOS app menu (⌘,) and the tray.
   useEffect(() => {
     if (!isDesktop()) return;
     let unlisten: (() => void) | undefined;
     let cancelled = false;
-    onOpenSettings(() => setNav("settings")).then(
+    onOpenSettings(() => {
+      if (!actionCtx.current?.confirmOpen()) setNav("settings");
+    }).then(
       (stop) => {
         if (cancelled) stop();
         else unlisten = stop;
@@ -294,8 +298,6 @@ export function App() {
     };
   }, []);
 
-  // Keys, the File menu (⌘T / ⌘W) and the palette run the same actions; the ref keeps once-registered listeners on this render's state.
-  const actionCtx = useRef<ActionContext | null>(null);
   useEffect(() => {
     if (!isDesktop()) return;
     const stops: Array<() => void> = [];
@@ -308,7 +310,10 @@ export function App() {
     const run = (id: UiActionId) => () => {
       if (actionCtx.current) UI_ACTIONS[id].run(actionCtx.current);
     };
-    void subscribe(NEW_WORKSPACE_EVENT, run("workspace.new"));
+    // Menu items do not pass the keymap, which holds them back while a dialog covers the app.
+    void subscribe(NEW_WORKSPACE_EVENT, () => {
+      if (!actionCtx.current?.confirmOpen()) run("workspace.new")();
+    });
     void subscribe(CLOSE_WORKSPACE_EVENT, run("workspace.close"));
     return () => {
       cancelled = true;
@@ -744,7 +749,7 @@ export function App() {
       navigate,
       openPalette,
       paletteOpen: () => palette !== null,
-      confirmOpen: () => confirmClose !== null,
+      confirmOpen: () => confirmClose !== null || document.querySelector("dialog[open]") !== null,
     };
   });
   useKeymap(keymap, actionCtx, IS_MAC);

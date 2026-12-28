@@ -25,6 +25,12 @@ vi.mock("../src/auth", () => ({
   useAuthState: () => "ok",
   wsProtocols: () => [],
 }));
+vi.mock("../src/updater", async (importActual) => ({
+  ...(await importActual<typeof import("../src/updater")>()),
+  isDesktop: vi.fn(() => false),
+  onMenuEvent: vi.fn(async () => () => undefined),
+  onOpenSettings: vi.fn(async () => () => undefined),
+}));
 vi.mock("../src/osNotify", () => ({
   maybeOsNotify: vi.fn(),
   requestOsNotifyPermissionOnFirstGesture: () => () => undefined,
@@ -85,6 +91,7 @@ vi.mock("../src/components/TerminalPane", async () => {
 });
 
 const { api } = await import("../src/api");
+const updater = await import("../src/updater");
 const { App } = await import("../src/App");
 
 class FakeSocket {
@@ -248,6 +255,26 @@ describe("App keymap (Linux defaults)", () => {
     expect(api.deleteWorkspace).toHaveBeenLastCalledWith("a", true);
     expect(await screen.findByText("tmux gone")).toBeTruthy();
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("keeps shortcuts, the palette and the desktop menu from acting behind a modal dialog", async () => {
+    vi.mocked(updater.isDesktop).mockReturnValue(true);
+    render(<App />);
+    FakeSocket.last?.emit(snapshot([ws("a"), ws("b")], []));
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    const newWorkspace = vi.mocked(updater.onMenuEvent).mock.calls.find(([event]) => event === updater.NEW_WORKSPACE_EVENT)![1];
+    const settings = vi.mocked(updater.onOpenSettings).mock.calls[0][0];
+    const tryAll = () => {
+      press(window, { altKey: true, shiftKey: true, key: "P", code: "KeyP" });
+      act(() => newWorkspace());
+      act(() => settings());
+      return [screen.queryByRole("dialog", { name: "Command palette" }), screen.queryByText("Launch Agent / Terminal"), screen.queryByRole("heading", { name: "Settings" })].map(Boolean);
+    };
+    dialog.open = true;
+    expect(tryAll()).toEqual([false, false, false]);
+    dialog.remove();
+    expect(tryAll()).toEqual([true, true, true]);
+    vi.mocked(updater.isDesktop).mockReturnValue(false);
   });
 
   it("keeps shortcuts and the cursor away from the workspaces behind the close confirmation", async () => {

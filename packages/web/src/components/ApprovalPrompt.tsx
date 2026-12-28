@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ApprovalDecision, ApprovalDecisionBody, PendingApproval } from "@nakhoda/shared";
 import { Maximize2, ShieldAlert, X } from "lucide-react";
@@ -7,6 +7,7 @@ import { api } from "../api";
 import { useEscape } from "../escape";
 import { renderMarkdown } from "../markdown";
 import { openExternal } from "../terminalLinks";
+import { swallowHeldEnter } from "./CommandPalette";
 
 type Extras = Omit<ApprovalDecisionBody, "decision">;
 
@@ -63,7 +64,7 @@ export function ApprovalPrompt({ workspaceId, approval, around = "23rem" }: Read
               {approval.inputSummary}
             </pre>
           )}
-          <div className="mt-1.5 flex gap-1">
+          <div className="mt-1.5 flex flex-wrap gap-1">
             <button disabled={busy} onClick={() => void decide("allow")} className={allowBtn}>
               Allow
             </button>
@@ -200,11 +201,38 @@ function PlanText({ plan, full = false, maxHeight }: Readonly<{ plan: string; fu
   );
 }
 
-function FullPlan({ plan, onClose }: Readonly<{ plan: string; onClose: () => void }>) {
+const MESSAGE_BOX = "[data-message-box], .xterm-helper-textarea";
+
+function FullPlan({ plan, opener, onClose }: Readonly<{ plan: string; opener: HTMLElement; onClose: () => void }>) {
+  const dialog = useRef<HTMLDialogElement | null>(null);
   useEscape(true, onClose);
+  // Modal by the browser: nothing behind it takes the focus or a click. App shortcuts look for an open dialog too.
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
+  useEffect(() => {
+    const pane = opener.closest("[data-pane]") ?? document;
+    return () => {
+      swallowHeldEnter();
+      // The plan was answered elsewhere and its card is gone: on to where the user types next.
+      const back = opener.isConnected ? opener : pane.querySelector<HTMLElement>(MESSAGE_BOX);
+      back?.focus();
+    };
+  }, [opener]);
   // On the page itself: the sidebar, which shows this card too, would clip it.
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-label="Full plan" className="fixed inset-0 z-50 flex flex-col gap-2 bg-[#0b0e14] p-4">
+    <dialog
+      ref={dialog}
+      aria-label="Full plan"
+      // Escape is useEscape's, here only when the browser asks in another way, such as a back gesture.
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      className="fixed inset-0 flex h-full max-h-none w-full max-w-none flex-col gap-2 bg-[#0b0e14] p-4 text-slate-200"
+    >
       <div className="flex items-center justify-between text-sm font-semibold text-orange-200">
         Plan
         <button onClick={onClose} className="flex items-center gap-1 rounded bg-slate-700 px-2 py-1 text-xs font-medium text-slate-100 hover:bg-slate-600">
@@ -212,56 +240,50 @@ function FullPlan({ plan, onClose }: Readonly<{ plan: string; onClose: () => voi
         </button>
       </div>
       <PlanText plan={plan} full />
-    </div>,
+    </dialog>,
     document.body
   );
 }
 
 function PlanReview({ approval, busy, decide, around }: Readonly<FormProps & { around: string }>) {
   const [feedback, setFeedback] = useState("");
-  const [expanded, setExpanded] = useState(false);
-  const expandButton = useRef<HTMLButtonElement | null>(null);
+  /** The button that opened the full screen view, while it is open. */
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
   const plan = approval.plan ?? "";
 
   return (
     <div className="mt-1 space-y-1.5">
       <PlanText plan={plan} maxHeight={`max(4rem, min(60vh, 100vh - ${around}))`} />
-      {expanded && (
-        <FullPlan
-          plan={plan}
-          onClose={() => {
-            setExpanded(false);
-            expandButton.current?.focus();
-          }}
+      {opener && <FullPlan plan={plan} opener={opener} onClose={() => setOpener(null)} />}
+      {/* Stays in view when the window is too low for the card and what is around it scrolls. */}
+      <div className="sticky bottom-0 space-y-1.5 bg-[#251c1a]">
+        <textarea
+          aria-label="Feedback for sending the plan back"
+          placeholder="What should change? (optional)"
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+          maxLength={2000}
+          rows={2}
+          className={fieldCls}
         />
-      )}
-      <textarea
-        aria-label="Feedback for sending the plan back"
-        placeholder="What should change? (optional)"
-        value={feedback}
-        onChange={(e) => setFeedback(e.target.value)}
-        maxLength={2000}
-        rows={2}
-        className={fieldCls}
-      />
-      <div className="flex flex-wrap gap-1">
-        <button
-          ref={expandButton}
-          onClick={() => setExpanded(true)}
-          className="flex shrink-0 items-center gap-1 rounded bg-slate-700 px-1.5 py-1 font-medium text-slate-100 hover:bg-slate-600"
-        >
-          <Maximize2 className="h-3 w-3" /> Expand
-        </button>
-        <button disabled={busy} onClick={() => void decide("allow")} className={allowBtn}>
-          Approve
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => void decide("deny", feedback.trim() ? { message: feedback.trim() } : {})}
-          className={denyBtn}
-        >
-          Send back
-        </button>
+        <div className="flex flex-wrap gap-1">
+          <button
+            onClick={(e) => setOpener(e.currentTarget)}
+            className="flex shrink-0 items-center gap-1 rounded bg-slate-700 px-1.5 py-1 font-medium text-slate-100 hover:bg-slate-600"
+          >
+            <Maximize2 className="h-3 w-3" /> Expand
+          </button>
+          <button disabled={busy} onClick={() => void decide("allow")} className={allowBtn}>
+            Approve
+          </button>
+          <button
+            disabled={busy}
+            onClick={() => void decide("deny", feedback.trim() ? { message: feedback.trim() } : {})}
+            className={denyBtn}
+          >
+            Send back
+          </button>
+        </div>
       </div>
     </div>
   );

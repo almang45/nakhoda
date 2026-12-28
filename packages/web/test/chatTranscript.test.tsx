@@ -66,6 +66,22 @@ const scrollTo = (top: number) => {
 };
 const newMessages = () => screen.queryByRole("button", { name: "New messages" });
 
+describe("approvals in a chat", () => {
+  const plan = { toolName: "ExitPlanMode", inputSummary: "", createdAt: 0, expiresAt: 1, kind: "plan" as const, plan: "long" };
+
+  it("scrolls them in an area of their own, so that the message box stays, and counts them", () => {
+    const pendingApprovals = [{ ...plan, id: "a" }, { ...plan, id: "b" }];
+    const { rerender } = render(<ChatPane workspace={chat([], { status: "blocked", pendingApprovals })} />);
+    const area = screen.getByRole("region", { name: "Approvals" });
+    expect(area.className).toMatch(/min-h-0.*overflow-y-auto/);
+    expect(area.querySelectorAll("button")).toHaveLength(6);
+    expect(area.contains(screen.getByLabelText("Message agent"))).toBe(false);
+    expect(screen.getByText("2 approvals wait here")).toBeTruthy();
+    rerender(<ChatPane workspace={chat([], { status: "blocked", pendingApprovals: [pendingApprovals[1]] })} />);
+    expect(screen.queryByText(/wait here/)).toBeNull();
+  });
+});
+
 describe("scrolling a chat", () => {
   it("opens at the end and follows new and growing messages there", () => {
     const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);

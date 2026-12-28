@@ -7,6 +7,15 @@ vi.mock("../src/api", () => ({ api: { decideApproval: (...a: unknown[]) => decid
 
 import { ApprovalPrompt } from "../src/components/ApprovalPrompt";
 
+// jsdom has no modal dialogs.
+const showModal = vi.fn(function (this: HTMLDialogElement) {
+  this.open = true;
+});
+HTMLDialogElement.prototype.showModal = showModal;
+HTMLDialogElement.prototype.close = function () {
+  this.open = false;
+};
+
 // jsdom has no layout: the tests set the heights of the plan's box.
 let resized: () => void = () => undefined;
 globalThis.ResizeObserver = class {
@@ -84,6 +93,44 @@ describe("ApprovalPrompt", () => {
     fireEvent.keyDown(expand, { key: "Escape" });
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
     expect(decideApproval).not.toHaveBeenCalled();
+  });
+
+  it("covers the page as a modal dialog, which keeps the focus and the shortcuts from what is behind", () => {
+    showModal.mockClear();
+    planCard("# Steps");
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    expect(showModal).toHaveBeenCalledOnce();
+    expect(document.querySelector("dialog[open]")).toBe(screen.getByRole("dialog", { name: "Full plan" }));
+  });
+
+  it("does not open the plan again for the Enter that closed it and is still held", () => {
+    planCard("# Steps");
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    const expand = document.activeElement!;
+    // False when prevented: the browser then does not press the button.
+    expect(fireEvent.keyDown(expand, { key: "Enter", repeat: true })).toBe(false);
+    fireEvent.keyUp(expand, { key: "Enter" });
+    expect(fireEvent.keyDown(expand, { key: "Enter" })).toBe(true);
+  });
+
+  it("moves on to the message box of its pane when the plan is answered elsewhere while it is full screen", () => {
+    const panes = (approvals: PendingApproval[]) => (
+      <main>
+        <textarea data-message-box aria-label="Other" />
+        <div data-pane="w1">
+          {approvals.map((a) => (
+            <ApprovalPrompt key={a.id} workspaceId="w1" approval={a} />
+          ))}
+          <textarea data-message-box aria-label="Mine" />
+        </div>
+      </main>
+    );
+    const { rerender } = render(panes([{ ...base, kind: "plan", plan: "# Steps" }]));
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    rerender(panes([]));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Mine"));
   });
 
   it("says that the plan goes on until its end is reached, in a box the keyboard scrolls", () => {
