@@ -81,7 +81,7 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
         )}
       </div>
       {text.trim() && (
-        <div className="mt-1 max-h-40 overflow-y-auto">
+        <div className="mt-1 max-h-40 overflow-y-auto [--code-top:0px]">
           {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
         </div>
       )}
@@ -321,7 +321,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
             onScroll={measure}
             // Toggle events do not bubble; captured, this also sees the <details> in an agent's answer. React has it, its types do not.
             {...{ onToggleCapture: measure }}
-            className="h-full overflow-y-auto px-4 py-4 space-y-3 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500"
+            className="h-full overflow-y-auto px-4 py-4 [--code-top:-1rem] space-y-3 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500"
           >
             {workspace.messages.length === 0 && (
               <div className="flex h-full flex-col items-center justify-center text-center text-slate-500">
@@ -432,7 +432,7 @@ export function ChatPane({ workspace, orchestrator = false, workspaces = [], onO
               <X className="h-3.5 w-3.5" />
             </button>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">{requests.view}</div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-3 [--code-top:-0.75rem]">{requests.view}</div>
         </section>
       )}
     </div>

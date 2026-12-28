@@ -1030,7 +1030,7 @@ export function App() {
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <main className="flex-1 min-w-0 h-full overflow-hidden">
             {nav === "crew" ? (
-              <div className="h-full overflow-y-auto bg-[#0b0e14] p-5">
+              <div className="h-full overflow-y-auto bg-[#0b0e14] p-5 [--code-top:-1.25rem]">
                 <h1 className="flex items-center gap-2 text-lg font-semibold text-slate-100">
                   <Inbox className="h-5 w-5 text-indigo-400" /> Requests
                 </h1>

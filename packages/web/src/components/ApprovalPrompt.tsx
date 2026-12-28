@@ -185,7 +185,7 @@ function PlanText({ plan, full = false, maxHeight }: Readonly<{ plan: string; fu
         onScroll={measure}
         // For a <details> in the plan, as in the transcript.
         {...{ onToggleCapture: measure }}
-        className={`prose prose-invert prose-sm max-w-none overflow-auto rounded bg-black/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500 ${full ? "p-4" : "p-2 text-[11px]"}`}
+        className={`prose prose-invert prose-sm max-w-none overflow-auto rounded bg-black/40 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500 ${full ? "p-4 [--code-top:-1rem]" : "p-2 text-[11px] [--code-top:-0.5rem]"}`}
         style={{ maxHeight }}
         dangerouslySetInnerHTML={{ __html: renderMarkdown(plan) }}
       />

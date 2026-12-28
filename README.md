@@ -161,6 +161,7 @@ nakhoda orchestrator [show] | pin <workspace> | unpin
 - Its chat header shows how many workspaces under it need you, have unread messages (click either to open the first), failed or are working; engine, folder, tokens, permission mode, changes, checkpoints and close are in the **⋯** menu. Typing `/` in an empty message lists the commands, and `/status`, `/reviews` and `/jobs` have buttons.
 - A plan to review takes up to 60% of the window's height and says when it goes on below; **Expand** shows it full screen (Esc closes that), and a note typed for sending it back stays.
 - When several approvals wait, they scroll in an area of their own above the message box.
+- Every code block an agent writes has a **Copy** button for its exact text, also on plain http.
 - Every chat shows the local time of its messages and a line between days; the full date is in the tooltip.
 - Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
 
