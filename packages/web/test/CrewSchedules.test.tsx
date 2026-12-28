@@ -12,6 +12,7 @@ vi.mock("../src/api", () => ({
     pauseSchedule: vi.fn(async () => ({})),
     resumeSchedule: vi.fn(async () => ({})),
     runScheduleNow: vi.fn(async () => ({})),
+    deleteSchedule: vi.fn(async () => undefined),
   },
 }));
 vi.mock("../src/auth", () => ({
@@ -218,13 +219,57 @@ describe("schedules on a crew card", () => {
     const other = sched({ id: "sched-2", name: "Nightly", targetCrewId: undefined });
     // The CLI started the run just before the click; its push is still on the way.
     fireEvent.click(view === "card" ? button("Run now: Triage") : screen.getByTitle("Run now"));
-    update(sched({ lastStatus: "running", lastRunAt: 1 }));
     expect(await screen.findByText(refused)).toBeTruthy();
-    update(sched({ lastStatus: "running", lastRunAt: 1 }), other);
-    update(sched({ lastStatus: "running", lastRunAt: 1, enabled: false }), { ...other, lastStatus: "running" });
+    update(sched(), other);
+    update(sched({ enabled: false }), { ...other, lastStatus: "running" });
     expect(screen.getByText(refused)).toBeTruthy();
-    update(sched({ lastStatus: "ok", lastRunAt: 1, lastFinishedAt: 2, enabled: false }), other);
+    update(sched({ lastStatus: "running", lastRunAt: 1, enabled: false }), other);
     expect(screen.queryByText(refused)).toBeNull();
+  });
+
+  it("does not show a refusal that arrives after the push that settles it", async () => {
+    let refuse = (): void => undefined;
+    const late = () => new Promise<never>((_, reject) => (refuse = () => reject(new Error("too late"))));
+    openCrew(sched());
+    vi.mocked(api.pauseSchedule).mockImplementationOnce(late);
+    fireEvent.click(button("Pause schedule Triage"));
+    update(sched({ enabled: false }));
+    await act(async () => refuse());
+    expect(card().queryByRole("alert")).toBeNull();
+
+    vi.mocked(api.runScheduleNow).mockImplementationOnce(late);
+    fireEvent.click(button("Run now: Triage"));
+    update(sched({ enabled: false, lastStatus: "running", lastRunAt: 1 }));
+    await act(async () => refuse());
+    expect(card().queryByRole("alert")).toBeNull();
+  });
+
+  it("asks before it deletes a schedule, and a double click deletes nothing", async () => {
+    const nightly = sched({ id: "sched-2", name: "Nightly" });
+    openCrew(sched(), nightly);
+    fireEvent.click(screen.getByRole("button", { name: /^Schedules & Skills/ }));
+    const remove = () => screen.getByRole("button", { name: "Delete schedule Triage" });
+    const dialog = () => screen.queryByRole("alertdialog", { name: 'Delete schedule "Triage"?' });
+    const confirm = () => within(dialog()!).getByRole("button", { name: "Delete" });
+    remove().focus();
+    fireEvent.click(remove(), { detail: 1 });
+    // Wherever the second click lands: on the question, or on a list that moved up.
+    fireEvent.click(confirm(), { detail: 2 });
+    fireEvent.click(screen.getByRole("button", { name: "Delete schedule Nightly" }), { detail: 2 });
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    fireEvent.click(document.activeElement!);
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(remove());
+    expect(api.deleteSchedule).not.toHaveBeenCalled();
+
+    fireEvent.click(remove(), { detail: 1 });
+    fireEvent.click(confirm(), { detail: 1 });
+    await waitFor(() => expect(api.deleteSchedule).toHaveBeenCalledWith("sched-1"));
+    expect(api.deleteSchedule).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(remove());
+    update(nightly);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   it("keeps a refused pause through a run, until the schedule is paused elsewhere", async () => {

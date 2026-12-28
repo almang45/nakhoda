@@ -79,7 +79,7 @@ import {
   onOpenSettings,
 } from "./updater";
 import { ClosedList } from "./components/ClosedList";
-import { CloseOrchestratorDialog } from "./components/CloseOrchestratorDialog";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
@@ -1119,8 +1119,10 @@ export function App() {
       )}
 
       {confirmClose && (
-        <CloseOrchestratorDialog
-          impact={confirmClose.impact}
+        <ConfirmDialog
+          title="Close the Orchestrator?"
+          text={confirmClose.impact}
+          action="Close it"
           onCancel={() => setConfirmClose(null)}
           onConfirm={() => {
             setConfirmClose(null);
