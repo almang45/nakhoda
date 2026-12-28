@@ -132,6 +132,11 @@ export function ancestorIds(ws: Workspace, list: readonly Workspace[]): string[]
   return out;
 }
 
+/** Levels of the tree under `ws`, itself included. */
+function treeHeight(ws: Workspace, list: readonly Workspace[]): number {
+  return 1 + Math.max(0, ...childrenOf(ws.id, list).map((c) => treeHeight(c, list)));
+}
+
 export interface HierarchyRepairReport {
   defaulted: number;
   detached: string[];
@@ -180,11 +185,19 @@ export function normalizeHierarchy(workspaces: Workspace[]): HierarchyRepairRepo
   return report;
 }
 
+const ADOPTED_NOTE =
+  "The user opened this workspace and works with you directly; it now also belongs to a parent agent that coordinates the work. " +
+  "Tell that agent what it has to know with `nakhoda report <message>`; your finished turns are not reported to it.";
+
+/** Leads the next message to a terminal session that started before it had a parent. */
+export const ADOPTED_POINTER = `[nakhoda] ${ADOPTED_NOTE}`;
+
 /** Short note appended to every agent's system prompt so agents know the tree commands exist. */
-export function hierarchyPromptNote(ws: Pick<Workspace, "parentId">): string {
+export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">): string {
   const base =
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish.";
+  if (ws.parentId && ws.adopted) return `${base} ${ADOPTED_NOTE}`;
   return ws.parentId
     ? `${base} You are a child agent: send progress and results to your parent with \`nakhoda report <message>\`.`
     : base;
@@ -288,22 +301,43 @@ export class AgentHierarchy {
 
   /** Resolves and validates the parent for a workspace about to be created, in place of `replaces` if given. */
   resolveParent(ref: string, replaces?: string): Workspace {
+    const parent = this.liveParent(ref);
+    this.assertDepth(parent, 1);
+    const maxChildren = maxChildrenPerParent();
+    // Those the user opened and moved here are not the parent's own fan-out.
+    if (childrenOf(parent.id, this.host.workspaces()).filter((c) => c.id !== replaces && !c.adopted).length >= maxChildren) {
+      throw new HierarchyError(`${parent.name} already has ${maxChildren} children (max, NAKHODA_MAX_CHILDREN)`);
+    }
+    return parent;
+  }
+
+  /** Validates the parent for a workspace the user opened, which may have children of its own; no child limit. */
+  resolveAdopter(ref: string, child: Workspace): Workspace {
     const list = this.host.workspaces();
+    const parent = this.liveParent(ref);
+    if (this.dying.has(child.id)) throw new HierarchyError(`${child.name} is being removed`);
+    if (parent.id === child.id) throw new HierarchyError(`${child.name} cannot be its own parent`);
+    if (ancestorIds(parent, list).includes(child.id)) throw new HierarchyError(`${parent.name} runs under ${child.name}`);
+    this.assertDepth(parent, treeHeight(child, list));
+    return parent;
+  }
+
+  private liveParent(ref: string): Workspace {
     const parent = this.host.findWorkspace(ref);
     if (!parent) throw new ParentGoneError(`Parent workspace not found: ${ref}`);
     if (this.dying.has(parent.id)) throw new ParentGoneError(`Parent ${parent.name} is being removed`);
-    const levels = ancestorIds(parent, list).length + 2;
+    return parent;
+  }
+
+  /** `height`: the levels of what comes under `parent`. */
+  private assertDepth(parent: Workspace, height: number): void {
+    const levels = ancestorIds(parent, this.host.workspaces()).length + 1 + height;
     const maxDepth = maxTreeDepth();
     if (levels > maxDepth) {
       throw new HierarchyError(
         `A child of ${parent.name} would make the agent tree ${levels} levels deep (max ${maxDepth}, NAKHODA_MAX_TREE_DEPTH)`
       );
     }
-    const maxChildren = maxChildrenPerParent();
-    if (childrenOf(parent.id, list).filter((c) => c.id !== replaces).length >= maxChildren) {
-      throw new HierarchyError(`${parent.name} already has ${maxChildren} children (max, NAKHODA_MAX_CHILDREN)`);
-    }
-    return parent;
   }
 
   // ---- Notes to parents ----
@@ -347,6 +381,8 @@ export class AgentHierarchy {
     // The parent was told that its agent exited; a Claude the user started there since is the user's own.
     // A lost job is reported by its failure.
     if (!ws.parentId || ws.notifyParent === false || ws.agentExited || lostItsJob(ws)) return;
+    // The user's own chat with it: every turn ends in "done", and each note would cost the parent one of its own.
+    if (ws.adopted && ws.status === "done") return;
     this.cancelPendingNote(ws.id);
     const status = ws.status;
     const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);
@@ -530,7 +566,8 @@ export class AgentHierarchy {
 
     // The set is fixed at call time so "all" has a stable meaning while children keep spawning.
     const children = new Map(
-      childrenOf(parent.id, this.host.workspaces()).map((c) => [c.id, { name: c.name, status: c.status }])
+      // One the user opened never finishes.
+      childrenOf(parent.id, this.host.workspaces()).filter((c) => !c.adopted).map((c) => [c.id, { name: c.name, status: c.status }])
     );
 
     return new Promise<ChildWaitResult>((resolve, reject) => {

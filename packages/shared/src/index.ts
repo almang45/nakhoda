@@ -170,6 +170,10 @@ export interface Workspace {
   notifyParent?: boolean;
   /** true keeps this child alive (re-parented to null) when its parent is killed. */
   outliveParent?: boolean;
+  /** The user opened it and moved it under its parent: outside the child limit, and its finished turns are not noted there. */
+  adopted?: true;
+  /** Its running terminal session does not know of its parent yet; the next message Nakhoda sends there says so. */
+  parentUntold?: true;
   /** Set when the agent runs in its own Nakhoda-managed git worktree. */
   worktree?: WorkspaceWorktree;
   /** Role template the workspace was launched from (see RoleTemplate). */
@@ -178,7 +182,7 @@ export interface Workspace {
   requestId?: string;
   /** Where its work came from; inherited from the request or the parent unless set explicitly. */
   source?: WorkSource;
-  /** Space the workspace is grouped under; null (or absent) for "No space". Children share their root's space. */
+  /** Space the workspace is grouped under; null (or absent) for "No space". Children share their root's space, except directly under the pinned Orchestrator. */
   spaceId?: string | null;
   createdAt: number;
   updatedAt: number;
@@ -937,6 +941,7 @@ export type ClosedWorkspaceFields = Pick<
   | "parentId"
   | "notifyParent"
   | "outliveParent"
+  | "adopted"
   | "requestId"
   | "source"
   | "spaceId"

@@ -157,6 +157,11 @@ export const api = {
       method: "DELETE",
     }),
 
+  /** Moves open workspaces under the pinned Orchestrator; their process and space stay. */
+  adoptWorkspaces: (workspaces: string[]) => req<Workspace[]>("/api/adopt", { method: "POST", body: JSON.stringify({ workspaces }) }),
+
+  releaseWorkspace: (id: string) => req<Workspace[]>("/api/adopt", { method: "POST", body: JSON.stringify({ release: id }) }),
+
   /** Rejects with code "session_unchecked" when nobody could say whether its session is open elsewhere, unless `unchecked` is set. */
   reopenWorkspace: (id: string, unchecked = false) =>
     req<ReopenResult>(`/api/closed/${encodeURIComponent(id)}/reopen`, { method: "POST", body: JSON.stringify({ unchecked }) }),

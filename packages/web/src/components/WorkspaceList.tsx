@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { useEscape } from "../escape";
 import type { Space, Workspace } from "@nakhoda/shared";
-import { Bot, Check, ChevronDown, ChevronRight, Pin, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronRight, CornerLeftUp, Pin, Terminal } from "lucide-react";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 import { canOrchestrate, childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
 import { groupRowsBySpace, needsYou } from "../spaceView";
@@ -20,6 +20,8 @@ interface Props {
   /** The Orchestrator with its shown children, above everything else; empty when it is not in this view. */
   pinned?: WorkspaceTreeRow[];
   rows: WorkspaceTreeRow[];
+  /** The pinned Orchestrator, also when it is not in this view. */
+  orchestratorId?: string;
   spaces: Space[];
   /** Show a header per space (the "All" view); a single-space view lists rows bare. */
   grouped: boolean;
@@ -35,7 +37,14 @@ interface Props {
   onMove: (w: Workspace, spaceId: string | null) => void;
   /** Pins `w` as the Orchestrator, or unpins it with null. */
   onOrchestrator: (w: Workspace | null) => void;
+  /** Moves `w` under the pinned Orchestrator, or releases it. */
+  onAdopt: (w: Workspace, under: boolean) => void;
 }
+
+const canMoveUnder = (w: Workspace, orchestratorId: string | undefined): boolean =>
+  orchestratorId !== undefined && w.id !== orchestratorId && !w.parentId && w.engine !== "shell" && !w.claudeBg;
+
+const isUnder = (w: Workspace, orchestratorId: string | undefined): boolean => Boolean(w.parentId) && w.parentId === orchestratorId;
 
 interface MenuState {
   workspace: Workspace;
@@ -46,6 +55,7 @@ interface MenuState {
 function Row({
   row,
   pinned,
+  elsewhere,
   selected,
   secondary,
   onSelect,
@@ -55,6 +65,8 @@ function Row({
 }: Readonly<{
   row: WorkspaceTreeRow;
   pinned: boolean;
+  /** It belongs to the Orchestrator, which is not the row above it. */
+  elsewhere: boolean;
   selected: boolean;
   secondary: boolean;
   onSelect: Props["onSelect"];
@@ -93,6 +105,7 @@ function Row({
                 {workspaceLabel(w)}
               </span>
               {pinned && <Pin aria-label="Orchestrator" className="ml-auto h-3 w-3 shrink-0 text-indigo-400" />}
+              {elsewhere && <CornerLeftUp aria-label="Under the Orchestrator" className="ml-auto h-3 w-3 shrink-0 text-indigo-400" />}
               {unread > 0 && (
                 <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{unread}</span>
               )}
@@ -146,19 +159,24 @@ function Row({
 function RowMenu({
   menu,
   spaces,
-  pinned,
+  orchestratorId,
   onMove,
   onOrchestrator,
+  onAdopt,
   onClose,
 }: Readonly<{
   menu: MenuState;
   spaces: Space[];
-  pinned: boolean;
+  orchestratorId: string | undefined;
   onMove: Props["onMove"];
   onOrchestrator: Props["onOrchestrator"];
+  onAdopt: Props["onAdopt"];
   onClose: () => void;
 }>) {
   const w = menu.workspace;
+  const pinned = w.id === orchestratorId;
+  const under = isUnder(w, orchestratorId);
+  const bound = Boolean(w.parentId) && !under;
   const current = w.spaceId ?? null;
   const targets: Array<{ id: string | null; name: string; color?: string }> = [
     ...spaces.map((s) => ({ id: s.id, name: s.name, color: s.color })),
@@ -186,12 +204,25 @@ function RowMenu({
           {pinned ? "Unpin the Orchestrator" : "Make this the Orchestrator"}
         </button>
       )}
+      {(under || canMoveUnder(w, orchestratorId)) && (
+        <button
+          role="menuitem"
+          onClick={() => {
+            onAdopt(w, !under);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-slate-200 hover:bg-slate-800"
+        >
+          <CornerLeftUp className="h-3 w-3 shrink-0" />
+          {under ? "Release from the Orchestrator" : "Move under the Orchestrator"}
+        </button>
+      )}
       {spaces.length > 0 && <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-slate-500">Move to space</div>}
-      {spaces.length > 0 && w.parentId && (
+      {spaces.length > 0 && bound && (
         <div className="px-2 py-1.5 text-slate-400">Child agents stay in their root workspace's space.</div>
       )}
       {spaces.length > 0 &&
-        !w.parentId &&
+        !bound &&
         targets.map((t) => (
           <button
             key={t.id ?? "none"}
@@ -216,6 +247,7 @@ function RowMenu({
 export function WorkspaceList({
   pinned = [],
   rows,
+  orchestratorId,
   spaces,
   grouped,
   collapsed,
@@ -227,6 +259,7 @@ export function WorkspaceList({
   onSelect,
   onMove,
   onOrchestrator,
+  onAdopt,
 }: Readonly<Props>) {
   const [menu, setMenu] = useState<MenuState | null>(null);
   useEscape(menu !== null, () => setMenu(null));
@@ -238,12 +271,12 @@ export function WorkspaceList({
     return () => window.removeEventListener("click", close);
   }, [menu]);
 
-  const orchestrator = pinned[0]?.workspace.id;
   const renderRow = (row: WorkspaceTreeRow) => (
     <Row
       key={row.workspace.id}
       row={row}
-      pinned={row.workspace.id === orchestrator}
+      pinned={row.workspace.id === orchestratorId}
+      elsewhere={row.depth === 0 && isUnder(row.workspace, orchestratorId)}
       selected={selectedId === row.workspace.id}
       secondary={secondaryId === row.workspace.id}
       onSelect={onSelect}
@@ -251,7 +284,8 @@ export function WorkspaceList({
       onToggleTree={onToggleTree}
       onContextMenu={(e) => {
         // Nothing to offer: keep the browser's own menu.
-        if (spaces.length === 0 && !canOrchestrate(row.workspace)) return;
+        const w = row.workspace;
+        if (spaces.length === 0 && !canOrchestrate(w) && !canMoveUnder(w, orchestratorId) && !isUnder(w, orchestratorId)) return;
         e.preventDefault();
         setMenu({ workspace: row.workspace, x: e.clientX, y: e.clientY });
       }}
@@ -290,7 +324,7 @@ export function WorkspaceList({
             );
           })
         : rows.map(renderRow)}
-      {menu && <RowMenu menu={menu} spaces={spaces} pinned={menu.workspace.id === orchestrator} onMove={onMove} onOrchestrator={onOrchestrator} onClose={() => setMenu(null)} />}
+      {menu && <RowMenu menu={menu} spaces={spaces} orchestratorId={orchestratorId} onMove={onMove} onOrchestrator={onOrchestrator} onAdopt={onAdopt} onClose={() => setMenu(null)} />}
     </>
   );
 }

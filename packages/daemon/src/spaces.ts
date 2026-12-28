@@ -99,11 +99,17 @@ export function normalizeSpaces(raw: unknown): Space[] {
   return spaces;
 }
 
+/** A child shares its parent's space; only the pinned Orchestrator has children in other spaces. */
+export function mayBeUnder(parent: Pick<Workspace, "id" | "spaceId">, spaceId: string | null | undefined, orchestratorId: string | undefined): boolean {
+  return parent.id === orchestratorId || (parent.spaceId ?? null) === (spaceId ?? null);
+}
+
 /**
  * Clears dangling space ids and makes every child share its root's space, so a tree is never split
- * across sidebar groups. Expects parentIds already normalized (no cycles). Returns how many changed.
+ * across sidebar groups; a child of the pinned Orchestrator is a root here. Expects parentIds already normalized
+ * (no cycles). Returns how many changed.
  */
-export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[]): number {
+export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[], orchestratorId?: string): number {
   const spaceIds = new Set(spaces.map((s) => s.id));
   const byId = new Map(workspaces.map((w) => [w.id, w]));
   let changed = 0;
@@ -114,7 +120,7 @@ export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[
     }
   }
   for (const ws of workspaces) {
-    const want = rootOf(ws, byId).spaceId ?? null;
+    const want = rootOf(ws, byId, orchestratorId).spaceId ?? null;
     if ((ws.spaceId ?? null) !== want) {
       ws.spaceId = want;
       changed++;
@@ -123,10 +129,10 @@ export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[
   return changed;
 }
 
-function rootOf(ws: Workspace, byId: Map<string, Workspace>): Workspace {
+function rootOf(ws: Workspace, byId: Map<string, Workspace>, orchestratorId: string | undefined): Workspace {
   let cur = ws;
   const seen = new Set<string>([ws.id]);
-  while (cur.parentId) {
+  while (cur.parentId && cur.parentId !== orchestratorId) {
     const parent = byId.get(cur.parentId);
     if (!parent || seen.has(parent.id)) break;
     seen.add(parent.id);
@@ -154,6 +160,7 @@ export function settingsForSpace<T extends Pick<NakhodaSettings, "defaultClaudeA
 export interface SpaceStoreState {
   spaces: Space[];
   workspaces: Workspace[];
+  settings: Pick<NakhodaSettings, "orchestrator">;
 }
 
 export interface SpaceServiceDeps {
@@ -226,20 +233,21 @@ export class SpaceService {
     return { ok: true, moved: moved.length };
   }
 
-  /** Moves a root workspace and its whole subtree; children cannot leave their parent's space. `check` throws for one that may not move; `detach` lets a child leave its parent. */
+  /** Moves a root workspace, or a child of the pinned Orchestrator, with its whole subtree; other children cannot leave their parent's space. `check` throws for one that may not move; `detach` lets a child leave its parent. */
   move(
     workspace: Workspace,
     spaceRef: string | null,
     { check, detach = false }: { check?: (ws: Workspace, spaceId: string | null) => void; detach?: boolean } = {}
   ): Workspace[] {
-    if (workspace.parentId && !detach) {
+    const bound = Boolean(workspace.parentId) && workspace.parentId !== this.orchestratorId();
+    if (bound && !detach) {
       throw new ValidationError(`"${workspace.name}" is a child agent; move its root workspace instead`);
     }
     const space = this.resolveOptional(spaceRef);
     const target = space?.id ?? null;
     const moved = this.subtree(workspace).filter((w) => (w.spaceId ?? null) !== target);
     for (const ws of moved) check?.(ws, target);
-    if (detach) workspace.parentId = null;
+    if (bound) workspace.parentId = null;
     for (const ws of moved) {
       ws.spaceId = target;
       ws.updatedAt = Date.now();
@@ -289,13 +297,20 @@ export class SpaceService {
     return SPACE_COLORS.find((c) => !used.has(c)) ?? SPACE_COLORS[this.list().length % SPACE_COLORS.length];
   }
 
+  private orchestratorId(): string | undefined {
+    return this.deps.state().settings.orchestrator?.workspaceId;
+  }
+
+  /** What moves with `root`. The pinned Orchestrator leaves its children in other spaces, and those the user opened, where they are. */
   private subtree(root: Workspace): Workspace[] {
+    const stays = (child: Workspace): boolean =>
+      child.parentId === this.orchestratorId() && (child.adopted === true || (child.spaceId ?? null) !== (root.spaceId ?? null));
     const all = this.deps.state().workspaces;
     const out: Workspace[] = [root];
     const seen = new Set<string>([root.id]);
     // out doubles as the BFS queue: each visited workspace appends its unseen children.
     for (let i = 0; i < out.length; i++) {
-      for (const child of all.filter((w) => w.parentId === out[i].id && !seen.has(w.id))) {
+      for (const child of all.filter((w) => w.parentId === out[i].id && !seen.has(w.id) && !stays(w))) {
         seen.add(child.id);
         out.push(child);
       }

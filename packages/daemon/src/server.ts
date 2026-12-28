@@ -34,6 +34,7 @@ import { parseDeliverList, parseNotifyOn } from "./delivery/index.js";
 import { DeliveryError } from "./delivery/transport.js";
 import { ScheduleBusyError } from "./scheduleRuns.js";
 import { HerdrUnavailableError } from "./herdr.js";
+import { handleAdopt } from "./adoptRoutes.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, optionalSpaceRef } from "./spaceRoutes.js";
 import { handleRequestRoute, handleRequestSocketCommand, isRequestCommandHandled, optionalRequestId } from "./requestRoutes.js";
 import { parseSource, withoutRounds } from "./requests.js";
@@ -408,6 +409,11 @@ export async function startServer(options: {
           return;
         }
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === "/api/adopt" && req.method === "POST") {
+        sendJson(res, 200, handleAdopt(harness, await readBody(req)));
         return;
       }
 
@@ -1261,6 +1267,8 @@ async function handleSocketCommand(
         request: optionalRequestId(args.request),
         source: parseSource(args),
       });
+    case "adopt":
+      return handleAdopt(harness, args);
     case "report": {
       const from = optionalString(args.fromWorkspace);
       if (!from) throw new ValidationError("report must run inside a Nakhoda workspace (NAKHODA_WORKSPACE is unset)");
