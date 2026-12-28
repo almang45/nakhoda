@@ -435,6 +435,10 @@ export const api = {
   setOrchestrator: (workspaceId: string | null) =>
     req<NakhodaSettings>("/api/settings", { method: "PATCH", body: JSON.stringify({ orchestrator: workspaceId === null ? null : { workspaceId } }) }),
 
+  /** Opens a crew member as the pinned Orchestrator. Rejects with code "orchestrator_replace" when another one is pinned, unless `replace` is set. */
+  startOrchestrator: (crewId: string, space?: string, replace = false) =>
+    req<Workspace>(`/api/crew/${encodeURIComponent(crewId)}/orchestrator`, { method: "POST", body: JSON.stringify({ space, replace }) }),
+
   refreshOps: (force = false) =>
     req<OpsSnapshot>(`/api/ops${force ? "?refresh=1" : ""}`),
 
