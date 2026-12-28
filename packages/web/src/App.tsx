@@ -1032,6 +1032,7 @@ export function App() {
                 <p className="mb-5 mt-0.5 text-xs text-slate-400">What your agents work on, and what waits for your decision.</p>
                 <CrewRoster
                   crew={crew}
+                  schedules={schedules}
                   accounts={accounts}
                   defaultAccount={defaultAccount}
                   spaces={spaces}
