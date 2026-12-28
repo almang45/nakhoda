@@ -266,10 +266,14 @@ describe("schedules on a crew card", () => {
     fireEvent.click(confirm(), { detail: 1 });
     await waitFor(() => expect(api.deleteSchedule).toHaveBeenCalledWith("sched-1"));
     expect(api.deleteSchedule).toHaveBeenCalledTimes(1);
+    // Still there, as when the delete is refused.
+    expect(document.activeElement).toBe(remove());
 
     fireEvent.click(remove());
     update(nightly);
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    // Not lost with the button: Tab goes on from the list.
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Schedules" }));
   });
 
   it("opens and closes the question once for an Enter that is held down", () => {
