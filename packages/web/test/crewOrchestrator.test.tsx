@@ -47,10 +47,10 @@ describe("a crew member as the Orchestrator", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Show the Orchestrator chat" }).disabled).toBe(true);
   });
 
-  const chat = (overCap?: OpsSnapshot["orchestratorOverCap"]) =>
+  const chat = (overCap?: OpsSnapshot["orchestratorOverCap"], spaceId?: string | null) =>
     render(
       <ChatPane
-        workspace={{ id: "ws-1", name: "Nova", crewId: "crew-1", engine: "claude:one", backend: "chat", status: "idle", cwd: "/repo", usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, messages: [] } as unknown as Workspace}
+        workspace={{ id: "ws-1", spaceId, name: "Nova", crewId: "crew-1", engine: "claude:one", backend: "chat", status: "idle", cwd: "/repo", usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, messages: [] } as unknown as Workspace}
         orchestrator
         member={nova}
         overCap={overCap}
@@ -69,6 +69,13 @@ describe("a crew member as the Orchestrator", () => {
     cleanup();
     chat({ workspaceId: "ws-1", engine: "claude:one" });
     expect(screen.getByText(/No other engine of Nova may run here now/)).toBeDefined();
+    cleanup();
+    // Without it the new chat could open in another space, where that engine may not run.
+    chat({ workspaceId: "ws-1", engine: "claude:one", next: "claude:two" }, "space-1");
+    expect(screen.getByText("nakhoda orchestrator start --crew crew-1 --space space-1 --replace")).toBeDefined();
+    cleanup();
+    chat({ workspaceId: "ws-1", engine: "claude:one", next: "claude:two" }, null);
+    expect(screen.getByText("nakhoda orchestrator start --crew crew-1 --space none --replace")).toBeDefined();
     cleanup();
     chat({ workspaceId: "ws-old", engine: "claude:one" });
     expect(screen.queryByText(/over its cap/)).toBeNull();

@@ -260,7 +260,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
             {overCap.next ? (
               <>
                 The next engine of {member.name} is {engineLabel(overCap.next)}. To go on there in a new chat, which does not know this
-                conversation: <code className="font-mono">nakhoda orchestrator start --crew {member.id} --replace</code>
+                conversation: <code className="font-mono">nakhoda orchestrator start --crew {member.id} --space {workspace.spaceId ?? "none"} --replace</code>
               </>
             ) : (
               `No other engine of ${member.name} may run here now.`
