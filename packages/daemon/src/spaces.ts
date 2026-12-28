@@ -252,7 +252,9 @@ export class SpaceService {
     const accounts = await this.deps.accounts();
     // Keeping an account whose profile has since disappeared must not block renaming or recolouring.
     const allowed = space.account && !accounts.includes(space.account) ? [...accounts, space.account] : accounts;
-    const input = parseSpaceInput(body, allowed);
+    // The dialog always sends the name, also one saved before line separators were refused.
+    const { name, ...others } = body;
+    const input = parseSpaceInput(name === space.name ? others : body, allowed);
     // One that was set may be on an unmounted volume, which must not block a rename.
     if (input.folder && input.folder !== space.folder) await assertDirectory(input.folder, "Space folder");
     if (input.name !== undefined) this.assertNameFree(input.name, space.id);
