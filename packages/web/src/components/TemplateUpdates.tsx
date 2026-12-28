@@ -15,7 +15,7 @@ const buttonClass = "rounded border border-slate-700 px-2 py-1 text-slate-200 ho
 /** One notice per built-in template the user changed that has a newer version. */
 export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
   const [slugs, setSlugs] = useState<string[]>([]);
-  const [shown, setShown] = useState<{ slug: string; diff: string } | null>(null);
+  const [shown, setShown] = useState<{ slug: string; diff: string; error?: string } | null>(null);
   const [backup, setBackup] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -35,6 +35,7 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
     };
   }, [templates]);
 
+  /** For Take and Dismiss only: their buttons wait for each other, and looking at a diff leaves that alone. */
   const run = async (action: () => Promise<void>) => {
     setError(null);
     setBusy(true);
@@ -49,7 +50,13 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
 
   const toggleDiff = async (slug: string) => {
     if (shown?.slug === slug) setShown(null);
-    else setShown({ slug, diff: (await api.diffTemplate(slug)).diff });
+    else {
+      try {
+        setShown({ slug, diff: (await api.diffTemplate(slug)).diff });
+      } catch (err) {
+        setShown({ slug, diff: "", error: err instanceof Error ? err.message : String(err) });
+      }
+    }
   };
 
   const settle = (slug: string) => {
@@ -86,7 +93,7 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
             <span className="flex-1 text-amber-200">
               <code>{slug}</code>: a newer built-in version exists. Your own version stays in use.
             </span>
-            <button aria-expanded={shown?.slug === slug} aria-label={`Show changes in ${slug}`} onClick={() => void run(() => toggleDiff(slug))} className={buttonClass}>
+            <button aria-expanded={shown?.slug === slug} aria-label={`Show changes in ${slug}`} onClick={() => void toggleDiff(slug)} className={buttonClass}>
               Show changes
             </button>
             <button disabled={busy} aria-label={`Take the new ${slug}`} title="Your version is kept as a .bak file" onClick={() => void run(() => take(slug))} className={buttonClass}>
@@ -99,7 +106,13 @@ export function TemplateUpdates({ templates, onTaken }: Readonly<Props>) {
           {shown?.slug === slug && (
             <div className="mt-2 max-h-80 overflow-auto rounded bg-black/40 font-mono text-[11px] leading-5">
               <div className="w-max min-w-full">
-                <DiffLines lines={parseDiffLines(shown.diff)} />
+                {shown.error ? (
+                  <p role="alert" className="text-rose-300">
+                    {shown.error}
+                  </p>
+                ) : (
+                  <DiffLines lines={parseDiffLines(shown.diff)} />
+                )}
               </div>
             </div>
           )}
