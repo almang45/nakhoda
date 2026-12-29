@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, WorkRequest, Workspace } from "@nakhoda/shared";
 import { git, initRepo } from "./gitFixtures.js";
-import { JobRuntime, sessionOf } from "./jobRuntime.js";
+import { JobRuntime, jobsOnTmux, sessionOf } from "./jobRuntime.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -237,7 +237,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       const job = next.store.getState().jobs[0];
       expect(job).toMatchObject({ status: "failed", session: { engine: old.engine, id: sessionOf(old), cwd: old.cwd } });
       vi.mocked(next.tmux.ensureSession).mockResolvedValue(true);
-      // Without hooks, as where no nakhoda CLI is built, the job would run as a chat.
+      jobsOnTmux(next);
       vi.spyOn(next.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
       if (userLaunched) await next.ensureTerminalSession(next.findWorkspace(old.id)!, userLaunched);
       vi.mocked(next.tmux.sendText).mockClear();

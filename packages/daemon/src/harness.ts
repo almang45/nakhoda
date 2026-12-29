@@ -62,6 +62,7 @@ import {
   type WorkspaceWorktree,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
+  LEAD_SLUG,
   ORCHESTRATOR_SLUG,
   parseOrchestratorCommand,
 } from "@nakhoda/shared";
@@ -568,6 +569,7 @@ export class NakhodaHarness {
       jobs: () => this.store.getState().jobs,
       workspaces: () => this.store.getState().workspaces,
       orchestratorId: () => this.orchestrator()?.id,
+      isLead: (ws) => this.isLead(ws),
       isRunning: (ws) => this.isRunning(ws),
       approve: (jobId) => this.reviewJob(jobId, "approve"),
       close: (id, how) => this.removeWorkspace(id, how),
@@ -2176,7 +2178,7 @@ export class NakhodaHarness {
     const wayOut = opts.adopted ? (allowed: string) => `give that space the session's folder, or one above it, first: nakhoda space edit "${allowed}" --folder <dir>` : undefined;
     this.assertEngineAllowed(this.engineRefusal(engine, space?.id, { moveId, wayOut }), { jobId: opts.jobId, scheduleId: opts.scheduleId });
     let cwd = opts.cwd || os.homedir();
-    const defaultBackend = parent ? this.childBackend(engine) : "chat";
+    const defaultBackend = this.isLead(opts) || (parent && this.store.getState().settings.childrenBackend === "tmux") ? this.terminalBackend(engine) : "chat";
     const backend: RuntimeBackend = opts.backend || (adapterFor(engine).agent ? defaultBackend : "tmux");
     const name =
       opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
@@ -2606,10 +2608,18 @@ export class NakhodaHarness {
     });
   }
 
-  /** Crew jobs and child agents that name no backend; tmux needs Claude's hooks to notice the end of a turn. */
-  private childBackend(engine: AgentEngine): RuntimeBackend {
-    const tmux = this.store.getState().settings.childrenBackend === "tmux";
-    return tmux && isClaudeEngine(engine) && this.agentStatus.claudeSettingsPath !== null ? "tmux" : "chat";
+  /** tmux where it can be told that a turn ended, which needs Claude's hooks; else chat. */
+  private terminalBackend(engine: AgentEngine): RuntimeBackend {
+    return isClaudeEngine(engine) && this.agentStatus.claudeSettingsPath !== null ? "tmux" : "chat";
+  }
+
+  /** The role an agent works by: its own, else that of its crew member. */
+  private roleSlug(ws: Pick<Workspace, "templateSlug" | "crewId">): string | undefined {
+    return ws.templateSlug ?? this.crewMember(ws.crewId ?? "")?.templateSlug;
+  }
+
+  private isLead(ws: Pick<Workspace, "templateSlug" | "crewId">): boolean {
+    return this.roleSlug(ws) === LEAD_SLUG;
   }
 
   /** The job this workspace is running now; a retried job's earlier workspace keeps its jobId but no longer counts. */
@@ -3945,7 +3955,7 @@ export class NakhodaHarness {
     brief?: string
   ): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
-    const slug = ws.templateSlug ?? member?.templateSlug;
+    const slug = this.roleSlug(ws);
     const optional = async <T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> => {
       try {
         return await read();
@@ -4569,7 +4579,7 @@ export class NakhodaHarness {
       return this.createWorkspace({
         name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
-        backend: this.childBackend(engine),
+        backend: "chat",
         cwd: session?.cwd ?? job.cwd,
         crewId: member.id,
         jobId: job.id,

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { CrewJob, Workspace } from "@nakhoda/shared";
 import { normalizeSettings, parseSettingsPatch } from "../src/settings.js";
+import { jobsOnTmux } from "./jobRuntime.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -45,12 +46,13 @@ describe("childrenBackend setting", () => {
   });
 });
 
-describe("children on tmux", () => {
+describe("children on tmux, and jobs still open there", () => {
   let dir: string;
   let transcript: string;
   let harness: InstanceType<typeof NakhodaHarness>;
   let hooksPath: MockInstance<() => string | null>;
   let clock: number;
+  let newJobsOnChat: () => void;
 
   const chat = () => harness.chat as unknown as MockChatRunner;
   const tmux = () => vi.mocked(harness.tmux);
@@ -85,6 +87,7 @@ describe("children on tmux", () => {
     harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
     harness.store.getState().settings.childrenBackend = "tmux";
+    newJobsOnChat = jobsOnTmux(harness);
     hooksPath = vi.spyOn(harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
   });
 
@@ -97,14 +100,49 @@ describe("children on tmux", () => {
   });
 
   describe("backend selection", () => {
-    it("runs crew jobs and children on the configured backend, and roots on chat", async () => {
+    // As it is outside of these tests, where no new job opens on tmux.
+    beforeEach(() => newJobsOnChat());
+
+    const setting = (backend: "chat" | "tmux") => (harness.store.getState().settings.childrenBackend = backend);
+    const lead = (opts: object = {}) => harness.createWorkspace({ templateSlug: "lead", cwd: dir, ...opts });
+
+    it("runs children on the configured backend, and roots and crew jobs on chat", async () => {
       const root = await harness.createWorkspace({ engine: "claude", cwd: dir });
       expect(root.backend).toBe("chat");
-      expect((await start()).ws.backend).toBe("tmux");
-      expect((await harness.createWorkspace({ engine: "claude", cwd: dir, parent: root.id })).backend).toBe("tmux");
-      harness.store.getState().settings.childrenBackend = "chat";
-      expect((await start()).ws.backend).toBe("chat");
-      expect((await harness.createWorkspace({ engine: "claude", cwd: dir, parent: root.id })).backend).toBe("chat");
+      for (const backend of ["tmux", "chat"] as const) {
+        setting(backend);
+        expect((await start(root.id)).ws.backend).toBe("chat");
+        expect((await harness.createWorkspace({ engine: "claude", cwd: dir, parent: root.id })).backend).toBe(backend);
+      }
+    });
+
+    it("opens a Lead on tmux with Remote Control, and its jobs on chat without, on default settings", async () => {
+      harness.store.getState().settings = normalizeSettings({});
+      const root = await boss();
+      const ws = await lead({ parent: root.id });
+      expect(ws).toMatchObject({ backend: "tmux", parentId: root.id });
+      expect(tmux().createSession.mock.calls[0][0].command.join(" ")).toContain("--remote-control=");
+      const { ws: job } = await start(ws.id);
+      expect(job).toMatchObject({ backend: "chat", parentId: ws.id });
+      expect(tmux().createSession).toHaveBeenCalledTimes(1);
+      expect((await lead()).backend).toBe("tmux");
+    });
+
+    it("opens a Lead on chat when that is asked for, and where no turn end would be reported", async () => {
+      expect((await lead({ backend: "chat" })).backend).toBe("chat");
+      expect((await lead({ engine: "agy" })).backend).toBe("chat");
+      hooksPath.mockReturnValue(null);
+      expect((await lead()).backend).toBe("chat");
+    });
+
+    it("takes the Lead role from the crew member too, but not over another role or for its jobs", async () => {
+      setting("chat");
+      const { id: crewId } = await harness.hireCrew({ name: "Lea", role: "Lead", engine: "claude", templateSlug: "lead" });
+      expect((await harness.createWorkspace({ crewId, cwd: dir })).backend).toBe("tmux");
+      expect((await harness.createWorkspace({ crewId, engine: "claude", cwd: dir })).backend).toBe("tmux");
+      expect((await harness.createWorkspace({ crewId, templateSlug: "reviewer", cwd: dir })).backend).toBe("chat");
+      const job = await harness.addJob({ title: "T", instructions: "Do it", crewId, cwd: dir });
+      expect(harness.findWorkspace(job.workspaceId!)?.backend).toBe("chat");
     });
 
     it("lets an explicit backend win, and leaves other engines alone", async () => {
@@ -115,10 +153,34 @@ describe("children on tmux", () => {
       expect((await child({ engine: "shell" })).backend).toBe("tmux");
     });
 
-    it("stays on chat without hooks, since nothing would report the end of a job", async () => {
+    it("stays on chat without hooks, since nothing would report the end of a turn", async () => {
+      const root = await boss();
       hooksPath.mockReturnValue(null);
-      expect((await start()).ws.backend).toBe("chat");
+      expect((await harness.createWorkspace({ engine: "claude", cwd: dir, parent: root.id })).backend).toBe("chat");
     });
+  });
+
+  it("sends a job back to its open terminal, and goes on as a chat once that was closed", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+    await fs.mkdir(path.join(dir, "projects", "p"), { recursive: true });
+    transcript = path.join(dir, "projects", "p", `${SESSION}.jsonl`);
+    const request = harness.requests.create({ title: "r" }).id;
+    const job = await harness.addJob({ title: "T", instructions: "Do it", crewId: "crew-concierge", cwd: dir, request });
+    const ws = harness.findWorkspace(job.workspaceId!)!;
+    newJobsOnChat();
+    await stop(ws, "first");
+    await vi.waitFor(() => expect(job.status).toBe("review"));
+
+    await harness.reviewJob(job.id, "send_back", "redo");
+    expect(job).toMatchObject({ status: "in_progress", workspaceId: ws.id });
+    expect(tmux().sendText.mock.lastCall?.[0]).toBe(ws.externalRef);
+    expect(chat().turns).toHaveLength(0);
+    await stop(ws, "second");
+    await vi.waitFor(() => expect(job).toMatchObject({ status: "review", resultSummary: "second" }));
+
+    await harness.removeWorkspace(ws.id);
+    await harness.reviewJob(job.id, "send_back", "once more");
+    expect(harness.findWorkspace(job.workspaceId!)).toMatchObject({ backend: "chat", sessionId: SESSION });
   });
 
   it("starts Claude on the job prompt instead of typing it", async () => {

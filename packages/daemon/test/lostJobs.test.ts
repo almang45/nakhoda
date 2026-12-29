@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, Workspace } from "@nakhoda/shared";
 import { NOTE_DEBOUNCE_MS } from "../src/hierarchy.js";
+import { jobsOnTmux } from "./jobRuntime.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -40,6 +41,7 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
   const boot = async (): Promise<void> => {
     harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
+    if (backend === "tmux") jobsOnTmux(harness);
     vi.spyOn(harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
   };
   const hook = (ws: Workspace, event: string, payload: Record<string, unknown> = {}) =>
@@ -75,7 +77,6 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     await fs.mkdir(projects, { recursive: true });
     await fs.writeFile(path.join(projects, `${SESSION}.jsonl`), "{}\n");
     await boot();
-    state().settings.childrenBackend = backend;
   });
 
   afterEach(async () => {

@@ -135,7 +135,7 @@ node packages/cli/dist/index.js schedule pause|resume|run <id|name>
 
 ### The Orchestrator
 
-One workspace can be pinned as the **Orchestrator**, the single entry point for work. It routes: it makes requests, hands jobs to the crew and reports back (role template `orchestrator`).
+One workspace can be pinned as the **Orchestrator**, the single entry point for work. It routes: it makes requests, opens one **Lead** for each and reports back (role template `orchestrator`). The Lead (role template `lead`) hands jobs to the crew and runs the review rounds.
 
 ```bash
 nakhoda new --template orchestrator --no-parent --name orchestrator   # pinned at once when none is pinned yet
@@ -146,7 +146,13 @@ nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew m
 - In the web UI, right-click a workspace and choose **Make this the Orchestrator**, or run **Pin or unpin this workspace as the Orchestrator** from the command palette (action `workspace.orchestrator`, no default chord) for the focused one. It stays at the top of the sidebar with its children, above the space sections; a single-space view shows it only when it is in that space. Launching the **Orchestrator** template from the form pins it too.
 - The pin is the setting `orchestrator.workspaceId` (`PATCH /api/settings` with `{"orchestrator": {"workspaceId": "ws-…"}}`, or `null` to unpin). It survives restarts and ends when the workspace is closed.
 - Closing the pinned Orchestrator asks first and says what it costs: the pin, every agent under it that closes with it (and how many are running) and its open requests. `nakhoda kill` refuses it without `--force`, and `DELETE /api/workspaces/<id>` answers 409 (`orchestrator_pinned`) without `?force=1`. Every other workspace closes at once.
-- It never closes work you have not seen. When a job of a request changed files, the Orchestrator stops after a clean review and tells you what changed and where. The jobs stay in review, so the request waits in **Needs you** until you approve it on the **Requests** page, or tell the Orchestrator to. A request that changed nothing, such as research or a review, it approves and closes itself. After three review rounds without a clean result it leaves the decision to you. These rules are in the role template, so an `orchestrator.md` you changed has them only after you [take the new version](#role-templates-memory--transcripts).
+- It never closes work you have not seen. When a job of a request changed files, the Lead stops after a clean review, and the Orchestrator tells you what changed and where. The jobs stay in review, so the request waits in **Needs you** until you approve it on the **Requests** page, or tell the Orchestrator to pass your approval on. A request that changed nothing, such as research or a review, the Lead approves and closes itself. These rules are in the role templates, so an `orchestrator.md` you changed has them only after you [take the new version](#role-templates-memory--transcripts).
+- **The Lead** leads one request: `nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --request <id> "<brief>"`. It opens in the space of the Orchestrator unless `--space` names another. You can write to it directly. A change goes through these steps, unless its brief says otherwise:
+  1. The implementer works in its own worktree, with local commits and no push.
+  2. The reviewer reviews the local branch, at most twice. A small change (docs, a version, one config line) skips this step.
+  3. The implementer fixes what is left, pushes and opens a PR, if the brief allows that.
+  4. Once CI is green, a crew member with the role `pr-reviewer` reviews the PR, at most twice. There is no built-in role of that name; without one the reviewer does it.
+  5. The Lead reports. It stops earlier when a finding of medium severity or higher is still open after the last review. A merge always waits for you.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
 - **A crew member as the Orchestrator** (`orchestrator start --crew <id>`, `POST /api/crew/<id>/orchestrator {space?, replace?}`): a member with the role template `orchestrator` (in the web UI: **Open as Orchestrator** on its card) opens as a pinned chat of its own, without a job, in its default folder and with its personality, memory, skills, environment and tool limits. Its turns count for the member.
@@ -353,7 +359,7 @@ Role instructions…
 
 The frontmatter is a strict YAML subset (scalars, quoted strings, `[flow, lists]`, `- block` lists, `{flow: maps}`); unknown keys are rejected. CRUD: `GET/POST /api/templates`, `GET/PUT/DELETE /api/templates/<slug>`. Templates can also be created, edited and deleted from the Memory view. Crew members are edited or removed from their card (`PATCH/DELETE /api/crew/<id>`; removal is refused while a job is open or a schedule targets the member, and the memory file is kept). Launch with `nakhoda new --template <slug>` (or the template picker in the UI) or hire crew from a template (crew accept `claude`, `claude:<profile>` and `agy`; a `shell` template is for workspaces only); crew cards show the role's skills, which are named in the agent's context (Claude discovers the skills itself).
 
-**Built-in templates** (`reviewer`, `implementer`, `researcher`, `orchestrator`) get new texts with new versions of Nakhoda. A file you never changed is updated by itself at the next start; a deleted one stays deleted, and an older built-in text you put back stays too, once you have the newer version, took it or dismissed its notice. While the notice is open, putting back the text you had before your change counts as unchanged, and the next start updates it. A file you changed, or made read-only, is never overwritten: the Memory view and `nakhoda template list` say that a newer built-in version exists.
+**Built-in templates** (`reviewer`, `implementer`, `researcher`, `lead`, `orchestrator`) get new texts with new versions of Nakhoda. A role added since your folder was made is put there once, unless you have a file of that name. A file you never changed is updated by itself at the next start; a deleted one stays deleted, and an older built-in text you put back stays too, once you have the newer version, took it or dismissed its notice. While the notice is open, putting back the text you had before your change counts as unchanged, and the next start updates it. A file you changed, or made read-only, is never overwritten: the Memory view and `nakhoda template list` say that a newer built-in version exists.
 
 ```bash
 nakhoda template diff reviewer      # from your file to the built-in version
@@ -577,15 +583,20 @@ notification through the Notification API / Tauri when the window is not focused
 `nakhoda explain <target>` and `GET /api/workspaces/:id/explain` show the status, the hook event or
 screen rule that set it, and when.
 
-### Crew jobs and child agents: chat or tmux
+### Child agents: chat or tmux
 
-`childrenBackend` (Settings page, or `PATCH /api/settings {"childrenBackend":"tmux"}`) picks where crew jobs and
+`childrenBackend` (Settings page, or `PATCH /api/settings {"childrenBackend":"tmux"}`) picks where
 `nakhoda new` children run when no `--backend` is given: `chat` (default) or `tmux`. It applies to Claude engines
-while hooks are on; `agy` stays on chat and `shell` on tmux.
+while hooks are on; `agy` stays on chat and `shell` on tmux. Two kinds do not follow it:
 
-A tmux job ends like a chat one: `Stop` moves it to review with Claude's last message as the result and reports it to
+- **Crew jobs** always run on chat. A job session that an earlier version opened on tmux keeps running there and still
+  takes rounds; once it is closed, the next round resumes it as a chat.
+- **A Lead** (role template `lead`, its own or that of its crew member) opens on tmux, also without a parent, under the
+  same conditions: a Claude engine and hooks on. `--backend chat` opens it as a chat.
+
+A job that is still on tmux ends like a chat one: `Stop` moves it to review with Claude's last message as the result and reports it to
 the parent; an API error, an interrupt from Nakhoda, a closed session or an exited agent fails it. Tokens come from
-Claude's own transcript and match the chat path. Differences from chat:
+Claude's own transcript and match the chat path. Differences between tmux and chat:
 
 - Cost is estimated from the price table (chat stores the cost Claude reports).
 - A permission prompt waits in the terminal and marks the child `blocked`, instead of being denied at once.

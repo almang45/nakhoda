@@ -62,9 +62,9 @@ describe("SettingsView", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Folder to register").value).toBe("/x");
   });
 
-  it("switches the backend of crew jobs and child agents", async () => {
+  it("switches the backend of child agents", async () => {
     render(<SettingsView ops={null} />);
-    const select = await screen.findByLabelText<HTMLSelectElement>("Backend for crew jobs and child agents");
+    const select = await screen.findByLabelText<HTMLSelectElement>("Backend for child agents");
     expect(select.value).toBe("chat");
     fireEvent.change(select, { target: { value: "tmux" } });
     await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ childrenBackend: "tmux" }));

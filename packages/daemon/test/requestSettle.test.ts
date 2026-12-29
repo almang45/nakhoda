@@ -465,6 +465,21 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect((await send("again")).body.error).toMatch(/no running Orchestrator/);
   });
 
+  it("send back names the open Lead of the request, and the jobs to one that leads it itself", async () => {
+    const hint = async (): Promise<string> => {
+      await api(`/api/requests/${request.id}/send-back`, { message: "Rename it" });
+      await vi.waitFor(() => expect(turnsOf(lead).at(-1)?.prompt).toContain("Rename it"));
+      const { prompt } = turnsOf(lead).at(-1)!;
+      finish(lead);
+      return prompt;
+    };
+    expect(await hint()).toMatch(/No Lead is open[^]*open one for it; else [^]*job send-back/);
+    const open = await harness().createWorkspace({ templateSlug: "lead", name: "Lead: Login", backend: "chat", cwd: repo, request: request.id, parent: lead.id });
+    expect(await hint()).toContain(`Lead: Login, when that is done or idle: nakhoda send ${open.id} `);
+    lead.templateSlug = "lead";
+    expect(await hint()).toMatch(/Route this to the right job with: nakhoda job send-back/);
+  });
+
   it("send back reaches an Orchestrator the user stopped, whose agents' notes stay held", async () => {
     const send = async (message: string) => (await api<{ queued: boolean }>(`/api/requests/${request.id}/send-back`, { message })).body;
     const note = (text: string) => harness().hierarchy.tell(lead.id, text, "a", { kind: "report", head: 0 });

@@ -20,7 +20,7 @@ export interface AgentContextInput {
   crewMemory?: string;
   /** Sub-agent instructions (`nakhoda report`, `wait --children`) from the agent hierarchy. */
   hierarchyNote?: string;
-  /** For the Orchestrator only: where the jobs it hands out open. */
+  /** For the Orchestrator only: where the Leads and jobs it starts open. */
   spaces?: Pick<Space, "name" | "folder">[];
   /** Repo brief from the project map (Claude agents only); stable per repo so the prompt cache is reused. */
   projectBrief?: string;
@@ -31,7 +31,8 @@ function spacesNote(spaces: Pick<Space, "name" | "folder">[]): string {
   const list = spaces.map((s) => `- ${s.name}: ${s.folder ?? "no folder"}`);
   return [
     "Spaces and their folders. A job opens in the space whose folder holds the job's folder (the deepest one), else in yours; `--space <name>` names another, `--space none` none. " +
-      "Give each job its repo with `nakhoda job add … --cwd <dir>`. Ask the user when the repo or the space is not clear.",
+      "An agent from `nakhoda new`, such as a Lead, opens in yours whatever its folder: name the space of its repo with `--space <name>`. " +
+      "Give each job or Lead its repo with `--cwd <dir>`. Ask the user when the repo or the space is not clear.",
     // A terminal session keeps the list it started with.
     "They may have changed since: run `nakhoda space` for the current list.",
     ...list,
@@ -53,7 +54,7 @@ export function assembleAgentContext(input: AgentContextInput): string {
     `You are running inside Nakhoda Harness (workspace "${input.workspace.name}", id "${input.workspace.id}"). ` +
       "You can orchestrate other agents with the `nakhoda` CLI: list, new, send (add --wait to block for the reply), " +
       "read, interrupt, kill, notify, adopt, report, wait, crew, job add, job start, job send-back, job approve, job rm, job prune, request new/ls/show/done/cancel/link, ops, search (past transcripts), template list. " +
-      "Follow-up work on a crew job (re-review, fixes) goes to its existing session: `nakhoda job send-back <job-id> <feedback>`, or " +
+      "If your role hands out crew jobs: follow-up work on one (re-review, fixes) goes to its existing session: `nakhoda job send-back <job-id> <feedback>`, or " +
       "`job add --request <id>` for the same crew member, which becomes that job's next round. Without `--request`, `job add` is only for new work: " +
       "when the crew member already has a job in the open request it is refused; run `nakhoda request new` first for other work.",
     "Persistent memory: record durable shared facts with `nakhoda memory append MEMORY \"<fact>\"` and facts " +

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { ORCHESTRATOR_SLUG } from "@nakhoda/shared";
+import { LEAD_SLUG, ORCHESTRATOR_SLUG } from "@nakhoda/shared";
 import type {
   ClosedWorkspace,
   CrewMember,
@@ -262,6 +262,7 @@ export function App() {
   const [pickedBackend, setPickedBackend] = useState<RuntimeBackend>("tmux");
   // The Orchestrator is a chat unless picked otherwise; its commands and cards do not exist in a terminal.
   const [orchestratorBackend, setOrchestratorBackend] = useState<RuntimeBackend>("chat");
+  const [leadBackend, setLeadBackend] = useState<RuntimeBackend>("tmux");
   const [newCwd, setNewCwd] = useState("");
   const [newPrompt, setNewPrompt] = useState("");
   const [newWorktree, setNewWorktree] = useState(false);
@@ -269,9 +270,13 @@ export function App() {
   // One guard for every launcher, held here so it survives a launcher unmounting mid-launch.
   const launches = useInFlight();
   const [newTemplate, setNewTemplate] = useState("");
-  // Each keeps its own pick, so a look at the Orchestrator role does not change the backend of the others.
+  // Each keeps its own pick, so a look at the Orchestrator or Lead role does not change the backend of the others.
+  const backendPicks = {
+    [ORCHESTRATOR_SLUG]: [orchestratorBackend, setOrchestratorBackend],
+    [LEAD_SLUG]: [leadBackend, setLeadBackend],
+  } as const;
   const [newBackend, setNewBackend] =
-    newTemplate === ORCHESTRATOR_SLUG ? [orchestratorBackend, setOrchestratorBackend] : [pickedBackend, setPickedBackend];
+    newTemplate === ORCHESTRATOR_SLUG || newTemplate === LEAD_SLUG ? backendPicks[newTemplate] : ([pickedBackend, setPickedBackend] as const);
   const [pickedSpace, setNewSpace] = useState("");
   const newSpace = knownSpace(spaces, pickedSpace);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);

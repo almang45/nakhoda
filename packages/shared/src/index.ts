@@ -87,6 +87,8 @@ export interface ChildNote {
 
 /** Role template of the pinned Orchestrator (`settings.orchestrator`). */
 export const ORCHESTRATOR_SLUG = "orchestrator";
+/** Role template of an agent that leads one request; it opens in a terminal unless told otherwise. */
+export const LEAD_SLUG = "lead";
 
 interface CommandInfo {
   name: string;
@@ -612,7 +614,7 @@ export interface NakhodaSettings {
   projectMap: boolean;
   /** Project brief injected into every Claude agent's context (needs `projectMap`). */
   projectBrief: boolean;
-  /** Backend of crew jobs and child agents on a Claude engine when none is asked for; other engines are unaffected. */
+  /** Backend of child agents on a Claude engine when none is asked for; crew jobs, Leads and other engines are unaffected. */
   childrenBackend: RuntimeBackend;
   /** Claude children on tmux start with Remote Control, so the Claude apps can reach them (their transcript then goes to Anthropic). */
   childrenRemoteControl: boolean;

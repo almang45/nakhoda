@@ -59,6 +59,7 @@ export interface SettleHost {
   jobs(): CrewJob[];
   workspaces(): Workspace[];
   orchestratorId(): string | undefined;
+  isLead(ws: Workspace): boolean;
   /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
   approve(jobId: string): Promise<CrewJob>;
@@ -167,11 +168,18 @@ export class RequestSettler {
     if (!text) throw new ValidationError("message is required to send a request back");
     const orchestrator = this.liveOrchestrator(request);
     if (!orchestrator) throw new ValidationError(`Request ${id} has no running Orchestrator; send its jobs back one by one`);
-    const note =
-      `Sent back: request ${request.title} (${id})\n\n${text}\n\n` +
-      'Route this to the right job with: nakhoda job send-back <job-id> "<feedback>"';
+    const note = `Sent back: request ${request.title} (${id})\n\n${text}\n\n${this.routeHint(id, orchestrator)}`;
     if (note.length > MAX_REPORT_CHARS) throw new ValidationError(`message is too long (max about ${MAX_REPORT_CHARS} characters)`);
     return { queued: await this.host.tell(orchestrator.id, note, "user", DECISION_NOTE, true) };
+  }
+
+  /** An Orchestrator can have a role text from before there were Leads, and a request can have none. */
+  private routeHint(id: string, receiver: Workspace): string {
+    const toJob = 'nakhoda job send-back <job-id> "<feedback>"';
+    if (this.host.isLead(receiver)) return `Route this to the right job with: ${toJob}`;
+    const lead = this.host.workspaces().find((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w));
+    if (lead) return `Pass this on to its Lead, ${workspaceLabel(lead)}, when that is done or idle: nakhoda send ${lead.id} "<feedback>"`;
+    return `No Lead is open for this request. If your role works through Leads, open one for it; else route this to the right job with: ${toJob}`;
   }
 
   private settleable(id: string, decision?: SettleDecision): WorkRequest {
