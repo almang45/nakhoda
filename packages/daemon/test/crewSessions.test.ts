@@ -414,6 +414,23 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     await expect(rt.harness.startWaitingJob(j.id)).rejects.toThrow(/nothing waiting/);
   });
 
+  it.each(["never ran", "failed"])("a job that %s belongs to the agent that starts it, not to its closed parent", async (how) => {
+    const next = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "next", cwd: rt.dir });
+    const old = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "old", cwd: rt.dir });
+    const j = await add({ parent: old.id, autoStart: how === "failed" });
+    if (how === "failed") await fail(j);
+    await rt.harness.removeWorkspace(old.id);
+    await rt.harness.startWaitingJob(j.id, false, next.id);
+    expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
+    expect(wsOf(j).parentId).toBe(next.id);
+    // A start by the user, or from the job's own workspace, leaves the parent as it is.
+    for (const from of [undefined, j.workspaceId]) {
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id, false, from);
+      expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
+    }
+  });
+
   it("closing a workspace leaves a worktree that a new round already claimed", async () => {
     const repo = await repoAt("repo");
     const j = await add({ cwd: repo, worktree: true });

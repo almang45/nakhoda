@@ -25,7 +25,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   if (argv[0] !== "job") return false;
   if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io, fromWorkspace);
   if (argv[1] === "approve") return approveJob(argv.slice(2), call, io, fromWorkspace);
-  if (argv[1] === "start") return startJob(argv.slice(2), call, io);
+  if (argv[1] === "start") return startJob(argv.slice(2), call, io, fromWorkspace);
   if (argv[1] === "rm") return archiveJobs(argv.slice(2), call, io);
   if (argv[1] === "prune") return pruneJobs(argv.slice(2), call, io);
   if (argv[1] !== "add") return false;
@@ -115,7 +115,7 @@ async function approveJob(args: string[], call: SocketCall, io: CommandIo, fromW
   return true;
 }
 
-async function startJob(args: string[], call: SocketCall, io: CommandIo): Promise<boolean> {
+async function startJob(args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<boolean> {
   if (wantsUsage(args)) {
     io.log(START_USAGE);
     return true;
@@ -124,7 +124,7 @@ async function startJob(args: string[], call: SocketCall, io: CommandIo): Promis
   const ids = args.filter((a) => a !== "--fresh");
   const [jobId] = ids;
   if (ids.length !== 1 || !jobId.trim() || jobId.startsWith("-")) throw new Error(`job start needs one <job-id>\n${START_USAGE}`);
-  io.log(JSON.stringify(await call("job.start", { jobId, ...(fresh ? { fresh } : {}) }), null, 2));
+  io.log(JSON.stringify(await call("job.start", { jobId, ...(fresh ? { fresh } : {}), ...(fromWorkspace ? { fromWorkspace } : {}) }), null, 2));
   return true;
 }
 

@@ -17,8 +17,11 @@ import { groupJobs, isOpenRequest, requestIdOf, totalUsage, type RequestGroup } 
 export const INTERRUPTED = "Interrupted before completion.";
 export const START_FAILED = "Could not start:";
 
-/** Finished review rounds after which a job that is still not approved is the user's to look at. */
-export const MAX_REVIEW_ROUNDS = 3;
+/**
+ * Finished review rounds after which a job that is still not approved is the user's to look at. The Lead's flow has up to
+ * four in one job: 2 of the branch and 2 of the PR, when the crew has no pr-reviewer.
+ */
+export const MAX_REVIEW_ROUNDS = 5;
 const MAX_TEXT_CHARS = 200;
 
 export interface LaneState {

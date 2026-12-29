@@ -473,9 +473,11 @@ describe("settling a request", { timeout: 30_000 }, () => {
       finish(lead);
       return prompt;
     };
-    expect(await hint()).toMatch(/No Lead is open[^]*open one for it; else [^]*job send-back/);
+    expect(await hint()).toMatch(/No Lead that can take a message is open[^]*open one for it; else [^]*job send-back/);
     const open = await harness().createWorkspace({ templateSlug: "lead", name: "Lead: Login", backend: "chat", cwd: repo, request: request.id, parent: lead.id });
     expect(await hint()).toContain(`Lead: Login, when that is done or idle: nakhoda send ${open.id} `);
+    vi.spyOn(harness().hierarchy, "sessionLost").mockImplementation((w) => w.id === open.id);
+    expect(await hint()).toMatch(/No Lead that can take a message is open/);
     lead.templateSlug = "lead";
     expect(await hint()).toMatch(/Route this to the right job with: nakhoda job send-back/);
   });

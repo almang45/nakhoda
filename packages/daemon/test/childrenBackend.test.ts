@@ -99,6 +99,60 @@ describe("children on tmux, and jobs still open there", () => {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
+  describe("a Lead whose session is gone", () => {
+    beforeEach(() => newJobsOnChat());
+
+    const received = (ws: Workspace) => ws.messages.filter((m) => m.role === "user").map((m) => m.content);
+    const open = async () => {
+      const root = await boss();
+      return { root, ws: await harness.createWorkspace({ templateSlug: "lead", name: "Lead: T", cwd: dir, parent: root.id }) };
+    };
+    /** A new daemon on the saved state, after a reboot: tmux has no sessions. */
+    const reboot = async () => {
+      await harness.store.flush();
+      harness.stop();
+      harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+      tmux().sessionGone.mockResolvedValue(true);
+      await harness.init();
+    };
+
+    /** Long enough for a note that should not come. */
+    const quiet = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+    it.each(["done", "idle"] as const)("is reported to its parent once after a reboot, also when it was %s", async (status) => {
+      const { root, ws } = await open();
+      // Claude's last hook as the machine went down leaves "idle".
+      Object.assign(ws, { status, activity: "Session ended", statusSource: { kind: "hook", event: "SessionEnd", at: 1 } });
+      const note = "[from Lead: T] status: exited · session ended";
+      await reboot();
+      await vi.waitFor(() => expect(received(harness.findWorkspace(root.id)!)).toEqual([note]));
+      await reboot();
+      await quiet();
+      expect(received(harness.findWorkspace(root.id)!)).toEqual([note]);
+    });
+
+    it("is not reported when tmux only did not answer", async () => {
+      const { root } = await open();
+      await harness.store.flush();
+      harness.stop();
+      harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+      await harness.init();
+      await quiet();
+      expect(received(harness.findWorkspace(root.id)!)).toEqual([]);
+    });
+
+    it.each(["known to be gone", "not noticed yet"])("has the result of its job sent to its parent (%s)", async (when) => {
+      const { root, ws } = await open();
+      const { job, ws: worker } = await start(ws.id);
+      if (when === "known to be gone") vi.spyOn(harness.hierarchy, "sessionLost").mockImplementation((w) => w.id === ws.id);
+      else tmux().sendText.mockRejectedValue(new Error("can't find session"));
+      ws.status = "done";
+      chat().turns.findLast((t) => t.workspace.id === worker.id)!.cb.onComplete("All built");
+      await vi.waitFor(() => expect(received(root)).toHaveLength(1));
+      expect(received(root)[0]).toMatch(new RegExp(`Job ready for review: T \\(${job.id}\\)\\n\\nIts Lead, Lead: T \\(${ws.id}\\), could not be reached\\.\\n\\nAll built$`));
+    });
+  });
+
   describe("backend selection", () => {
     // As it is outside of these tests, where no new job opens on tmux.
     beforeEach(() => newJobsOnChat());

@@ -180,6 +180,9 @@ describe("runJobCommand", () => {
     const fresh = run(["job", "start", "job-1", "--fresh"]);
     await fresh.done;
     expect(fresh.call).toHaveBeenCalledWith("job.start", { jobId: "job-1", fresh: true });
+    const byAgent = run(["job", "start", "job-1"], "ws-lead");
+    await byAgent.done;
+    expect(byAgent.call).toHaveBeenCalledWith("job.start", { jobId: "job-1", fromWorkspace: "ws-lead" });
     for (const argv of [["job", "start"], ["job", "start", "--fresh"], ["job", "start", "--now"], ["job", "start", "a", "b"]]) {
       const bad = run(argv);
       await expect(bad.done).rejects.toThrow(/needs one <job-id>/);

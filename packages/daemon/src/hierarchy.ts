@@ -493,7 +493,7 @@ export class AgentHierarchy {
     this.endParentTurn(this.parentTurns.get(id), "exited");
   }
 
-  private noteExited(ws: Workspace, reason: string): void {
+  noteExited(ws: Workspace, reason: string): void {
     this.cancelPendingNote(ws.id);
     this.parentTurnExited(ws.id);
     this.sendAutomaticNote(ws, "exited", reason);
@@ -671,6 +671,11 @@ export class AgentHierarchy {
   /** The session exists now, so the next poll that misses it is an exit rather than a first observation. */
   markSessionStarted(id: string): void {
     this.liveness.set(id, true);
+  }
+
+  /** The last look at tmux did not find its session, so nothing can be sent there. */
+  sessionLost(ws: Workspace): boolean {
+    return ws.backend === "tmux" && this.liveness.get(ws.id) === false;
   }
 
   /** The agent is gone although its pane lives on as a shell. */

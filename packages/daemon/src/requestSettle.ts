@@ -60,6 +60,8 @@ export interface SettleHost {
   workspaces(): Workspace[];
   orchestratorId(): string | undefined;
   isLead(ws: Workspace): boolean;
+  /** Its terminal session is gone, so it can take no message. */
+  sessionLost(ws: Workspace): boolean;
   /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
   approve(jobId: string): Promise<CrewJob>;
@@ -177,9 +179,16 @@ export class RequestSettler {
   private routeHint(id: string, receiver: Workspace): string {
     const toJob = 'nakhoda job send-back <job-id> "<feedback>"';
     if (this.host.isLead(receiver)) return `Route this to the right job with: ${toJob}`;
-    const lead = this.host.workspaces().find((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w));
-    if (lead) return `Pass this on to its Lead, ${workspaceLabel(lead)}, when that is done or idle: nakhoda send ${lead.id} "<feedback>"`;
-    return `No Lead is open for this request. If your role works through Leads, open one for it; else route this to the right job with: ${toJob}`;
+    const lead = this.host
+      .workspaces()
+      .find((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w) && !this.host.sessionLost(w));
+    if (lead) {
+      return (
+        `Pass this on to its Lead, ${workspaceLabel(lead)}, when that is done or idle: nakhoda send ${lead.id} "<feedback>". ` +
+        'While it works, keep this and send it on its note "status: done".'
+      );
+    }
+    return `No Lead that can take a message is open for this request. If your role works through Leads, open one for it; else route this to the right job with: ${toJob}`;
   }
 
   private settleable(id: string, decision?: SettleDecision): WorkRequest {
