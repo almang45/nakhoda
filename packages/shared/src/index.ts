@@ -234,6 +234,10 @@ export interface CrewMember {
   name: string;
   role: string;
   avatarColor: string;
+  /** Picture file in `<data dir>/avatars/`, served by GET /api/crew/:id/avatar; absent = the initial on `avatarColor`. */
+  avatar?: string;
+  /** Changes with the picture, whose file name does not. */
+  avatarVersion?: string;
   /** Always engines[0] when `engines` is set, for clients that predate it. */
   engine: AgentEngine;
   /** Ordered allowlist of engines (order = preference); absent on legacy members, which mean [engine]. */

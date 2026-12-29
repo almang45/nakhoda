@@ -92,11 +92,11 @@ export function getWsBase(): string {
   return `${proto}://${window.location.host}`;
 }
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+async function send(url: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(`${getApiBase()}${url}`, {
     ...init,
     headers: {
-      "Content-Type": "application/json",
+      "Content-Type": init?.body instanceof Blob ? "application/octet-stream" : "application/json",
       ...authHeaders(),
     },
   });
@@ -109,7 +109,20 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     const { error, code } = body as { error?: string; code?: string };
     throw Object.assign(new Error(error || res.statusText), { code });
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  return (await send(url, init)).json() as Promise<T>;
+}
+
+function dataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error("The picture could not be read"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 export const api = {
@@ -262,6 +275,13 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(patch),
     }),
+
+  /** As a data: URL: an <img> cannot send the token, and the daemon's CSP allows no blob: images. */
+  getCrewAvatar: async (id: string) => dataUrl(await (await send(`/api/crew/${encodeURIComponent(id)}/avatar`)).blob()),
+
+  /** Null removes the picture. */
+  setCrewAvatar: (id: string, picture: File | null) =>
+    req<CrewMember>(`/api/crew/${encodeURIComponent(id)}/avatar`, picture ? { method: "PUT", body: picture } : { method: "DELETE" }),
 
   removeCrew: (id: string) =>
     req<{ ok: boolean }>(`/api/crew/${encodeURIComponent(id)}`, { method: "DELETE" }),

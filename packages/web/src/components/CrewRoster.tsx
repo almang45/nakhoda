@@ -3,6 +3,7 @@ import { useEscape } from "../escape";
 import { ORCHESTRATOR_SLUG, type AgentEngine, type CrewMember, type NakhodaSettings, type RoleTemplate, type ScheduledPrompt, type Space } from "@nakhoda/shared";
 import { Bot, FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
+import { CrewAvatar } from "./CrewAvatar";
 import { CrewSchedules } from "./CrewSchedules";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { AUTO_SPACE, SpaceSelect, knownSpace } from "./SpaceSelect";
@@ -78,6 +79,8 @@ export function CrewRoster({
     setEditEngines((l) => (l.some((x, j) => j !== i && x === e) ? l : l.map((x, j) => (j === i ? e : x))));
   const setFormEngine = editing ? (e: AgentEngine) => setEngineAt(0, e) : setHireEngine;
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // A picked file, or null to remove the current picture; undefined leaves it as it is.
+  const [picture, setPicture] = useState<File | null | undefined>();
   // Launch settings, edited as text: KEY=value per line, tool rules one per line.
   const [editEnv, setEditEnv] = useState("");
   const [editAllowed, setEditAllowed] = useState("");
@@ -134,6 +137,17 @@ export function CrewRoster({
     setHireRole("");
     setHireCwd("");
     setHireTemplate("");
+    setPicture(undefined);
+  };
+
+  /** The member is saved by now, so a refused picture is reported on the page instead of keeping the form open. */
+  const savePicture = async (m: CrewMember) => {
+    if (picture === undefined) return;
+    try {
+      await api.setCrewAvatar(m.id, picture);
+    } catch (err) {
+      setCrewError(`${m.name} is saved, but not the picture: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const openEdit = (m: CrewMember) => {
@@ -194,10 +208,11 @@ export function CrewRoster({
             ? { templateSlug: hireTemplate || null }
             : {}),
         });
+        await savePicture(editing);
         closeHire();
         return;
       }
-      await api.hireCrew({
+      const hired = await api.hireCrew({
         name: hireName.trim(),
         // Empty lets the daemon take the template's description as the role.
         role: hireRole.trim() || (hireTemplate ? undefined : "Software Engineer"),
@@ -205,6 +220,7 @@ export function CrewRoster({
         defaultCwd: hireCwd.trim() || undefined,
         templateSlug: hireTemplate || undefined,
       });
+      await savePicture(hired);
     } catch (err) {
       setCrewError(err instanceof Error ? err.message : String(err));
       return;
@@ -294,12 +310,7 @@ export function CrewRoster({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                    style={{ backgroundColor: m.avatarColor }}
-                  >
-                    {m.name.slice(0, 1).toUpperCase()}
-                  </span>
+                  <CrewAvatar member={m} size={32} />
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold text-slate-100" title={m.name}>
                       {m.name}
@@ -383,6 +394,23 @@ export function CrewRoster({
               placeholder="Name (e.g. Budi, Sari, Forge)"
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             />
+            <div className="flex items-center gap-3">
+              {editing && <CrewAvatar member={picture === null ? { ...editing, avatar: undefined } : editing} size={48} />}
+              <label className="min-w-0 flex-1 text-slate-400">
+                Picture (PNG, JPEG or WebP, up to 4 MiB)
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => setPicture(e.target.files?.[0])}
+                  className="mt-1 block w-full text-slate-300"
+                />
+              </label>
+              {editing?.avatar && picture === undefined && (
+                <button type="button" onClick={() => setPicture(null)} className="shrink-0 text-rose-300 hover:text-rose-200">
+                  Remove picture
+                </button>
+              )}
+            </div>
             <select
               value={hireTemplate}
               onChange={(e) => {

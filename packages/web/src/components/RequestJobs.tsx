@@ -6,6 +6,7 @@ import { api } from "../api";
 import { useKept } from "../kept";
 import { ACTION_BUTTON, APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { CrewAvatar } from "./CrewAvatar";
 import { FeedbackForm } from "./FeedbackForm";
 import { openLink } from "./SafeLink";
 
@@ -173,6 +174,7 @@ function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
   return (
     <li className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        {owner && <CrewAvatar member={owner} size={24} />}
         <span className="min-w-0 break-words font-semibold text-slate-100">{job.title}</span>
         <span className={`text-[11px] ${STATUS_COLOR[job.status]}`}>{words(job.status)}</span>
         <span className="text-[11px] text-slate-500">
@@ -231,14 +233,20 @@ function Timeline({ jobs, crew }: Readonly<{ jobs: CrewJob[]; crew: CrewMember[]
   if (steps.length < 2) return null;
   return (
     <ol aria-label="Timeline" className="flex flex-wrap gap-1 text-[11px] text-slate-400">
-      {steps.map(({ job, round }, i) => (
-        <li key={`${job.id}-${round.round}`} title={job.title}>
-          {i > 0 && <span aria-hidden="true">→ </span>}
-          <span className={round.failed ? "text-rose-300" : "text-slate-200"}>{crew.find((c) => c.id === job.crewId)?.name ?? "?"}</span> {words(round.kind)}
-          {round.failed && " (failed)"}
-          {!round.endedAt && " (running)"}
-        </li>
-      ))}
+      {steps.map(({ job, round }, i) => {
+        const member = crew.find((c) => c.id === job.crewId);
+        return (
+          <li key={`${job.id}-${round.round}`} title={job.title} className="flex items-center gap-1">
+            {i > 0 && <span aria-hidden="true">→ </span>}
+            {member && <CrewAvatar member={member} size={16} />}
+            <span>
+              <span className={round.failed ? "text-rose-300" : "text-slate-200"}>{member?.name ?? "?"}</span> {words(round.kind)}
+              {round.failed && " (failed)"}
+              {!round.endedAt && " (running)"}
+            </span>
+          </li>
+        );
+      })}
     </ol>
   );
 }

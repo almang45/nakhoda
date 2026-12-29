@@ -33,6 +33,7 @@
   "dependencies": {
     "@nakhoda/map": "workspace:*",
     "@nakhoda/shared": "workspace:*",
+    "@silvia-odwyer/photon": "0.3.3",
     "ws": "^8.18.1"
   },
   "devDependencies": {

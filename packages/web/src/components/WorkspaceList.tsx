@@ -1,8 +1,9 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { useEscape } from "../escape";
-import type { Space, Workspace } from "@nakhoda/shared";
+import type { CrewMember, Space, Workspace } from "@nakhoda/shared";
 import { Bot, Check, ChevronDown, ChevronRight, CornerLeftUp, Pin, Terminal } from "lucide-react";
 import { ApprovalPrompt } from "./ApprovalPrompt";
+import { CrewAvatar } from "./CrewAvatar";
 import { canOrchestrate, childStatusSummary, workspaceLabel, type WorkspaceTreeRow } from "../workspaceTree";
 import { groupRowsBySpace, needsYou } from "../spaceView";
 
@@ -23,6 +24,7 @@ interface Props {
   /** The pinned Orchestrator, also when it is not in this view. */
   orchestratorId?: string;
   spaces: Space[];
+  crew?: CrewMember[];
   /** Show a header per space (the "All" view); a single-space view lists rows bare. */
   grouped: boolean;
   /** Section keys folded in the grouped view. */
@@ -54,6 +56,7 @@ interface MenuState {
 
 function Row({
   row,
+  member,
   pinned,
   elsewhere,
   selected,
@@ -64,6 +67,8 @@ function Row({
   onContextMenu,
 }: Readonly<{
   row: WorkspaceTreeRow;
+  /** The crew member it runs as. */
+  member?: CrewMember;
   pinned: boolean;
   /** It belongs to the Orchestrator, which is not the row above it. */
   elsewhere: boolean;
@@ -100,12 +105,13 @@ function Row({
         >
           <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${statusDotClass(w)}`} />
           <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between gap-1">
-              <span className="truncate text-xs font-medium text-slate-100" title={w.title ? w.name : undefined}>
+            <div className="flex items-center gap-1">
+              {member && <CrewAvatar member={member} size={16} />}
+              <span className="mr-auto truncate text-xs font-medium text-slate-100" title={w.title ? w.name : undefined}>
                 {workspaceLabel(w)}
               </span>
-              {pinned && <Pin aria-label="Orchestrator" className="ml-auto h-3 w-3 shrink-0 text-indigo-400" />}
-              {elsewhere && <CornerLeftUp aria-label="Under the Orchestrator" className="ml-auto h-3 w-3 shrink-0 text-indigo-400" />}
+              {pinned && <Pin aria-label="Orchestrator" className="h-3 w-3 shrink-0 text-indigo-400" />}
+              {elsewhere && <CornerLeftUp aria-label="Under the Orchestrator" className="h-3 w-3 shrink-0 text-indigo-400" />}
               {unread > 0 && (
                 <span className="rounded-full bg-indigo-500 px-1.5 text-[10px] font-semibold text-white">{unread}</span>
               )}
@@ -249,6 +255,7 @@ export function WorkspaceList({
   rows,
   orchestratorId,
   spaces,
+  crew = [],
   grouped,
   collapsed,
   onToggleSection,
@@ -275,6 +282,7 @@ export function WorkspaceList({
     <Row
       key={row.workspace.id}
       row={row}
+      member={crew.find((c) => c.id === row.workspace.crewId)}
       pinned={row.workspace.id === orchestratorId}
       elsewhere={row.depth === 0 && isUnder(row.workspace, orchestratorId)}
       selected={selectedId === row.workspace.id}

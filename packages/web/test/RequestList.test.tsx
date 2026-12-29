@@ -235,7 +235,10 @@ describe("jobs of an open card", () => {
       job("b", { crewId: "crew-gone", rounds: [round(1, 5, "review", "ok")] }),
     ]);
     const steps = within(screen.getByRole("list", { name: "Timeline" })).getAllByRole("listitem");
-    expect(steps.map((s) => s.textContent)).toEqual(["? review", "→ Rina implement"]);
+    expect(steps.map((s) => s.textContent)).toEqual(["? review", "→ RRina implement"]);
+    // Her initial stands for the missing picture; a removed member has neither.
+    expect(within(steps[1]).getByRole("img", { name: "Rina" }).textContent).toBe("R");
+    expect(within(steps[0]).queryByRole("img")).toBeNull();
     expect(screen.queryByText("built")).toBeNull();
     fireEvent.click(button(/1\. implement/));
     expect(screen.getByText("built").tagName).toBe("STRONG");

@@ -33,6 +33,7 @@ import { UnauthorizedError, getToken, markUnauthorized, useAuthState, wsProtocol
 import { TopOpsBar, workspaceAccount } from "./components/TopOpsBar";
 import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
+import { CrewAvatar } from "./components/CrewAvatar";
 import { CrewRoster } from "./components/CrewRoster";
 import { RequestList } from "./components/RequestList";
 import { RequestsBadge } from "./components/RequestsBadge";
@@ -102,6 +103,11 @@ const NO_OVERRIDES: KeymapState = { bindings: {}, issues: [] };
 
 /** `reopen`: a button that reopens this closed workspace; `unchecked` once the user was told that its session may be open elsewhere. */
 type UiToast = NotificationToast & { reopen?: { id: string; unchecked?: boolean } };
+/** The face of the crew member a notification is about. */
+function ToastIcon({ member }: Readonly<{ member?: CrewMember }>) {
+  return member ? <CrewAvatar member={member} size={24} /> : <Bell className="h-3.5 w-3.5 text-indigo-400" />;
+}
+
 /** Long enough to notice a close by mistake. */
 const REOPEN_TOAST_MS = 15_000;
 
@@ -809,6 +815,10 @@ export function App() {
 
   const requestsWaiting = waitingCount(requests);
 
+  const crewOf = (workspaceId?: string): CrewMember | undefined => {
+    const crewId = workspaceId && workspaces.find((w) => w.id === workspaceId)?.crewId;
+    return crewId ? crew.find((c) => c.id === crewId) : undefined;
+  };
   const requestList = <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
 
   const renderWorkspacePane = (ws: Workspace | null) => {
@@ -948,6 +958,7 @@ export function App() {
               rows={otherRows}
               orchestratorId={orchestratorId}
               spaces={spaces}
+              crew={crew}
               grouped={groupedBySpace}
               collapsed={collapsedSpaces}
               onToggleSection={toggleSpaceSection}
@@ -1075,7 +1086,7 @@ export function App() {
                 engineSpaces={ops?.engineSpaces}
               />
             ) : nav === "usage" ? (
-              <UsageView />
+              <UsageView crew={crew} />
             ) : nav === "settings" ? (
               <SettingsView
                 ops={ops}
@@ -1351,7 +1362,7 @@ export function App() {
             className="cursor-pointer rounded-xl border border-slate-700 bg-[#121826]/95 p-3 shadow-2xl backdrop-blur"
           >
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-100">
-              <Bell className="h-3.5 w-3.5 text-indigo-400" />
+              <ToastIcon member={crewOf(t.workspaceId)} />
               {t.title}
             </div>
             {/* The reason of a refusal and what a reopen lost have to be readable in full. */}

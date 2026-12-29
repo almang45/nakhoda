@@ -44,6 +44,7 @@ import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { KeymapInvalidError } from "./keymap.js";
 import { isPathString } from "./safeFs.js";
+import { MAX_AVATAR_BYTES, avatarVersion } from "./crewAvatar.js";
 import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
   Authenticator,
@@ -103,22 +104,26 @@ class HttpError extends Error {
   }
 }
 
-async function readBody(req: http.IncomingMessage, required = false): Promise<Record<string, unknown>> {
+async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
   const declared = Number(req.headers["content-length"] ?? 0);
-  if (declared > MAX_BODY_BYTES) throw new HttpError(413, "Request body too large");
+  if (declared > maxBytes) throw new HttpError(413, "Request body too large");
 
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buf.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       req.destroy();
       throw new HttpError(413, "Request body too large");
     }
     chunks.push(buf);
   }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req: http.IncomingMessage, required = false): Promise<Record<string, unknown>> {
+  const raw = (await readRawBody(req, MAX_BODY_BYTES)).toString("utf8").trim();
   if (!raw) {
     if (required) throw new HttpError(400, "Request body is required");
     return {};
@@ -168,6 +173,19 @@ function sendJson(res: http.ServerResponse, status: number, data: unknown): void
     "X-Content-Type-Options": "nosniff",
   });
   res.end(status === 204 ? undefined : JSON.stringify(data));
+}
+
+/** Always revalidated, because the URL stays the same when the picture changes. */
+function sendAvatar(req: http.IncomingMessage, res: http.ServerResponse, png: Buffer): void {
+  const etag = `"${avatarVersion(png)}"`;
+  const fresh = req.headers["if-none-match"]?.includes(etag) ?? false;
+  res.writeHead(fresh ? 304 : 200, {
+    "Content-Type": "image/png",
+    "Cache-Control": "private, no-cache",
+    ETag: etag,
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(fresh ? undefined : png);
 }
 
 function applyCors(res: http.ServerResponse, origin: string): void {
@@ -587,6 +605,23 @@ export async function startServer(options: {
           replace: parseOptionalBool(body.replace, "replace"),
         });
         sendJson(res, 201, ws);
+        return;
+      }
+
+      const crewAvatarMatch = /^\/api\/crew\/([^/]+)\/avatar$/.exec(pathname);
+      if (crewAvatarMatch && (req.method === "PUT" || req.method === "DELETE")) {
+        const crewId = decodeURIComponent(crewAvatarMatch[1]);
+        const upload = req.method === "PUT" ? await readRawBody(req, MAX_AVATAR_BYTES) : null;
+        const member = await harness.setCrewAvatar(crewId, upload);
+        if (!member) throw new HttpError(404, `Crew member not found: ${crewId}`);
+        sendJson(res, 200, member);
+        return;
+      }
+      if (crewAvatarMatch && req.method === "GET") {
+        const crewId = decodeURIComponent(crewAvatarMatch[1]);
+        const png = await harness.avatars.read(crewId);
+        if (!png || !harness.store.getState().crew.some((c) => c.id === crewId && c.avatar)) throw new HttpError(404, `No picture for crew member: ${crewId}`);
+        sendAvatar(req, res, png);
         return;
       }
 

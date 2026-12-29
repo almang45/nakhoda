@@ -3,6 +3,7 @@ import type { CrewMember, Workspace } from "@nakhoda/shared";
 import { Bot, FolderOpen, Inbox, MoreHorizontal, Trash2 } from "lucide-react";
 import { useEscape } from "../escape";
 import { needYou } from "../requestText";
+import { CrewAvatar } from "./CrewAvatar";
 import { RequestsBadge } from "./RequestsBadge";
 import { childStatusSummary, descendantsOf, workspaceLabel } from "../workspaceTree";
 
@@ -81,13 +82,7 @@ export function OrchestratorHeader({ workspace, workspaces, member, onOpenWorksp
   return (
     <div className="relative flex items-center gap-2.5 border-b border-slate-800/80 bg-[#0e121a] px-4 py-2.5 text-xs">
       {member ? (
-        <span
-          title={member.name}
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
-          style={{ backgroundColor: member.avatarColor }}
-        >
-          {member.name.slice(0, 1).toUpperCase()}
-        </span>
+        <CrewAvatar member={member} size={24} />
       ) : (
         <Bot className="h-4 w-4 shrink-0 text-indigo-400" />
       )}

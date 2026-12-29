@@ -133,6 +133,7 @@ import {
   type RunOutcome,
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
+import { CrewAvatars, avatarVersion, encodeAvatar } from "./crewAvatar.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
 import { RequestService, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
 import { KeymapStore } from "./keymap.js";
@@ -140,6 +141,7 @@ import { KeymapStore } from "./keymap.js";
 export type EventListener = (event: ServerEvent) => void;
 
 const OPS_POLL_MS = 15_000;
+const AVATAR_LOCK = "crew-avatars";
 // Coalesces a burst of status changes (hook events arrive in clusters) into one lamp update.
 const ANDON_SYNC_MS = 250;
 const REQUESTS_DEBOUNCE_MS = 150;
@@ -422,6 +424,7 @@ export class NakhodaHarness {
   /** `<dataDir>/bin` holding a `nakhoda` link to the desktop app's bundled CLI; prepended to agents' PATH. */
   private cliBinDir: string | undefined;
   readonly templates: TemplateStore;
+  readonly avatars: CrewAvatars;
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
   readonly usage: UsageLog;
@@ -476,6 +479,7 @@ export class NakhodaHarness {
     });
     this.skills = new SkillManager(this.store.dataDir);
     this.templates = new TemplateStore(path.join(this.store.dataDir, "templates"));
+    this.avatars = new CrewAvatars(this.store.avatarsDir);
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
     this.usage = new UsageLog(path.join(this.store.dataDir, "usage"));
@@ -4210,6 +4214,31 @@ export class NakhodaHarness {
     return member;
   }
 
+  /** Stores an uploaded picture, or removes it with null; undefined when no member has this id. */
+  async setCrewAvatar(id: string, upload: Buffer | null): Promise<CrewMember | undefined> {
+    const find = () => this.store.getState().crew.find((c) => c.id === id);
+    const avatar = CrewAvatars.fileName(id);
+    // One at a time: file and state change together, and only one picture is decoded in memory.
+    return serialized(AVATAR_LOCK, async () => {
+      if (!find()) return undefined;
+      const png = upload && (await encodeAvatar(upload));
+      if (png) await this.avatars.write(id, png);
+      else await this.avatars.remove(id);
+      const member = find();
+      // Removed meanwhile; its own clean-up waits for this one and takes the file.
+      if (!member) return undefined;
+      if (png) Object.assign(member, { avatar, avatarVersion: avatarVersion(png) });
+      else {
+        delete member.avatar;
+        delete member.avatarVersion;
+      }
+      this.store.scheduleSave();
+      this.emit({ type: "crew_updated", crew: this.store.getState().crew });
+      logEvent("info", "crew", png ? "avatar_set" : "avatar_removed", { crewId: id });
+      return member;
+    });
+  }
+
   /**
    * Removes a crew member that no open job, live workspace or schedule still points at. Finished jobs keep their
    * history; the memory file stays on disk so a removal never destroys notes.
@@ -4233,6 +4262,10 @@ export class NakhodaHarness {
       throw new ValidationError(`Crew member is the target of schedule(s): ${schedules.map((x) => x.name).join(", ")}`);
     }
     s.crew = s.crew.filter((c) => c.id !== id);
+    // A picture is no record of work, so unlike the memory file it goes too.
+    serialized(AVATAR_LOCK, () => this.avatars.remove(id)).catch((err: unknown) => {
+      logEvent("warn", "crew", "avatar_remove_failed", { crewId: id, error: errorMessage(err) });
+    });
     this.store.scheduleSave();
     this.emit({ type: "crew_updated", crew: s.crew });
     logEvent("info", "crew", "removed", { crewId: id });

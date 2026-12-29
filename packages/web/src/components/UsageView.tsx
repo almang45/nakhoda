@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { UsageReport, UsageTotals } from "@nakhoda/shared";
+import type { CrewMember, UsageReport, UsageTotals } from "@nakhoda/shared";
 import { api } from "../api";
+import { CrewAvatar } from "./CrewAvatar";
 
 const n = (v: number): string => v.toLocaleString("en-US");
 const usd = (v: number): string => `$${v.toFixed(2)}`;
@@ -17,17 +18,22 @@ function Section({ title, note, children }: Readonly<{ title: string; note?: str
   );
 }
 
-function NameCell({ id, label }: Readonly<{ id: string; label?: string }>) {
+function NameCell({ id, label, member }: Readonly<{ id: string; label?: string; member?: CrewMember }>) {
   if (!label) return <td className="py-1 font-sans">{id}</td>;
   return (
     <td className="max-w-64 py-1 pr-3 font-sans" title={`${label} (${id})`}>
-      <div className="truncate">{label}</div>
-      <div className="truncate font-mono text-[10px] text-slate-500">{id}</div>
+      <div className="flex items-center gap-2">
+        {member && <CrewAvatar member={member} size={24} />}
+        <div className="min-w-0">
+          <div className="truncate">{label}</div>
+          <div className="truncate font-mono text-[10px] text-slate-500">{id}</div>
+        </div>
+      </div>
     </td>
   );
 }
 
-function TotalsTable({ rows, labels }: Readonly<{ rows: Array<[string, UsageTotals]>; labels?: Record<string, string> }>) {
+function TotalsTable({ rows, labels, crew }: Readonly<{ rows: Array<[string, UsageTotals]>; labels?: Record<string, string>; crew?: CrewMember[] }>) {
   return (
     <table className="w-full text-left text-xs text-slate-300">
       <thead className="text-[10px] uppercase text-slate-500">
@@ -44,7 +50,7 @@ function TotalsTable({ rows, labels }: Readonly<{ rows: Array<[string, UsageTota
       <tbody className="font-mono">
         {rows.map(([name, t]) => (
           <tr key={name} className="border-t border-slate-800/70">
-            <NameCell id={name} label={labels?.[name]} />
+            <NameCell id={name} label={labels?.[name]} member={crew?.find((c) => c.id === name)} />
             <td className="py-1 text-right">{n(t.turns)}</td>
             <td className="py-1 text-right">{n(t.inputTokens)}</td>
             <td className="py-1 text-right">{n(t.outputTokens)}</td>
@@ -61,7 +67,7 @@ function TotalsTable({ rows, labels }: Readonly<{ rows: Array<[string, UsageTota
 const sorted = (map: Record<string, UsageTotals>): Array<[string, UsageTotals]> =>
   Object.entries(map).sort(([a, x], [b, y]) => y.costUsd - x.costUsd || a.localeCompare(b));
 
-export function UsageView() {
+export function UsageView({ crew = [] }: Readonly<{ crew?: CrewMember[] }>) {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [report, setReport] = useState<UsageReport | null>(null);
@@ -127,7 +133,7 @@ export function UsageView() {
               .filter(([, map]) => Object.keys(map).length > 0)
               .map(([title, map, labels]) => (
                 <Section key={title} title={title}>
-                  <TotalsTable rows={sorted(map)} labels={labels} />
+                  <TotalsTable rows={sorted(map)} labels={labels} crew={crew} />
                 </Section>
               ))}
             <Section
