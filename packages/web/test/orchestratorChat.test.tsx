@@ -79,7 +79,7 @@ describe("commands in the Orchestrator chat", () => {
     const { rerender } = render(<ChatPane workspace={chat([], { status: "working" })} orchestrator />);
     expect(screen.getByPlaceholderText("The Orchestrator is working… (Stop it or wait to send; / commands work now)")).toBeTruthy();
     rerender(<ChatPane workspace={chat([])} orchestrator />);
-    expect(screen.getByPlaceholderText("Message the Orchestrator… (Enter to send, Shift+Enter newline, / for commands)")).toBeTruthy();
+    expect(screen.getByPlaceholderText("Message the Orchestrator… (Enter to send, Shift/Alt+Enter newline, / for commands)")).toBeTruthy();
   });
 
   it("marks only the daemon's own answers, and renders them sanitized", () => {

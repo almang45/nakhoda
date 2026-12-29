@@ -94,6 +94,20 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
   );
 }
 
+/** A new line at the cursor as if it was typed: the browser's undo keeps it, and React hears its input event. */
+function insertNewline(box: HTMLTextAreaElement): void {
+  // Deprecated, but the only way to edit that the native undo history records.
+  if (!document.execCommand?.("insertText", false, "\n")) {
+    box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  // Chrome does not scroll to the cursor after an edit by script, only when the box gets the focus.
+  if (box.scrollHeight > box.clientHeight) {
+    box.blur();
+    box.focus();
+  }
+}
+
 const BUBBLE: Record<ChatMessage["role"], string> = {
   user: "bg-indigo-600/90 text-sm text-white",
   assistant: "bg-[#121722] border border-slate-800/90 text-sm text-slate-200",
@@ -416,7 +430,10 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
                 // Keys of an IME composition; WebKit sends its last Enter after compositionend, marked only by keyCode 229.
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (commands.onKeyDown(e)) return;
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && e.altKey) {
+                  e.preventDefault();
+                  insertNewline(e.currentTarget);
+                } else if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   // Still held from picking a command.
                   if (!e.repeat) handleSend();
@@ -426,7 +443,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
               placeholder={
                 running
                   ? `${shortName} is working… (Stop it or wait to send${orchestrator ? "; / commands work now" : ""})`
-                  : `Message ${orchestrator ? "the Orchestrator" : workspace.name}… (Enter to send, Shift+Enter newline${orchestrator ? ", / for commands" : ""})`
+                  : `Message ${orchestrator ? "the Orchestrator" : workspace.name}… (Enter to send, Shift/Alt+Enter newline${orchestrator ? ", / for commands" : ""})`
               }
               className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
