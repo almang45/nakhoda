@@ -1,4 +1,4 @@
-import { cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
 
@@ -15,6 +15,7 @@ globalThis.ResizeObserver = class {
 
 const { api } = await import("../src/api");
 const { ChatPane } = await import("../src/components/ChatPane");
+const { offerSuggestion } = await import("../src/suggestion");
 const { forgetKept } = await import("../src/kept");
 
 afterEach(() => {
@@ -74,5 +75,94 @@ describe("Alt+Enter in the message box", () => {
     expect(screen.getByRole("listbox", { name: "Commands" })).toBeTruthy();
     fireEvent.keyDown(box(), altEnter);
     expect(box().value).toBe("/st\n");
+  });
+});
+
+describe("suggested prompt", () => {
+  const offer = (text = "run the tests", workspaceId = "ws-1") => act(() => offerSuggestion({ workspaceId, text }));
+  const hint = () => screen.queryByPlaceholderText("run the tests");
+  const key = (k: string, over = {}) => fireEvent.keyDown(box(), { key: k, ...over });
+
+  it.each(["Tab", "ArrowRight"])("is put in the box by %s, with the cursor at the end, and not sent", (k) => {
+    render(<ChatPane workspace={chat()} />);
+    offer();
+    expect(hint()).toBe(box());
+    expect(document.getElementById(box().getAttribute("aria-describedby")!)?.textContent).toBe("Suggestion: run the tests. Press Tab to use it.");
+    key("Enter");
+    expect(key(k)).toBe(false);
+    expect(box().value).toBe("run the tests");
+    expect(box().selectionStart).toBe(13);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    // Taken: the next Tab leaves the box.
+    expect(key("Tab")).toBe(true);
+  });
+
+  it("can be taken without a keyboard", () => {
+    render(<ChatPane workspace={chat()} />);
+    offer();
+    fireEvent.click(screen.getByRole("button", { name: "Use (Tab)" }));
+    expect(box().value).toBe("run the tests");
+    expect(document.activeElement).toBe(box());
+    expect(screen.queryByRole("button", { name: "Use (Tab)" })).toBeNull();
+  });
+
+  it("leaves the keys alone without one, with a modifier and during a composition", () => {
+    render(<ChatPane workspace={chat()} />);
+    expect(key("Tab")).toBe(true);
+    expect(key("ArrowRight")).toBe(true);
+    offer();
+    expect(key("Tab", { shiftKey: true })).toBe(true);
+    expect(key("ArrowRight", { metaKey: true })).toBe(true);
+    expect(key("Tab", { keyCode: 229 })).toBe(true);
+    expect(box().value).toBe("");
+  });
+
+  it("is gone for good once the user types or a turn starts, also by itself", () => {
+    const { rerender } = render(<ChatPane workspace={chat()} />);
+    offer();
+    fireEvent.change(box(), { target: { value: "x" } });
+    fireEvent.change(box(), { target: { value: "" } });
+    expect(hint()).toBeNull();
+    offer();
+    rerender(<ChatPane workspace={chat({ status: "working" })} />);
+    offer();
+    expect(hint()).toBeNull();
+    rerender(<ChatPane workspace={chat()} />);
+    expect(hint()).toBeNull();
+  });
+
+  it("does not follow to another chat or wait for one", () => {
+    const { rerender } = render(<ChatPane key="ws-1" workspace={chat()} />);
+    offer("run the tests", "ws-2");
+    expect(hint()).toBeNull();
+    offer();
+    rerender(<ChatPane key="ws-2" workspace={chat({ id: "ws-2" })} />);
+    expect(hint()).toBeNull();
+    rerender(<ChatPane key="ws-1" workspace={chat()} />);
+    expect(hint()).toBeNull();
+  });
+
+  it("is hidden while an approval waits", () => {
+    const approval = { id: "a1", workspaceId: "ws-1", toolName: "Bash", summary: "ls", createdAt: 0, expiresAt: 9e15 };
+    render(<ChatPane workspace={chat({ pendingApprovals: [approval] as unknown as Workspace["pendingApprovals"] })} />);
+    offer();
+    expect(hint()).toBeNull();
+    expect(key("Tab")).toBe(true);
+  });
+
+  it("leaves Tab to the open command list", () => {
+    render(<ChatPane workspace={chat()} orchestrator />);
+    offer();
+    fireEvent.focus(box());
+    fireEvent.change(box(), { target: { value: "/stat" } });
+    key("Tab");
+    expect(box().value).toBe("/status");
+  });
+
+  it("is shown as plain text", () => {
+    const { container } = render(<ChatPane workspace={chat()} />);
+    offer("<img src=x> **bold**");
+    expect(box().placeholder).toBe("<img src=x> **bold**");
+    expect(container.querySelector("img, strong")).toBeNull();
   });
 });

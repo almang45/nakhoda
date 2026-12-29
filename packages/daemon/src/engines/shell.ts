@@ -16,4 +16,5 @@ export const shellAdapter: EngineAdapter = {
     promptAsArg: false,
     projectMap: false,
   },
+  promptSuggestions: false,
 };

@@ -26,6 +26,7 @@ interface Fixture {
   /** Quota for each state of the account guard; null: the engine reads none of it and always answers `withoutNumbers`. */
   quota: { engine: AgentEngine; account: string } | null;
   withoutNumbers: Quota["state"];
+  promptSuggestions: boolean;
   launch: Pick<LaunchPart, "context" | "promptAsArg" | "projectMap"> & {
     /** Per engine name: the exact command of a launch that asks for everything in `FULL_LAUNCH`. */
     commands: Record<string, string[]>;
@@ -75,6 +76,7 @@ const FIXTURES: Record<EngineFamily, Fixture> = {
     covers: [["claude", "claude:work"]],
     quota: { engine: "claude:work", account: "work" },
     withoutNumbers: "unknown",
+    promptSuggestions: true,
     launch: {
       commands: {
         claude: [...CLAUDE_WRAPPER, "claude", ...CLAUDE_FLAGS],
@@ -95,6 +97,7 @@ const FIXTURES: Record<EngineFamily, Fixture> = {
     quota: null,
     // The one exception to "no numbers is unknown"; #182 reads agy's quota and ends it.
     withoutNumbers: "under",
+    promptSuggestions: false,
     launch: { commands: { agy: ["agy"] }, context: "prompt", promptAsArg: false, projectMap: false, limits: "ignored", resumes: false },
   },
   shell: {
@@ -104,6 +107,7 @@ const FIXTURES: Record<EngineFamily, Fixture> = {
     covers: [],
     quota: null,
     withoutNumbers: "under",
+    promptSuggestions: false,
     launch: { commands: { shell: ["/bin/sh"] }, context: "none", promptAsArg: false, projectMap: false, limits: "ignored", resumes: false },
   },
 };
@@ -112,7 +116,7 @@ it("has a fixture for every adapter", () => {
   expect(Object.keys(FIXTURES).sort()).toEqual(Object.keys(ENGINE_ADAPTERS).sort());
 });
 
-describe.each(Object.entries(FIXTURES))("the %s adapter", (family, { engines, agent, accounts, covers, quota, withoutNumbers, launch }) => {
+describe.each(Object.entries(FIXTURES))("the %s adapter", (family, { engines, agent, accounts, covers, quota, withoutNumbers, promptSuggestions, launch }) => {
   const adapter = ENGINE_ADAPTERS[family as EngineFamily];
 
   it("is found by each of its engine names, which requests may use", () => {
@@ -125,6 +129,7 @@ describe.each(Object.entries(FIXTURES))("the %s adapter", (family, { engines, ag
 
   it("says whether it runs an agent", () => {
     expect(adapter.agent).toBe(agent);
+    expect(adapter.promptSuggestions).toBe(promptSuggestions);
   });
 
   it("names the account and its folder, or neither", () => {

@@ -37,7 +37,7 @@ export class MockTmuxBackend {
 export interface RecordedTurn {
   workspace: Workspace;
   prompt: string;
-  opts: { systemPrompt?: string; readGrant?: string };
+  opts: { systemPrompt?: string; readGrant?: string; suggest?: boolean };
   cb: ChatTurnCallbacks;
 }
 
@@ -48,9 +48,11 @@ export class MockChatRunner {
 
   isRunning = vi.fn((workspaceId: string): boolean => this.active.has(workspaceId));
   interrupt = vi.fn((workspaceId: string): boolean => this.active.has(workspaceId));
+  hasProcess = vi.fn((workspaceId: string): boolean => this.isRunning(workspaceId));
+  endLingering = vi.fn(async (_workspaceId: string): Promise<void> => undefined);
   killAll = vi.fn((): void => undefined);
   runTurn = vi.fn(
-    (workspace: Workspace, prompt: string, opts: { systemPrompt?: string }, cb: ChatTurnCallbacks): void => {
+    (workspace: Workspace, prompt: string, opts: { systemPrompt?: string; suggest?: boolean }, cb: ChatTurnCallbacks): void => {
       if (this.active.has(workspace.id)) throw new ChatBusyError(workspace.id);
       this.active.add(workspace.id);
       const settle = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A): void => {

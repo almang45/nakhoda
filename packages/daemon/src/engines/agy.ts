@@ -17,4 +17,5 @@ export const agyAdapter: EngineAdapter = {
     promptAsArg: false,
     projectMap: false,
   },
+  promptSuggestions: false,
 };

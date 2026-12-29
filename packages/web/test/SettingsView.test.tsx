@@ -71,6 +71,14 @@ describe("SettingsView", () => {
     await waitFor(() => expect(select.value).toBe("tmux"));
   });
 
+  it("switches suggestions, which are off until then", async () => {
+    render(<SettingsView ops={null} />);
+    const box = await screen.findByRole<HTMLInputElement>("switch", { name: "Suggest the next prompt" });
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => expect(api.updateSettings).toHaveBeenLastCalledWith({ chatSuggestions: true }));
+  });
+
   it("switches Remote Control for child agents", async () => {
     render(<SettingsView ops={null} />);
     const toggle = await screen.findByRole<HTMLInputElement>("switch", { name: /Remote Control/ });

@@ -52,4 +52,5 @@ export const claudeAdapter: EngineAdapter = {
     promptAsArg: true,
     projectMap: true,
   },
+  promptSuggestions: true,
 };

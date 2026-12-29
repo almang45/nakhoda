@@ -200,6 +200,27 @@ function EngineSpacesSection({
   );
 }
 
+function ChatSection({ suggestions, busy, save }: Readonly<{ suggestions: boolean; busy: boolean; save: Save }>) {
+  return (
+    <Section title="Chat" description="Applies to Claude chats, from the next message on.">
+      <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-slate-100">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-describedby="chat-suggestions-hint"
+          checked={suggestions}
+          disabled={busy}
+          onChange={(e) => void save({ chatSuggestions: e.target.checked })}
+        />
+        Suggest the next prompt
+      </label>
+      <p id="chat-suggestions-hint" className="mt-0.5 text-[11px] text-slate-500">
+        Shown in the empty message box after a turn; Tab takes it. Each one re-reads the conversation from the cache, so long chats cost more.
+      </p>
+    </Section>
+  );
+}
+
 function ChildrenBackendSection({
   current,
   remoteControl,
@@ -431,6 +452,7 @@ export function SettingsView({ ops, spaces = [], keyboard }: Readonly<Props>) {
               busy={busy}
               save={save}
             />
+            <ChatSection suggestions={settings.chatSuggestions ?? false} busy={busy} save={save} />
             <WorkdirsSection workdirs={settings.workdirs} busy={busy} save={save} />
             <ModsSection disabled={settings.disabledMods} busy={busy} save={save} />
           </>
