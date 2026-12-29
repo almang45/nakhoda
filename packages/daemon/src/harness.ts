@@ -84,7 +84,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer, passedOn, sliceCodePoints, type NoteCard } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { type LaunchPart, adapterFor } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
@@ -323,12 +323,6 @@ function shortTitle(raw: string): string {
   return `${chars.slice(0, space > 0 ? space : JOB_NAME_TITLE_CHARS).join("").trimEnd()}…`;
 }
 
-/** String.slice(0, n) without splitting a surrogate pair. */
-function sliceCodePoints(text: string, n: number): string {
-  const end = n > 0 && text.charCodeAt(n - 1) >= 0xd800 && text.charCodeAt(n - 1) <= 0xdbff ? n - 1 : n;
-  return text.slice(0, end);
-}
-
 const isFinished = (job: CrewJob): boolean => job.status === "done" || job.status === "failed";
 
 const NO_WORKSPACE = "Job has no workspace to send feedback to; start it again instead";
@@ -532,6 +526,11 @@ export class NakhodaHarness {
       },
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
+      },
+      agentGone: (ws) => this.agentGone(ws),
+      heirOf: async (gone) => {
+        const to = await this.resultReceiver(this.parentOf(gone));
+        return to && { to, why: this.unreached(gone) };
       },
       touch: (ws) => this.touch(ws),
     });
@@ -1250,6 +1249,11 @@ export class NakhodaHarness {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
         if (live) {
+          // One look at tmux had missed it; a later loss is news again.
+          if (w.statusSource?.detail === SESSION_LOST) {
+            w.statusSource = undefined;
+            touched.add(w);
+          }
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
           // Hook and listing activity ("Using Bash…") and a blocked or error reason are more useful than the foreground command.
@@ -1277,6 +1281,7 @@ export class NakhodaHarness {
       this.store.scheduleSave();
     }
     this.hierarchy.observeTmuxLiveness(new Set(tmuxByName.keys()));
+    await this.hierarchy.passOnLost();
     return tmuxSessions;
   }
 
@@ -2756,31 +2761,52 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
+    this.sendJobResult(ws, job, { kind, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
+      logEvent("error", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, error: errorMessage(err) })
+    );
+  }
+
+  private async sendJobResult(ws: Workspace | undefined, job: CrewJob, card: NoteCard, text: string): Promise<void> {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
     const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
-    const to = asker && acceptsNotes(asker) ? asker.id : ws?.parentId;
-    if (!to) return;
-    // A job lost while it was being launched has no workspace to report from.
-    const text = header + body;
-    const card = { kind, jobTitle: job.title, head: header.length };
-    const send = async (receiver: string, message: string): Promise<unknown> =>
-      ws ? this.hierarchy.report(ws.id, message, receiver, card) : this.hierarchy.tell(receiver, message, job.title, card);
-    const failed = (receiver: string, err: unknown): void =>
-      logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: receiver, error: errorMessage(err) });
-    const receiver = this.findWorkspace(to);
-    const lead = receiver && this.isLead(receiver) ? receiver : undefined;
-    const deliver = async (): Promise<unknown> => {
-      if (lead && this.hierarchy.sessionLost(lead) && (await this.agentGone(lead))) throw new Error("its session is gone");
-      return send(to, text);
-    };
-    deliver().catch(async (err: unknown) => {
-      failed(to, err);
-      const above = lead?.parentId;
-      // Any other failure may have come after the Lead got it, and its parent must not act on it as well.
-      if (!above || !(err instanceof AgentExitedError || (await this.agentGone(lead)))) return;
-      const note = `${header}Its Lead, ${workspaceLabel(lead)} (${lead.id}), could not be reached.\n\n${body}`;
-      await send(above, sliceCodePoints(note, MAX_REPORT_CHARS)).catch((e: unknown) => failed(above, e));
-    });
+    const parent = ws && this.parentOf(ws);
+    const first = asker ?? parent;
+    let receiver = (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws));
+    while (receiver) {
+      const { id } = receiver;
+      const message = first && first !== receiver && this.isLead(first) ? passedOn(text, card.head, this.unreached(first)) : text;
+      try {
+        // A job lost while it was being launched has no workspace to report from.
+        await (ws ? this.hierarchy.report(ws.id, message, id, card) : this.hierarchy.tell(id, message, job.title, card));
+        return;
+      } catch (err) {
+        logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: id, error: errorMessage(err) });
+        // Any other failure may have come after it got the result, and its parent must not act on it as well.
+        if (!(err instanceof AgentExitedError || (await this.agentGone(receiver)))) return;
+        receiver = await this.resultReceiver(this.parentOf(receiver), ws);
+      }
+    }
+    logEvent("warn", "harness", "job_result_without_receiver", { jobId: job.id, workspaceId: ws?.id, parentId: job.parentId ?? ws?.parentId });
+  }
+
+  private parentOf(ws: Workspace): Workspace | undefined {
+    return ws.parentId ? this.findWorkspace(ws.parentId) : undefined;
+  }
+
+  /** The one rule for who gets a job's result: `from`, else the nearest one above it that takes notes. A lost session counts only once tmux confirms it. */
+  private async resultReceiver(from: Workspace | undefined, job?: Workspace): Promise<Workspace | undefined> {
+    const seen = new Set<Workspace | undefined>([job]);
+    for (let ws = from; ws; ws = this.parentOf(ws)) {
+      if (seen.has(ws)) return undefined;
+      seen.add(ws);
+      if (!acceptsNotes(ws) || this.hierarchy.isRemoving(ws.id)) continue;
+      if (!this.hierarchy.sessionLost(ws) || !(await this.agentGone(ws))) return ws;
+    }
+    return undefined;
+  }
+
+  private unreached(ws: Workspace): string {
+    return `Its ${this.isLead(ws) ? "Lead" : "parent"}, ${workspaceLabel(ws)} (${ws.id}), could not be reached.`;
   }
 
   private failJob(ws: Workspace, reason: string): void {
@@ -3111,6 +3137,13 @@ export class NakhodaHarness {
     }
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
+    // Before the tree changes: what a Lead still waits for goes to whoever it reports to.
+    this.hierarchy.passOnClosing(ws);
+    if (ws.parentId && this.isLead(ws)) {
+      const unfinished = state.jobs.filter((j) => j.parentId === ws.id && (j.status === "todo" || j.status === "in_progress"));
+      for (const j of unfinished) j.parentId = ws.parentId;
+      if (unfinished.length > 0) this.emitJobs();
+    }
     const pinned = this.orchestrator() === ws;
     const childIds = this.hierarchy.orphanChildren(ws.id);
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
@@ -3983,7 +4016,7 @@ export class NakhodaHarness {
    * Without `brief` it is a launch: the brief comes from the index as it stands.
    */
   async buildAgentContext(
-    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd">,
+    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd" | "requestId">,
     report?: ContextRead,
     brief?: string
   ): Promise<string> {
@@ -4013,6 +4046,7 @@ export class NakhodaHarness {
       crew: member ?? null,
       crewMemory,
       hierarchyNote: hierarchyPromptNote(ws),
+      request: this.requests.find(ws.requestId),
       spaces: slug === ORCHESTRATOR_SLUG || this.isOrchestrator(ws.id) ? this.spaces.list() : undefined,
       projectBrief,
     });

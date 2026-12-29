@@ -167,7 +167,7 @@ describe("TemplateStore", () => {
     const { body, engine } = await store.require("orchestrator");
     expect(engine).toBe("claude");
     expect(body).toContain("you never do it");
-    expect(body).toMatch(/nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id>/);
+    expect(body).toMatch(/nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id> --outlive-parent /);
     expect(body).toContain("never add, start, send back or approve its jobs yourself");
     expect(body).toContain("send only when the Lead is done or idle");
     expect(body).toContain("open a Lead with the same request id, and name the job ids");
@@ -178,6 +178,7 @@ describe("TemplateStore", () => {
 
   it("the lead role holds the review flow and its limits", async () => {
     const { body } = await store.require("lead");
+    expect(body).toContain("Your context names the request you lead");
     expect(body).toContain("You never do the work yourself");
     expect(body).toMatch(/1\. The `implementer` .*no push[^]*2\. The `reviewer` .*At most 2 reviews by the reviewer[^]*3\. The implementer .*opens a PR[^]*4\. Only when CI is green, the `pr-reviewer` .*At most 2 reviews by the pr-reviewer[^]*5\. .*A merge always waits for the user/);
     expect(body).toContain("Critical, high and medium findings must be fixed");

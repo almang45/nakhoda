@@ -168,6 +168,107 @@ describe("children on tmux, and jobs still open there", () => {
       expect(received(root).filter((text) => text.includes("All built"))).toEqual([]);
     });
 
+    const internals = () => harness as unknown as { markAgentExited(ws: Workspace): Promise<void>; syncExternalTerminals(): Promise<unknown> };
+    const finish = (worker: Workspace) => chat().turns.findLast((t) => t.workspace.id === worker.id)!.cb.onComplete("All built");
+    const results = (ws: Workspace) => received(ws).filter((text) => text.includes("All built"));
+    const live = (...open: Workspace[]) =>
+      tmux().listSessions.mockResolvedValue(open.map((w) => ({ name: w.externalRef!, currentCommand: "claude" })) as Awaited<ReturnType<typeof harness.tmux.listSessions>>);
+
+    it.each(["its agent exits", "its agent exits while its notes are held", "its session is lost", "its session is lost while its notes are held", "it is closed"])(
+      "has the result that waits for it sent to its parent when %s",
+      async (how) => {
+        const { root, ws } = await open();
+        const { job, ws: worker } = await start(ws.id);
+        ws.notifyParent = false;
+        ws.status = "working";
+        if (how.includes("held")) harness.hierarchy.holdNotesAfterInterrupt(ws.id);
+        finish(worker);
+        await vi.waitFor(() => expect(harness.hierarchy.waitingNotes(ws.id)).toBeGreaterThan(0));
+        await quiet();
+        expect(results(root)).toEqual([]);
+
+        tmux().sendText.mockRejectedValue(new Error("can't find session"));
+        if (how.includes("exits")) await internals().markAgentExited(ws);
+        else if (how === "it is closed") await harness.removeWorkspace(ws.id);
+        else {
+          live(ws);
+          await internals().syncExternalTerminals();
+          live();
+          // Tmux that only does not answer moves nothing.
+          await internals().syncExternalTerminals();
+          await quiet();
+          expect(results(root)).toEqual([]);
+          tmux().sessionGone.mockResolvedValue(true);
+          await internals().syncExternalTerminals();
+        }
+        await vi.waitFor(() => expect(results(root)).toHaveLength(1));
+        expect(results(root)[0]).toContain(`(${job.id})\n\nIts Lead, Lead: T (${ws.id}), could not be reached.\n\nAll built`);
+        await quiet();
+        expect(results(root)).toHaveLength(1);
+      }
+    );
+
+    it("has a job's result sent to its parent when the job's workspace has none", async () => {
+      const { root, ws } = await open();
+      const { ws: worker } = await start(ws.id);
+      worker.parentId = null;
+      ws.notifyParent = false;
+      await internals().markAgentExited(ws);
+      finish(worker);
+      await vi.waitFor(() => expect(results(root)).toHaveLength(1));
+      expect(results(root)[0]).toContain("could not be reached");
+    });
+
+    it("is told which request it leads", async () => {
+      const request = harness.requests.create({ title: "Fix the login" });
+      const ws = await harness.createWorkspace({ templateSlug: "lead", cwd: dir, request: request.id });
+      expect(await harness.buildAgentContext(ws)).toContain(`works on request ${request.id}.`);
+      const { ws: worker } = await start(ws.id);
+      expect(await harness.buildAgentContext(worker)).toContain(`works on request ${request.id}.`);
+    });
+
+    it("logs a result that nobody can get", async () => {
+      const ws = await harness.createWorkspace({ templateSlug: "lead", cwd: dir });
+      const { job, ws: worker } = await start(ws.id);
+      await internals().markAgentExited(ws);
+      const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      try {
+        finish(worker);
+        await vi.waitFor(() => expect(log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("job_result_without_receiver") && l.includes(job.id))).toHaveLength(1));
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it("leaves its unfinished jobs to its parent when it is closed", async () => {
+      const { root, ws } = await open();
+      const { job, ws: worker } = await start(ws.id);
+      worker.outliveParent = true;
+      // Its "exited" note would keep the parent busy.
+      ws.notifyParent = false;
+      const waiting = await harness.addJob({ title: "W", instructions: "x", crewId: "crew-concierge", parent: ws.id, autoStart: false });
+      const reviewed = await harness.addJob({ title: "R", instructions: "x", crewId: "crew-concierge", parent: ws.id, autoStart: false });
+      reviewed.status = "review";
+      await harness.removeWorkspace(ws.id);
+      expect([job.parentId, waiting.parentId, reviewed.parentId]).toEqual([root.id, root.id, ws.id]);
+      finish(worker);
+      await vi.waitFor(() => expect(results(root)).toHaveLength(1));
+    });
+
+    it("is reported after a reboot also when tmux once did not list it before", async () => {
+      const { root, ws } = await open();
+      ws.status = "working";
+      ws.notifyParent = false;
+      await internals().syncExternalTerminals();
+      expect(ws).toMatchObject({ status: "idle", activity: "Session ended" });
+      live(ws);
+      await internals().syncExternalTerminals();
+      expect(ws.activity).not.toBe("Session ended");
+      ws.notifyParent = undefined;
+      await reboot();
+      await vi.waitFor(() => expect(received(harness.findWorkspace(root.id)!)).toEqual(["[from Lead: T] status: exited · session ended"]));
+    });
+
     it("never has a job's result typed into a shell above it", async () => {
       const shell = await harness.createWorkspace({ engine: "shell", backend: "tmux", name: "sh", cwd: dir });
       const ws = await harness.createWorkspace({ templateSlug: "lead", cwd: dir, parent: shell.id });

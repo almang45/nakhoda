@@ -212,6 +212,9 @@ export interface HierarchyHost {
   findWorkspace(idOrName: string): Workspace | undefined;
   /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
   deliver(parentId: string, text: string, fromName: string | undefined, notes: ChildNote[]): Promise<void>;
+  agentGone(ws: Workspace): Promise<boolean>;
+  /** Who gets the job results that `gone` can no longer take, and the sentence that says so. */
+  heirOf(gone: Workspace): Promise<{ to: Workspace; why: string } | undefined>;
   /** Persist and broadcast a workspace whose tree fields changed. */
   touch(ws: Workspace): void;
 }
@@ -227,6 +230,19 @@ interface QueuedNote {
   card: NoteCard;
   /** The user's own words to it: they go out also while the notes of its agents are held. */
   fromUser?: true;
+}
+
+/** String.slice(0, n) without splitting a surrogate pair. */
+export function sliceCodePoints(text: string, n: number): string {
+  const end = n > 0 && text.charCodeAt(n - 1) >= 0xd800 && text.charCodeAt(n - 1) <= 0xdbff ? n - 1 : n;
+  return text.slice(0, end);
+}
+
+const isJobResult = ({ card }: QueuedNote): boolean => card.kind === "review" || card.kind === "failed";
+
+/** A job result for someone further up; `head` is the length of its first line and the blank one after it. */
+export function passedOn(text: string, head: number, why: string): string {
+  return sliceCodePoints(`${text.slice(0, head)}${why}\n\n${text.slice(head)}`, MAX_REPORT_CHARS);
 }
 
 const senderPrefix = (fromName: string): string => `[from ${fromName}] `;
@@ -577,6 +593,47 @@ export class AgentHierarchy {
     this.flushParent(to);
   }
 
+  /** `gone` takes no more notes: the job results among them go to its heir. Anything else was only for itself. */
+  private passOn(gone: Workspace, notes: QueuedNote[], reason: string): void {
+    const results = notes.filter(isJobResult);
+    const drop = (dropped: number, why: string): void => {
+      if (dropped > 0) logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId: gone.id, dropped, reason: why });
+    };
+    drop(notes.length - results.length, reason);
+    if (results.length === 0) return;
+    this.host.heirOf(gone).then(
+      (heir) => {
+        if (!heir) return drop(results.length, `${reason}, no receiver`);
+        const { to, why } = heir;
+        this.enqueue(to.id, results.map((n) => ({ ...n, text: passedOn(n.text, n.card.head, why) })));
+        logEvent("info", "hierarchy", "job_results_passed_on", { parentId: gone.id, to: to.id, count: results.length });
+        this.flushParent(to.id);
+      },
+      (err: unknown) => drop(results.length, errorMessage(err))
+    );
+  }
+
+  /** Before `ws` leaves the state. */
+  passOnClosing(ws: Workspace): void {
+    const queue = this.outbox.get(ws.id);
+    if (!queue) return;
+    this.outbox.delete(ws.id);
+    this.passOn(ws, queue, "removed");
+  }
+
+  /** Job results queued for a session that is gone; its other notes wait, as it may be resumed. */
+  async passOnLost(): Promise<void> {
+    for (const id of [...this.outbox.keys()]) {
+      const ws = this.byId(id);
+      if (!ws || !this.sessionLost(ws) || !this.outbox.get(id)?.some(isJobResult) || !(await this.host.agentGone(ws))) continue;
+      const queue = this.outbox.get(id) ?? [];
+      const rest = queue.filter((n) => !isJobResult(n));
+      if (rest.length > 0) this.outbox.set(id, rest);
+      else this.outbox.delete(id);
+      this.passOn(ws, queue.filter(isJobResult), "session gone");
+    }
+  }
+
   private enqueue(parentId: string, notes: QueuedNote[], front = false): void {
     // Closed while they were in flight: nothing would ever send or drop them.
     if (!this.byId(parentId)) {
@@ -624,13 +681,14 @@ export class AgentHierarchy {
     }
     const held = this.heldAfterInterrupt.has(parent.id);
     const waiting = this.outbox.get(parent.id);
-    const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
-    if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
-    if (!acceptsNotes(parent)) {
+    // Also while its notes are held: no turn will come to release them.
+    if (waiting && !acceptsNotes(parent)) {
       this.outbox.delete(parent.id);
-      logEvent("info", "hierarchy", "parent_notes_dropped", { parentId: parent.id, dropped: queue.length, reason: "shell parent" });
+      this.passOn(parent, waiting, "takes no notes");
       return;
     }
+    const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
+    if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !n.fromUser));
     else this.outbox.delete(parent.id);
     this.flushing.add(parent.id);
@@ -649,7 +707,7 @@ export class AgentHierarchy {
           // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
           const receiver = this.receiverOf(parent.id);
           if (receiver === parent.id && err instanceof AgentExitedError) {
-            logEvent("error", "hierarchy", "queued_notes_dropped", { parentId: parent.id, count: queue.length, reason: "parent agent exited" });
+            this.passOn(parent, queue, "agent exited");
             return false;
           }
           // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.

@@ -367,7 +367,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "## Handing out work",
       "",
       "1. When the goal, the repo or the expected outcome is not clear, report the question and stop. Do not guess.",
-      "2. Look at `nakhoda request show <request-id>`; when you were given no request, create it with `nakhoda request new \"<title>\"`. Pick crew members from `nakhoda crew`: `id`, and the role in `templateSlug`. When a role you need is missing, report it and stop; never take its work over. Only a missing `pr-reviewer` has a replacement, see step 4 of the flow.",
+      "2. Your context names the request you lead: that is the `<request-id>` below. Look at `nakhoda request show <request-id>`. Only when it names none, create one with `nakhoda request new \"<title>\"`. Pick crew members from `nakhoda crew`: `id`, and the role in `templateSlug`. When a role you need is missing, report it and stop; never take its work over. Only a missing `pr-reviewer` has a replacement, see step 4 of the flow.",
       '3. Hand off: `nakhoda job add "<title>" "<instructions>" --crew <id> --cwd <absolute repo path> --request <request-id>`, with `--worktree` when the job changes files.',
       '4. The crew member sees only your instructions. Give the goal, the constraints and what done means. For a change also give the base branch, the branch name, whether to push and open a PR, and "do not merge".',
       "5. Exit code 75 means the job exists but is not running. Do not add it again. Report that it is waiting, with the printed reason: nothing starts it by itself. Run `nakhoda job start <job-id>` when the reason is gone or you are asked to.",
@@ -438,7 +438,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "## New work",
       "",
       '1. Create its request: `nakhoda request new "<ticket key or short title>" --source <kind>:<ref> --source-url <URL>`. Leave the source out when there is none.',
-      '2. Open one Lead for it: `nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id> "<brief>"`. `--space` names the space whose folder holds the repo: without it the Lead opens in your own space. Leave it out when no space holds the repo. Ask the user when the repo or the space is not clear.',
+      '2. Open one Lead for it: `nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id> --outlive-parent "<brief>"`. `--outlive-parent` keeps the Lead at work when your chat is closed. `--space` names the space whose folder holds the repo: without it the Lead opens in your own space. Leave it out when no space holds the repo. Ask the user when the repo or the space is not clear.',
       "3. The Lead sees only your brief: give the goal, the constraints, what done means, the base branch if you know it, and what the user allowed, such as pushing and opening a PR.",
       "4. When the Lead is refused because you have too many children, tell the user which ones are finished and ask which to close. Close nothing yourself.",
       "5. End your turn. Do not wait or poll: results arrive as messages.",
@@ -504,7 +504,7 @@ export const BUILT_IN_HASHES: Readonly<Record<string, readonly string[]>> = {
     "6cf5233f27f8d39540d6c8e27bc46f85f57ee6266c281d056c5af07548e44895", // after v0.3.12
   ],
   [LEAD_SLUG]: [
-    "280811e929e6ad9150efd22ceb2308e25c7f7f6ceadaf073d25b20d846b25b65", // after v0.3.13
+    "577c3d3fb36b1ac24c6e4da1f5f206dcf8d1b7bc74365d35fbb05d92b8fceb31", // after v0.3.13
   ],
   [ORCHESTRATOR_SLUG]: [
     "ee5c78590cb7e83904248a81397ccb8545ee1abf2d82e3e230717f2a46d7c0cb", // v0.3.12
@@ -512,7 +512,7 @@ export const BUILT_IN_HASHES: Readonly<Record<string, readonly string[]>> = {
     "6ba843ae3cb18fdeb4b27510e05a977575dd09c5492b67b52d57e883db418bb2", // after v0.3.12
     "3959c9ea4aaaf0c74b7fffad424df51facdcfc3b54604244e2068528a71c7da8", // after v0.3.12
     "6e8a8aba46b956981ebf18e08a7607a6f62dccb919448f44c48541684ff473bc", // after v0.3.12
-    "fa670c4b03fddc283340b4d73f09a3f0e845d5b6c8851301d7d48024d3ccc962", // after v0.3.13
+    "1e1dcda64a9927915b6215df79dafd0f33d5764b0f00fe9e0e8648164a37eaba", // after v0.3.13
   ],
 };
 
