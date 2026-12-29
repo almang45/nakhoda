@@ -20,6 +20,19 @@ vi.mock("../src/ops/index.js", async () => ({
   OpsManager: (await import("./runtimeMocks.js")).MockOpsManager,
 }));
 
+/** What each image worker was given. */
+const workerInputs: unknown[] = [];
+vi.mock("node:worker_threads", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:worker_threads")>();
+  class Worker extends original.Worker {
+    constructor(...args: ConstructorParameters<typeof original.Worker>) {
+      super(...args);
+      workerInputs.push(args[1]?.workerData);
+    }
+  }
+  return { ...original, Worker };
+});
+
 const { startServer } = await import("../src/server.js");
 const { CrewAvatars, encodeAvatar, imageSize } = await import("../src/crewAvatar.js");
 
@@ -60,6 +73,39 @@ function pngHeader(width: number, height: number): Buffer {
   return png;
 }
 
+function riffChunk(type: string, data: Buffer): Buffer {
+  const head = Buffer.alloc(8);
+  head.write(type, "latin1");
+  head.writeUInt32LE(data.length, 4);
+  return Buffer.concat([head, data, Buffer.alloc(data.length % 2)]);
+}
+
+const webp = (...chunks: Buffer[]): Buffer => riffChunk("RIFF", Buffer.concat([Buffer.from("WEBP"), ...chunks]));
+
+function vp8x(width: number, height: number): Buffer {
+  const data = Buffer.alloc(10);
+  data.writeUIntLE(width - 1, 4, 3);
+  data.writeUIntLE(height - 1, 7, 3);
+  return riffChunk("VP8X", data);
+}
+
+/** Only a header: nothing to decode follows it. */
+function vp8(width: number, height: number): Buffer {
+  const data = Buffer.alloc(10);
+  data.writeUInt16LE(width, 6);
+  data.writeUInt16LE(height, 8);
+  return riffChunk("VP8 ", data);
+}
+
+/** A whole frame of one colour: five one-symbol codes, so a pixel takes no bits at any size. */
+function vp8l(width: number, height: number): Buffer {
+  const data = Buffer.alloc(14);
+  data[0] = 0x2f;
+  data.writeUInt32LE((width - 1) | ((height - 1) << 14), 1);
+  data.set([0x88, 0x88, 0x08], 5);
+  return riffChunk("VP8L", data);
+}
+
 const twoColours = makePng(48, 48, (x) => (x < 24 ? RED : BLUE));
 
 beforeAll(async () => {
@@ -83,21 +129,19 @@ describe("imageSize", () => {
   });
 
   it("reads the lossy and extended WebP headers", () => {
-    const webp = (type: string): Buffer => {
-      const bytes = Buffer.alloc(40);
-      bytes.write("RIFF", 0, "latin1");
-      bytes.write(`WEBP${type}`, 8, "latin1");
-      return bytes;
-    };
-    const lossy = webp("VP8 ");
-    lossy.writeUInt16LE(300, 26);
-    lossy.writeUInt16LE(200, 28);
-    expect(imageSize(lossy)).toEqual({ width: 300, height: 200 });
-    const extended = webp("VP8X");
-    extended.writeUIntLE(5000 - 1, 24, 3);
-    extended.writeUIntLE(100 - 1, 27, 3);
-    expect(imageSize(extended)).toEqual({ width: 5000, height: 100 });
-    expect(imageSize(webp("ICCP"))).toBeNull();
+    expect(imageSize(webp(vp8(300, 200)))).toEqual({ width: 300, height: 200 });
+    // An odd chunk before the frame is padded.
+    expect(imageSize(webp(vp8x(300, 200), riffChunk("ICCP", Buffer.alloc(3)), vp8(300, 200)))).toEqual({ width: 300, height: 200 });
+  });
+
+  it("refuses a WebP whose frames differ from its canvas, and one without a still frame", () => {
+    expect(imageSize(webp(vp8x(64, 64), vp8(16383, 16383)))).toBeNull();
+    expect(imageSize(webp(vp8x(64, 64), vp8l(64, 65)))).toBeNull();
+    expect(imageSize(webp(vp8x(64, 64), vp8l(64, 64), vp8l(16383, 16383)))).toBeNull();
+    expect(imageSize(webp(vp8x(64, 64), riffChunk("ANMF", Buffer.alloc(16)), vp8l(64, 64)))).toBeNull();
+    expect(imageSize(webp(vp8x(64, 64), riffChunk("EXIF", Buffer.alloc(16))))).toBeNull();
+    // A frame header cut off by the end of the file.
+    expect(imageSize(webp(vp8x(64, 64), vp8(64, 64).subarray(0, 12)))).toBeNull();
   });
 
   it("answers null for a JPEG without a size and for other files", () => {
@@ -139,6 +183,42 @@ describe("encodeAvatar", () => {
     await expect(encodeAvatar(pngHeader(10, 4097))).rejects.toThrow("4096x4096");
     await expect(encodeAvatar(pngHeader(0, 10))).rejects.toThrow("4096x4096");
     await expect(encodeAvatar(Buffer.concat([twoColours, Buffer.alloc(4 * 1024 * 1024)]))).rejects.toThrow("4 MiB");
+  });
+
+  it("refuses a small WebP canvas around a large frame before it decodes it", async () => {
+    // The same file with a frame of the canvas size is fine, so only the size is what is refused.
+    expect(imageSize(await encodeAvatar(webp(vp8x(64, 64), vp8l(64, 64))))).toEqual({ width: 128, height: 128 });
+    await expect(encodeAvatar(webp(vp8x(64, 64), vp8l(4097, 4097)))).rejects.toThrow("still PNG, JPEG or WebP");
+  });
+
+  it("does not hand compressed PNG metadata to the codec", async () => {
+    const packed = deflateSync(Buffer.alloc(1000));
+    const extra = [
+      chunk("iCCP", Buffer.concat([Buffer.from("x\0\0"), packed])),
+      chunk("zTXt", Buffer.concat([Buffer.from("x\0\0"), packed])),
+      chunk("iTXt", Buffer.concat([Buffer.from("x\0\x01\0\0\0"), packed])),
+    ];
+    const source = makePng(16, 16, () => RED, extra);
+    const png = await encodeAvatar(source);
+    expect(pixel(png, 64, 64)).toEqual(RED);
+    const { bytes } = workerInputs.at(-1) as { bytes: Buffer };
+    expect(chunkTypes(Buffer.from(bytes))).toEqual(["IHDR", "IDAT", "IEND"]);
+  });
+
+  it("keeps the palette and transparency of a PNG", async () => {
+    const source = makePng(1, 1, () => RED);
+    const header = Buffer.from(source.subarray(16, 29));
+    header[9] = 3;
+    const indexed = Buffer.concat([
+      source.subarray(0, 8),
+      chunk("IHDR", header),
+      chunk("PLTE", Buffer.from(BLUE)),
+      chunk("tRNS", Buffer.from([0])),
+      chunk("IDAT", deflateSync(Buffer.from([0, 0]))),
+      chunk("IEND", Buffer.alloc(0)),
+    ]);
+    const image = PhotonImage.new_from_byteslice(await encodeAvatar(indexed));
+    expect([...image.get_raw_pixels().subarray(0, 4)]).toEqual([...BLUE, 0]);
   });
 
   it("refuses a damaged picture", async () => {

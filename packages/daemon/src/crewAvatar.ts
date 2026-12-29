@@ -13,6 +13,7 @@ const AVATAR_SIDE = 128;
 const ENCODE_TIMEOUT_MS = 20_000;
 const CREW_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
+const PNG_PIXEL_CHUNKS = new Set(["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
 
 interface Size {
   width: number;
@@ -37,25 +38,49 @@ function jpegSize(bytes: Buffer): Size | null {
   return null;
 }
 
+/** The codec decodes a frame at the frame's own size but reports the canvas size, so every size in the file must agree. */
 function webpSize(bytes: Buffer): Size | null {
-  switch (bytes.toString("latin1", 12, 16)) {
-    case "VP8 ":
-      return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
-    case "VP8L": {
-      const bits = bytes.readUInt32LE(21);
-      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+  let canvas: Size | null = null;
+  let frame: Size | null = null;
+  for (let at = 12; at + 8 <= bytes.length; ) {
+    const type = bytes.toString("latin1", at, at + 4);
+    const length = bytes.readUInt32LE(at + 4);
+    const data = bytes.subarray(at + 8, at + 8 + length);
+    let size: Size | null = null;
+    if (type === "ANMF") return null;
+    if (type === "VP8X" && data.length >= 10) {
+      size = { width: data.readUIntLE(4, 3) + 1, height: data.readUIntLE(7, 3) + 1 };
+    } else if (type === "VP8 " && data.length >= 10) {
+      size = frame = { width: data.readUInt16LE(6) & 0x3fff, height: data.readUInt16LE(8) & 0x3fff };
+    } else if (type === "VP8L" && data.length >= 5) {
+      const bits = data.readUInt32LE(1);
+      size = frame = { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
     }
-    case "VP8X":
-      return { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
-    default:
-      return null;
+    canvas ??= size;
+    if (size && canvas && (size.width !== canvas.width || size.height !== canvas.height)) return null;
+    // Chunks are padded to an even length.
+    at += 8 + length + (length % 2);
   }
+  return frame;
 }
 
-/** Size from the header of a PNG, JPEG or WebP, told apart by their bytes; null for anything else. */
+const isPng = (bytes: Buffer): boolean => bytes.subarray(0, 8).equals(PNG_SIGNATURE);
+
+/** Only the chunks that hold pixels: the codec inflates an iCCP profile without a limit, 0.5 MB into about 1 GB. */
+function pngPixelChunks(bytes: Buffer): Buffer {
+  const kept: Buffer[] = [PNG_SIGNATURE];
+  for (let at = 8; at + 8 <= bytes.length; ) {
+    const end = at + 12 + bytes.readUInt32BE(at);
+    if (PNG_PIXEL_CHUNKS.has(bytes.toString("latin1", at + 4, at + 8))) kept.push(bytes.subarray(at, end));
+    at = end;
+  }
+  return Buffer.concat(kept);
+}
+
+/** Size from the headers of a PNG, JPEG or still WebP, told apart by their bytes; null for anything else. */
 export function imageSize(bytes: Buffer): Size | null {
   if (bytes.length < 30) return null;
-  if (bytes.subarray(0, 8).equals(PNG_SIGNATURE) && bytes.toString("latin1", 12, 16) === "IHDR") {
+  if (isPng(bytes) && bytes.toString("latin1", 12, 16) === "IHDR") {
     return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
   }
   if (bytes[0] === 0xff && bytes[1] === 0xd8) return jpegSize(bytes);
@@ -108,14 +133,15 @@ import(glue).then((photon) => {
 export async function encodeAvatar(bytes: Buffer): Promise<Buffer> {
   if (bytes.length > MAX_AVATAR_BYTES) throw new ValidationError("The picture must be at most 4 MiB");
   const size = imageSize(bytes);
-  if (!size) throw new ValidationError("The picture must be a PNG, JPEG or WebP image");
+  if (!size) throw new ValidationError("The picture must be a still PNG, JPEG or WebP image");
   const { width, height } = size;
   if (width < 1 || height < 1 || width > MAX_AVATAR_SIDE || height > MAX_AVATAR_SIDE) {
     throw new ValidationError(`The picture must be at most ${MAX_AVATAR_SIDE}x${MAX_AVATAR_SIDE} pixels`);
   }
   const dir = codecDir();
   const glue = pathToFileURL(path.join(dir, "photon_rs.js")).href;
-  const worker = new Worker(ENCODER, { eval: true, workerData: { dir, glue, bytes, width, height, side: AVATAR_SIDE } });
+  const workerData = { dir, glue, bytes: isPng(bytes) ? pngPixelChunks(bytes) : bytes, width, height, side: AVATAR_SIDE };
+  const worker = new Worker(ENCODER, { eval: true, workerData });
   let timer: NodeJS.Timeout | undefined;
   try {
     const png = await new Promise<Uint8Array | null>((resolve, reject) => {
