@@ -1037,6 +1037,7 @@ export class NakhodaHarness {
       ...(patch.projectBrief === undefined ? {} : { projectBrief: patch.projectBrief }),
       ...(patch.childrenBackend === undefined ? {} : { childrenBackend: patch.childrenBackend }),
       ...(patch.childrenRemoteControl === undefined ? {} : { childrenRemoteControl: patch.childrenRemoteControl }),
+      ...(patch.chatSuggestions === undefined ? {} : { chatSuggestions: patch.chatSuggestions }),
       ...(patch.engineSpaces ? { engineSpaces: patch.engineSpaces } : {}),
       ...("orchestrator" in patch ? { orchestrator: patch.orchestrator?.workspaceId ?? null } : {}),
     });
@@ -2336,7 +2337,7 @@ export class NakhodaHarness {
   async sendMessage(
     idOrName: string,
     text: string,
-    opts?: { fromWorkspace?: string; notes?: ChildNote[]; wait?: boolean; preamble?: string; onTurnEnd?: (outcome: RunOutcome) => void }
+    opts?: { fromWorkspace?: string; notes?: ChildNote[]; wait?: boolean; preamble?: string; /** The user wrote it in the UI. */ attended?: boolean; onTurnEnd?: (outcome: RunOutcome) => void }
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
@@ -2367,6 +2368,7 @@ export class NakhodaHarness {
     // Written before the busy check, so the await stays outside the check-to-runTurn window.
     const changedFile = changed ? await this.contextFiles.write(ws.id, context) : undefined;
     const systemPrompt = frozen?.prompt ?? context;
+    if (ws.backend === "chat") await this.chat.endLingering(ws.id);
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
@@ -2462,10 +2464,12 @@ export class NakhodaHarness {
           crew,
           sessionName: this.sessionNameFor(ws),
           permissionMode: ws.permissionMode,
+          suggest: opts?.attended === true && this.store.getState().settings.chatSuggestions === true && adapterFor(ws.engine).promptSuggestions,
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
           onUsage: (u) => this.trackUsage(this.recordTurnUsage(ws, u, mapFlags)),
+          onSuggestion: (text) => this.emit({ type: "prompt_suggestion", workspaceId: ws.id, text }),
           onMessage: (msg) => {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
@@ -3140,7 +3144,7 @@ export class NakhodaHarness {
   /** Waits, for a limited time, until the turn of a closing chat has stopped. */
   private async cutTurnStopped(id: string): Promise<void> {
     const until = Date.now() + CLOSE_SETTLE_MS;
-    while (this.chat.isRunning(id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
+    while (this.chat.hasProcess(id) && !this.stopped && Date.now() < until) await delay(100, undefined, { ref: false });
   }
 
   /** False when git cannot say: the workspace is closed already, and a reopen asks again. */
@@ -3210,7 +3214,7 @@ export class NakhodaHarness {
   private async reopenClosed(record: ClosedWorkspace, unchecked: boolean): Promise<ReopenResult> {
     // A launch the close came in between of notices only at its next step, and holds the session until then.
     await serialized(`terminal:${record.id}`, () => Promise.resolve());
-    if (this.chat.isRunning(record.id)) throw new ValidationError(`${record.name} is still stopping; try again in a moment`);
+    if (this.chat.hasProcess(record.id)) throw new ValidationError(`${record.name} is still stopping; try again in a moment`);
     if (record.worktree && (record.worktreeGone || !(await isRegisteredWorktree(record.worktree)))) {
       throw new ValidationError(`The worktree of ${record.name} was removed and is not restored: ${record.worktree.path}`);
     }
@@ -4461,6 +4465,9 @@ export class NakhodaHarness {
 
   /** `fresh` leaves the job's session, for example one that is too long to go on, and starts a new one in the same request. */
   async startJob(jobId: string, fresh = false): Promise<CrewJob> {
+    const linked = this.store.getState().jobs.find((j) => j.id === jobId)?.workspaceId;
+    // Before the status check: no await may come between it and the claim in launchJob.
+    if (linked) await this.chat.endLingering(linked);
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (job.status === "in_progress") {
@@ -4497,7 +4504,7 @@ export class NakhodaHarness {
   private async launchJob(job: CrewJob, followUp?: FollowUp, leaveSession?: string): Promise<CrewJob> {
     const member = this.jobMember(job);
     // An interrupted chat can still write files until its process has closed, also when its workspace is gone.
-    if (job.workspaceId && this.chat.isRunning(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
+    if (job.workspaceId && this.chat.hasProcess(job.workspaceId)) throw new ChatBusyError(job.workspaceId);
     this.settler.assertStartable(job);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
     const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId, updatedAt: job.updatedAt };
@@ -4684,6 +4691,7 @@ export class NakhodaHarness {
     const refuseBusy = (): void => {
       if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
     };
+    if (job.workspaceId) await this.chat.endLingering(job.workspaceId);
     // Before the count, so a refused start counts nothing, and after it, as a turn can start meanwhile.
     refuseBusy();
     const running = (): boolean => job.status === "in_progress" && !unused;

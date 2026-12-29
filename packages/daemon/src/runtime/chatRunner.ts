@@ -38,6 +38,8 @@ export interface ChatTurnCallbacks {
   onError: (err: string) => void;
   /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
   onUsage?: (usage: TurnUsage) => void;
+  /** With `suggest`: a guess at the next prompt. Comes after onComplete, or not at all. */
+  onSuggestion?: (text: string) => void;
 }
 
 export interface TurnUsage extends TokenCounts {
@@ -68,9 +70,21 @@ export class ChatBusyError extends Error {
 }
 
 const MAX_STDERR_CHARS = 64 * 1024;
+const MAX_SUGGESTION_CHARS = 500;
+/** Claude needs up to 3 s to end on SIGTERM. */
+const LINGER_KILL_MS = 5000;
+/** A suggestion takes seconds; a process that stays longer hangs. */
+const LINGER_MAX_MS = 30_000;
+
+/** Null for what is no usable prompt; a cut one would be half a sentence. */
+function parseSuggestion(value: unknown): string | null {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text && text.length <= MAX_SUGGESTION_CHARS ? text : null;
+}
 
 interface ActiveTurn {
   child: ChildProcess;
+  /** Also set on a finished turn whose process is told to end: what it still says is dropped. */
   interrupted: boolean;
 }
 
@@ -83,8 +97,10 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
       process.kill(-child.pid, signal);
       return;
     } catch (err) {
-      // ESRCH: the group is already gone; fall through to the direct child just in case.
-      if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+      // ESRCH, or EPERM on macOS while an exited child is not reaped yet: the group is already gone; fall through
+      // to the direct child just in case.
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== "ESRCH" && code !== "EPERM") throw err;
     }
   }
   child.kill(signal);
@@ -121,11 +137,40 @@ export function claudeChatArgs(
 export class ChatRunner {
   private active = new Map<string, ActiveTurn>();
 
+  /** Finished turns whose process still works on a suggestion. */
+  private lingering = new Map<string, ActiveTurn>();
+
   isRunning(workspaceId: string): boolean {
     return this.active.has(workspaceId);
   }
 
+  /** Also true for a finished turn whose process still holds the session. */
+  hasProcess(workspaceId: string): boolean {
+    return this.active.has(workspaceId) || this.lingering.has(workspaceId);
+  }
+
+  /** Ends a process that only stays for its suggestion, so two never run on one session. */
+  async endLingering(workspaceId: string): Promise<void> {
+    const turn = this.stopLingering(workspaceId);
+    if (!turn) return;
+    const { child } = turn;
+    // Not "close": a tool's leftover process can hold the pipes open.
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const kill = setTimeout(() => signalTurn(child, "SIGKILL"), LINGER_KILL_MS);
+    if (child.exitCode === null && child.signalCode === null) await exited;
+    clearTimeout(kill);
+  }
+
+  private stopLingering(workspaceId: string): ActiveTurn | undefined {
+    const turn = this.lingering.get(workspaceId);
+    if (!turn) return undefined;
+    turn.interrupted = true;
+    signalTurn(turn.child, "SIGTERM");
+    return turn;
+  }
+
   interrupt(workspaceId: string): boolean {
+    this.stopLingering(workspaceId);
     const turn = this.active.get(workspaceId);
     if (!turn) return false;
     turn.interrupted = true;
@@ -135,7 +180,7 @@ export class ChatRunner {
 
   /** Terminate every running turn; used on daemon shutdown so agents are not orphaned. */
   killAll(): void {
-    for (const turn of this.active.values()) {
+    for (const turn of [...this.active.values(), ...this.lingering.values()]) {
       turn.interrupted = true;
       signalTurn(turn.child, "SIGTERM");
     }
@@ -164,6 +209,8 @@ export class ChatRunner {
       permissionMode?: ChatPermissionMode;
       /** Claude engines: answers permission prompts; without it (or in legacy mode) they are refused. */
       onPermissionRequest?: PermissionRequestHandler;
+      /** Ask for a suggested next prompt (engines with `promptSuggestions`); not in legacy mode. */
+      suggest?: boolean;
     },
     cb: ChatTurnCallbacks
   ): void {
@@ -218,11 +265,15 @@ export class ChatRunner {
     };
     // stdin errors (EPIPE once the process died) surface through "close"; unhandled they would crash the daemon.
     child.stdin?.on("error", () => undefined);
+    const suggest = Boolean(permissionHandler && opts.suggest);
     if (permissionHandler) {
+      // Not --prompt-suggestions: an older CLI refuses to start with it, but ignores this field.
+      if (suggest) writeLine({ type: "control_request", request_id: "init", request: { subtype: "initialize", promptSuggestions: true } });
       writeLine({ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null });
     }
     const answerPrompt = (requestId: string, request: Record<string, unknown>): void => {
-      if (!permissionHandler) return;
+      // After the turn nobody waits for a prompt, and stdin is closed, so not even a denial could be sent.
+      if (!permissionHandler || settled) return;
       if (request.subtype !== "can_use_tool" || typeof request.tool_name !== "string") {
         writeLine({ type: "control_response", response: { subtype: "error", request_id: requestId, error: `unsupported control request: ${String(request.subtype)}` } });
         return;
@@ -247,6 +298,18 @@ export class ChatRunner {
       if (this.active.get(workspace.id) === turn) this.active.delete(workspace.id);
     };
     let settled = false;
+    let backgroundTasks = false;
+    const complete = (): void => {
+      settled = true;
+      cb.onUpdateWorkspace({
+        status: "done",
+        activity: "Ready",
+        needsAttention: false,
+        unread: workspace.unread + 1,
+        updatedAt: Date.now(),
+      });
+      cb.onComplete(fullReply);
+    };
     const parseStreamJson = isClaudeEngine(workspace.engine);
 
     let buffer = "";
@@ -291,6 +354,15 @@ export class ChatRunner {
         return;
       }
       if (evt.type === "control_response") return;
+      // A newer turn, or a close, has taken over.
+      if (settled && turn.interrupted) return;
+      if (evt.type === "prompt_suggestion") {
+        const text = parseSuggestion(evt.suggestion);
+        // Output can still arrive after the process ended and a newer turn began.
+        if (settled && text && !this.active.has(workspace.id)) cb.onSuggestion?.(text);
+        return;
+      }
+      if (evt.subtype === "background_tasks_changed") backgroundTasks = Array.isArray(evt.tasks) && evt.tasks.length > 0;
       if (evt.session_id && typeof evt.session_id === "string") {
         cb.onUpdateWorkspace({ sessionId: evt.session_id });
       }
@@ -369,6 +441,16 @@ export class ChatRunner {
             costUsd: workspace.usage.costUsd + cost,
           },
         });
+        // The process stays seconds longer for the suggestion; the turn must not. A background task still brings
+        // another answer, and a failed turn is told by its exit code: both wait for the end of the process.
+        const alive = child.exitCode === null && child.signalCode === null;
+        if (suggest && alive && !settled && !turn.interrupted && !backgroundTasks && evt.subtype === "success" && !evt.is_error) {
+          release();
+          this.lingering.set(workspace.id, turn);
+          const deadline = setTimeout(() => void this.endLingering(workspace.id), LINGER_MAX_MS).unref();
+          child.once("exit", () => clearTimeout(deadline));
+          complete();
+        }
       }
     };
 
@@ -406,6 +488,10 @@ export class ChatRunner {
       cb.onError(`Could not spawn ${bin}: ${err.message}`);
     });
 
+    child.on("exit", () => {
+      if (this.lingering.get(workspace.id) === turn) this.lingering.delete(workspace.id);
+    });
+
     child.on("close", (code, signal) => {
       abortPrompts();
       release();
@@ -435,14 +521,7 @@ export class ChatRunner {
         });
         cb.onError(msg);
       } else {
-        cb.onUpdateWorkspace({
-          status: "done",
-          activity: "Ready",
-          needsAttention: false,
-          unread: workspace.unread + 1,
-          updatedAt: Date.now(),
-        });
-        cb.onComplete(fullReply);
+        complete();
       }
     });
   }

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatMessage, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type CrewMember, type OpsSnapshot, type Workspace } from "@nakhoda/shared";
 import {
   ArrowDown,
@@ -26,6 +26,7 @@ import { OrchestratorHeader } from "./OrchestratorHeader";
 import { WorkingLine, turnState } from "./WorkingLine";
 import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
 import { useStickToEnd } from "../stickToEnd";
+import { useSuggestion } from "../suggestion";
 import { dayOf, isTime, useToday } from "../time";
 
 interface Props {
@@ -94,6 +95,20 @@ function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpe
   );
 }
 
+/** Text at the cursor as if it was typed: the browser's undo keeps it, and React hears its input event. */
+function insertText(box: HTMLTextAreaElement, text: string): void {
+  // Deprecated, but the only way to edit that the native undo history records.
+  if (!document.execCommand?.("insertText", false, text)) {
+    box.setRangeText(text, box.selectionStart, box.selectionEnd, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  // Chrome does not scroll to the cursor after an edit by script, only when the box gets the focus.
+  if (box.scrollHeight > box.clientHeight) {
+    box.blur();
+    box.focus();
+  }
+}
+
 const BUBBLE: Record<ChatMessage["role"], string> = {
   user: "bg-indigo-600/90 text-sm text-white",
   assistant: "bg-[#121722] border border-slate-800/90 text-sm text-slate-200",
@@ -150,8 +165,13 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
   const today = useToday();
   const growing = workspace.status === "working" ? lastOfTurn(items) : -1;
 
+  const [suggestion, dropSuggestion] = useSuggestion(workspace.id, running);
+  const suggestionId = useId();
+  const box = useRef<HTMLTextAreaElement | null>(null);
+
   const send = async (text: string, typed: boolean) => {
     if (!text || sending) return;
+    dropSuggestion();
     setSending(true);
     setSendError(null);
     if (typed) setInput("");
@@ -172,6 +192,12 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
   };
   const commands = useCommandList(orchestrator, input, setInput);
   const approvals = workspace.pendingApprovals ?? [];
+  const suggested = !input && !running && !sending && approvals.length === 0 ? suggestion : "";
+  const acceptSuggestion = () => {
+    if (!box.current) return;
+    box.current.focus();
+    insertText(box.current, suggested);
+  };
   const state = orchestrator ? turnState(workspace) : null;
   // Its name is its title, which can be long enough to push the hints out of the box.
   const shortName = orchestrator ? "The Orchestrator" : workspace.name;
@@ -403,20 +429,37 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
           {orchestrator && <CommandButtons disabled={sending} onSend={(text) => void send(text, false)} />}
           <div className="relative flex items-end gap-2">
             {commands.list}
+            <span aria-live="polite" className="sr-only">
+              {suggested && `Suggestion: ${suggested}`}
+            </span>
+            {/* Read with the box only: Tab takes the suggestion nowhere else. */}
+            <span id={suggestionId} hidden>
+              Press Tab to use the suggestion
+            </span>
             <textarea
+              ref={box}
               {...commands.inputProps}
+              aria-describedby={suggested ? suggestionId : undefined}
               data-message-box
               aria-label={`Message ${workspace.name}`}
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
+                dropSuggestion();
                 commands.onInput();
               }}
               onKeyDown={(e) => {
                 // Keys of an IME composition; WebKit sends its last Enter after compositionend, marked only by keyCode 229.
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (commands.onKeyDown(e)) return;
-                if (e.key === "Enter" && !e.shiftKey) {
+                const plain = !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+                if (suggested && plain && (e.key === "Tab" || e.key === "ArrowRight")) {
+                  e.preventDefault();
+                  acceptSuggestion();
+                } else if (e.key === "Enter" && e.altKey) {
+                  e.preventDefault();
+                  insertText(e.currentTarget, "\n");
+                } else if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   // Still held from picking a command.
                   if (!e.repeat) handleSend();
@@ -424,12 +467,23 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
               }}
               rows={2}
               placeholder={
-                running
+                suggested ||
+                (running
                   ? `${shortName} is working… (Stop it or wait to send${orchestrator ? "; / commands work now" : ""})`
-                  : `Message ${orchestrator ? "the Orchestrator" : workspace.name}… (Enter to send, Shift+Enter newline${orchestrator ? ", / for commands" : ""})`
+                  : `Message ${orchestrator ? "the Orchestrator" : workspace.name}… (Enter to send, Shift/Alt+Enter newline${orchestrator ? ", / for commands" : ""})`)
               }
-              className="flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+              className={`flex-1 resize-none rounded-lg border border-slate-700/80 bg-[#090b10] px-3 py-2 text-sm text-slate-100 ${suggested ? "placeholder-slate-400" : "placeholder-slate-500"} focus:border-indigo-500 focus:outline-none`}
             />
+            {suggested && (
+              // Also the way to take it on a phone, which has no Tab key.
+              <button
+                onClick={acceptSuggestion}
+                title="Put the suggestion in the message box (Tab or Right arrow)"
+                className="h-10 shrink-0 rounded-lg border border-slate-700 px-2.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Use (Tab)
+              </button>
+            )}
             <button
               onClick={handleSend}
               disabled={sending || mustWait || !input.trim()}

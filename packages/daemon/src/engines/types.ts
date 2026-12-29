@@ -55,4 +55,6 @@ export interface EngineAdapter {
   covers(listed: AgentEngine, engine: AgentEngine): boolean;
   quota(engine: AgentEngine, guard: QuotaGuard, nowMs: number): Quota;
   launch: LaunchPart;
+  /** Its chat can suggest the next prompt after a turn. */
+  promptSuggestions: boolean;
 }

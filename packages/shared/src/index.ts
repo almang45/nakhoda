@@ -620,6 +620,8 @@ export interface NakhodaSettings {
   engineSpaces?: Partial<Record<AgentEngine, string[]>>;
   /** The pinned Orchestrator, the single entry point for work; absent while none is pinned. */
   orchestrator?: { workspaceId: string };
+  /** Claude chats suggest a next prompt after a turn the user sent; costs tokens each time. Absent means off. */
+  chatSuggestions?: boolean;
 }
 
 export interface InfraState {
@@ -765,6 +767,8 @@ export type ServerEvent =
   | { type: "requests_updated"; requests: RequestsView }
   | { type: "schedules_updated"; schedules: ScheduledPrompt[] }
   | { type: "ops_updated"; ops: OpsSnapshot }
+  /** A guess at the user's next prompt, for the empty message box; never stored. */
+  | { type: "prompt_suggestion"; workspaceId: string; text: string }
   | { type: "toast"; toast: NotificationToast };
 
 // ---- Agent status sources, explain and permission approvals ----

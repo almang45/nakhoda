@@ -600,6 +600,19 @@ Workspaces without a parent, chat children and other engines never get it. While
 transcript; switch it off if that is not allowed for your code. Remote Control is per account: when Claude does not connect
 it, the child runs on, its row shows `remote: off` and the daemon logs `remote_control_off`.
 
+### Chat input
+
+`Enter` sends; `Shift+Enter` and `Option/Alt+Enter` add a new line.
+
+`chatSuggestions` (default off, Settings page or `PATCH /api/settings {"chatSuggestions":true}`) shows Claude's guess at
+your next prompt in the empty message box after a turn. `Tab`, `Right arrow` or the **Use** button puts it in the box; it
+is never sent by itself. Only messages sent from the Web UI ask for one, not jobs, schedules or notes. It is not stored.
+
+- Cost: one extra call that re-reads the conversation from the prompt cache. Measured with Claude Code 2.1.358 on
+  Opus 5.6: about $0.01 at 35k tokens of context and $0.045 at 210k. Claude reports it only in the running total of the
+  session's next turn, so the tokens of a suggestion are not in the token counts here.
+- Claude may send none: seen on the first turn, in plan mode, and after an interrupted turn. Older versions ignore the request.
+
 ### Permission approvals
 
 For hook-driven Claude sessions, a `PermissionRequest` hook waits for a decision from the Web UI, which

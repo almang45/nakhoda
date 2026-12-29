@@ -67,7 +67,7 @@ export function normalizeSettings(raw: unknown): NakhodaSettings {
   } else if (disabled !== undefined) {
     logEvent("warn", "settings", "invalid_disabled_mods_dropped", { type: typeof disabled });
   }
-  for (const key of ["projectMap", "projectBrief", "childrenRemoteControl"] as const) {
+  for (const key of ["projectMap", "projectBrief", "childrenRemoteControl", "chatSuggestions"] as const) {
     const v = (raw as Record<string, unknown>)[key];
     if (typeof v === "boolean") settings[key] = v;
     else if (v !== undefined) logEvent("warn", "settings", "invalid_flag_dropped", { key, type: typeof v });
@@ -124,7 +124,7 @@ function isLimitable(key: string): key is AgentEngine {
   }
 }
 
-const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl", "engineSpaces", "orchestrator"]);
+const SETTINGS_KEYS = new Set(["defaultClaudeAccount", "workdirs", "disabledMods", "projectMap", "projectBrief", "childrenBackend", "childrenRemoteControl", "chatSuggestions", "engineSpaces", "orchestrator"]);
 
 /**
  * Validates a settings PATCH body. `defaultClaudeAccount` takes a discovered profile name, or
@@ -143,7 +143,7 @@ export function parseSettingsPatch(
   if ("defaultClaudeAccount" in body) patch.defaultClaudeAccount = parseDefaultAccount(body.defaultClaudeAccount, accounts);
   if ("workdirs" in body) patch.workdirs = parseWorkdirs(body.workdirs);
   if ("disabledMods" in body) patch.disabledMods = parseDisabledMods(body.disabledMods);
-  for (const key of ["projectMap", "projectBrief", "childrenRemoteControl"] as const) {
+  for (const key of ["projectMap", "projectBrief", "childrenRemoteControl", "chatSuggestions"] as const) {
     if (!(key in body)) continue;
     if (typeof body[key] !== "boolean") throw new ValidationError(`${key} must be true or false`);
     patch[key] = body[key];

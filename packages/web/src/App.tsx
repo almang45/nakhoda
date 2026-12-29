@@ -91,6 +91,7 @@ import { statusDotClass } from "./components/WorkspaceList";
 import { workspaceLabel } from "./workspaceTree";
 import { MAC_MENU_CHORDS, defaultKeymap } from "./keymap/defaults";
 import { chordHint, resolveKeymap } from "./keymap/resolve";
+import { offerSuggestion } from "./suggestion";
 import { useKeymap } from "./keymap/useKeymap";
 import { getPane, paneContaining } from "./keymap/paneRegistry";
 
@@ -407,6 +408,8 @@ export function App() {
           setSchedules(msg.schedules);
         } else if (msg.type === "ops_updated") {
           setOps(msg.ops);
+        } else if (msg.type === "prompt_suggestion") {
+          offerSuggestion(msg);
         } else if (msg.type === "toast") {
           maybeOsNotify(msg.toast);
           setToasts((prev) => [msg.toast, ...prev].slice(0, 4));

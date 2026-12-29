@@ -486,6 +486,7 @@ export async function startServer(options: {
             fromWorkspace:
               typeof body.fromWorkspace === "string" ? body.fromWorkspace : undefined,
             wait: Boolean(body.wait),
+            attended: typeof body.fromWorkspace !== "string",
           });
           sendJson(res, 200, result);
           return;
