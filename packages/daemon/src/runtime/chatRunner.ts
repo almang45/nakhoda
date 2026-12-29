@@ -73,6 +73,8 @@ const MAX_STDERR_CHARS = 64 * 1024;
 const MAX_SUGGESTION_CHARS = 500;
 /** Claude needs up to 3 s to end on SIGTERM. */
 const LINGER_KILL_MS = 5000;
+/** A suggestion takes seconds; a process that stays longer hangs. */
+const LINGER_MAX_MS = 30_000;
 
 /** Null for what is no usable prompt; a cut one would be half a sentence. */
 function parseSuggestion(value: unknown): string | null {
@@ -95,8 +97,10 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
       process.kill(-child.pid, signal);
       return;
     } catch (err) {
-      // ESRCH: the group is already gone; fall through to the direct child just in case.
-      if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+      // ESRCH, or EPERM on macOS while an exited child is not reaped yet: the group is already gone; fall through
+      // to the direct child just in case.
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== "ESRCH" && code !== "EPERM") throw err;
     }
   }
   child.kill(signal);
@@ -268,7 +272,8 @@ export class ChatRunner {
       writeLine({ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null });
     }
     const answerPrompt = (requestId: string, request: Record<string, unknown>): void => {
-      if (!permissionHandler) return;
+      // After the turn nobody waits for a prompt, and stdin is closed, so not even a denial could be sent.
+      if (!permissionHandler || settled) return;
       if (request.subtype !== "can_use_tool" || typeof request.tool_name !== "string") {
         writeLine({ type: "control_response", response: { subtype: "error", request_id: requestId, error: `unsupported control request: ${String(request.subtype)}` } });
         return;
@@ -442,6 +447,8 @@ export class ChatRunner {
         if (suggest && alive && !settled && !turn.interrupted && !backgroundTasks && evt.subtype === "success" && !evt.is_error) {
           release();
           this.lingering.set(workspace.id, turn);
+          const deadline = setTimeout(() => void this.endLingering(workspace.id), LINGER_MAX_MS).unref();
+          child.once("exit", () => clearTimeout(deadline));
           complete();
         }
       }

@@ -87,7 +87,8 @@ describe("suggested prompt", () => {
     render(<ChatPane workspace={chat()} />);
     offer();
     expect(hint()).toBe(box());
-    expect(document.getElementById(box().getAttribute("aria-describedby")!)?.textContent).toBe("Suggestion: run the tests. Press Tab to use it.");
+    expect(document.getElementById(box().getAttribute("aria-describedby")!)?.textContent).toBe("Press Tab to use the suggestion");
+    expect(document.querySelector("[aria-live=polite].sr-only")?.textContent).toBe("Suggestion: run the tests");
     key("Enter");
     expect(key(k)).toBe(false);
     expect(box().value).toBe("run the tests");

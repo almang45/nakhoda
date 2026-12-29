@@ -429,8 +429,12 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
           {orchestrator && <CommandButtons disabled={sending} onSend={(text) => void send(text, false)} />}
           <div className="relative flex items-end gap-2">
             {commands.list}
-            <span id={suggestionId} aria-live="polite" className="sr-only">
-              {suggested && `Suggestion: ${suggested}. Press Tab to use it.`}
+            <span aria-live="polite" className="sr-only">
+              {suggested && `Suggestion: ${suggested}`}
+            </span>
+            {/* Read with the box only: Tab takes the suggestion nowhere else. */}
+            <span id={suggestionId} hidden>
+              Press Tab to use the suggestion
             </span>
             <textarea
               ref={box}

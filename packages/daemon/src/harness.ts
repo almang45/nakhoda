@@ -4465,6 +4465,9 @@ export class NakhodaHarness {
 
   /** `fresh` leaves the job's session, for example one that is too long to go on, and starts a new one in the same request. */
   async startJob(jobId: string, fresh = false): Promise<CrewJob> {
+    const linked = this.store.getState().jobs.find((j) => j.id === jobId)?.workspaceId;
+    // Before the status check: no await may come between it and the claim in launchJob.
+    if (linked) await this.chat.endLingering(linked);
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (job.status === "in_progress") {
@@ -4688,6 +4691,7 @@ export class NakhodaHarness {
     const refuseBusy = (): void => {
       if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
     };
+    if (job.workspaceId) await this.chat.endLingering(job.workspaceId);
     // Before the count, so a refused start counts nothing, and after it, as a turn can start meanwhile.
     refuseBusy();
     const running = (): boolean => job.status === "in_progress" && !unused;
