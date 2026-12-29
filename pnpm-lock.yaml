@@ -57,6 +57,9 @@ importers:
       '@nakhoda/shared':
         specifier: workspace:*
         version: link:../shared
+      '@silvia-odwyer/photon':
+        specifier: 0.3.3
+        version: 0.3.3
       ws:
         specifier: ^8.18.1
         version: 8.23.2
@@ -851,6 +854,9 @@ packages:
     resolution: {integrity: sha512-X7FT0rNtt+BsMBV4A3pIK2TRbyfS1LwslTz0qw7cThJ4FUQntijz4DdMpFHE+Xf3bs+L+v1wofO59bSFCNDvHA==}
     cpu: [x64]
     os: [win32]
+
+  '@silvia-odwyer/photon@0.3.3':
+    resolution: {integrity: sha512-8BhUjEch4slwRe8uXnaA4vcA5uiiOTT90UMsxulOj2gN98X1p0q9Z4Ysk4DkD05uNgbR9XoSqtZ37w+33w4QKQ==}
 
   '@tailwindcss/node@4.3.5':
     resolution: {integrity: sha512-yT53FzV4ke0cr/BguDxhWMpm5MJu1O2muzk+tKw6lKHjODAsYArBbWwFbJiaksfzFv1tpkO9QHGzmfs1hJT66g==}
@@ -2420,6 +2426,8 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.70.2':
     optional: true
+
+  '@silvia-odwyer/photon@0.3.3': {}
 
   '@tailwindcss/node@4.3.5':
     dependencies:

@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UsageReport, UsageTotals } from "@nakhoda/shared";
+import type { CrewMember, UsageReport, UsageTotals } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   api: { getUsage: vi.fn() },
@@ -62,14 +62,15 @@ describe("UsageView", () => {
       byJob: { "job-a": totals(1, 0.5), "job-b": totals(1, 3), "job-gone": totals(1, 1) },
       labels: { jobs: { "job-a": "Fix login", "job-b": "Add search" }, crews: { "crew-a": "Reviewer" } },
     });
-    render(<UsageView />);
+    render(<UsageView crew={[{ id: "crew-a", name: "Reviewer", avatarColor: "#000000" } as CrewMember]} />);
     const names = async (title: string) =>
       within((await screen.findByText(title)).closest("section")!)
         .getAllByRole("row")
         .slice(1)
-        .map((r) => [...r.querySelectorAll("td:first-child > div")].map((d) => d.textContent).join("|") || r.querySelector("td")!.textContent);
+        .map((r) => [...r.querySelectorAll("td:first-child .truncate")].map((d) => d.textContent).join("|") || r.querySelector("td")!.textContent);
     expect(await names("By job")).toEqual(["Add search|job-b", "job-gone", "Fix login|job-a"]);
     expect(await names("By crew")).toEqual(["crew-gone", "Reviewer|crew-a"]);
+    expect(screen.getAllByRole("img", { name: "Reviewer" })).toHaveLength(1);
     expect(screen.getByTitle("Add search (job-b)")).toBeTruthy();
   });
 

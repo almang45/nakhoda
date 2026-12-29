@@ -3,13 +3,16 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import { errorCode, errorMessage, logEvent } from "./log.js";
 
-export interface BoundedRead {
-  text: string;
+interface BoundedBytes {
+  bytes: Buffer;
   /** Size on disk, which may exceed the bytes actually read. */
   size: number;
   mtimeMs: number;
   /** Permission bits. */
   mode: number;
+}
+export interface BoundedRead extends Omit<BoundedBytes, "bytes"> {
+  text: string;
 }
 
 /**
@@ -17,7 +20,7 @@ export interface BoundedRead {
  * cannot race a swap of the path. O_NOFOLLOW refuses symlinks; O_NONBLOCK keeps a FIFO from hanging
  * the open. Returns null when the path is missing or not a regular file.
  */
-export async function readRegularFile(file: string, maxBytes: number, from: "start" | "end" = "start"): Promise<BoundedRead | null> {
+export async function readRegularBytes(file: string, maxBytes: number, from: "start" | "end" = "start"): Promise<BoundedBytes | null> {
   let handle: fs.FileHandle;
   try {
     handle = await fs.open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
@@ -33,17 +36,25 @@ export async function readRegularFile(file: string, maxBytes: number, from: "sta
     const length = Math.min(stat.size, maxBytes);
     const buf = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buf, 0, length, from === "end" ? stat.size - length : 0);
-    return { text: buf.subarray(0, bytesRead).toString("utf8"), size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode & 0o777 };
+    return { bytes: buf.subarray(0, bytesRead), size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode & 0o777 };
   } finally {
     await handle.close();
   }
+}
+
+/** readRegularBytes as UTF-8 text. */
+export async function readRegularFile(file: string, maxBytes: number, from: "start" | "end" = "start"): Promise<BoundedRead | null> {
+  const read = await readRegularBytes(file, maxBytes, from);
+  if (!read) return null;
+  const { bytes, ...rest } = read;
+  return { text: bytes.toString("utf8"), ...rest };
 }
 
 /**
  * Writes via a temp file and rename so readers never see a partial file. The temp name is unique per
  * call: concurrent writers to the same path would otherwise rename each other's temp file away.
  */
-export async function writeFileAtomic(file: string, content: string, opts: { mode?: number; beforeRename?: () => Promise<void> } = {}): Promise<void> {
+export async function writeFileAtomic(file: string, content: string | Uint8Array, opts: { mode?: number; beforeRename?: () => Promise<void> } = {}): Promise<void> {
   const tmp = `${file}.tmp.${process.pid}.${crypto.randomUUID()}`;
   try {
     // "wx": a leftover or planted file at the temp path is never followed or truncated.

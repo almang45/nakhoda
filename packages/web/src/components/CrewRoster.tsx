@@ -3,6 +3,8 @@ import { useEscape } from "../escape";
 import { ORCHESTRATOR_SLUG, type AgentEngine, type CrewMember, type NakhodaSettings, type RoleTemplate, type ScheduledPrompt, type Space } from "@nakhoda/shared";
 import { Bot, FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
+import { useInFlight } from "../inFlight";
+import { CrewAvatar } from "./CrewAvatar";
 import { CrewSchedules } from "./CrewSchedules";
 import { EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { AUTO_SPACE, SpaceSelect, knownSpace } from "./SpaceSelect";
@@ -78,18 +80,26 @@ export function CrewRoster({
     setEditEngines((l) => (l.some((x, j) => j !== i && x === e) ? l : l.map((x, j) => (j === i ? e : x))));
   const setFormEngine = editing ? (e: AgentEngine) => setEngineAt(0, e) : setHireEngine;
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // A picked file, or null to remove the current picture; undefined leaves it as it is.
+  const [picture, setPicture] = useState<File | null | undefined>();
   // Launch settings, edited as text: KEY=value per line, tool rules one per line.
   const [editEnv, setEditEnv] = useState("");
   const [editAllowed, setEditAllowed] = useState("");
   const [editDisallowed, setEditDisallowed] = useState("");
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
   const [crewError, setCrewError] = useState<string | null>(null);
+  const { pending: saving, run } = useInFlight();
 
   useEffect(() => {
     if (!showHire) return;
+    let open = true;
     api.listTemplates().then(setTemplates, (err: unknown) => {
-      setCrewError(`Could not load role templates: ${err instanceof Error ? err.message : String(err)}`);
+      // The message lives in the form; the next one must not start with it.
+      if (open) setCrewError(`Could not load role templates: ${err instanceof Error ? err.message : String(err)}`);
     });
+    return () => {
+      open = false;
+    };
   }, [showHire]);
 
   // Job form
@@ -134,6 +144,8 @@ export function CrewRoster({
     setHireRole("");
     setHireCwd("");
     setHireTemplate("");
+    setPicture(undefined);
+    setCrewError(null);
   };
 
   const openEdit = (m: CrewMember) => {
@@ -150,7 +162,11 @@ export function CrewRoster({
     setShowHire(true);
   };
 
-  useEscape(showHire, closeHire);
+  // Not while saving: the end of the save would close whichever form is open by then.
+  const dismissHire = () => {
+    if (saving === null) closeHire();
+  };
+  useEscape(showHire, dismissHire);
   useEscape(showNewJob, () => setShowNewJob(false));
   useEscape(memoryCrew !== null, closeMemory);
 
@@ -168,12 +184,13 @@ export function CrewRoster({
   const handleHire = async () => {
     if (!hireName.trim()) return;
     setCrewError(null);
+    let saved: CrewMember;
     try {
       if (editing) {
         const env = parseEnvLines(editEnv);
         const allowedTools = toolLines(editAllowed);
         const disallowedTools = toolLines(editDisallowed);
-        await api.updateCrew(editing.id, {
+        saved = await api.updateCrew(editing.id, {
           // Only changed settings are sent, so an unrelated edit never trips over stored values.
           ...(formatEnv(env) === formatEnv(editing.env) ? {} : { env }),
           ...(allowedTools.join() === (editing.allowedTools ?? []).join() ? {} : { allowedTools }),
@@ -194,30 +211,35 @@ export function CrewRoster({
             ? { templateSlug: hireTemplate || null }
             : {}),
         });
-        closeHire();
-        return;
+      } else {
+        saved = await api.hireCrew({
+          name: hireName.trim(),
+          // Empty lets the daemon take the template's description as the role.
+          role: hireRole.trim() || (hireTemplate ? undefined : "Software Engineer"),
+          engine: hireEngine,
+          defaultCwd: hireCwd.trim() || undefined,
+          templateSlug: hireTemplate || undefined,
+        });
       }
-      await api.hireCrew({
-        name: hireName.trim(),
-        // Empty lets the daemon take the template's description as the role.
-        role: hireRole.trim() || (hireTemplate ? undefined : "Software Engineer"),
-        engine: hireEngine,
-        defaultCwd: hireCwd.trim() || undefined,
-        templateSlug: hireTemplate || undefined,
-      });
     } catch (err) {
       setCrewError(err instanceof Error ? err.message : String(err));
       return;
+    }
+    if (picture !== undefined) {
+      try {
+        await api.setCrewAvatar(saved.id, picture);
+      } catch (err) {
+        // The member exists by now: go on as an edit of it, so that saving again never hires a second one.
+        openEdit(saved);
+        setCrewError(`${saved.name} is saved, but not the picture: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
     }
     closeHire();
   };
 
   const handleRemove = async () => {
     if (!editing) return;
-    if (!confirmRemove) {
-      setConfirmRemove(true);
-      return;
-    }
     setCrewError(null);
     try {
       await api.removeCrew(editing.id);
@@ -294,12 +316,7 @@ export function CrewRoster({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                    style={{ backgroundColor: m.avatarColor }}
-                  >
-                    {m.name.slice(0, 1).toUpperCase()}
-                  </span>
+                  <CrewAvatar member={m} size={32} />
                   <div className="min-w-0">
                     <div className="truncate text-xs font-semibold text-slate-100" title={m.name}>
                       {m.name}
@@ -356,24 +373,18 @@ export function CrewRoster({
         })}
       </div>
 
-      {crewError && (
-        <div role="alert" className="mb-3 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          <span>{crewError}</span>
-          <button onClick={() => setCrewError(null)} className="text-rose-300" title="Dismiss">
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {/* Hire Modal */}
       {showHire && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs">
+          <fieldset
+            disabled={saving !== null}
+            className="w-full min-w-0 max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs"
+          >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-100">
                 {editing ? `Edit ${editing.name}` : "Hire Crew Member"}
               </h2>
-              <button onClick={closeHire} className="text-slate-400" aria-label="Close">
+              <button onClick={dismissHire} className="text-slate-400" aria-label="Close">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -383,6 +394,23 @@ export function CrewRoster({
               placeholder="Name (e.g. Budi, Sari, Forge)"
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             />
+            <div className="flex items-center gap-3">
+              {editing && <CrewAvatar member={picture === null ? { ...editing, avatar: undefined } : editing} size={48} />}
+              <label className="min-w-0 flex-1 text-slate-400">
+                Picture (PNG, JPEG or WebP, up to 4 MiB)
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={(e) => setPicture(e.target.files?.[0])}
+                  className="mt-1 block w-full text-slate-300"
+                />
+              </label>
+              {editing?.avatar && picture === undefined && (
+                <button type="button" onClick={() => setPicture(null)} className="shrink-0 text-rose-300 hover:text-rose-200">
+                  Remove picture
+                </button>
+              )}
+            </div>
             <select
               value={hireTemplate}
               onChange={(e) => {
@@ -494,21 +522,29 @@ export function CrewRoster({
                 />
               </details>
             )}
+            {crewError && (
+              <div role="alert" className="flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                <span>{crewError}</span>
+                <button onClick={() => setCrewError(null)} className="text-rose-300" title="Dismiss">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <button
-              onClick={handleHire}
-              className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500"
+              onClick={() => void run("save", handleHire)}
+              className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {editing ? "Save Changes" : "Hire Crew Member"}
+              {saving === "save" ? "Saving…" : editing ? "Save Changes" : "Hire Crew Member"}
             </button>
             {editing && (
               <button
-                onClick={() => void handleRemove()}
+                onClick={() => (confirmRemove ? void run("remove", handleRemove) : setConfirmRemove(true))}
                 className="w-full rounded-lg border border-rose-500/40 py-2 font-semibold text-rose-300 hover:bg-rose-500/20"
               >
                 {confirmRemove ? `Click again to remove ${editing.name} (memory file is kept)` : "Remove Crew Member"}
               </button>
             )}
-          </div>
+          </fieldset>
         </div>
       )}
 
