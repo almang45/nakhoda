@@ -5,7 +5,7 @@ import { claudeAdapter } from "./claude.js";
 import { shellAdapter } from "./shell.js";
 import type { EngineAdapter, EngineFamily } from "./types.js";
 
-export type { EngineAdapter, EngineFamily } from "./types.js";
+export type { EngineAdapter, EngineFamily, Quota, QuotaGuard } from "./types.js";
 
 export const ENGINE_ADAPTERS: Readonly<Record<EngineFamily, EngineAdapter>> = {
   claude: claudeAdapter,
