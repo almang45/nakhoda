@@ -2205,7 +2205,7 @@ export class NakhodaHarness {
       spaceId: space?.id ?? null,
       ...(opts.herdr ? { herdr: { address: opts.herdr.address, ...(opts.herdr.shell ? { shell: true } : {}) } } : {}),
       ...(opts.claudeBg ? { claudeBg: opts.claudeBg } : {}),
-      account: claudeProfileFromEngine(engine) ?? "default",
+      account: adapterFor(engine).account(engine) ?? "default",
       worktree,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -4731,8 +4731,7 @@ export class NakhodaHarness {
     const settings = settingsForSpace(this.store.getState().settings, ws ? this.spaceById(ws.spaceId) : this.jobSpace(job));
     const own = crewEngines(member);
     const allowed = [...own, ...(await Promise.all(own.map((e) => resolveDefaultEngine(e, settings))))];
-    // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
-    if (!allowed.includes(engine) && !(own.includes("claude") && isClaudeEngine(engine))) return `${member.name} no longer runs on ${engine}`;
+    if (!allowed.includes(engine) && !own.some((e) => adapterFor(e).covers(e, engine))) return `${member.name} no longer runs on ${engine}`;
     return (await this.overCap(engine, settings)) ? `${engine} is over its cap` : undefined;
   }
 
