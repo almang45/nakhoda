@@ -85,6 +85,7 @@ import {
 } from "./runtime/engines.js";
 import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
+import { adapterFor } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit, realDir } from "./engineSpaces.js";
 import { andonLamp } from "./ops/andon.js";
@@ -219,7 +220,7 @@ const limitsGone = (ws: LaunchedAs): string =>
 const ownAccount = (ws: Workspace): string | undefined => (isClaudeEngine(ws.engine) ? (ws.account ?? DEFAULT_BG_ACCOUNT) : undefined);
 /** Where a Claude in the foreground can only have been started by the user. */
 const isUsersShell = (ws: Workspace): boolean =>
-  ws.backend === "tmux" && !ws.herdr && !ws.claudeBg && (ws.engine === "shell" || Boolean(ws.agentExited));
+  ws.backend === "tmux" && !ws.herdr && !ws.claudeBg && (!adapterFor(ws.engine).agent || Boolean(ws.agentExited));
 
 /** Claude needs a moment to end a session it was asked to stop. */
 const BACKGROUND_STOP_MS = 15_000;
@@ -672,7 +673,7 @@ export class NakhodaHarness {
       try {
         const phase = this.paneMarkers.read(ws.id);
         if (!phase) continue;
-        if (ws.engine !== "shell" && !ws.agentExited) await this.markAgentExited(ws);
+        if (adapterFor(ws.engine).agent && !ws.agentExited) await this.markAgentExited(ws);
         if (phase === "closed" && !live.has(ws.externalRef)) await this.closeExited(ws);
       } catch (err) {
         logEvent("warn", "harness", "pane_exit_sync_failed", { workspaceId: ws.id, error: errorMessage(err) });
@@ -1185,7 +1186,7 @@ export class NakhodaHarness {
   private orchestratorCandidate(ref: string): Workspace {
     const ws = this.findWorkspace(ref);
     if (!ws) throw new ValidationError(`Workspace not found: ${ref}`);
-    if (ws.engine === "shell") throw new ValidationError(`${ws.name} is a plain shell; the Orchestrator must be an agent`);
+    if (!adapterFor(ws.engine).agent) throw new ValidationError(`${ws.name} is a plain shell; the Orchestrator must be an agent`);
     if (ws.parentId || ws.jobId) throw new ValidationError(`${ws.name} works for another workspace or a job; the Orchestrator must stand on its own`);
     return ws;
   }
@@ -1288,7 +1289,7 @@ export class NakhodaHarness {
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
     if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
     const resume = resumeSessionId ? [`--resume=${resumeSessionId}`, ...(fork ? ["--fork-session"] : [])] : [];
-    return this.paneCommand(ws.id, ws.engine === "shell" ? [] : this.agentCommand(ws, contextFile, resume, promptFile));
+    return this.paneCommand(ws.id, adapterFor(ws.engine).agent ? this.agentCommand(ws, contextFile, resume, promptFile) : []);
   }
 
   /** Runs the agent, then a shell in the same pane; no agent means a raw shell. */
@@ -2168,7 +2169,7 @@ export class NakhodaHarness {
     this.assertEngineAllowed(this.engineRefusal(engine, space?.id, { moveId, wayOut }), { jobId: opts.jobId, scheduleId: opts.scheduleId });
     let cwd = opts.cwd || os.homedir();
     const defaultBackend = parent ? this.childBackend(engine) : "chat";
-    const backend: RuntimeBackend = opts.backend || (engine === "shell" ? "tmux" : defaultBackend);
+    const backend: RuntimeBackend = opts.backend || (adapterFor(engine).agent ? defaultBackend : "tmux");
     const name =
       opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
     Object.assign(launch, { workspaceId: id, engine, backend });
@@ -2208,7 +2209,7 @@ export class NakhodaHarness {
       spaceId: space?.id ?? null,
       ...(opts.herdr ? { herdr: { address: opts.herdr.address, ...(opts.herdr.shell ? { shell: true } : {}) } } : {}),
       ...(opts.claudeBg ? { claudeBg: opts.claudeBg } : {}),
-      account: claudeProfileFromEngine(engine) ?? "default",
+      account: adapterFor(engine).account(engine) ?? "default",
       worktree,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -2296,7 +2297,7 @@ export class NakhodaHarness {
     this.store.getState().workspaces.unshift(ws);
     // The first one made from the role becomes the Orchestrator; a pinned one is never replaced.
     const { settings } = this.store.getState();
-    if (template?.slug === ORCHESTRATOR_SLUG && !settings.orchestrator && !ws.parentId && !ws.jobId && engine !== "shell") {
+    if (template?.slug === ORCHESTRATOR_SLUG && !settings.orchestrator && !ws.parentId && !ws.jobId && adapterFor(engine).agent) {
       settings.orchestrator = { workspaceId: ws.id };
       logEvent("info", "harness", "orchestrator_pinned", { workspaceId: ws.id });
       this.emitOrchestrator();
@@ -2384,7 +2385,7 @@ export class NakhodaHarness {
       this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief: read.noFullBuild ? undefined : brief });
     }
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
-    if (ws.backend === "tmux" && ws.engine !== "shell" && this.paneMarkers.read(ws.id)) {
+    if (ws.backend === "tmux" && adapterFor(ws.engine).agent && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
     }
 
@@ -2854,7 +2855,7 @@ export class NakhodaHarness {
       const found = recorded ? {} : await this.sessionCandidates(ws);
       if (recorded || found.candidates || found.reason) return { sessionName, created: false, ended: true };
     }
-    const replacesShell = alive && Boolean(phase) && ws.engine !== "shell" && (launch === "agent" || launch === "resume");
+    const replacesShell = alive && Boolean(phase) && adapterFor(ws.engine).agent && (launch === "agent" || launch === "resume");
     let created = false;
     if (!alive || replacesShell) {
       const claim = claimed ?? (await this.claimLaunch(ws, launch, picked, unchecked));
@@ -2922,7 +2923,7 @@ export class NakhodaHarness {
     const contextFile = await this.contextFiles.write(ws.id, await this.buildAgentContext(target, read));
     const command = await this.relaunchCommand(target, contextFile, launch, sessionId);
     // A plain shell gets the member's env while there is one, but is no agent that needs its limits.
-    const needsLimits = (launch !== "shell" && ws.engine !== "shell") || this.crewMember(ws.crewId ?? ws.launchCrewId ?? "");
+    const needsLimits = (launch !== "shell" && adapterFor(ws.engine).agent) || this.crewMember(ws.crewId ?? ws.launchCrewId ?? "");
     const crewEnv = needsLimits ? this.crewLaunchFor(ws)?.env : undefined;
     // Only now, with everything a launch can be refused for behind it: a refusal leaves the shell running.
     if (replacesShell) await this.saveTranscript(ws);
@@ -2932,7 +2933,7 @@ export class NakhodaHarness {
       // killSession is best effort; clearing the marker of a surviving shell would let prompts reach it.
       if (await this.tmux.hasSession(sessionName)) throw new Error("Could not stop the old shell; close it and try again");
     }
-    const asShell = launch === "shell" && ws.engine !== "shell";
+    const asShell = launch === "shell" && adapterFor(ws.engine).agent;
     await this.paneMarkers.reset(ws.id, asShell ? "shell" : null);
     ws.agentExited = asShell || undefined;
     ws.byHand = undefined;
@@ -3638,7 +3639,7 @@ export class NakhodaHarness {
       const label = workspaceLabel(holder);
       if (holder.claudeBg) return `"${label}" shows that Claude session; close that workspace first, the session is kept`;
       // A plain shell cannot have a parent.
-      if (holder.engine === "shell") return `That Claude session was started in the shell "${label}"; close that workspace first, the conversation is kept, or adopt a copy with --fork`;
+      if (!adapterFor(holder.engine).agent) return `That Claude session was started in the shell "${label}"; close that workspace first, the conversation is kept, or adopt a copy with --fork`;
       return `That Claude session is in "${label}"; adopt it with: nakhoda adopt --workspace ${holder.id}`;
     }
     const job = jobs.find((j) => j.session?.id === id);
@@ -3646,7 +3647,7 @@ export class NakhodaHarness {
   }
 
   private assertAdoptable(ws: Workspace, parent: Workspace, request: WorkRequest | undefined): void {
-    if (ws.engine === "shell") throw new ValidationError(`${ws.name} is a plain shell; only an agent can have a parent`);
+    if (!adapterFor(ws.engine).agent) throw new ValidationError(`${ws.name} is a plain shell; only an agent can have a parent`);
     if (ws.claudeBg) throw new ValidationError(`${ws.name} only shows a background session, which cannot report to a parent`);
     if (this.isOrchestrator(ws.id)) throw new ValidationError(`${ws.name} is the pinned Orchestrator, which stands on its own`);
     if (ws.parentId && ws.parentId !== parent.id) {
@@ -4763,8 +4764,7 @@ export class NakhodaHarness {
     const settings = settingsForSpace(this.store.getState().settings, ws ? this.spaceById(ws.spaceId) : this.jobSpace(job));
     const own = crewEngines(member);
     const allowed = [...own, ...(await Promise.all(own.map((e) => resolveDefaultEngine(e, settings))))];
-    // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
-    if (!allowed.includes(engine) && !(own.includes("claude") && isClaudeEngine(engine))) return `${member.name} no longer runs on ${engine}`;
+    if (!allowed.includes(engine) && !own.some((e) => adapterFor(e).covers(e, engine))) return `${member.name} no longer runs on ${engine}`;
     return (await this.overCap(engine, settings)) ? `${engine} is over its cap` : undefined;
   }
 

@@ -17,19 +17,15 @@ import { PROMPT_WITHDRAWN, chatPromptsViaStdio } from "../runtime/chatRunner.js"
 import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
+import { isResumableSessionId } from "./sessionId.js";
 import { lostItsJob, mapHookEvent, type StatusChange } from "./statusMapping.js";
 import { readFlushedTurn } from "./turnTranscript.js";
+
+export { isResumableSessionId } from "./sessionId.js";
 
 /** What `nakhoda hook PermissionRequest` prints back to Claude; an empty object means "no decision". */
 export interface HookReply {
   decision?: { behavior: "allow" } | { behavior: "deny"; message: string };
-}
-
-// Claude session ids are UUIDs; anything else (e.g. "--dangerously-skip-permissions") must never reach `--resume`.
-const RESUMABLE_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function isResumableSessionId(id: string | undefined): id is string {
-  return id !== undefined && RESUMABLE_SESSION_ID.test(id);
 }
 
 /** A tmux agent's turn is over: `done`, or `error` after an API failure. */
