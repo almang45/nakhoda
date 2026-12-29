@@ -151,8 +151,16 @@ export function wrapCommandEnv(
   return ["env", ...options.unset.flatMap((key) => ["-u", key]), ...set, ...command];
 }
 
+/** The config folder of a named Claude account; plain `claude` keeps the inherited one. */
+export function claudeAccountEnv(engine: AgentEngine): Record<string, string> {
+  const profile = claudeProfileFromEngine(engine);
+  return profile ? { CLAUDE_CONFIG_DIR: path.join(os.homedir(), `.claude-${profile}`) } : {};
+}
+
 export function buildAgentEnv(options: {
   engine: AgentEngine;
+  /** What picks the engine's account, from its adapter, which this file cannot import. The default knows only Claude's. */
+  accountEnv?: Record<string, string>;
   workspaceId: string;
   /** Set for child agents so `nakhoda report` and scripts can see who spawned them. */
   parentId?: string | null;
@@ -190,12 +198,7 @@ export function buildAgentEnv(options: {
   delete env.NAKHODA_PARENT;
   if (options.parentId) env.NAKHODA_PARENT = options.parentId;
 
-  const profile = claudeProfileFromEngine(options.engine);
-  if (profile) {
-    env.CLAUDE_CONFIG_DIR = path.join(home, `.claude-${profile}`);
-  }
-
-  return env;
+  return Object.assign(env, options.accountEnv ?? claudeAccountEnv(options.engine));
 }
 
 /** Extra `claude` args that load Nakhoda's hook settings on top of the user's own (never replacing them). */

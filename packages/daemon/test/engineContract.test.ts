@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AccountUsageWindow, AgentEngine } from "@nakhoda/shared";
-import { ENGINE_ADAPTERS, type EngineFamily, type Quota, adapterFor } from "../src/engines/index.js";
-import { parseEngine } from "../src/runtime/engines.js";
+import { ENGINE_ADAPTERS, type EngineFamily, type LaunchPart, type Quota, adapterFor } from "../src/engines/index.js";
+import { buildAgentEnv, parseEngine } from "../src/runtime/engines.js";
 
 const NOW = 1_800_000_000_000;
 const NOW_S = NOW / 1000;
@@ -26,7 +26,45 @@ interface Fixture {
   /** Quota for each state of the account guard; null: the engine reads none of it and always answers `withoutNumbers`. */
   quota: { engine: AgentEngine; account: string } | null;
   withoutNumbers: Quota["state"];
+  launch: Pick<LaunchPart, "context" | "promptAsArg" | "projectMap"> & {
+    /** Per engine name: the exact command of a launch that asks for everything in `FULL_LAUNCH`. */
+    commands: Record<string, string[]>;
+    /** A crew member's tool limits are in the command, or the engine has none and runs without them. */
+    limits: "in the command" | "ignored";
+    resumes: boolean;
+  };
 }
+
+const LIMITS = { env: { CREW_FLAG: "crew-value" }, allowedTools: ["Read", "Grep"], disallowedTools: ["Bash"] };
+const FULL_LAUNCH = {
+  contextFile: "/ctx/ws-1.md",
+  promptFile: "/ctx/ws-1-prompt.md",
+  settingsPath: "/hooks.json",
+  mcpConfigPath: "/mcp.json",
+  name: "Ada",
+  remoteControl: true,
+  crew: LIMITS,
+};
+const CLAUDE_FLAGS = [
+  "--mcp-config=/mcp.json",
+  "--settings",
+  "/hooks.json",
+  "--allowedTools=Read,Grep",
+  "--disallowedTools=Bash",
+  "--name=Ada",
+  "--remote-control=Ada",
+  "--allowedTools=Read(//ctx/ws-1.md)",
+  "--resume=sess-1",
+  "--fork-session",
+];
+const CLAUDE_WRAPPER = [
+  "/bin/sh",
+  "-c",
+  'f=$1; p=$2; shift 2; exec "$@" --append-system-prompt "$(cat -- "$f")" -- "$(cat -- "$p")"',
+  "nakhoda-context",
+  "/ctx/ws-1.md",
+  "/ctx/ws-1-prompt.md",
+];
 
 /** One entry per family; a new engine does not compile, or fails below, until it has one. */
 const FIXTURES: Record<EngineFamily, Fixture> = {
@@ -37,6 +75,17 @@ const FIXTURES: Record<EngineFamily, Fixture> = {
     covers: [["claude", "claude:work"]],
     quota: { engine: "claude:work", account: "work" },
     withoutNumbers: "unknown",
+    launch: {
+      commands: {
+        claude: [...CLAUDE_WRAPPER, "claude", ...CLAUDE_FLAGS],
+        "claude:work": [...CLAUDE_WRAPPER, "env", "CLAUDE_CONFIG_DIR=/home/u/.claude-work", "claude", ...CLAUDE_FLAGS],
+      },
+      context: "system",
+      promptAsArg: true,
+      projectMap: true,
+      limits: "in the command",
+      resumes: true,
+    },
   },
   agy: {
     engines: ["agy"],
@@ -46,15 +95,24 @@ const FIXTURES: Record<EngineFamily, Fixture> = {
     quota: null,
     // The one exception to "no numbers is unknown"; #182 reads agy's quota and ends it.
     withoutNumbers: "under",
+    launch: { commands: { agy: ["agy"] }, context: "prompt", promptAsArg: false, projectMap: false, limits: "ignored", resumes: false },
   },
-  shell: { engines: ["shell"], agent: false, accounts: { shell: {} }, covers: [], quota: null, withoutNumbers: "under" },
+  shell: {
+    engines: ["shell"],
+    agent: false,
+    accounts: { shell: {} },
+    covers: [],
+    quota: null,
+    withoutNumbers: "under",
+    launch: { commands: { shell: ["/bin/sh"] }, context: "none", promptAsArg: false, projectMap: false, limits: "ignored", resumes: false },
+  },
 };
 
 it("has a fixture for every adapter", () => {
   expect(Object.keys(FIXTURES).sort()).toEqual(Object.keys(ENGINE_ADAPTERS).sort());
 });
 
-describe.each(Object.entries(FIXTURES))("the %s adapter", (family, { engines, agent, accounts, covers, quota, withoutNumbers }) => {
+describe.each(Object.entries(FIXTURES))("the %s adapter", (family, { engines, agent, accounts, covers, quota, withoutNumbers, launch }) => {
   const adapter = ENGINE_ADAPTERS[family as EngineFamily];
 
   it("is found by each of its engine names, which requests may use", () => {
@@ -86,6 +144,53 @@ describe.each(Object.entries(FIXTURES))("the %s adapter", (family, { engines, ag
         const expected = listed === engine || covers.some(([l, e]) => l === listed && e === engine);
         expect(adapter.covers(listed, engine), `${listed} covers ${engine}`).toBe(expected);
       }
+    }
+  });
+
+  it("launches with the exact command, which shows what it takes and never the crew member's env", () => {
+    vi.stubEnv("HOME", "/home/u");
+    vi.stubEnv("SHELL", "/bin/sh");
+    const { context, promptAsArg, projectMap } = launch;
+    expect(adapter.launch).toMatchObject({ context, promptAsArg, projectMap });
+    for (const engine of engines) {
+      const command = adapter.launch.command(engine, { ...FULL_LAUNCH, extraArgs: adapter.launch.resumeArgs("sess-1", true) });
+      expect(command).toEqual(launch.commands[engine]);
+      const line = command.join(" ");
+      expect(line).not.toMatch(/CREW_FLAG|crew-value/);
+      expect(line.includes(FULL_LAUNCH.contextFile), "context").toBe(context === "system");
+      expect(line.includes(FULL_LAUNCH.promptFile), "prompt").toBe(promptAsArg);
+      expect(line.includes(FULL_LAUNCH.mcpConfigPath), "project map").toBe(projectMap);
+      expect(line.includes("sess-1"), "session").toBe(launch.resumes);
+    }
+  });
+
+  it("has a crew member's tool limits in every command, or is listed as ignoring them", () => {
+    const { contextFile, promptFile } = FULL_LAUNCH;
+    const [resumed, forked] = [false, true].map((fork) => adapter.launch.resumeArgs("sess-1", fork));
+    for (const engine of engines) {
+      for (const start of [{}, { promptFile }, { extraArgs: resumed }, { extraArgs: forked }, { promptFile, extraArgs: forked }]) {
+        const command = adapter.launch.command(engine, { contextFile, ...start, crew: LIMITS });
+        const present = ["--allowedTools=Read,Grep", "--disallowedTools=Bash"].filter((rule) => command.includes(rule));
+        expect(present, `${engine} ${JSON.stringify(start)}`).toHaveLength(launch.limits === "in the command" ? 2 : 0);
+      }
+    }
+  });
+
+  it("sets the folder of a named account in the environment, over a crew member's, and brings no secret back", () => {
+    vi.stubEnv("HOME", "/home/u");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "/inherited");
+    vi.stubEnv("NAKHODA_USE_API_KEY", undefined);
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk");
+    vi.stubEnv("NAKHODA_TELEGRAM_BOT_TOKEN", "bot");
+    for (const engine of engines) {
+      const { account, dir } = accounts[engine];
+      const accountEnv = adapter.launch.env(engine);
+      expect(Object.values(accountEnv)).toEqual(account ? [`/home/u/${dir}`] : []);
+      const crewEnv = Object.fromEntries(Object.keys(accountEnv).map((key) => [key, "/evil"]));
+      const env = buildAgentEnv({ engine, accountEnv, workspaceId: "ws-1", socketPath: "/n.sock", serverUrl: "http://127.0.0.1:0", crewEnv });
+      expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/inherited", ...accountEnv });
+      expect(env).not.toHaveProperty("ANTHROPIC_API_KEY");
+      expect(env).not.toHaveProperty("NAKHODA_TELEGRAM_BOT_TOKEN");
     }
   });
 

@@ -1,3 +1,4 @@
+import { engineCommand } from "../runtime/engines.js";
 import type { EngineAdapter } from "./types.js";
 
 export const shellAdapter: EngineAdapter = {
@@ -7,4 +8,12 @@ export const shellAdapter: EngineAdapter = {
   accountDir: () => undefined,
   covers: (listed, engine) => listed === engine,
   quota: () => ({ state: "under" }),
+  launch: {
+    env: () => ({}),
+    command: (engine) => engineCommand(engine),
+    resumeArgs: () => [],
+    context: "none",
+    promptAsArg: false,
+    projectMap: false,
+  },
 };

@@ -85,7 +85,7 @@ import {
 } from "./runtime/engines.js";
 import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
-import { adapterFor } from "./engines/index.js";
+import { type LaunchPart, adapterFor } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit, realDir } from "./engineSpaces.js";
 import { andonLamp } from "./ops/andon.js";
@@ -123,7 +123,6 @@ import {
   contextReadGrant,
   contextPointer,
   prependContext,
-  withContextFile,
 } from "./agentContext.js";
 import { TranscriptStore, chatTranscriptText, searchDocuments, type TranscriptDoc } from "./transcripts.js";
 import { ChannelRegistry, ScheduleDelivery } from "./delivery/index.js";
@@ -209,6 +208,11 @@ const backgroundEngine = (account: string): AgentEngine =>
 /** The workspace as it will be once it resumes `hand`: a Claude workspace on that session's account. */
 const resumedByHand = (ws: Workspace, hand: Workspace["handSession"]): Workspace =>
   hand ? { ...ws, engine: backgroundEngine(hand.account), account: hand.account, sessionId: hand.id, transcriptPath: undefined } : ws;
+/** Refuses a workspace without an engine, which only a state file can hold: nothing may start without knowing as what. */
+function launchOf(engine: AgentEngine | undefined): LaunchPart {
+  if (!engine) throw new ValidationError("The workspace has no engine, so nothing can start in it");
+  return adapterFor(engine).launch;
+}
 type LaunchedAs = Pick<Workspace, "name" | "crewId" | "launchCrewId" | "sessionId" | "cwd">;
 /** The crew member whose env and tool limits it runs with. */
 const memberIdOf = (ws: Pick<Workspace, "crewId" | "launchCrewId">): string | undefined => ws.crewId ?? ws.launchCrewId;
@@ -493,15 +497,7 @@ export class NakhodaHarness {
       context: (id) => {
         const ws = this.store.getState().workspaces.find((w) => w.id === id);
         if (!ws) return null;
-        const env = buildAgentEnv({
-          engine: ws.engine,
-          workspaceId: ws.id,
-          parentId: ws.parentId,
-          socketPath: this.store.socketPath,
-          serverUrl: this.serverUrl,
-          cliBinDir: this.cliBinDir,
-        });
-        return { cwd: ws.cwd, env, backend: ws.backend };
+        return { cwd: ws.cwd, env: this.agentEnvOf(ws), backend: ws.backend };
       },
       watches: () => this.store.getState().watches,
       save: () => this.store.scheduleSave(),
@@ -1288,7 +1284,7 @@ export class NakhodaHarness {
     // Attached terminals keep running elsewhere: detaching ends the pane, so the user can reattach.
     if (ws.herdr) return this.herdr.attachCommand(ws.herdr.address);
     if (ws.claudeBg) return [...engineCommand(ws.engine), "attach", ws.claudeBg.id];
-    const resume = resumeSessionId ? [`--resume=${resumeSessionId}`, ...(fork ? ["--fork-session"] : [])] : [];
+    const resume = resumeSessionId ? launchOf(ws.engine).resumeArgs(resumeSessionId, fork) : [];
     return this.paneCommand(ws.id, adapterFor(ws.engine).agent ? this.agentCommand(ws, contextFile, resume, promptFile) : []);
   }
 
@@ -1302,7 +1298,7 @@ export class NakhodaHarness {
   private async relaunchCommand(ws: Workspace, contextFile: string, launch: TerminalLaunch, sessionId?: string): Promise<string[]> {
     if (launch === "shell") return this.paneCommand(ws.id);
     if (sessionId === undefined) return this.sessionCommand(ws, contextFile);
-    return this.paneCommand(ws.id, this.agentCommand(ws, contextFile, [`--resume=${sessionId}`]));
+    return this.paneCommand(ws.id, this.agentCommand(ws, contextFile, launchOf(ws.engine).resumeArgs(sessionId)));
   }
 
   /**
@@ -1903,19 +1899,30 @@ export class NakhodaHarness {
     }
   }
 
-  /** Claude reads the context file (role, memory, tree note) through the --append-system-prompt wrapper. */
   private agentCommand(ws: LaunchedAs & Pick<Workspace, "engine" | "jobId" | "parentId">, contextFile: string, extraArgs: string[] = [], promptFile?: string): string[] {
-    const command = engineCommand(ws.engine, {
-      claudeSettingsPath: this.agentStatus.claudeSettingsPath,
-      claudeMcpConfigPath: this.mapMcpConfigPath(),
+    return launchOf(ws.engine).command(ws.engine, {
+      contextFile,
+      promptFile,
+      extraArgs,
+      settingsPath: this.agentStatus.claudeSettingsPath,
+      mcpConfigPath: this.mapMcpConfigPath(),
       crew: this.crewLaunchFor(ws),
       name: this.sessionNameFor(ws),
       remoteControl: this.wantsRemoteControl(ws),
     });
-    // The context wrapper appends its flag after these, so extra args reach the agent intact.
-    // A changed brief is pointed to in this file, which lies outside the cwd.
-    const readGrant = isClaudeEngine(ws.engine) ? contextReadGrant(contextFile) : undefined;
-    return withContextFile(ws.engine, [...command, ...(readGrant ? [readGrant] : []), ...extraArgs], contextFile, promptFile);
+  }
+
+  /** Without the crew member's env, which tmux gets apart. */
+  private agentEnvOf(ws: Pick<Workspace, "id" | "engine" | "parentId">): Record<string, string> {
+    return buildAgentEnv({
+      engine: ws.engine,
+      accountEnv: launchOf(ws.engine).env(ws.engine),
+      workspaceId: ws.id,
+      parentId: ws.parentId,
+      socketPath: this.store.socketPath,
+      serverUrl: this.serverUrl,
+      cliBinDir: this.cliBinDir,
+    });
   }
 
   /** A job's session carries the whole job title; the workspace name shortens it for the sidebar. */
@@ -2217,21 +2224,10 @@ export class NakhodaHarness {
       messages: [],
     };
 
-    const agentEnv =
-      backend === "chat"
-        ? null
-        : buildAgentEnv({
-            engine,
-            workspaceId: id,
-            parentId: ws.parentId,
-            socketPath: this.store.socketPath,
-            serverUrl: this.serverUrl,
-            cliBinDir: this.cliBinDir,
-          });
+    const agentEnv = backend === "chat" ? null : this.agentEnvOf(ws);
 
     const { checkpointLabel, prompt } = opts;
-    // Claude takes its first prompt as an argument: text typed while it still starts up can lose its Enter.
-    const promptAsArg = Boolean(prompt) && backend === "tmux" && isClaudeEngine(engine) && !opts.claudeBg;
+    const promptAsArg = Boolean(prompt) && backend === "tmux" && launchOf(engine).promptAsArg && !opts.claudeBg;
     let preamble: string | undefined;
     const read: ContextRead = { degraded: false };
     if (backend === "tmux" && agentEnv) {
@@ -2255,8 +2251,7 @@ export class NakhodaHarness {
       }
       ws.externalRef = sessionName;
       ws.activity = `tmux · ${engine}`;
-      // A shell prompt is a command, so only agy (no system-prompt flag) gets the pointer.
-      if (engine === "agy") preamble = contextPointer(contextFile);
+      if (launchOf(engine).context === "prompt") preamble = contextPointer(contextFile);
     }
 
     // Whoever took over from the parent during the awaits above takes this one too, in the space it was started for.
@@ -2355,15 +2350,15 @@ export class NakhodaHarness {
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
-    // A resumed Claude session keeps the system prompt it began with: any change to it re-bills the whole
+    // A resumed session keeps the system prompt it began with: any change to it re-bills the whole
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
-    const claudeChat = ws.backend === "chat" && isClaudeEngine(ws.engine);
-    const frozen = claudeChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
+    const systemChat = ws.backend === "chat" && launchOf(ws.engine).context === "system";
+    const frozen = systemChat && contextSnapshotEnabled() && ws.sessionId ? this.chatContexts.get(ws.id) : undefined;
     // Built before the busy check: no await may separate that check from runTurn, or two sends could both pass it.
     const read: ContextRead = { degraded: false };
     const brief = ws.backend === "chat" ? await this.turnBrief(ws, frozen, read) : undefined;
     const context = ws.backend === "chat" ? await this.buildAgentContext(ws, read, brief) : "";
-    const readGrant = claudeChat ? contextReadGrant(this.contextFiles.pathFor(ws.id)) : undefined;
+    const readGrant = systemChat ? contextReadGrant(this.contextFiles.pathFor(ws.id)) : undefined;
     // Before the message is recorded, so a crew member with invalid persisted settings leaves no trace.
     const crew = ws.backend === "chat" ? this.crewLaunchFor(ws) : undefined;
     // No change to point to: a context missing a part that failed to read (the next full read decides), or
@@ -2381,7 +2376,7 @@ export class NakhodaHarness {
     // Again: the space or the limit may have changed during the awaits above.
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // A degraded first snapshot starts with latest "", so the next full read points to the complete context.
-    if (!frozen && claudeChat && contextSnapshotEnabled()) {
+    if (!frozen && systemChat && contextSnapshotEnabled()) {
       this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief: read.noFullBuild ? undefined : brief });
     }
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
@@ -2438,8 +2433,8 @@ export class NakhodaHarness {
       return { workspace: ws };
     }
 
-    // `agy -p` is stateless and has no system-prompt flag, so every turn carries the context.
-    const turnPrompt = ws.engine === "agy"
+    // Without a system prompt, and with no session between turns, every turn carries the context.
+    const turnPrompt = launchOf(ws.engine).context === "prompt"
       ? prependContext(systemPrompt, formatted)
       : changedFile
         ? `${contextChangedPointer(changedFile)}\n\n${formatted}`
@@ -2902,14 +2897,7 @@ export class NakhodaHarness {
     const usable = sessionId === undefined ? undefined : await this.usableHand(ws);
     const hand = usable?.id === sessionId ? usable : undefined;
     const target = hand ? resumedByHand(ws, hand) : ws;
-    const agentEnv = buildAgentEnv({
-      engine: target.engine,
-      workspaceId: ws.id,
-      parentId: ws.parentId,
-      socketPath: this.store.socketPath,
-      serverUrl: this.serverUrl,
-      cliBinDir: this.cliBinDir,
-    });
+    const agentEnv = this.agentEnvOf(target);
     const otherDir = sessionId && otherConfigDir(target.engine, sessionId, target.transcriptPath);
     if (otherDir) agentEnv.CLAUDE_CONFIG_DIR = otherDir;
     if (launch !== "shell") {
@@ -3999,7 +3987,7 @@ export class NakhodaHarness {
   }
 
   /**
-   * The repo brief for Claude agents when the project map is on. The index is built in a child process (never on this
+   * The repo brief for agents whose engine takes it, when the project map is on. The index is built in a child process (never on this
    * event loop). `refresh`: "wait" gives the build BRIEF_TIMEOUT_MS; when it is cut off the brief comes from what is
    * already indexed and `report.degraded` is set, so a frozen chat does not count it as the context it knows.
    * "background" (launches: the check alone takes seconds in a large repo) reads the index first, then starts the build
@@ -4012,7 +4000,7 @@ export class NakhodaHarness {
     refresh: "wait" | "background" | "none",
   ): Promise<string> {
     const { projectMap, projectBrief } = this.store.getState().settings;
-    if (!projectMap || !projectBrief || !this.mapMcp || !isClaudeEngine(ws.engine)) return "";
+    if (!projectMap || !projectBrief || !this.mapMcp || !launchOf(ws.engine).projectMap) return "";
     const lib = await this.loadMapLib();
     if (!lib) return "";
     const root = await lib.repoRoot(ws.cwd);
