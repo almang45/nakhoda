@@ -387,8 +387,10 @@ export class AgentHierarchy {
     return { parentId: parent.id, queued };
   }
 
-  /** A message about work that has no workspace of its own; the caller picks a receiver that accepts notes. True when it was queued. */
+  /** A message about work that has no workspace of its own; refused for a receiver that takes no notes: a shell would run it. True when it was queued. */
   async tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean> {
+    const receiver = this.byId(to);
+    if (!receiver || !acceptsNotes(receiver)) throw new ValidationError(`Workspace cannot receive notes: ${receiver?.name ?? to}`);
     return this.deliverTo(to, { text, fromName, card, fromUser });
   }
 
@@ -673,7 +675,7 @@ export class AgentHierarchy {
     this.liveness.set(id, true);
   }
 
-  /** The last look at tmux did not find its session, so nothing can be sent there. */
+  /** The last look at tmux did not find its session. That look also finds nothing when tmux does not answer, so confirm it. */
   sessionLost(ws: Workspace): boolean {
     return ws.backend === "tmux" && this.liveness.get(ws.id) === false;
   }

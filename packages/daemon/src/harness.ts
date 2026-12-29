@@ -573,7 +573,7 @@ export class NakhodaHarness {
       workspaces: () => this.store.getState().workspaces,
       orchestratorId: () => this.orchestrator()?.id,
       isLead: (ws) => this.isLead(ws),
-      sessionLost: (ws) => this.hierarchy.sessionLost(ws),
+      agentGone: (ws) => this.agentGone(ws),
       isRunning: (ws) => this.isRunning(ws),
       approve: (jobId) => this.reviewJob(jobId, "approve"),
       close: (id, how) => this.removeWorkspace(id, how),
@@ -604,7 +604,8 @@ export class NakhodaHarness {
     this.hierarchy.baseline();
     this.settleEndedTmuxJobs();
     // Before the sync, which marks the ones it finds gone: those marked already were told by an earlier daemon.
-    const leads = this.store.getState().workspaces.filter((w) => this.isLead(w) && !w.agentExited && w.statusSource?.detail !== SESSION_LOST);
+    // The session of a job is reported with the job.
+    const leads = this.store.getState().workspaces.filter((w) => this.isLead(w) && !w.jobId && !w.agentExited && w.statusSource?.detail !== SESSION_LOST);
     await this.syncExternalTerminals();
     this.opsCache = await this.opsSnapshot();
     this.watches.resume();
@@ -2768,13 +2769,17 @@ export class NakhodaHarness {
       logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: receiver, error: errorMessage(err) });
     const receiver = this.findWorkspace(to);
     const lead = receiver && this.isLead(receiver) ? receiver : undefined;
-    const sent = lead && this.hierarchy.sessionLost(lead) ? Promise.reject(new Error("its session is gone")) : send(to, text);
-    sent.catch((err: unknown) => {
+    const deliver = async (): Promise<unknown> => {
+      if (lead && this.hierarchy.sessionLost(lead) && (await this.agentGone(lead))) throw new Error("its session is gone");
+      return send(to, text);
+    };
+    deliver().catch(async (err: unknown) => {
       failed(to, err);
       const above = lead?.parentId;
-      if (!above) return;
+      // Any other failure may have come after the Lead got it, and its parent must not act on it as well.
+      if (!above || !(err instanceof AgentExitedError || (await this.agentGone(lead)))) return;
       const note = `${header}Its Lead, ${workspaceLabel(lead)} (${lead.id}), could not be reached.\n\n${body}`;
-      send(above, sliceCodePoints(note, MAX_REPORT_CHARS)).catch((e: unknown) => failed(above, e));
+      await send(above, sliceCodePoints(note, MAX_REPORT_CHARS)).catch((e: unknown) => failed(above, e));
     });
   }
 
@@ -4514,7 +4519,10 @@ export class NakhodaHarness {
     const asker = this.requests.ownerOf(job) && this.askerOf(job, fromWorkspace);
     const last = job.pendingRound ?? job.rounds?.at(-1);
     if (!last || !(this.requests.ownerOf(job) || job.pendingRound || fresh)) {
-      if (asker) job.parentId = asker.id;
+      if (asker) {
+        this.keepSpace(job, asker);
+        job.parentId = asker.id;
+      }
       return this.launchJob(job);
     }
     // The round keeps at most 16 KiB of its text; the job has all of it.
@@ -4527,6 +4535,11 @@ export class NakhodaHarness {
       prompt: `The last round did not finish or has to run again. Do it now:\n${feedback ?? jobTask(job)}`,
     }, asker);
     return job;
+  }
+
+  /** Before the job gets another parent: without a space of its own it is in that of the one it has. */
+  private keepSpace(job: CrewJob, next: Workspace): void {
+    if (job.parentId && job.parentId !== next.id && this.findWorkspace(job.parentId)) job.spaceId ??= this.jobSpace(job)?.id ?? null;
   }
 
   /** The agent that asks for a round of the job, which gets its result; not the job's own workspace, nor one that cannot take it. */
@@ -4714,6 +4727,7 @@ export class NakhodaHarness {
     if (!job.rounds?.length && !job.pendingRound) throw new ValidationError(`Job ${job.id} has not run yet; start it: ${startHint(job)}`);
     const round = this.withPending(job, asked);
     this.relinkSession(job);
+    if (above.parent) this.keepSpace(job, above.parent);
     const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
     const blocked = round.retry && !round.fresh ? await this.engineBlocked(job, ws) : undefined;
     const leaveSession = round.fresh ? "a new session was asked for" : blocked;

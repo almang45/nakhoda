@@ -474,9 +474,13 @@ describe("settling a request", { timeout: 30_000 }, () => {
       return prompt;
     };
     expect(await hint()).toMatch(/No Lead that can take a message is open[^]*open one for it; else [^]*job send-back/);
-    const open = await harness().createWorkspace({ templateSlug: "lead", name: "Lead: Login", backend: "chat", cwd: repo, request: request.id, parent: lead.id });
+    const open = await harness().createWorkspace({ templateSlug: "lead", name: "Lead: Login", backend: "tmux", cwd: repo, request: request.id, parent: lead.id });
     expect(await hint()).toContain(`Lead: Login, when that is done or idle: nakhoda send ${open.id} `);
-    vi.spyOn(harness().hierarchy, "sessionLost").mockImplementation((w) => w.id === open.id);
+    // An empty list also comes from a tmux that does not answer.
+    open.notifyParent = false;
+    harness().hierarchy.observeTmuxLiveness(new Set());
+    expect(await hint()).toContain(`nakhoda send ${open.id} `);
+    vi.mocked(harness().tmux.sessionGone).mockResolvedValue(true);
     expect(await hint()).toMatch(/No Lead that can take a message is open/);
     lead.templateSlug = "lead";
     expect(await hint()).toMatch(/Route this to the right job with: nakhoda job send-back/);

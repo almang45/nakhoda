@@ -60,8 +60,8 @@ export interface SettleHost {
   workspaces(): Workspace[];
   orchestratorId(): string | undefined;
   isLead(ws: Workspace): boolean;
-  /** Its terminal session is gone, so it can take no message. */
-  sessionLost(ws: Workspace): boolean;
+  /** Its terminal session is confirmed gone or runs no agent, so it can take no message. */
+  agentGone(ws: Workspace): Promise<boolean>;
   /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
   approve(jobId: string): Promise<CrewJob>;
@@ -170,19 +170,18 @@ export class RequestSettler {
     if (!text) throw new ValidationError("message is required to send a request back");
     const orchestrator = this.liveOrchestrator(request);
     if (!orchestrator) throw new ValidationError(`Request ${id} has no running Orchestrator; send its jobs back one by one`);
-    const note = `Sent back: request ${request.title} (${id})\n\n${text}\n\n${this.routeHint(id, orchestrator)}`;
+    const note = `Sent back: request ${request.title} (${id})\n\n${text}\n\n${await this.routeHint(id, orchestrator)}`;
     if (note.length > MAX_REPORT_CHARS) throw new ValidationError(`message is too long (max about ${MAX_REPORT_CHARS} characters)`);
     return { queued: await this.host.tell(orchestrator.id, note, "user", DECISION_NOTE, true) };
   }
 
   /** An Orchestrator can have a role text from before there were Leads, and a request can have none. */
-  private routeHint(id: string, receiver: Workspace): string {
+  private async routeHint(id: string, receiver: Workspace): Promise<string> {
     const toJob = 'nakhoda job send-back <job-id> "<feedback>"';
     if (this.host.isLead(receiver)) return `Route this to the right job with: ${toJob}`;
-    const lead = this.host
-      .workspaces()
-      .find((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w) && !this.host.sessionLost(w));
-    if (lead) {
+    const leads = this.host.workspaces().filter((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w));
+    for (const lead of leads) {
+      if (await this.host.agentGone(lead)) continue;
       return (
         `Pass this on to its Lead, ${workspaceLabel(lead)}, when that is done or idle: nakhoda send ${lead.id} "<feedback>". ` +
         'While it works, keep this and send it on its note "status: done".'

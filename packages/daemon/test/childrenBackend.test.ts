@@ -24,6 +24,7 @@ vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runti
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
+const { TmuxDeliveryUnknownError } = await import("../src/runtime/tmux.js");
 
 const SESSION = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
 const MODEL = "claude-opus-5-5";
@@ -144,12 +145,39 @@ describe("children on tmux, and jobs still open there", () => {
     it.each(["known to be gone", "not noticed yet"])("has the result of its job sent to its parent (%s)", async (when) => {
       const { root, ws } = await open();
       const { job, ws: worker } = await start(ws.id);
-      if (when === "known to be gone") vi.spyOn(harness.hierarchy, "sessionLost").mockImplementation((w) => w.id === ws.id);
+      tmux().sessionGone.mockResolvedValue(true);
+      // Its own "exited" note is not what this is about.
+      ws.notifyParent = false;
+      if (when === "known to be gone") harness.hierarchy.observeTmuxLiveness(new Set());
       else tmux().sendText.mockRejectedValue(new Error("can't find session"));
       ws.status = "done";
       chat().turns.findLast((t) => t.workspace.id === worker.id)!.cb.onComplete("All built");
       await vi.waitFor(() => expect(received(root)).toHaveLength(1));
       expect(received(root)[0]).toMatch(new RegExp(`Job ready for review: T \\(${job.id}\\)\\n\\nIts Lead, Lead: T \\(${ws.id}\\), could not be reached\\.\\n\\nAll built$`));
+    });
+
+    it.each(["was missing from one look at tmux", "may have got it"])("alone gets the result of its job when it %s", async (how) => {
+      const { root, ws } = await open();
+      const { ws: worker } = await start(ws.id);
+      ws.status = "done";
+      if (how === "may have got it") tmux().sendText.mockRejectedValue(new TmuxDeliveryUnknownError("tmux Enter timed out"));
+      else harness.hierarchy.observeTmuxLiveness(new Set());
+      chat().turns.findLast((t) => t.workspace.id === worker.id)!.cb.onComplete("All built");
+      await vi.waitFor(() => expect(tmux().sendText).toHaveBeenCalledWith(ws.externalRef, expect.stringContaining("All built"), true));
+      await quiet();
+      expect(received(root).filter((text) => text.includes("All built"))).toEqual([]);
+    });
+
+    it("never has a job's result typed into a shell above it", async () => {
+      const shell = await harness.createWorkspace({ engine: "shell", backend: "tmux", name: "sh", cwd: dir });
+      const ws = await harness.createWorkspace({ templateSlug: "lead", cwd: dir, parent: shell.id });
+      const { job } = await start(ws.id);
+      // Lost while it was being launched.
+      job.workspaceId = undefined;
+      await reboot();
+      await quiet();
+      expect(harness.store.getState().jobs.find((j) => j.id === job.id)?.status).toBe("failed");
+      expect(tmux().sendText).not.toHaveBeenCalled();
     });
   });
 

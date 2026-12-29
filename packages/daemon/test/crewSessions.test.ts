@@ -431,6 +431,22 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     }
   });
 
+  it.each(["job start", "send-back"])("keeps its old parent's space when an agent of another one takes it over by %s", async (how) => {
+    const [work, other] = [await rt.harness.spaces.create({ name: "Work" }), await rt.harness.spaces.create({ name: "Other" })];
+    const agent = (name: string, space: string) => rt.harness.createWorkspace({ engine: "claude", backend: "chat", name, cwd: rt.dir, space });
+    const [old, next] = [await agent("old", work.id), await agent("next", other.id)];
+    const j = await add({ parent: old.id, autoStart: false });
+    expect(j.spaceId).toBeUndefined();
+    if (how === "job start") await rt.harness.startWaitingJob(j.id, false, next.id);
+    else {
+      // Kept from a launch that failed before it had a workspace.
+      j.pendingRound = { kind: "fix", feedback: "x" };
+      await rt.harness.reviewJob(j.id, "send_back", "again", next.id);
+    }
+    expect(j).toMatchObject({ parentId: next.id, spaceId: work.id });
+    expect(wsOf(j).spaceId).toBe(work.id);
+  });
+
   it("closing a workspace leaves a worktree that a new round already claimed", async () => {
     const repo = await repoAt("repo");
     const j = await add({ cwd: repo, worktree: true });

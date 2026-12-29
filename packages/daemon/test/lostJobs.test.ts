@@ -288,6 +288,17 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     expect(needsYou()).toEqual([]);
   });
 
+  it("keeps its error, and is reported once, when its member has the lead role", async () => {
+    state().crew[0].templateSlug = "lead";
+    const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    const { ws } = await lose({ parent: boss.id });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(ws.status).toBe("error");
+    const told = harness.findWorkspace(boss.id)!.messages.filter((m) => m.role === "user").map((m) => m.content);
+    expect(told).toEqual([expect.stringContaining("Job failed: T")]);
+    expect(harness.hierarchy.waitingNotes(boss.id)).toBe(0);
+  });
+
   it.each(["resume", "agent", "shell"] as const)("is idle again once its terminal is relaunched (%s)", async (launch) => {
     const { ws } = await lose();
     await harness.ensureTerminalSession(ws, "auto");
