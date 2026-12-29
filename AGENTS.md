@@ -30,6 +30,7 @@ nakhoda/
 │   │   └── src/
 │   │       ├── runtime/         # engines.ts, tmux.ts, tmuxControl.ts + controlProtocol.ts, chatRunner.ts
 │   │       ├── handStarted.ts   # Which listed Claude session runs in a pane (ps process tree)
+│   │       ├── engines/         # One adapter per engine family (claude, agy, shell) and adapterFor(engine): ask it what an engine can do, do not compare engine names
 │   │       ├── agentStatus/     # Claude hooks (settings file, payload validation, status mapping), screen rules, approvals
 │   │       ├── ops/             # index.ts (Account Guard, Infra, Andon, Worktrees, BgJobs), bots.ts (launchd/systemd), skills.ts (discovery), skillManager.ts (skillshare CLI actions)
 │   │       ├── git/             # gitExec.ts (execFile wrapper), worktree.ts (.nakhoda/worktrees), checkpoints.ts (refs/nakhoda/checkpoints, rollback), workspaceGit.ts, repoLock.ts (per-repo mutex), sshAuthSock.ts (NAKHODA_SSH_AUTH_SOCK)

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentEngine, SessionCandidate } from "@nakhoda/shared";
 import { sanitizeText } from "./agentStatus/hookPayload.js";
-import { isResumableSessionId } from "./agentStatus/statusService.js";
+import { isResumableSessionId } from "./agentStatus/sessionId.js";
 import { errorCode, errorMessage, logEvent } from "./log.js";
 import { readRegularFile } from "./safeFs.js";
 import { claudeConfigDir } from "./settings.js";

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { BackgroundAgent } from "@nakhoda/shared";
-import { isResumableSessionId } from "./agentStatus/statusService.js";
+import { isResumableSessionId } from "./agentStatus/sessionId.js";
 import { ValidationError } from "./runtime/engines.js";
 import { cleanPaneTitle } from "./runtime/paneTitle.js";
 
