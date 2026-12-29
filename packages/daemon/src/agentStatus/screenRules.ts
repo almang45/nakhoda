@@ -1,5 +1,5 @@
 import type { AgentEngine, WorkspaceStatus } from "@nakhoda/shared";
-import { isClaudeEngine } from "../runtime/engines.js";
+import { adapterFor, type EngineFamily } from "../engines/index.js";
 
 /**
  * Screen rules: the status fallback for engines without hooks (agy, shell, or claude with hooks off).
@@ -7,7 +7,7 @@ import { isClaudeEngine } from "../runtime/engines.js";
  * foreground process. First matching rule wins, so order rules from most to least specific.
  */
 
-export type EngineFamily = "claude" | "agy" | "shell";
+export type { EngineFamily } from "../engines/index.js";
 
 export interface ScreenRule {
   id: string;
@@ -118,8 +118,7 @@ export const SCREEN_RULES: readonly ScreenRule[] = [
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)|\u001b[@-Z\\-_]/g;
 
 export function engineFamily(engine: AgentEngine): EngineFamily {
-  if (isClaudeEngine(engine)) return "claude";
-  return engine === "agy" ? "agy" : "shell";
+  return adapterFor(engine).family;
 }
 
 /** Bottom `lines` non-empty lines of a capture, escape sequences and trailing blanks removed. */

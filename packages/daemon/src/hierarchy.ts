@@ -13,6 +13,7 @@ import { lostItsJob } from "./agentStatus/statusMapping.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
 import { EngineSpaceError } from "./engineSpaces.js";
+import { adapterFor } from "./engines/index.js";
 import { AgentExitedError } from "./runtime/paneLifecycle.js";
 import { errorMessage, logEvent } from "./log.js";
 
@@ -32,7 +33,7 @@ const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked
 
 /** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
 export function acceptsNotes(parent: Workspace): boolean {
-  return parent.engine !== "shell" && !parent.agentExited;
+  return adapterFor(parent.engine).agent && !parent.agentExited;
 }
 
 function isNotable(status: WorkspaceStatus): status is NotableStatus {
