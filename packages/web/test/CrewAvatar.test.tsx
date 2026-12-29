@@ -6,7 +6,7 @@ vi.mock("../src/api", () => ({
   api: {
     getCrewAvatar: vi.fn(),
     setCrewAvatar: vi.fn(async () => ({})),
-    updateCrew: vi.fn(async () => ({})),
+    updateCrew: vi.fn(),
     hireCrew: vi.fn(),
     listTemplates: vi.fn(async () => []),
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
@@ -107,8 +107,19 @@ describe("picture in the crew form", () => {
   const board = (crew: CrewMember[]) => render(<CrewRoster crew={crew} accounts={[]} defaultAccount={null} />);
   const pick = () => fireEvent.change(screen.getByLabelText(/^Picture/), { target: { files: [file] } });
 
+  /** An upload that ends when the test says so. */
+  const slowUpload = () => {
+    let end = { ok: (): void => undefined, fail: (_err: Error): void => undefined };
+    vi.mocked(api.setCrewAvatar).mockImplementationOnce(
+      () => new Promise((resolve, reject) => (end = { ok: () => resolve(makeMember()), fail: reject }))
+    );
+    return { ok: () => end.ok(), fail: (err: Error) => end.fail(err) };
+  };
+  const nameField = () => screen.getByPlaceholderText<HTMLInputElement>(/^Name/);
+
   it("uploads a picked file on save, and leaves the picture alone otherwise", async () => {
     const member = makeMember();
+    vi.mocked(api.updateCrew).mockResolvedValue(member);
     board([member]);
     fireEvent.click(screen.getByRole("button", { name: "Edit Sari" }));
     pick();
@@ -123,6 +134,7 @@ describe("picture in the crew form", () => {
 
   it("removes the current picture", async () => {
     const member = withPicture();
+    vi.mocked(api.updateCrew).mockResolvedValue(member);
     board([member]);
     fireEvent.click(screen.getByRole("button", { name: "Edit Sari" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove picture" }));
@@ -130,17 +142,66 @@ describe("picture in the crew form", () => {
     await waitFor(() => expect(api.setCrewAvatar).toHaveBeenCalledWith(member.id, null));
   });
 
-  it("hires once and says why the picture was refused", async () => {
-    vi.mocked(api.hireCrew).mockResolvedValue(makeMember({ name: "Budi" }));
-    vi.mocked(api.setCrewAvatar).mockRejectedValueOnce(new Error("The picture is damaged"));
+  const hireBudi = () => {
+    const budi = makeMember({ name: "Budi" });
+    vi.mocked(api.hireCrew).mockResolvedValue(budi);
+    vi.mocked(api.updateCrew).mockResolvedValue(budi);
     board([]);
     fireEvent.click(screen.getByRole("button", { name: "Hire Crew" }));
-    fireEvent.change(screen.getByPlaceholderText(/^Name/), { target: { value: "Budi" } });
+    fireEvent.change(nameField(), { target: { value: "Budi" } });
     pick();
+    return budi;
+  };
+
+  it("hires once on a double click, and shows that it is saving", async () => {
+    const upload = slowUpload();
+    hireBudi();
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Hire Crew Member" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(api.setCrewAvatar).toHaveBeenCalled());
+    expect(button.textContent).toBe("Saving…");
+    expect(button.matches(":disabled")).toBe(true);
+    fireEvent.click(button);
+    upload.ok();
+    await waitFor(() => expect(screen.queryByPlaceholderText(/^Name/)).toBeNull());
+    expect(api.hireCrew).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["Hire Crew Member", "Save Changes"])("stays open during the upload of %s", async (submit) => {
+    const upload = slowUpload();
+    if (submit === "Save Changes") {
+      const member = makeMember();
+      vi.mocked(api.updateCrew).mockResolvedValue(member);
+      board([member]);
+      fireEvent.click(screen.getByRole("button", { name: "Edit Sari" }));
+      pick();
+    } else hireBudi();
+    fireEvent.click(screen.getByRole("button", { name: submit }));
+    await waitFor(() => expect(api.setCrewAvatar).toHaveBeenCalled());
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(nameField().matches(":disabled")).toBe(true);
+    upload.ok();
+    await waitFor(() => expect(screen.queryByPlaceholderText(/^Name/)).toBeNull());
+  });
+
+  it("keeps the form after a refused picture, and saves again without hiring twice", async () => {
+    vi.mocked(api.setCrewAvatar).mockRejectedValueOnce(new Error("The picture is damaged"));
+    const budi = hireBudi();
     fireEvent.click(screen.getByRole("button", { name: "Hire Crew Member" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Budi is saved, but not the picture: The picture is damaged");
-    expect(screen.queryByPlaceholderText(/^Name/)).toBeNull();
+    expect(nameField().value).toBe("Budi");
+    await waitFor(() => expect(nameField().matches(":disabled")).toBe(false));
+    pick();
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(screen.queryByPlaceholderText(/^Name/)).toBeNull());
+    expect(api.setCrewAvatar).toHaveBeenLastCalledWith(budi.id, file);
+    expect(api.setCrewAvatar).toHaveBeenCalledTimes(2);
     expect(api.hireCrew).toHaveBeenCalledTimes(1);
+    // The next form does not start with the old message.
+    fireEvent.click(screen.getByRole("button", { name: "Hire Crew" }));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 
