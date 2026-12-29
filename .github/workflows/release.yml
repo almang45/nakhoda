@@ -269,7 +269,8 @@ jobs:
           done
 
       # A compiled sidecar must open node:sqlite and load the grammars, or the release ships a dead project map.
-      - name: Probe the compiled CLI on this runner (project map)
+      # The compiled daemon must load the image codec, or every crew picture is refused.
+      - name: Probe the compiled sidecars on this runner (project map, crew pictures)
         run: |
           set -euo pipefail
           case "$(uname -s)-$(uname -m)" in
@@ -288,13 +289,45 @@ jobs:
             echo "${report}" | jq -e '.symbols > 0 and .parseErrors == 0' > /dev/null \
               || { echo "::error::map probe (${label}): no symbols or parse errors in the build report"; exit 1; }
           }
+          # An 8x8 PNG of one colour.
+          node -e '
+            const { crc32, deflateSync } = require("node:zlib");
+            const chunk = (type, data) => {
+              const out = Buffer.concat([Buffer.alloc(4), Buffer.from(type), data, Buffer.alloc(4)]);
+              out.writeUInt32BE(data.length, 0);
+              out.writeUInt32BE(crc32(out.subarray(4, -4)), out.length - 4);
+              return out;
+            };
+            const header = Buffer.from([0, 0, 0, 8, 0, 0, 0, 8, 8, 2, 0, 0, 0]);
+            const pixels = deflateSync(Buffer.alloc(8 * (1 + 8 * 3)));
+            const png = [Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), chunk("IDAT", pixels), chunk("IEND", Buffer.alloc(0))];
+            require("node:fs").writeFileSync(process.argv[1], Buffer.concat(png));
+          ' "${RUNNER_TEMP}/avatar.png"
+          probe_avatar() {
+            local label="$1" port="$2" data="${RUNNER_TEMP}/avatar-probe-$1" pid saved=""
+            shift 2
+            mkdir -p "${data}"
+            NAKHODA_DATA="${data}" NAKHODA_MAP_WASM_DIR="${PWD}/src-tauri/map-wasm" "$@" --bind "127.0.0.1:${port}" > "${data}/probe.log" 2>&1 &
+            pid=$!
+            if curl -fsS --retry 30 --retry-delay 1 --retry-connrefused -o /dev/null "http://127.0.0.1:${port}/api/health"; then
+              saved="$(curl -sS --max-time 60 -X PUT -H "Authorization: Bearer $(cat "${data}/token")" \
+                --data-binary "@${RUNNER_TEMP}/avatar.png" "http://127.0.0.1:${port}/api/crew/crew-concierge/avatar")" || saved=""
+            fi
+            kill "${pid}" || true
+            wait "${pid}" || true
+            echo "${saved}" | jq -e '.avatarVersion' > /dev/null \
+              || { echo "${saved}"; grep -v NAKHODA_LOGIN_URL "${data}/probe.log"; echo "::error::avatar probe (${label}): the compiled daemon could not store a crew picture"; exit 1; }
+            echo "avatar probe (${label}): stored"
+          }
           bin="src-tauri/binaries/nakhoda-cli-${triple}"
           [ -x "${bin}" ] || { echo "no ${triple} binary to probe"; exit 0; }
           probe "${triple}" "${bin}"
+          probe_avatar "${triple}" 3987 "src-tauri/binaries/nakhoda-daemon-${triple}"
           # The universal build also ships an Intel slice this arm64 runner would never run: probe it under Rosetta.
           if [ "${triple}" = aarch64-apple-darwin ]; then
             sudo softwareupdate --install-rosetta --agree-to-license
             probe x86_64-apple-darwin arch -x86_64 "src-tauri/binaries/nakhoda-cli-x86_64-apple-darwin"
+            probe_avatar x86_64-apple-darwin 3988 arch -x86_64 "src-tauri/binaries/nakhoda-daemon-x86_64-apple-darwin"
           fi
 
       - name: Write release config override (updater pubkey)
