@@ -1,7 +1,8 @@
 import type { AgentEngine } from "@nakhoda/shared";
-import { claudeProfileFromEngine, isClaudeEngine } from "../runtime/engines.js";
+import { contextReadGrant, withContextFile } from "../agentContext.js";
+import { claudeAccountEnv, claudeProfileFromEngine, engineCommand, isClaudeEngine } from "../runtime/engines.js";
 import { claudeConfigDir } from "../settings.js";
-import type { EngineAdapter, Quota, QuotaGuard } from "./types.js";
+import type { EngineAdapter, LaunchSpec, Quota, QuotaGuard } from "./types.js";
 
 const STALE_S = 15 * 60;
 
@@ -20,6 +21,21 @@ function quota(engine: AgentEngine, guard: QuotaGuard, nowMs: number): Quota {
   return { state: fresh && win.h5 !== null && win.d7 !== null ? "under" : "unknown" };
 }
 
+function command(engine: AgentEngine, spec: LaunchSpec): string[] {
+  const { contextFile, promptFile, extraArgs = [] } = spec;
+  const claude = engineCommand(engine, {
+    claudeSettingsPath: spec.settingsPath,
+    claudeMcpConfigPath: spec.mcpConfigPath,
+    crew: spec.crew,
+    name: spec.name,
+    remoteControl: spec.remoteControl,
+  });
+  // A changed brief is pointed to in this file, which lies outside the cwd.
+  const readGrant = contextReadGrant(contextFile);
+  // The context wrapper appends its flag after these, so extra args reach the agent intact.
+  return withContextFile(engine, [...claude, ...(readGrant ? [readGrant] : []), ...extraArgs], contextFile, promptFile);
+}
+
 export const claudeAdapter: EngineAdapter = {
   family: "claude",
   agent: true,
@@ -28,4 +44,12 @@ export const claudeAdapter: EngineAdapter = {
   // Plain `claude` means whichever account is the default, so a changed default does not rule out the session's own.
   covers: (listed, engine) => listed === engine || (listed === "claude" && isClaudeEngine(engine)),
   quota,
+  launch: {
+    env: claudeAccountEnv,
+    command,
+    resumeArgs: (id, fork) => [`--resume=${id}`, ...(fork ? ["--fork-session"] : [])],
+    context: "system",
+    promptAsArg: true,
+    projectMap: true,
+  },
 };

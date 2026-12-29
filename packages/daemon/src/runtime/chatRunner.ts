@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
+import { adapterFor } from "../engines/index.js";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
@@ -170,6 +171,7 @@ export class ChatRunner {
 
     const env = buildAgentEnv({
       engine: workspace.engine,
+      accountEnv: adapterFor(workspace.engine).launch.env(workspace.engine),
       workspaceId: workspace.id,
       parentId: workspace.parentId,
       socketPath: opts.socketPath,
