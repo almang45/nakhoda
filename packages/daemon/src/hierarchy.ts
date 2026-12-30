@@ -36,6 +36,11 @@ export function acceptsNotes(parent: Workspace): boolean {
   return adapterFor(parent.engine).agent && !parent.agentExited;
 }
 
+/** Not when only the screen or a listing says so: that is also how a turn that was stopped with Esc looks. */
+function finishedTurn(ws: Workspace): boolean {
+  return ws.status === "done" && ws.statusSource?.kind !== "screen" && ws.statusSource?.kind !== "listing";
+}
+
 function isNotable(status: WorkspaceStatus): status is NotableStatus {
   return NOTABLE.has(status);
 }
@@ -307,8 +312,6 @@ export class AgentHierarchy {
   private readonly refusedParent = new Map<string, string>();
   /** Leads whose next event counts as a status change, whatever it says. */
   private readonly unannounced = new Set<string>();
-  /** Reopened terminals: what is typed before their Claude reports itself could be lost. */
-  private readonly starting = new Set<string>();
   /** In memory only: after a restart such a turn counts as the user's, one note too few. */
   private readonly parentTurns = new Map<string, ParentTurn>();
   private readonly outbox = new Map<string, QueuedNote[]>();
@@ -435,7 +438,7 @@ export class AgentHierarchy {
 
   /** A busy Lead refuses a message of `sender`. True when that is its parent, which now gets a note once the Lead is done. */
   noteRefused(lead: Workspace, sender: Workspace): boolean {
-    if (lead.parentId !== sender.id || lead.notifyParent === false) return false;
+    if (lead.parentId !== sender.id || lead.notifyParent === false || !acceptsNotes(sender)) return false;
     this.refusedParent.set(lead.id, sender.id);
     this.expectChange(lead);
     return true;
@@ -460,17 +463,18 @@ export class AgentHierarchy {
     };
   }
 
-  /** `child` moved from the parent `from` to the workspace that continues it, which now gets the note that `from` was promised. */
+  /**
+   * `child` moved from the parent `from` to the workspace that continues it, and so does the promise. No change tells of a
+   * turn that has ended already: a chat gets the note now, a terminal none, as its Claude may not take text yet.
+   */
   moveRefused(child: Workspace, from: string): void {
     const { id, parentId, status } = child;
     if (this.refusedParent.get(id) !== from || !parentId) return;
     this.refusedParent.set(id, parentId);
-    const parent = this.byId(parentId);
-    if (parent?.backend === "tmux" && !this.liveness.get(parentId)) this.starting.add(parentId);
-    if (status === "working" || status === "blocked" || this.pendingNotes.has(id)) return;
-    // Its turn ended while it had no parent, so no change will tell.
+    if (status !== "error" && !finishedTurn(child)) return;
     this.refusedParent.delete(id);
-    this.sendAutomaticNote(child, status === "error" ? "error" : "done", child.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
+    if (this.byId(parentId)?.backend !== "chat" || this.pendingNotes.get(id)?.status === "error") return;
+    this.sendAutomaticNote(child, status === "error" ? status : "done", child.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
   /** `sender` (a workspace id) sends `child` a message. Returns the undo for one that did not get there. */
@@ -542,12 +546,7 @@ export class AgentHierarchy {
     const lead = this.host.isLead(ws);
     // Of any other child a later "done" says that it is over; of a Lead none may come, so its blocked or error stays due.
     if (!lead || this.pendingNotes.get(ws.id)?.status === "done") this.cancelPendingNote(ws.id);
-    const refused = lead && this.refusedParent.get(ws.id) === ws.parentId;
-    // Its Claude was quit, which the exit tells, or starts again after a /clear, which the next event shows.
-    const quit = ws.statusSource?.kind === "hook" && ws.statusSource.event === "SessionEnd";
-    if (refused && quit) this.unannounced.add(ws.id);
-    // An interrupted Lead is idle, and can take the message as well.
-    const status = refused && ws.status === "idle" && !quit ? "done" : ws.status;
+    const { status } = ws;
     // Leaving a notable state re-arms the note for the next time the child gets there. A Lead leaves one also for "done".
     if (lead || !isNotable(status)) this.lastNotified.delete(ws.id);
     if (!isNotable(status)) return;
@@ -556,13 +555,12 @@ export class AgentHierarchy {
     if (!ws.parentId || ws.notifyParent === false || ws.agentExited || lostItsJob(ws)) return;
     // The user's own chat with it: every turn ends in "done", and each note would cost the parent one of its own.
     // The end of a turn that the parent started is noted by endParentTurn.
-    if (status === "done" && (lead ? !refused : ws.adopted)) return;
+    if (status === "done" && (lead ? this.refusedParent.get(ws.id) !== ws.parentId || !finishedTurn(ws) : ws.adopted)) return;
     if (turn?.replied && ws.status === "error") return;
     // Blocked again by the same prompt, say after a tool that ran beside it.
     if (this.pendingNotes.get(ws.id)?.status === status) return;
     this.cancelPendingNote(ws.id);
-    const seen = ws.status;
-    const timer = setTimeout(() => this.firePendingNote(ws.id, status, seen), this.debounceMs);
+    const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);
     this.pendingNotes.set(ws.id, { ws, status, detail: ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS), timer });
   }
 
@@ -575,15 +573,15 @@ export class AgentHierarchy {
     if (pending.status !== "done" && this.host.isLead(pending.ws)) this.sendAutomaticNote(pending.ws, pending.status, pending.detail);
   }
 
-  private firePendingNote(id: string, status: NotableStatus, seen: WorkspaceStatus): void {
+  private firePendingNote(id: string, status: NotableStatus): void {
     const ws = this.byId(id);
     // Whatever its status is by now: a paste or an interrupt under way changes it before it is announced.
     if (ws && status !== "done" && this.host.isLead(ws)) return this.cancelPendingNote(id);
     this.pendingNotes.delete(id);
-    if (ws?.status !== seen || this.lastNotified.get(id) === status) return;
+    if (ws?.status !== status || this.lastNotified.get(id) === status) return;
     if (this.host.isLead(ws)) {
-      // Its parent closes or has closed: kept for when that is reopened.
-      if (!ws.parentId || this.dying.has(ws.parentId)) return;
+      // Its parent closes or has closed: kept for when that is reopened. Another one did not ask.
+      if (!ws.parentId || this.refusedParent.get(id) !== ws.parentId || this.dying.has(ws.parentId)) return;
       this.refusedParent.delete(id);
     }
     this.lastNotified.set(id, status);
@@ -625,7 +623,7 @@ export class AgentHierarchy {
     const parent = this.byId(parentId);
     const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
     const held = this.heldAfterInterrupt.has(parentId);
-    const waits = this.starting.has(parentId) || (note.fromUser && held ? false : held || this.outbox.has(parentId));
+    const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
     if (tmuxBusy || waits || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
@@ -783,8 +781,6 @@ export class AgentHierarchy {
       this.passOn(parent, waiting, "takes no notes");
       return;
     }
-    if (parent.statusSource) this.starting.delete(parent.id);
-    if (this.starting.has(parent.id)) return;
     const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
     if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !n.fromUser));
@@ -995,7 +991,6 @@ export class AgentHierarchy {
     this.parentTurnExited(id);
     this.refusedParent.delete(id);
     this.unannounced.delete(id);
-    this.starting.delete(id);
     this.lastStatus.delete(id);
     this.lastNotified.delete(id);
     this.liveness.delete(id);

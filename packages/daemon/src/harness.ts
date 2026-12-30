@@ -2376,9 +2376,9 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
-    // Notes name their child in fromWorkspace; the text a user types in a plain shell is the user's own.
+    // Notes name their child in fromWorkspace; the text a user types in a plain shell is the user's own, that of a Claude started there is not.
     const from = opts?.fromWorkspace && !opts.notes ? this.findWorkspace(opts.fromWorkspace) : undefined;
-    const sender = from && acceptsNotes(from) ? from : undefined;
+    const sender = from && (acceptsNotes(from) || from.byHand) ? from : undefined;
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     this.assertNotBusy(ws, sender);
     // A resumed session keeps the system prompt it began with: any change to it re-bills the whole
