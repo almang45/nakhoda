@@ -3137,12 +3137,15 @@ export class NakhodaHarness {
     }
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
-    // Before the tree changes: what a Lead still waits for goes to whoever it reports to.
-    this.hierarchy.passOnClosing(ws);
-    if (ws.parentId && this.isLead(ws)) {
-      const unfinished = state.jobs.filter((j) => j.parentId === ws.id && (j.status === "todo" || j.status === "in_progress"));
-      for (const j of unfinished) j.parentId = ws.parentId;
-      if (unfinished.length > 0) this.emitJobs();
+    // Before the tree changes: what a Lead still waits for goes to whoever it reports to, unless its request is settled.
+    if (!settled) {
+      this.hierarchy.passOnClosing(ws);
+      if (ws.parentId && this.isLead(ws)) {
+        // A job in review or failed can get another round.
+        const open = state.jobs.filter((j) => j.parentId === ws.id && j.status !== "done");
+        for (const j of open) j.parentId = ws.parentId;
+        if (open.length > 0) this.emitJobs();
+      }
     }
     const pinned = this.orchestrator() === ws;
     const childIds = this.hierarchy.orphanChildren(ws.id);

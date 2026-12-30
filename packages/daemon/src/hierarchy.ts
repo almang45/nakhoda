@@ -205,6 +205,11 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">)
   return `${base} ${ws.adopted ? ADOPTED_NOTE : CHILD_NOTE}`;
 }
 
+interface Heir {
+  to: Workspace;
+  why: string;
+}
+
 export interface HierarchyHost {
   /** The workspace belongs to an archived job, so its parent gets no more automatic notes. */
   isArchived(ws: Workspace): boolean;
@@ -214,7 +219,7 @@ export interface HierarchyHost {
   deliver(parentId: string, text: string, fromName: string | undefined, notes: ChildNote[]): Promise<void>;
   agentGone(ws: Workspace): Promise<boolean>;
   /** Who gets the job results that `gone` can no longer take, and the sentence that says so. */
-  heirOf(gone: Workspace): Promise<{ to: Workspace; why: string } | undefined>;
+  heirOf(gone: Workspace): Promise<Heir | undefined>;
   /** Persist and broadcast a workspace whose tree fields changed. */
   touch(ws: Workspace): void;
 }
@@ -603,14 +608,17 @@ export class AgentHierarchy {
     if (results.length === 0) return;
     this.host.heirOf(gone).then(
       (heir) => {
-        if (!heir) return drop(results.length, `${reason}, no receiver`);
-        const { to, why } = heir;
-        this.enqueue(to.id, results.map((n) => ({ ...n, text: passedOn(n.text, n.card.head, why) })));
-        logEvent("info", "hierarchy", "job_results_passed_on", { parentId: gone.id, to: to.id, count: results.length });
-        this.flushParent(to.id);
+        if (heir) this.passTo(gone, heir, results);
+        else drop(results.length, `${reason}, no receiver`);
       },
       (err: unknown) => drop(results.length, errorMessage(err))
     );
+  }
+
+  private passTo(gone: Workspace, { to, why }: Heir, results: QueuedNote[]): void {
+    this.enqueue(to.id, results.map((n) => ({ ...n, text: passedOn(n.text, n.card.head, why) })));
+    logEvent("info", "hierarchy", "job_results_passed_on", { parentId: gone.id, to: to.id, count: results.length });
+    this.flushParent(to.id);
   }
 
   /** Before `ws` leaves the state. */
@@ -621,16 +629,20 @@ export class AgentHierarchy {
     this.passOn(ws, queue, "removed");
   }
 
-  /** Job results queued for a session that is gone; its other notes wait, as it may be resumed. */
+  /** Job results queued for a session that is gone; its other notes wait, as it may be resumed, and so do results that nobody else can get. */
   async passOnLost(): Promise<void> {
     for (const id of [...this.outbox.keys()]) {
       const ws = this.byId(id);
-      if (!ws || !this.sessionLost(ws) || !this.outbox.get(id)?.some(isJobResult) || !(await this.host.agentGone(ws))) continue;
+      if (!ws || !this.sessionLost(ws) || !this.outbox.get(id)?.some(isJobResult)) continue;
+      const heir = await this.host.heirOf(ws);
+      if (!heir || !(await this.host.agentGone(ws))) continue;
       const queue = this.outbox.get(id) ?? [];
+      const results = queue.filter(isJobResult);
+      if (results.length === 0) continue;
       const rest = queue.filter((n) => !isJobResult(n));
       if (rest.length > 0) this.outbox.set(id, rest);
       else this.outbox.delete(id);
-      this.passOn(ws, queue.filter(isJobResult), "session gone");
+      this.passTo(ws, heir, results);
     }
   }
 

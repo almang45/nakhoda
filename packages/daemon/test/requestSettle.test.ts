@@ -106,6 +106,25 @@ describe("settling a request", { timeout: 30_000 }, () => {
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
   });
 
+  it("cancel with a busy Lead tells the Orchestrator only that, and leaves the jobs where they are", async () => {
+    const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: request.id, prompt: "go" });
+    boss.notifyParent = false;
+    const work = await job("work", { parent: boss.id });
+    work.ws.notifyParent = false;
+    finish(work.ws);
+    await vi.waitFor(() => expect(harness().hierarchy.waitingNotes(boss.id)).toBe(1));
+
+    expect((await settle("cancel", [boss.id])).status).toBe(200);
+    expect(harness().findWorkspace(boss.id)).toBeUndefined();
+    await vi.waitFor(() => {
+      if (harness().chat.isRunning(lead.id)) finish(lead);
+      harness().hierarchy.flushQueued();
+      expect(lead.messages.some((m) => m.content.includes("Cancelled: request"))).toBe(true);
+    });
+    expect(lead.messages.filter((m) => m.content.includes("Job ready for review"))).toEqual([]);
+    expect(work.job.parentId).toBe(boss.id);
+  });
+
   it("approve accepts reviewed jobs, closes their workspaces, and removes only worktrees without unsaved work", async () => {
     const clean = await job("clean");
     const pushed = await job("pushed");

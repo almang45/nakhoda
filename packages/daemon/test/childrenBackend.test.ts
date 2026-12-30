@@ -219,6 +219,30 @@ describe("children on tmux, and jobs still open there", () => {
       expect(results(root)[0]).toContain("could not be reached");
     });
 
+    it("keeps the result that waits for it when nobody else can get it, until it is resumed", async () => {
+      const ws = await harness.createWorkspace({ templateSlug: "lead", cwd: dir });
+      const { ws: worker } = await start(ws.id);
+      ws.status = "working";
+      live(ws);
+      await internals().syncExternalTerminals();
+      finish(worker);
+      await vi.waitFor(() => expect(harness.hierarchy.waitingNotes(ws.id)).toBeGreaterThan(0));
+
+      tmux().sendText.mockRejectedValue(new Error("can't find session"));
+      tmux().sessionGone.mockResolvedValue(true);
+      live();
+      for (let look = 0; look < 3; look++) {
+        await internals().syncExternalTerminals();
+        await quiet();
+      }
+      tmux().sendText.mockReset();
+      tmux().sessionGone.mockResolvedValue(false);
+      live(ws);
+      await internals().syncExternalTerminals();
+      harness.hierarchy.flushQueued();
+      await vi.waitFor(() => expect(tmux().sendText).toHaveBeenCalledWith(ws.externalRef, expect.stringContaining("All built"), true));
+    });
+
     it("is told which request it leads", async () => {
       const request = harness.requests.create({ title: "Fix the login" });
       const ws = await harness.createWorkspace({ templateSlug: "lead", cwd: dir, request: request.id });
@@ -240,7 +264,7 @@ describe("children on tmux, and jobs still open there", () => {
       }
     });
 
-    it("leaves its unfinished jobs to its parent when it is closed", async () => {
+    it("leaves its jobs that are not done to its parent when it is closed", async () => {
       const { root, ws } = await open();
       const { job, ws: worker } = await start(ws.id);
       worker.outliveParent = true;
@@ -249,8 +273,14 @@ describe("children on tmux, and jobs still open there", () => {
       const waiting = await harness.addJob({ title: "W", instructions: "x", crewId: "crew-concierge", parent: ws.id, autoStart: false });
       const reviewed = await harness.addJob({ title: "R", instructions: "x", crewId: "crew-concierge", parent: ws.id, autoStart: false });
       reviewed.status = "review";
+      const failed = await harness.addJob({ title: "F", instructions: "x", crewId: "crew-concierge", parent: ws.id, autoStart: false });
+      failed.status = "failed";
+      const done = await harness.addJob({ title: "D", instructions: "x", crewId: "crew-concierge", parent: ws.id, autoStart: false });
+      done.status = "done";
       await harness.removeWorkspace(ws.id);
-      expect([job.parentId, waiting.parentId, reviewed.parentId]).toEqual([root.id, root.id, ws.id]);
+      expect([job, waiting, reviewed, failed, done].map((j) => j.parentId)).toEqual([root.id, root.id, root.id, root.id, ws.id]);
+      await quiet();
+      expect(received(root)).toEqual([]);
       finish(worker);
       await vi.waitFor(() => expect(results(root)).toHaveLength(1));
     });
