@@ -169,7 +169,7 @@ describe("TemplateStore", () => {
     expect(body).toContain("you never do it");
     expect(body).toMatch(/nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id> --outlive-parent /);
     expect(body).toContain("never add, start, send back or approve its jobs yourself");
-    expect(body).toContain("send only when the Lead is done or idle");
+    expect(body).toContain('send it on the note "status: done" that you get when its turn has ended');
     expect(body).toContain("open a Lead with the same request id, and name the job ids");
     expect(body).toContain('starts with "status: done" only means that a turn ended');
     expect(body).toContain("for exactly that action and never wider");

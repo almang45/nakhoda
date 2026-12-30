@@ -63,8 +63,8 @@ export function primaryModel(modelUsage: unknown): string | undefined {
 
 /** A second turn on a workspace would race the first for sessionId, messages and status. */
 export class ChatBusyError extends Error {
-  constructor(readonly workspaceId: string) {
-    super(`Workspace ${workspaceId} is already running a turn; wait for it to finish or interrupt it`);
+  constructor(readonly workspaceId: string, message = `Workspace ${workspaceId} is already running a turn; wait for it to finish or interrupt it`) {
+    super(message);
     this.name = "ChatBusyError";
   }
 }
