@@ -209,8 +209,8 @@ export const parentPointer = (ws: Pick<Workspace, "adopted">, lead: boolean): st
 export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean): string {
   const base =
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
-    "Children's blocked/done/error/exit arrive as `[from <child>]` notes, except the done of a Lead, which reports itself; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +
-    "`nakhoda send` to a Lead that works or is blocked is safe: the message is queued and delivered when its turn ends.";
+    "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +
+    "A Lead's done arrives only after it was busy and refused a message of yours. So do not wait for it, also when your role says otherwise: try to send.";
   if (!ws.parentId) return base;
   return `${base} ${parentNote(ws, lead)}`;
 }
@@ -223,7 +223,7 @@ interface Heir {
 export interface HierarchyHost {
   /** The workspace belongs to an archived job, so its parent gets no more automatic notes. */
   isArchived(ws: Workspace): boolean;
-  /** It ends a turn each time it hands out work, so its parent hears of a finished one only by its own report. */
+  /** It leads a request and ends a turn each time it hands out work, so its "done" says nothing to its parent. */
   isLead(ws: Workspace): boolean;
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
@@ -302,7 +302,9 @@ interface Waiter {
 export class AgentHierarchy {
   private readonly lastStatus = new Map<string, WorkspaceStatus>();
   private readonly lastNotified = new Map<string, NotableStatus>();
-  private readonly pendingNotes = new Map<string, { status: NotableStatus; detail: string; timer: NodeJS.Timeout }>();
+  private readonly pendingNotes = new Map<string, { ws: Workspace; status: NotableStatus; detail: string; timer: NodeJS.Timeout }>();
+  /** Lead -> the parent whose message it refused, which is told of its next "done". In memory only. */
+  private readonly refusedParent = new Map<string, string>();
   /** In memory only: after a restart such a turn counts as the user's, one note too few. */
   private readonly parentTurns = new Map<string, ParentTurn>();
   private readonly outbox = new Map<string, QueuedNote[]>();
@@ -427,15 +429,16 @@ export class AgentHierarchy {
     return this.deliverTo(to, { text, fromName, card, fromUser });
   }
 
-  /**
-   * A message from an agent, `from` as it names itself; true when it was queued. Unlike a note it may start a turn after
-   * an interrupt, so it ends the hold: what was held goes out with it, in order.
-   */
-  async message(to: Workspace, text: string, from: string, sender: Workspace): Promise<boolean> {
-    const wasHeld = this.heldAfterInterrupt.delete(to.id);
-    const queued = await this.deliverTo(to.id, { text, fromName: from, card: { ...REPORT_CARD, workspaceId: sender.id } });
-    if (queued && wasHeld) this.flushParent(to.id);
-    return queued;
+  /** A busy Lead refuses a message of `sender`. True when that is its parent, which now gets a note once the Lead is done. */
+  noteRefused(lead: Workspace, sender: Workspace): boolean {
+    if (lead.parentId !== sender.id || lead.notifyParent === false) return false;
+    this.refusedParent.set(lead.id, sender.id);
+    return true;
+  }
+
+  /** A message of `sender` got through to `ws`. */
+  noteAccepted(ws: Workspace, sender: Workspace | undefined): void {
+    if (sender && this.refusedParent.get(ws.id) === sender.id) this.refusedParent.delete(ws.id);
   }
 
   /** `sender` (a workspace id) sends `child` a message. Returns the undo for one that did not get there. */
@@ -489,7 +492,7 @@ export class AgentHierarchy {
     this.parentTurns.delete(child.id);
     turn.ended = settling ? "done" : outcome;
     // Released, or under another parent since: nobody there asked for this turn.
-    if (turn.ended !== "done" || turn.replied || !child.adopted || child.parentId !== turn.parentId) return;
+    if (turn.ended !== "done" || turn.replied || !child.adopted || this.host.isLead(child) || child.parentId !== turn.parentId) return;
     this.sendAutomaticNote(child, "done", (settling?.detail ?? child.activity).slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
@@ -500,36 +503,24 @@ export class AgentHierarchy {
     // Also without a change: "working" is announced only once the message is pasted, and the turn may end before that.
     if (turn) this.followParentTurn(ws, turn);
     if (prev === undefined || prev === ws.status) return;
-    if (!isNotable(ws.status)) {
-      // Leaving a notable state re-arms the note for the next time the child gets there.
-      this.cancelPendingNote(ws.id);
-      this.lastNotified.delete(ws.id);
-      return;
-    }
+    this.cancelPendingNote(ws.id);
+    const lead = this.host.isLead(ws);
+    const refused = lead && this.refusedParent.get(ws.id) === ws.parentId;
+    // An interrupted Lead is idle, and can take the message as well.
+    const status = refused && ws.status === "idle" ? "done" : ws.status;
+    // Leaving a notable state re-arms the note for the next time the child gets there. A Lead leaves one also for "done".
+    if (lead || !isNotable(status)) this.lastNotified.delete(ws.id);
+    if (!isNotable(status)) return;
     // The parent was told that its agent exited; a Claude the user started there since is the user's own.
     // A lost job is reported by its failure.
     if (!ws.parentId || ws.notifyParent === false || ws.agentExited || lostItsJob(ws)) return;
-    if (ws.status === "done" && this.host.isLead(ws)) {
-      this.leadDone(ws);
-      return;
-    }
     // The user's own chat with it: every turn ends in "done", and each note would cost the parent one of its own.
     // The end of a turn that the parent started is noted by endParentTurn.
-    if (ws.adopted && ws.status === "done") return;
+    if (status === "done" && (lead ? !refused : ws.adopted)) return;
     if (turn?.replied && ws.status === "error") return;
-    this.cancelPendingNote(ws.id);
-    const status = ws.status;
-    const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);
-    this.pendingNotes.set(ws.id, { status, detail: ws.activity, timer });
-  }
-
-  /** No "done" note follows that would tell the parent of a state still in its debounce, so that one goes out now. */
-  private leadDone(ws: Workspace): void {
-    const pending = this.pendingNotes.get(ws.id);
-    const told = this.lastNotified.get(ws.id);
-    this.cancelPendingNote(ws.id);
-    this.lastNotified.delete(ws.id);
-    if (pending && pending.status !== told) this.sendAutomaticNote(ws, pending.status, pending.detail.slice(0, MAX_NOTE_DETAIL_CHARS));
+    const seen = ws.status;
+    const timer = setTimeout(() => this.firePendingNote(ws.id, status, seen), this.debounceMs);
+    this.pendingNotes.set(ws.id, { ws, status, detail: ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS), timer });
   }
 
   private cancelPendingNote(id: string): void {
@@ -537,13 +528,16 @@ export class AgentHierarchy {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pendingNotes.delete(id);
+    // Of any other child a later "done" says that it is over; of a Lead none may come.
+    if (pending.status !== "done" && this.host.isLead(pending.ws)) this.sendAutomaticNote(pending.ws, pending.status, pending.detail);
   }
 
-  private firePendingNote(id: string, status: NotableStatus): void {
+  private firePendingNote(id: string, status: NotableStatus, seen: WorkspaceStatus): void {
     this.pendingNotes.delete(id);
     const ws = this.byId(id);
-    if (ws?.status !== status || this.lastNotified.get(id) === status) return;
+    if (ws?.status !== seen || this.lastNotified.get(id) === status) return;
     this.lastNotified.set(id, status);
+    if (status === "done") this.refusedParent.delete(id);
     this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
@@ -561,7 +555,6 @@ export class AgentHierarchy {
   private sendAutomaticNote(child: Workspace, kind: NotableStatus | "exited", detail: string): void {
     const parentId = child.parentId;
     if (!parentId || child.notifyParent === false || this.dying.has(parentId) || this.host.isArchived(child)) return;
-    if (kind === "done" && this.host.isLead(child)) return;
     const parent = this.byId(parentId);
     if (!parent) return;
     if (!acceptsNotes(parent)) {
@@ -948,6 +941,7 @@ export class AgentHierarchy {
   private forget(id: string): void {
     this.cancelPendingNote(id);
     this.parentTurnExited(id);
+    this.refusedParent.delete(id);
     this.lastStatus.delete(id);
     this.lastNotified.delete(id);
     this.liveness.delete(id);

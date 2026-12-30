@@ -524,7 +524,7 @@ export class NakhodaHarness {
         const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
         return job?.archivedAt !== undefined || this.settler.closes(ws.id);
       },
-      isLead: (ws) => this.isLead(ws),
+      isLead: (ws) => this.leadsRequest(ws),
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
@@ -2361,29 +2361,6 @@ export class NakhodaHarness {
     return ws;
   }
 
-  /** A message from outside the daemon. One from an agent waits while a Lead works or is blocked: its end of turn wakes nobody who could send it then. */
-  async send(
-    idOrName: string,
-    text: string,
-    opts: { fromWorkspace?: string; wait?: boolean; attended?: boolean }
-  ): Promise<{ workspace: Workspace; reply?: string; queued?: boolean }> {
-    const ws = this.findWorkspace(idOrName);
-    const from = opts.fromWorkspace;
-    const sender = from ? this.findWorkspace(from) : undefined;
-    // After an error nothing but a new message goes on, so that one is not kept.
-    if (!ws || !from || !sender || !acceptsNotes(sender) || !this.isLead(ws) || !acceptsNotes(ws) || ws.status === "error") {
-      return this.sendMessage(idOrName, text, opts);
-    }
-    if (opts.wait) {
-      if (ws.status !== "working" && ws.status !== "blocked") return this.sendMessage(idOrName, text, opts);
-      throw new ValidationError(
-        `${workspaceLabel(ws)} is ${ws.status}, so --wait has no reply to wait for; nothing was sent. Send it without --wait: it is then delivered when that turn ends`
-      );
-    }
-    this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
-    return { workspace: ws, queued: await this.hierarchy.message(ws, text, from, sender) };
-  }
-
   async sendMessage(
     idOrName: string,
     text: string,
@@ -2399,8 +2376,11 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
+    // Notes name their child in fromWorkspace; the text a user types in a plain shell is the user's own.
+    const from = opts?.fromWorkspace && !opts.notes ? this.findWorkspace(opts.fromWorkspace) : undefined;
+    const sender = from && acceptsNotes(from) ? from : undefined;
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
-    if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
+    this.assertNotBusy(ws, sender);
     // A resumed session keeps the system prompt it began with: any change to it re-bills the whole
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
     const systemChat = ws.backend === "chat" && launchOf(ws.engine).context === "system";
@@ -2420,7 +2400,7 @@ export class NakhodaHarness {
     const systemPrompt = frozen?.prompt ?? context;
     if (ws.backend === "chat") await this.chat.endLingering(ws.id);
     // Reject before recording the message so a refused send leaves no trace in the transcript.
-    if (ws.backend === "chat" && this.chat.isRunning(ws.id)) throw new ChatBusyError(ws.id);
+    this.assertNotBusy(ws, sender);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
     if (this.stopped) throw new Error("Nakhoda is shutting down");
     // Closed during the awaits above: the turn would belong to no workspace, next to a reopened one on the same session.
@@ -2439,9 +2419,6 @@ export class NakhodaHarness {
     const formatted = opts?.fromWorkspace
       ? `[from ${opts.fromWorkspace}] ${text}`
       : text;
-
-    // Notes that go out together name no single sender; a queued message of its parent can be among them.
-    const sender = opts?.fromWorkspace ?? opts?.notes?.find((n) => n.from === ws.parentId)?.from;
 
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
@@ -2465,7 +2442,7 @@ export class NakhodaHarness {
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
       // Before the paste: the turn may end while it is awaited.
-      const unsent = this.hierarchy.noteSender(ws, sender);
+      const unsent = this.hierarchy.noteSender(ws, opts?.fromWorkspace);
       // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
       // A direct restore, because a transition back into "done" would toast and bump unread.
       const restore = () => {
@@ -2484,6 +2461,7 @@ export class NakhodaHarness {
         restore();
         throw new AgentExitedError(workspaceLabel(ws));
       }
+      this.hierarchy.noteAccepted(ws, sender);
       this.emit({ type: "workspace_updated", workspace: ws });
       return { workspace: ws };
     }
@@ -2586,7 +2564,8 @@ export class NakhodaHarness {
           },
         }
       );
-      this.hierarchy.noteSender(ws, sender, opts?.wait);
+      this.hierarchy.noteSender(ws, opts?.fromWorkspace, opts?.wait);
+      this.hierarchy.noteAccepted(ws, sender);
     });
 
     if (opts?.wait) {
@@ -2594,6 +2573,17 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     return { workspace: ws };
+  }
+
+  /** A chat runs one turn at a time. A terminal takes the user's text at any time, but an agent's could answer a Lead's permission prompt or be lost in its turn. */
+  private assertNotBusy(ws: Workspace, sender: Workspace | undefined): void {
+    const running = ws.backend === "chat" && this.chat.isRunning(ws.id);
+    const busy = running || ((ws.status === "working" || ws.status === "blocked") && acceptsNotes(ws) && !this.hierarchy.sessionLost(ws));
+    if (sender && busy && this.leadsRequest(ws)) {
+      const next = this.hierarchy.noteRefused(ws, sender) ? "you get a note when its turn has ended, send it then" : "try again later";
+      throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} is ${ws.status === "blocked" ? "blocked" : "busy"} and the message was not sent; ${next}`);
+    }
+    if (running) throw new ChatBusyError(ws.id);
   }
 
   /** Only the Orchestrator's chat has commands; every other workspace gets the text as it is. */
@@ -2671,6 +2661,11 @@ export class NakhodaHarness {
 
   private isLead(ws: Pick<Workspace, "templateSlug" | "crewId">): boolean {
     return this.roleSlug(ws) === LEAD_SLUG;
+  }
+
+  /** A crew member with the lead role that runs a job is a job to its parent. */
+  private leadsRequest(ws: Pick<Workspace, "templateSlug" | "crewId" | "jobId">): boolean {
+    return !ws.jobId && this.isLead(ws);
   }
 
   /** The job this workspace is running now; a retried job's earlier workspace keeps its jobId but no longer counts. */
@@ -3968,7 +3963,7 @@ export class NakhodaHarness {
       if (blocked) changed = undefined;
       // Its parent may have closed or been unpinned since.
       const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
-      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.isLead(ws))} ` : ""}`;
+      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.leadsRequest(ws))} ` : ""}`;
       const sent = await this.tmux.sendText(sessionName, lead + text, true);
       if (untold && sent !== false) ws.parentUntold = undefined;
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
@@ -4045,7 +4040,7 @@ export class NakhodaHarness {
    * Without `brief` it is a launch: the brief comes from the index as it stands.
    */
   async buildAgentContext(
-    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd" | "requestId">,
+    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd" | "requestId" | "jobId">,
     report?: ContextRead,
     brief?: string
   ): Promise<string> {
@@ -4074,7 +4069,7 @@ export class NakhodaHarness {
       template,
       crew: member ?? null,
       crewMemory,
-      hierarchyNote: hierarchyPromptNote(ws, this.isLead(ws)),
+      hierarchyNote: hierarchyPromptNote(ws, this.leadsRequest(ws)),
       request: this.requests.find(ws.requestId),
       spaces: slug === ORCHESTRATOR_SLUG || this.isOrchestrator(ws.id) ? this.spaces.list() : undefined,
       projectBrief,

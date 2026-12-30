@@ -482,7 +482,7 @@ export async function startServer(options: {
         }
         if (action === "send" && req.method === "POST") {
           const body = await readBody(req);
-          const result = await harness.send(id, String(body.text ?? ""), {
+          const result = await harness.sendMessage(id, String(body.text ?? ""), {
             fromWorkspace:
               typeof body.fromWorkspace === "string" ? body.fromWorkspace : undefined,
             wait: Boolean(body.wait),
@@ -1334,7 +1334,7 @@ async function handleSocketCommand(
       });
     }
     case "send":
-      return harness.send(String(args.target || ""), String(args.text || ""), {
+      return harness.sendMessage(String(args.target || ""), String(args.text || ""), {
         fromWorkspace:
           typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined,
         wait: Boolean(args.wait),

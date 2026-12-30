@@ -243,9 +243,8 @@ async function main(): Promise<void> {
       "send",
       { target, text, wait, fromWorkspace },
       { wait }
-    )) as { reply?: string; queued?: boolean };
+    )) as { reply?: string };
     if (res.reply) console.log(res.reply);
-    else if (res.queued) console.log(`Queued for ${target}: it is busy, and gets the message when its turn ends. Do not send it again`);
     else console.log(`Sent to ${target}`);
     return;
   }
