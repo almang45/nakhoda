@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, WorkRequest, Workspace } from "@nakhoda/shared";
 import { git, initRepo } from "./gitFixtures.js";
-import { JobRuntime, sessionOf } from "./jobRuntime.js";
+import { JobRuntime, jobsOnTmux, sessionOf } from "./jobRuntime.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
 vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
@@ -237,7 +237,7 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
       const job = next.store.getState().jobs[0];
       expect(job).toMatchObject({ status: "failed", session: { engine: old.engine, id: sessionOf(old), cwd: old.cwd } });
       vi.mocked(next.tmux.ensureSession).mockResolvedValue(true);
-      // Without hooks, as where no nakhoda CLI is built, the job would run as a chat.
+      jobsOnTmux(next);
       vi.spyOn(next.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
       if (userLaunched) await next.ensureTerminalSession(next.findWorkspace(old.id)!, userLaunched);
       vi.mocked(next.tmux.sendText).mockClear();
@@ -412,6 +412,39 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(await rt.lastPrompt(wsOf(j))).toContain("Do it");
     await finish(j, "built");
     await expect(rt.harness.startWaitingJob(j.id)).rejects.toThrow(/nothing waiting/);
+  });
+
+  it.each(["never ran", "failed"])("a job that %s belongs to the agent that starts it, not to its closed parent", async (how) => {
+    const next = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "next", cwd: rt.dir });
+    const old = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "old", cwd: rt.dir });
+    const j = await add({ parent: old.id, autoStart: how === "failed" });
+    if (how === "failed") await fail(j);
+    await rt.harness.removeWorkspace(old.id);
+    await rt.harness.startWaitingJob(j.id, false, next.id);
+    expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
+    expect(wsOf(j).parentId).toBe(next.id);
+    // A start by the user, or from the job's own workspace, leaves the parent as it is.
+    for (const from of [undefined, j.workspaceId]) {
+      await fail(j);
+      await rt.harness.startWaitingJob(j.id, false, from);
+      expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
+    }
+  });
+
+  it.each(["job start", "send-back"])("keeps its old parent's space when an agent of another one takes it over by %s", async (how) => {
+    const [work, other] = [await rt.harness.spaces.create({ name: "Work" }), await rt.harness.spaces.create({ name: "Other" })];
+    const agent = (name: string, space: string) => rt.harness.createWorkspace({ engine: "claude", backend: "chat", name, cwd: rt.dir, space });
+    const [old, next] = [await agent("old", work.id), await agent("next", other.id)];
+    const j = await add({ parent: old.id, autoStart: false });
+    expect(j.spaceId).toBeUndefined();
+    if (how === "job start") await rt.harness.startWaitingJob(j.id, false, next.id);
+    else {
+      // Kept from a launch that failed before it had a workspace.
+      j.pendingRound = { kind: "fix", feedback: "x" };
+      await rt.harness.reviewJob(j.id, "send_back", "again", next.id);
+    }
+    expect(j).toMatchObject({ parentId: next.id, spaceId: work.id });
+    expect(wsOf(j).spaceId).toBe(work.id);
   });
 
   it("closing a workspace leaves a worktree that a new round already claimed", async () => {

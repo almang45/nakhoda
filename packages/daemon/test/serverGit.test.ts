@@ -262,9 +262,9 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     const start = vi.spyOn(server.harness, "startJob").mockImplementation(async () => server.harness.store.getState().jobs[0]);
     const todo = (await post<CrewJob>("/api/jobs", { title: "Later", instructions: "x", crewId: crew.id, autoStart: false })).body.id;
     await post(`/api/jobs/${todo}/start`, { fresh: true });
-    await sock("job.start", { jobId: todo, fresh: true });
+    await sock("job.start", { jobId: todo, fresh: true, fromWorkspace: "ws-lead" });
     await api(`/api/jobs/${todo}/start`, { method: "POST" });
-    expect(start.mock.calls).toEqual([[todo, true], [todo, true], [todo, false]]);
+    expect(start.mock.calls).toEqual([[todo, true, undefined], [todo, true, "ws-lead"], [todo, false, undefined]]);
     expect((await post(`/api/jobs/${todo}/start`, { fresh: "yes" })).status).toBe(400);
 
     const later = server.harness.store.getState().jobs.find((j) => j.id === todo)!;

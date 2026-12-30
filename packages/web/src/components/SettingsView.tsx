@@ -229,11 +229,11 @@ function ChildrenBackendSection({
 }: Readonly<{ current: RuntimeBackend; remoteControl: boolean; busy: boolean; save: Save }>) {
   return (
     <Section
-      title="Crew jobs and child agents"
-      description="Where they run when nobody picks a backend. Applies to Claude engines; running agents stay as they are."
+      title="Child agents"
+      description="Where agents started by another agent run when nobody picks a backend. Applies to Claude engines; running agents stay as they are. Crew jobs always run as a chat, and a Lead opens on tmux."
     >
       <select
-        aria-label="Backend for crew jobs and child agents"
+        aria-label="Backend for child agents"
         value={current}
         disabled={busy}
         onChange={(e) => void save({ childrenBackend: e.target.value as RuntimeBackend })}

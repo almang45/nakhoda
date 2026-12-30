@@ -24,6 +24,7 @@ export class SettleChangedError extends ValidationError {}
 
 /** One settle at work. It closes every workspace first and looks at the worktrees after that, so the order of closing does not matter. */
 export interface SettledClose {
+  requestId: string;
   /** Running workspaces the user agreed to stop. */
   stop: string[];
   /** Folders of agents that were stopped by this decision; they may still write there. */
@@ -59,6 +60,9 @@ export interface SettleHost {
   jobs(): CrewJob[];
   workspaces(): Workspace[];
   orchestratorId(): string | undefined;
+  isLead(ws: Workspace): boolean;
+  /** Its terminal session is confirmed gone or runs no agent, so it can take no message. */
+  agentGone(ws: Workspace): Promise<boolean>;
   /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
   approve(jobId: string): Promise<CrewJob>;
@@ -167,11 +171,24 @@ export class RequestSettler {
     if (!text) throw new ValidationError("message is required to send a request back");
     const orchestrator = this.liveOrchestrator(request);
     if (!orchestrator) throw new ValidationError(`Request ${id} has no running Orchestrator; send its jobs back one by one`);
-    const note =
-      `Sent back: request ${request.title} (${id})\n\n${text}\n\n` +
-      'Route this to the right job with: nakhoda job send-back <job-id> "<feedback>"';
+    const note = `Sent back: request ${request.title} (${id})\n\n${text}\n\n${await this.routeHint(id, orchestrator)}`;
     if (note.length > MAX_REPORT_CHARS) throw new ValidationError(`message is too long (max about ${MAX_REPORT_CHARS} characters)`);
     return { queued: await this.host.tell(orchestrator.id, note, "user", DECISION_NOTE, true) };
+  }
+
+  /** An Orchestrator can have a role text from before there were Leads, and a request can have none. */
+  private async routeHint(id: string, receiver: Workspace): Promise<string> {
+    const toJob = 'nakhoda job send-back <job-id> "<feedback>"';
+    if (this.host.isLead(receiver)) return `Route this to the right job with: ${toJob}`;
+    const leads = this.host.workspaces().filter((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w));
+    for (const lead of leads) {
+      if (await this.host.agentGone(lead)) continue;
+      return (
+        `Pass this on to its Lead, ${workspaceLabel(lead)}, when that is done or idle: nakhoda send ${lead.id} "<feedback>". ` +
+        'While it works, keep this and send it on its note "status: done".'
+      );
+    }
+    return `No Lead that can take a message is open for this request. If your role works through Leads, open one for it; else route this to the right job with: ${toJob}`;
   }
 
   private settleable(id: string, decision?: SettleDecision): WorkRequest {
@@ -213,7 +230,7 @@ export class RequestSettler {
   }
 
   private async closeAll(id: string, stop: string[]): Promise<{ closed: number; warnings: string[] }> {
-    const how: SettledClose = { stop, stopped: [], releases: [] };
+    const how: SettledClose = { requestId: id, stop, stopped: [], releases: [] };
     const warnings: string[] = [];
     const planned = this.closing(id);
     for (const root of this.roots(id)) {

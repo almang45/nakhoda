@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, Workspace } from "@nakhoda/shared";
 import { NOTE_DEBOUNCE_MS } from "../src/hierarchy.js";
+import { jobsOnTmux } from "./jobRuntime.js";
 import type { MockChatRunner } from "./runtimeMocks.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -40,6 +41,7 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
   const boot = async (): Promise<void> => {
     harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
+    if (backend === "tmux") jobsOnTmux(harness);
     vi.spyOn(harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
   };
   const hook = (ws: Workspace, event: string, payload: Record<string, unknown> = {}) =>
@@ -75,7 +77,6 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     await fs.mkdir(projects, { recursive: true });
     await fs.writeFile(path.join(projects, `${SESSION}.jsonl`), "{}\n");
     await boot();
-    state().settings.childrenBackend = backend;
   });
 
   afterEach(async () => {
@@ -285,6 +286,17 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     await restart();
     expect(jobOf(job.id).status).toBe("failed");
     expect(needsYou()).toEqual([]);
+  });
+
+  it("keeps its error, and is reported once, when its member has the lead role", async () => {
+    state().crew[0].templateSlug = "lead";
+    const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    const { ws } = await lose({ parent: boss.id });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(ws.status).toBe("error");
+    const told = harness.findWorkspace(boss.id)!.messages.filter((m) => m.role === "user").map((m) => m.content);
+    expect(told).toEqual([expect.stringContaining("Job failed: T")]);
+    expect(harness.hierarchy.waitingNotes(boss.id)).toBe(0);
   });
 
   it.each(["resume", "agent", "shell"] as const)("is idle again once its terminal is relaunched (%s)", async (launch) => {

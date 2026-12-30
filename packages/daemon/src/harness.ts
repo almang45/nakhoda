@@ -62,6 +62,7 @@ import {
   type WorkspaceWorktree,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
+  LEAD_SLUG,
   ORCHESTRATOR_SLUG,
   parseOrchestratorCommand,
 } from "@nakhoda/shared";
@@ -83,7 +84,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, parentPointer, passedOn, sliceCodePoints, type NoteCard } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { type LaunchPart, adapterFor } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
@@ -151,6 +152,9 @@ const STATUS_POLL_MS = 3_000;
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
 const REMOTE_CONNECT_MS = 30_000;
+
+/** Status source of a workspace whose tmux session is gone. */
+const SESSION_LOST = "tmux session not found";
 
 const DEFAULT_MAX_MESSAGES = 500;
 
@@ -317,12 +321,6 @@ function shortTitle(raw: string): string {
   if (chars.length <= JOB_NAME_TITLE_CHARS) return chars.join("");
   const space = chars[JOB_NAME_TITLE_CHARS] === " " ? JOB_NAME_TITLE_CHARS : chars.slice(0, JOB_NAME_TITLE_CHARS).lastIndexOf(" ");
   return `${chars.slice(0, space > 0 ? space : JOB_NAME_TITLE_CHARS).join("").trimEnd()}…`;
-}
-
-/** String.slice(0, n) without splitting a surrogate pair. */
-function sliceCodePoints(text: string, n: number): string {
-  const end = n > 0 && text.charCodeAt(n - 1) >= 0xd800 && text.charCodeAt(n - 1) <= 0xdbff ? n - 1 : n;
-  return text.slice(0, end);
 }
 
 const isFinished = (job: CrewJob): boolean => job.status === "done" || job.status === "failed";
@@ -529,6 +527,11 @@ export class NakhodaHarness {
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
+      agentGone: (ws) => this.agentGone(ws),
+      heirOf: async (gone) => {
+        const to = await this.resultReceiver(this.parentOf(gone));
+        return to && { to, why: this.unreached(gone) };
+      },
       touch: (ws) => this.touch(ws),
     });
     this.subscribe((event) => this.hierarchy.onEvent(event));
@@ -568,6 +571,8 @@ export class NakhodaHarness {
       jobs: () => this.store.getState().jobs,
       workspaces: () => this.store.getState().workspaces,
       orchestratorId: () => this.orchestrator()?.id,
+      isLead: (ws) => this.isLead(ws),
+      agentGone: (ws) => this.agentGone(ws),
       isRunning: (ws) => this.isRunning(ws),
       approve: (jobId) => this.reviewJob(jobId, "approve"),
       close: (id, how) => this.removeWorkspace(id, how),
@@ -597,6 +602,9 @@ export class NakhodaHarness {
     const lostJobs = this.reconcileAfterRestart();
     this.hierarchy.baseline();
     this.settleEndedTmuxJobs();
+    // Before the sync, which marks the ones it finds gone: those marked already were told by an earlier daemon.
+    // The session of a job is reported with the job.
+    const leads = this.store.getState().workspaces.filter((w) => this.isLead(w) && !w.jobId && !w.agentExited && w.statusSource?.detail !== SESSION_LOST);
     await this.syncExternalTerminals();
     this.opsCache = await this.opsSnapshot();
     this.watches.resume();
@@ -605,11 +613,23 @@ export class NakhodaHarness {
     this.scheduleStatusPoll();
     this.scheduleListingPoll();
     // Last, as a report can start a turn in the parent.
+    await this.noteLostLeads(leads);
     for (const job of lostJobs) {
       // A parent that lost its own job too is not woken: a turn there would hide that it needs a restart.
       const parent = job.parentId ? this.findWorkspace(job.parentId) : undefined;
       if (parent && lostItsJob(parent)) continue;
       this.reportFailure(job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined, job);
+    }
+  }
+
+  /** Other children only lose their own work; without its Lead a whole request stands still. */
+  private async noteLostLeads(leads: Workspace[]): Promise<void> {
+    for (const ws of leads) {
+      if (!ws.externalRef || !this.hierarchy.sessionLost(ws) || !(await this.tmux.sessionGone(ws.externalRef))) continue;
+      // Also when idle: Claude's own last hook can have said so as the machine went down.
+      this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Session ended" }, SESSION_LOST);
+      this.touch(ws);
+      this.hierarchy.noteExited(ws, "session ended");
     }
   }
 
@@ -1229,6 +1249,11 @@ export class NakhodaHarness {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
         if (live) {
+          // One look at tmux had missed it; a later loss is news again.
+          if (w.statusSource?.detail === SESSION_LOST) {
+            w.statusSource = undefined;
+            touched.add(w);
+          }
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
           // Hook and listing activity ("Using Bash…") and a blocked or error reason are more useful than the foreground command.
@@ -1239,7 +1264,7 @@ export class NakhodaHarness {
           }
         } else if (w.status !== "idle" && !lostItsJob(w)) {
           this.hierarchy.parentTurnExited(w.id);
-          this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, "tmux session not found");
+          this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
           lost.push(w);
           touched.add(w);
         }
@@ -1256,6 +1281,7 @@ export class NakhodaHarness {
       this.store.scheduleSave();
     }
     this.hierarchy.observeTmuxLiveness(new Set(tmuxByName.keys()));
+    await this.hierarchy.passOnLost();
     return tmuxSessions;
   }
 
@@ -2176,7 +2202,7 @@ export class NakhodaHarness {
     const wayOut = opts.adopted ? (allowed: string) => `give that space the session's folder, or one above it, first: nakhoda space edit "${allowed}" --folder <dir>` : undefined;
     this.assertEngineAllowed(this.engineRefusal(engine, space?.id, { moveId, wayOut }), { jobId: opts.jobId, scheduleId: opts.scheduleId });
     let cwd = opts.cwd || os.homedir();
-    const defaultBackend = parent ? this.childBackend(engine) : "chat";
+    const defaultBackend = this.isLead(opts) || (parent && this.store.getState().settings.childrenBackend === "tmux") ? this.terminalBackend(engine) : "chat";
     const backend: RuntimeBackend = opts.backend || (adapterFor(engine).agent ? defaultBackend : "tmux");
     const name =
       opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
@@ -2606,10 +2632,18 @@ export class NakhodaHarness {
     });
   }
 
-  /** Crew jobs and child agents that name no backend; tmux needs Claude's hooks to notice the end of a turn. */
-  private childBackend(engine: AgentEngine): RuntimeBackend {
-    const tmux = this.store.getState().settings.childrenBackend === "tmux";
-    return tmux && isClaudeEngine(engine) && this.agentStatus.claudeSettingsPath !== null ? "tmux" : "chat";
+  /** tmux where it can be told that a turn ended, which needs Claude's hooks; else chat. */
+  private terminalBackend(engine: AgentEngine): RuntimeBackend {
+    return isClaudeEngine(engine) && this.agentStatus.claudeSettingsPath !== null ? "tmux" : "chat";
+  }
+
+  /** The role an agent works by: its own, else that of its crew member. */
+  private roleSlug(ws: Pick<Workspace, "templateSlug" | "crewId">): string | undefined {
+    return ws.templateSlug ?? this.crewMember(ws.crewId ?? "")?.templateSlug;
+  }
+
+  private isLead(ws: Pick<Workspace, "templateSlug" | "crewId">): boolean {
+    return this.roleSlug(ws) === LEAD_SLUG;
   }
 
   /** The job this workspace is running now; a retried job's earlier workspace keeps its jobId but no longer counts. */
@@ -2727,17 +2761,52 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
+    this.sendJobResult(ws, job, { kind, jobId: job.id, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
+      logEvent("error", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, error: errorMessage(err) })
+    );
+  }
+
+  private async sendJobResult(ws: Workspace | undefined, job: CrewJob, card: NoteCard, text: string): Promise<void> {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
     const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
-    const to = asker && acceptsNotes(asker) ? asker.id : ws?.parentId;
-    if (!to) return;
-    // A job lost while it was being launched has no workspace to report from.
-    const text = header + body;
-    const card = { kind, jobTitle: job.title, head: header.length };
-    const sent = ws ? this.hierarchy.report(ws.id, text, to, card) : this.hierarchy.tell(to, text, job.title, card);
-    sent.catch((err) =>
-      logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: to, error: errorMessage(err) })
-    );
+    const parent = ws && this.parentOf(ws);
+    const first = asker ?? parent;
+    let receiver = (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws));
+    while (receiver) {
+      const { id } = receiver;
+      const message = first && first !== receiver && this.isLead(first) ? passedOn(text, card.head, this.unreached(first)) : text;
+      try {
+        // A job lost while it was being launched has no workspace to report from.
+        await (ws ? this.hierarchy.report(ws.id, message, id, card) : this.hierarchy.tell(id, message, job.title, card));
+        return;
+      } catch (err) {
+        logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: id, error: errorMessage(err) });
+        // Any other failure may have come after it got the result, and its parent must not act on it as well.
+        if (!(err instanceof AgentExitedError || (await this.agentGone(receiver)))) return;
+        receiver = await this.resultReceiver(this.parentOf(receiver), ws);
+      }
+    }
+    logEvent("warn", "harness", "job_result_without_receiver", { jobId: job.id, workspaceId: ws?.id, parentId: job.parentId ?? ws?.parentId });
+  }
+
+  private parentOf(ws: Workspace): Workspace | undefined {
+    return ws.parentId ? this.findWorkspace(ws.parentId) : undefined;
+  }
+
+  /** The one rule for who gets a job's result: `from`, else the nearest one above it that takes notes. A lost session counts only once tmux confirms it. */
+  private async resultReceiver(from: Workspace | undefined, job?: Workspace): Promise<Workspace | undefined> {
+    const seen = new Set<Workspace | undefined>([job]);
+    for (let ws = from; ws; ws = this.parentOf(ws)) {
+      if (seen.has(ws)) return undefined;
+      seen.add(ws);
+      if (!acceptsNotes(ws) || this.hierarchy.isRemoving(ws.id)) continue;
+      if (!this.hierarchy.sessionLost(ws) || !(await this.agentGone(ws))) return ws;
+    }
+    return undefined;
+  }
+
+  private unreached(ws: Workspace): string {
+    return `Its ${this.isLead(ws) ? "Lead" : "parent"}, ${workspaceLabel(ws)} (${ws.id}), could not be reached.`;
   }
 
   private failJob(ws: Workspace, reason: string): void {
@@ -3068,6 +3137,15 @@ export class NakhodaHarness {
     }
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
+    // Before the tree changes: what a Lead still waits for goes to whoever it reports to, except for a request that is being settled.
+    const settledJobs = new Set(settled && state.jobs.filter((j) => j.requestId === settled.requestId).map((j) => j.id));
+    this.hierarchy.passOnClosing(ws, settledJobs);
+    if (ws.parentId && this.isLead(ws)) {
+      // A job in review or failed can get another round.
+      const open = state.jobs.filter((j) => j.parentId === ws.id && j.status !== "done" && !settledJobs.has(j.id));
+      for (const j of open) j.parentId = ws.parentId;
+      if (open.length > 0) this.emitJobs();
+    }
     const pinned = this.orchestrator() === ws;
     const childIds = this.hierarchy.orphanChildren(ws.id);
     state.workspaces = state.workspaces.filter((w) => w.id !== ws.id);
@@ -3940,12 +4018,12 @@ export class NakhodaHarness {
    * Without `brief` it is a launch: the brief comes from the index as it stands.
    */
   async buildAgentContext(
-    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd">,
+    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd" | "requestId">,
     report?: ContextRead,
     brief?: string
   ): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
-    const slug = ws.templateSlug ?? member?.templateSlug;
+    const slug = this.roleSlug(ws);
     const optional = async <T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> => {
       try {
         return await read();
@@ -3970,6 +4048,7 @@ export class NakhodaHarness {
       crew: member ?? null,
       crewMemory,
       hierarchyNote: hierarchyPromptNote(ws),
+      request: this.requests.find(ws.requestId),
       spaces: slug === ORCHESTRATOR_SLUG || this.isOrchestrator(ws.id) ? this.spaces.list() : undefined,
       projectBrief,
     });
@@ -4464,7 +4543,7 @@ export class NakhodaHarness {
   }
 
   /** `fresh` leaves the job's session, for example one that is too long to go on, and starts a new one in the same request. */
-  async startJob(jobId: string, fresh = false): Promise<CrewJob> {
+  async startJob(jobId: string, fresh = false, fromWorkspace?: string): Promise<CrewJob> {
     const linked = this.store.getState().jobs.find((j) => j.id === jobId)?.workspaceId;
     // Before the status check: no await may come between it and the claim in launchJob.
     if (linked) await this.chat.endLingering(linked);
@@ -4473,8 +4552,15 @@ export class NakhodaHarness {
     if (job.status === "in_progress") {
       throw new ValidationError(`Job ${job.id} is already in progress`);
     }
+    const asker = this.requests.ownerOf(job) && this.askerOf(job, fromWorkspace);
     const last = job.pendingRound ?? job.rounds?.at(-1);
-    if (!last || !(this.requests.ownerOf(job) || job.pendingRound || fresh)) return this.launchJob(job);
+    if (!last || !(this.requests.ownerOf(job) || job.pendingRound || fresh)) {
+      if (asker) {
+        this.keepSpace(job, asker);
+        job.parentId = asker.id;
+      }
+      return this.launchJob(job);
+    }
     // The round keeps at most 16 KiB of its text; the job has all of it.
     const feedback = last.feedback === undefined ? undefined : (job.pendingRound?.feedback ?? job.feedback ?? last.feedback);
     await this.nextRound(job, {
@@ -4483,18 +4569,29 @@ export class NakhodaHarness {
       retry: true,
       ...(fresh ? { fresh } : {}),
       prompt: `The last round did not finish or has to run again. Do it now:\n${feedback ?? jobTask(job)}`,
-    });
+    }, asker);
     return job;
   }
 
+  /** Before the job gets another parent: without a space of its own it is in that of the one it has. */
+  private keepSpace(job: CrewJob, next: Workspace): void {
+    if (job.parentId && job.parentId !== next.id && this.findWorkspace(job.parentId)) job.spaceId ??= this.jobSpace(job)?.id ?? null;
+  }
+
+  /** The agent that asks for a round of the job, which gets its result; not the job's own workspace, nor one that cannot take it. */
+  private askerOf(job: CrewJob, fromWorkspace: string | undefined): Workspace | undefined {
+    const caller = fromWorkspace ? this.findWorkspace(fromWorkspace) : undefined;
+    return caller && caller.id !== job.workspaceId && acceptsNotes(caller) ? caller : undefined;
+  }
+
   /** `job start`: runs what is waiting or failed; a finished job takes a send-back instead, unless it has nowhere to go. */
-  async startWaitingJob(jobId: string, fresh = false): Promise<CrewJob> {
+  async startWaitingJob(jobId: string, fresh = false, fromWorkspace?: string): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     const canSendBack = job && (this.requests.ownerOf(job) || (job.workspaceId && this.findWorkspace(job.workspaceId)));
     if (canSendBack && (job.status === "review" || job.status === "done") && !job.pendingRound) {
       throw new ValidationError(`Job ${job.id} is ${job.status} and has nothing waiting; use nakhoda job send-back for more work`);
     }
-    return this.startJob(jobId, fresh);
+    return this.startJob(jobId, fresh, fromWorkspace);
   }
 
   /**
@@ -4569,7 +4666,7 @@ export class NakhodaHarness {
       return this.createWorkspace({
         name: shortTitle(job.title) ? `${member.name}: ${shortTitle(job.title)}` : member.name,
         engine,
-        backend: this.childBackend(engine),
+        backend: "chat",
         cwd: session?.cwd ?? job.cwd,
         crewId: member.id,
         jobId: job.id,
@@ -4666,6 +4763,7 @@ export class NakhodaHarness {
     if (!job.rounds?.length && !job.pendingRound) throw new ValidationError(`Job ${job.id} has not run yet; start it: ${startHint(job)}`);
     const round = this.withPending(job, asked);
     this.relinkSession(job);
+    if (above.parent) this.keepSpace(job, above.parent);
     const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
     const blocked = round.retry && !round.fresh ? await this.engineBlocked(job, ws) : undefined;
     const leaveSession = round.fresh ? "a new session was asked for" : blocked;
@@ -4833,8 +4931,7 @@ export class NakhodaHarness {
       if (!text) throw new ValidationError("feedback is required to send a job back");
       const round = { feedback: text, prompt: `Review feedback — please address and re-verify:\n${text}` };
       if (this.requests.ownerOf(job)) {
-        const caller = fromWorkspace ? this.findWorkspace(fromWorkspace) : undefined;
-        await this.nextRound(job, round, caller && caller.id !== job.workspaceId && acceptsNotes(caller) ? caller : undefined);
+        await this.nextRound(job, round, this.askerOf(job, fromWorkspace));
         return job;
       }
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;

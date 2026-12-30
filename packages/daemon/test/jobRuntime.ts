@@ -9,7 +9,17 @@ import type { MockChatRunner, RecordedTurn } from "./runtimeMocks.js";
 /** Each workspace talks to its own Claude session. */
 export const sessionOf = (ws: Workspace): string => ws.sessionId ?? `77daff52-58fa-4ac8-aaea-0000${ws.id.slice(3)}`;
 
-/** One harness per test with crew jobs on the given backend; `finish` ends a job's turn the way that backend reports it. */
+/** Opens the jobs of Claude engines in a terminal, as up to v0.3.13 with `childrenBackend: "tmux"`: such a job can still be open. Returns what ends that. */
+export function jobsOnTmux(harness: NakhodaHarness): () => void {
+  const create = harness.createWorkspace.bind(harness);
+  // Not a spy: tests put their own on it.
+  harness.createWorkspace = (opts) => create(opts.jobId && opts.engine?.startsWith("claude") ? { ...opts, backend: "tmux" } : opts);
+  return () => {
+    harness.createWorkspace = create;
+  };
+}
+
+/** One harness per test with crew jobs and children on the given backend; `finish` ends a job's turn the way that backend reports it. */
 export class JobRuntime {
   private constructor(
     readonly harness: NakhodaHarness,
@@ -24,6 +34,7 @@ export class JobRuntime {
     const harness = new Harness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
     harness.store.getState().settings.childrenBackend = backend;
+    if (backend === "tmux") jobsOnTmux(harness);
     vi.spyOn(harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue("/hooks.json");
     return new JobRuntime(harness, dir, backend);
   }

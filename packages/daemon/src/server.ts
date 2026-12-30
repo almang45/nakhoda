@@ -1399,7 +1399,7 @@ async function handleSocketCommand(
     case "job.approve":
       return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace)));
     case "job.start":
-      return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh")));
+      return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh"), optionalString(args.fromWorkspace)));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
       return harness.archiveJobs(args.jobIds.map(String));

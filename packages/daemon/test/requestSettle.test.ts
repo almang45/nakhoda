@@ -106,6 +106,64 @@ describe("settling a request", { timeout: 30_000 }, () => {
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 5 });
   });
 
+  it("cancel with a busy Lead tells the Orchestrator only that, and leaves the jobs where they are", async () => {
+    const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: request.id, prompt: "go" });
+    boss.notifyParent = false;
+    const work = await job("work", { parent: boss.id });
+    work.ws.notifyParent = false;
+    finish(work.ws);
+    await vi.waitFor(() => expect(harness().hierarchy.waitingNotes(boss.id)).toBe(1));
+
+    expect((await settle("cancel", [boss.id])).status).toBe(200);
+    expect(harness().findWorkspace(boss.id)).toBeUndefined();
+    await vi.waitFor(() => {
+      if (harness().chat.isRunning(lead.id)) finish(lead);
+      harness().hierarchy.flushQueued();
+      expect(lead.messages.some((m) => m.content.includes("Cancelled: request"))).toBe(true);
+    });
+    expect(lead.messages.filter((m) => m.content.includes("Job ready for review"))).toEqual([]);
+    expect(work.job.parentId).toBe(boss.id);
+  });
+
+  it.each(["cancel", "approve"])("%s passes on what its Lead holds for another request, and nothing of its own", async (decision) => {
+    const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: request.id, prompt: "go" });
+    boss.notifyParent = false;
+    if (decision === "approve") {
+      // It refuses a Lead that works; one that was interrupted holds its notes while it is idle.
+      finish(boss);
+      harness().hierarchy.holdNotesAfterInterrupt(boss.id);
+    }
+    const other = harness().requests.create({ title: "Other" }).id;
+    const own = await job("own", { parent: boss.id });
+    const queued = await job("queued", { parent: boss.id, request: other });
+    const running = await job("running", { parent: boss.id, request: other });
+    for (const { ws } of [own, queued, running]) ws.notifyParent = false;
+    // Else it is stopped together with the Lead.
+    running.ws.outliveParent = true;
+    finish(own.ws);
+    finish(queued.ws);
+    await vi.waitFor(() => expect(harness().hierarchy.waitingNotes(boss.id)).toBe(2));
+
+    expect((await settle(decision, decision === "cancel" ? [boss.id] : undefined)).status).toBe(200);
+    expect(harness().findWorkspace(boss.id)).toBeUndefined();
+    expect([own, queued, running].map((j) => j.job.parentId)).toEqual([boss.id, lead.id, lead.id]);
+    finish(running.ws);
+    const heard = () => lead.messages.flatMap((m) => m.notes ?? []).filter((n) => n.kind === "review" || n.decision);
+    const drain = () => {
+      if (harness().chat.isRunning(lead.id)) finish(lead);
+      harness().hierarchy.flushQueued();
+    };
+    await vi.waitFor(() => {
+      drain();
+      expect(heard()).toHaveLength(3);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    drain();
+    expect(heard().map((n) => n.jobTitle ?? "decision").sort()).toEqual(["decision", "queued", "running"]);
+    // Only the queue needs it.
+    expect(heard().every((n) => !("jobId" in n))).toBe(true);
+  });
+
   it("approve accepts reviewed jobs, closes their workspaces, and removes only worktrees without unsaved work", async () => {
     const clean = await job("clean");
     const pushed = await job("pushed");
@@ -463,6 +521,27 @@ describe("settling a request", { timeout: 30_000 }, () => {
 
     await harness().removeWorkspace(lead.id);
     expect((await send("again")).body.error).toMatch(/no running Orchestrator/);
+  });
+
+  it("send back names the open Lead of the request, and the jobs to one that leads it itself", async () => {
+    const hint = async (): Promise<string> => {
+      await api(`/api/requests/${request.id}/send-back`, { message: "Rename it" });
+      await vi.waitFor(() => expect(turnsOf(lead).at(-1)?.prompt).toContain("Rename it"));
+      const { prompt } = turnsOf(lead).at(-1)!;
+      finish(lead);
+      return prompt;
+    };
+    expect(await hint()).toMatch(/No Lead that can take a message is open[^]*open one for it; else [^]*job send-back/);
+    const open = await harness().createWorkspace({ templateSlug: "lead", name: "Lead: Login", backend: "tmux", cwd: repo, request: request.id, parent: lead.id });
+    expect(await hint()).toContain(`Lead: Login, when that is done or idle: nakhoda send ${open.id} `);
+    // An empty list also comes from a tmux that does not answer.
+    open.notifyParent = false;
+    harness().hierarchy.observeTmuxLiveness(new Set());
+    expect(await hint()).toContain(`nakhoda send ${open.id} `);
+    vi.mocked(harness().tmux.sessionGone).mockResolvedValue(true);
+    expect(await hint()).toMatch(/No Lead that can take a message is open/);
+    lead.templateSlug = "lead";
+    expect(await hint()).toMatch(/Route this to the right job with: nakhoda job send-back/);
   });
 
   it("send back reaches an Orchestrator the user stopped, whose agents' notes stay held", async () => {

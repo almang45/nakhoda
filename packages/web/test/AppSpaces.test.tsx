@@ -432,9 +432,9 @@ describe("App spaces", () => {
     await waitFor(() => expect(screen.getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true"));
   });
 
-  it("launches the Orchestrator role as a chat, and keeps the backend picked for other roles", async () => {
+  it("launches the Orchestrator role as a chat and a Lead on tmux, and keeps the backend picked for other roles", async () => {
     const role = (slug: string) => ({ slug, name: slug, description: "", engine: "claude", skills: [], body: "", updatedAt: 0 }) as const;
-    vi.mocked(api.listTemplates).mockResolvedValue([role("orchestrator"), role("reviewer")].map((r) => ({ ...r, skills: [] })));
+    vi.mocked(api.listTemplates).mockResolvedValue([role("orchestrator"), role("lead"), role("reviewer")].map((r) => ({ ...r, skills: [] })));
     render(<App />);
     FakeSocket.last?.emit(snapshot([], []));
     fireEvent.click(screen.getByTitle("New Agent or Terminal"));
@@ -444,6 +444,8 @@ describe("App spaces", () => {
     expect(screen.getByDisplayValue("Structured Chat Stream")).toBeTruthy();
     pick("reviewer");
     fireEvent.change(screen.getByDisplayValue(/^Tmux/), { target: { value: "chat" } });
+    pick("lead");
+    expect(screen.getByDisplayValue(/^Tmux/)).toBeTruthy();
     pick("orchestrator");
     fireEvent.change(screen.getByDisplayValue("Structured Chat Stream"), { target: { value: "tmux" } });
     pick("reviewer");

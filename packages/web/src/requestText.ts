@@ -22,7 +22,7 @@ export const NEED_LABELS: Record<NeedsYouKind, string> = {
   workspace: "Agent needs you",
   waiting: "Waits to be started",
   failed: "Failed",
-  rounds: "3 or more review rounds",
+  rounds: "5 or more review rounds",
   review: "Ready for review",
   close: "Ready to close",
 };

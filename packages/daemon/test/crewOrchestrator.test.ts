@@ -445,6 +445,18 @@ describe("a crew member as the Orchestrator", () => {
       await expect(harness.hierarchy.report(kid.id, "still here")).resolves.toMatchObject({ parentId: ws.id });
     });
 
+    it("a Lead that outlives a closed one keeps its job and goes to the next one", async () => {
+      const old = await lead();
+      const work = await harness.spaces.create({ name: "Work" });
+      const ws = await create({ name: "Lead: T", templateSlug: "lead", parent: old.id, outliveParent: true, space: work.id });
+      const job = await waiting(ws);
+      await harness.removeWorkspace(old.id);
+      expect(harness.findWorkspace(ws.id)?.parentId).toBeNull();
+      const next = await harness.startOrchestrator(nova.id);
+      expect(harness.findWorkspace(ws.id)).toMatchObject({ parentId: next.id, spaceId: work.id });
+      expect(job.parentId).toBe(ws.id);
+    });
+
     it("a job of a closed one that runs in a newer workspace since goes to the next one too", async () => {
       const old = await lead();
       const job = await waiting(old);

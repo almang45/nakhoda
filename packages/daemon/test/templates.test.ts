@@ -115,7 +115,7 @@ describe("TemplateStore", () => {
 
   it("seeds defaults once into an empty directory", async () => {
     const slugs = (await store.list()).map((t) => t.slug);
-    expect(slugs).toEqual(["implementer", "orchestrator", "researcher", "reviewer"]);
+    expect(slugs).toEqual(["implementer", "lead", "orchestrator", "researcher", "reviewer"]);
     for (const slug of slugs) await store.remove(slug);
     // A fresh store over the same directory must not bring the defaults back.
     expect(await new TemplateStore(store.dir).list()).toEqual([]);
@@ -124,16 +124,17 @@ describe("TemplateStore", () => {
   /** A directory as an older version left it: the first three roles and a marker with only a date. */
   const olderDir = async () => {
     await store.list();
-    await store.remove("orchestrator");
+    for (const slug of ["lead", "orchestrator"]) await store.remove(slug);
+    await fs.rm(path.join(store.dir, ".builtin.json"));
     await fs.writeFile(path.join(store.dir, ".seeded"), "2026-01-01T00:00:00.000Z\n");
   };
 
-  it("adds the orchestrator to a directory seeded by an older version, once, and brings no deleted role back", async () => {
+  it("adds the later roles to a directory seeded by an older version, once, and brings no deleted role back", async () => {
     await olderDir();
     await store.remove("researcher");
     const upgraded = new TemplateStore(store.dir);
-    expect((await upgraded.list()).map((t) => t.slug)).toEqual(["implementer", "orchestrator", "reviewer"]);
-    await upgraded.remove("orchestrator");
+    expect((await upgraded.list()).map((t) => t.slug)).toEqual(["implementer", "lead", "orchestrator", "reviewer"]);
+    for (const slug of ["lead", "orchestrator"]) await upgraded.remove(slug);
     expect((await new TemplateStore(store.dir).list()).map((t) => t.slug)).toEqual(["implementer", "reviewer"]);
   });
 
@@ -149,40 +150,60 @@ describe("TemplateStore", () => {
     }
   });
 
-  it("keeps the user's own orchestrator template", async () => {
+  it.each(["orchestrator", "lead"])("keeps the user's own %s template, and offers the built-in one", async (slug) => {
     await olderDir();
-    await fs.writeFile(path.join(store.dir, "orchestrator.md"), "---\nname: Mine\n---\nmy way\n");
-    expect(await new TemplateStore(store.dir).get("orchestrator")).toMatchObject({ name: "Mine", body: "my way" });
+    await fs.writeFile(path.join(store.dir, `${slug}.md`), "---\nname: Mine\n---\nmy way\n");
+    const upgraded = new TemplateStore(store.dir);
+    expect(await upgraded.get(slug)).toMatchObject({ name: "Mine", body: "my way" });
+    expect(await upgraded.updates()).toEqual([slug]);
+    expect(await upgraded.diffBuiltIn(slug)).toContain("-my way");
+    await upgraded.dismissUpdate(slug);
+    expect(await upgraded.updates()).toEqual([]);
+    expect(await upgraded.takeBuiltIn(slug)).toMatch(/\.bak$/);
+    expect((await upgraded.require(slug)).body).toContain("You may only read");
   });
 
-  it("the orchestrator role covers routing, when to act, rounds and the closing order", async () => {
+  it("the orchestrator opens one Lead per request and passes on results and approvals", async () => {
     const { body, engine } = await store.require("orchestrator");
     expect(engine).toBe("claude");
     expect(body).toContain("you never do it");
-    expect(body).toContain('Act on a job only when a message says "Job ready for review" or "Job failed"');
-    expect(body).toContain("Always name the repo with `--cwd`");
-    expect(body).toMatch(/job send-back <job-id>.*Never use a new `job add`/);
-    expect(body).toContain("Never send anything to a crew member whose status is blocked");
-    expect(body).toContain("Pass every permission prompt or other blocked dialog to the user");
-    expect(body).toMatch(/Exit code 75.*Tell the user in this reply that it is waiting, with the printed reason/);
-    expect(body.indexOf("nakhoda job approve")).toBeGreaterThan(0);
-    expect(body.indexOf("nakhoda job approve")).toBeLessThan(body.indexOf("nakhoda request done"));
+    expect(body).toMatch(/nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id> --outlive-parent /);
+    expect(body).toContain("never add, start, send back or approve its jobs yourself");
+    expect(body).toContain("send only when the Lead is done or idle");
+    expect(body).toContain("open a Lead with the same request id, and name the job ids");
+    expect(body).toContain('starts with "status: done" only means that a turn ended');
+    expect(body).toContain("for exactly that action and never wider");
+    expect(body).toContain("Close nothing yourself");
   });
 
-  it("the orchestrator leaves changed files to the user, and closes by itself only when nothing changed", async () => {
-    const { body } = await store.require("orchestrator");
-    expect(body).toMatch(/Files changed: once the review is clean, stop here\. Do not approve the jobs and do not close the request\..*Requests page/);
-    expect(body).toMatch(/When nothing is left to do, look at whether[^]*Nothing changed, such as research or only a review, whatever its verdict: .*approve and close it yourself/);
+  it("the lead role holds the review flow and its limits", async () => {
+    const { body } = await store.require("lead");
+    expect(body).toContain("Your context names the request you lead");
+    expect(body).toContain("You never do the work yourself");
+    expect(body).toMatch(/1\. The `implementer` .*no push[^]*2\. The `reviewer` .*At most 2 reviews by the reviewer[^]*3\. The implementer .*opens a PR[^]*4\. Only when CI is green, the `pr-reviewer` .*At most 2 reviews by the pr-reviewer[^]*5\. .*A merge always waits for the user/);
+    expect(body).toContain("Critical, high and medium findings must be fixed");
+    expect(body).toMatch(/Stop and report when .* still open after the last review/);
+    expect(body).toContain("Do not tell it what the reviewer found");
+    expect(body).toContain("Without a pr-reviewer in the crew, the reviewer takes this step");
+    expect(body).toContain("An approval counts only when it comes from the user");
+    expect(body).toContain("Files changed: do not approve the jobs and do not close the request");
     expect(body).toContain("If you cannot tell, it did.");
-    expect(body).toContain('After 3 review rounds without the verdict "merge", stop');
   });
 
-  it("a question from a job is answered once, as its next round", async () => {
-    const { body } = await store.require("orchestrator");
-    expect(body).toMatch(/question from a job is no exception: wait for its "Job ready for review", then answer it once, with `nakhoda job send-back/);
-    expect(body).toContain("Never answer a job with `nakhoda send`");
-    expect(body.match(/`nakhoda send\b/g)).toHaveLength(1);
-    expect(body).not.toMatch(/one exception/i);
+  it("the roles that hand out jobs know when to act, how to answer and how to close", async () => {
+    for (const slug of ["lead", "orchestrator"]) {
+      const { body } = await store.require(slug);
+      expect(body, slug).toContain('Act on a job only when a message says "Job ready for review" or "Job failed"');
+      expect(body, slug).toMatch(/question from a job is no exception: wait for its "Job ready for review", then answer it once, with `nakhoda job send-back/);
+      expect(body, slug).toContain("Never answer a job with `nakhoda send`");
+      expect(body, slug).toContain("Never send anything to an agent whose status is blocked");
+      expect(body, slug).toMatch(/Exit code 75.*Do not add it again.*with the printed reason/);
+      expect(body.indexOf("nakhoda job approve"), slug).toBeGreaterThan(0);
+      expect(body.indexOf("nakhoda job approve"), slug).toBeLessThan(body.indexOf("nakhoda request done"));
+    }
+  });
+
+  it("a question from a job comes back as its next round", async () => {
     for (const slug of ["implementer", "researcher", "reviewer"]) {
       expect((await store.require(slug)).body, slug).toMatch(/nakhoda report.*repeat it in your reply and stop.*The answer comes as your next round/);
     }
@@ -333,7 +354,7 @@ describe("built-in template updates", () => {
     expect(await store.updates()).toEqual([]);
     expect(await store.diffBuiltIn("reviewer")).toBe("");
     expect(await store.takeBuiltIn("reviewer")).toBeNull();
-    expect((await store.list()).map((t) => t.slug)).toEqual(["implementer", "orchestrator", "researcher", "reviewer"]);
+    expect((await store.list()).map((t) => t.slug)).toEqual(["implementer", "lead", "orchestrator", "researcher", "reviewer"]);
   });
 
   it("leaves a deleted template deleted", async () => {
