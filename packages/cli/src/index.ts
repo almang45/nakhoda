@@ -45,7 +45,7 @@ Usage:
                             open an old or a background Claude session as a child, in its own folder and account; --fork
                             continues a copy, --force stops a background one that is busy;
                             as with a moved one, the parent gets a done note only for a turn that it started with
-                            \`send\`, and \`wait --children\` waits only for such a turn
+                            \`send\` (not from a Lead), and \`wait --children\` waits only for such a turn
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout)

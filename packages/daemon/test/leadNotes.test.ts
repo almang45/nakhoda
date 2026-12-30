@@ -384,6 +384,140 @@ describe.each(["tmux", "chat"] as const)("a Lead on %s", (backend) => {
       expect(sentTo(next)).toEqual(newChat ? [] : [DONE]);
     });
 
+    /** What the Lead got, also what was queued while it was held; a crew result among it. */
+    const gotResult = () => sentTo(lead).filter((t) => t.includes("crew result"));
+
+    it("delivers what was held by an interrupt once, after a refusal and a new message", async () => {
+      const kid = await open({ name: "kid", templateSlug: "implementer", parent: lead.id });
+      await work();
+      await refused(/send it then/);
+      await harness.interruptWorkspace(lead.id);
+      if (backend === "chat") turnsOf(lead).at(-1)!.cb.onInterrupted("");
+      await harness.hierarchy.report(kid.id, "crew result");
+      await tick(500);
+      await say("now");
+      expect(gotResult()).toEqual([]);
+      await endTurn();
+      await vi.waitFor(() => expect(gotResult()).toHaveLength(1));
+      await endTurn();
+      await settle();
+      expect(gotResult()).toHaveLength(1);
+    });
+
+    it.runIf(backend === "tmux").each([true, false])("holds it for an interrupted Lead when a parent is refused during a paste that works: %s", async (works) => {
+      const kid = await open({ name: "kid", templateSlug: "implementer", parent: lead.id });
+      await work();
+      await harness.interruptWorkspace(lead.id);
+      await harness.hierarchy.report(kid.id, "crew result");
+      let end!: () => void;
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(
+        () => new Promise((resolve, reject) => (end = works ? () => resolve(true) : () => reject(new Error("paste failed"))))
+      );
+      const sent = say("from the user", {}).catch(() => undefined);
+      await vi.waitFor(() => expect(lead.status).toBe("working"));
+      await refused(/send it then/);
+      end();
+      await sent;
+      await settle();
+      // A message that did not arrive starts no turn, so what the user stopped stays stopped.
+      expect(gotResult()).toEqual([]);
+      if (!works) await work();
+      await endTurn();
+      await settle();
+      expect(gotResult()).toHaveLength(1);
+    });
+
+    describe("whose parent is closed and reopened", () => {
+      const hook = (ws: Workspace, event: string) =>
+        harness.agentStatus.handleHook({ workspace: ws.id, event, payload: { hook_event_name: event, session_id: SESSION } });
+      const SESSION = "11111111-1111-4111-8111-111111111111";
+      const reopen = async (): Promise<Workspace> => {
+        const { workspace } = await harness.reopenWorkspace(boss.id, true);
+        await tick();
+        expect(lead.parentId).toBe(workspace.id);
+        return workspace;
+      };
+      const allNotes = (ws: Workspace) => sentTo(ws).filter((t) => t.includes("[from lead] status:"));
+
+      beforeEach(async () => {
+        vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, "claude"));
+        await fs.mkdir(path.join(dir, "claude", "projects", "slug"), { recursive: true });
+        await fs.writeFile(path.join(dir, "claude", "projects", "slug", `${SESSION}.jsonl`), "{}\n");
+        vi.mocked(harness.tmux.ensureSession).mockResolvedValue(true);
+        boss = await open({ name: "boss2" });
+        boss.sessionId = SESSION;
+        lead = await open({ name: "lead", templateSlug: "lead", parent: boss.id, outliveParent: true });
+        await work();
+        await refused(/send it then/);
+      });
+      afterEach(() => vi.unstubAllEnvs());
+
+      it.each(["after", "just before"])("gets the note when the turn ended %s the close, once", async (when) => {
+        if (when === "just before") await endTurn();
+        await harness.removeWorkspace(boss.id);
+        if (when === "after") await endTurn();
+        await settle();
+        const next = await reopen();
+        if (backend === "tmux") {
+          await settle();
+          expect(sentTo(next)).toEqual([]);
+          await hook(next, "SessionStart");
+          await tick();
+        }
+        await vi.waitFor(() => expect(allNotes(next)).toEqual([DONE]));
+        if (backend === "chat") turnsOf(next).at(-1)!.cb.onComplete("ok");
+        setStatus(next, "done");
+        await work();
+        await endTurn();
+        await settle();
+        expect(allNotes(next)).toEqual([DONE]);
+      });
+
+      it("gets the note at the end of a turn that still runs", async () => {
+        await harness.removeWorkspace(boss.id);
+        const next = await reopen();
+        if (backend === "tmux") await hook(next, "SessionStart");
+        await settle();
+        expect(allNotes(next)).toEqual([]);
+        await endTurn();
+        await settle();
+        await vi.waitFor(() => expect(allNotes(next)).toEqual([DONE]));
+      });
+    });
+
+    it("forgets the promise when it is let go, also when the same parent takes it back", async () => {
+      await work();
+      await refused(/send it then/);
+      harness.releaseWorkspace(lead.id);
+      await endTurn();
+      harness.adoptWorkspaces({ workspaces: [lead.id], parent: boss.id });
+      await work();
+      await endTurn();
+      expect(await told()).toEqual([]);
+    });
+
+    it.runIf(backend === "tmux")("tells only of the exit when its Claude is quit, and of the end after a /clear", async () => {
+      const hook = (event: string) => harness.agentStatus.handleHook({ workspace: lead.id, event, payload: { hook_event_name: event } });
+      await work();
+      await refused(/send it then/);
+      await hook("SessionEnd");
+      expect(lead.activity).toBe("Session ended");
+      expect(await told()).toEqual([]);
+      await hook("SessionStart");
+      expect(await told()).toEqual(["[from lead] status: done · Session started"]);
+      await work();
+      await refused(/send it then/);
+      await hook("SessionEnd");
+      await settle();
+      lead.agentExited = true;
+      harness.hierarchy.agentExited(lead);
+      expect((await told()).slice(1)).toEqual(["[from lead] status: exited · agent exited"]);
+      lead.agentExited = undefined;
+      await work();
+      await endTurn();
+      expect(await told()).toHaveLength(2);
+    });
+
     it("tells every agent not to wait for a Lead's done", async () => {
       expect(await harness.buildAgentContext(boss)).toMatch(/do not wait for it, also when your role says otherwise: try to send/);
     });
