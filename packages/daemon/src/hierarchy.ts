@@ -36,6 +36,11 @@ export function acceptsNotes(parent: Workspace): boolean {
   return adapterFor(parent.engine).agent && !parent.agentExited;
 }
 
+/** How to pass a message to a Lead: one that runs a job answers with that job's result. */
+export function messageCommand(lead: Pick<Workspace, "id" | "jobId">): string {
+  return lead.jobId ? `nakhoda job send-back ${lead.jobId} "<message>"` : `nakhoda send ${lead.id} "<message>"`;
+}
+
 /** Not when only the screen or a listing says so: that is also how a turn that was stopped with Esc looks. */
 function finishedTurn(ws: Workspace): boolean {
   return ws.status === "done" && ws.statusSource?.kind !== "screen" && ws.statusSource?.kind !== "listing";
@@ -211,9 +216,10 @@ function parentNote(ws: Pick<Workspace, "adopted">, lead: boolean): string {
 export const parentPointer = (ws: Pick<Workspace, "adopted">, lead: boolean): string => `[nakhoda] ${parentNote(ws, lead)}`;
 
 /** Short note appended to every agent's system prompt so agents know the tree commands exist. */
-export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean, startsAgents = true): string {
-  if (!startsAgents) {
-    const limits = "You start no agents or jobs, and message only your parent; the personal assistant messages only the pinned Orchestrator. Nakhoda refuses the rest and names the right contact.";
+export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean, limitedAs?: "crew" | "assistant"): string {
+  if (limitedAs) {
+    const contact = limitedAs === "assistant" ? "the pinned Orchestrator" : "your parent, or who gave you your job";
+    const limits = `You start no agents or jobs, and message only ${contact}. Nakhoda refuses the rest and names the right contact.`;
     return ws.parentId ? `${limits} ${parentNote(ws, lead)}` : limits;
   }
   const base =

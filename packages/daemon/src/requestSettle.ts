@@ -11,7 +11,7 @@ import {
 } from "@nakhoda/shared";
 import { isInside, worktreeKeepReason } from "./git/worktree.js";
 import { serialized } from "./git/repoLock.js";
-import { MAX_REPORT_CHARS, acceptsNotes, closingTree, type NoteCard } from "./hierarchy.js";
+import { MAX_REPORT_CHARS, acceptsNotes, closingTree, messageCommand, type NoteCard } from "./hierarchy.js";
 import { errorMessage, logEvent } from "./log.js";
 import { isOpenRequest, type RequestService } from "./requests.js";
 import { ValidationError } from "./runtime/engines.js";
@@ -61,8 +61,8 @@ export interface SettleHost {
   workspaces(): Workspace[];
   orchestratorId(): string | undefined;
   isLead(ws: Workspace): boolean;
-  /** Its terminal session is confirmed gone or runs no agent, so it can take no message. */
-  agentGone(ws: Workspace): Promise<boolean>;
+  /** The Lead of the request that can take a message, other than `except`. */
+  leadOf(requestId: string, except: Workspace): Promise<Workspace | undefined>;
   /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
   approve(jobId: string): Promise<CrewJob>;
@@ -180,12 +180,11 @@ export class RequestSettler {
   private async routeHint(id: string, receiver: Workspace): Promise<string> {
     const toJob = 'nakhoda job send-back <job-id> "<feedback>"';
     if (this.host.isLead(receiver)) return `Route this to the right job with: ${toJob}`;
-    const leads = this.host.workspaces().filter((w) => w.requestId === id && !w.jobId && w !== receiver && this.host.isLead(w) && acceptsNotes(w));
-    for (const lead of leads) {
-      if (await this.host.agentGone(lead)) continue;
+    const lead = await this.host.leadOf(id, receiver);
+    if (lead) {
       return (
-        `Pass this on to its Lead, ${workspaceLabel(lead)}: nakhoda send ${lead.id} "<feedback>". ` +
-        'When it is busy and refuses this, keep it and send it on its note "status: done".'
+        `Pass this on to its Lead, ${workspaceLabel(lead)}: ${messageCommand(lead)}. ` +
+        `When it is busy and refuses this, keep it and send it ${lead.jobId ? "when its result arrives" : 'on its note "status: done"'}.`
       );
     }
     if (receiver.id === this.host.orchestratorId()) {

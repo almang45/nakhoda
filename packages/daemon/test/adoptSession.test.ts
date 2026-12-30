@@ -76,6 +76,12 @@ describe("adopting an old Claude session", () => {
     await rt.close();
   });
 
+  it("is open to an agent that may start none", async () => {
+    const helper = await harness.createWorkspace({ backend: "chat", cwd: repo, templateSlug: "reviewer", parent: lead.id });
+    await expect(harness.createWorkspace({ backend: "chat", cwd: repo, creator: helper.id })).rejects.toThrow("starts no agents");
+    expect(await adopt({ fromWorkspace: helper.id })).toMatchObject({ parentId: lead.id, sessionId: ID });
+  });
+
   it("resumes it in its own folder and account as a child", async () => {
     const ws = await adopt();
     expect(ws).toMatchObject({ parentId: lead.id, spaceId: home.id, engine: "claude:work", account: "work", cwd: repo, name: "Old work", sessionId: ID, backend: "tmux", outliveParent: true });

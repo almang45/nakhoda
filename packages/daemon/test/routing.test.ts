@@ -71,7 +71,10 @@ beforeEach(async () => {
   assistant = await member("Pia", "personal-assistant");
   expect(h().orchestrator()?.id).toBe(boss.id);
 });
-afterEach(() => rt.close());
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rt.close();
+});
 
 describe("the pinned Orchestrator", () => {
   it("opens and messages Leads, and works with the personal assistant", async () => {
@@ -113,8 +116,8 @@ describe("the pinned Orchestrator", () => {
   it("is told to open a Lead when the request has none, or only one that is gone", async () => {
     const id = request("A");
     const job = await reviewed(coder.id, id);
-    const command = `nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --request ${id} --outlive-parent`;
-    await refused(() => agents.sendBack(boss, job.id), command);
+    const command = `nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request ${id} --outlive-parent`;
+    await refused(() => agents.sendBack(boss, job.id), command, "Leave --space out when no space holds the repo");
     const l = await lead("gone", id);
     l.agentExited = true;
     await refused(() => agents.sendBack(boss, job.id), command);
@@ -222,16 +225,60 @@ describe("a Lead", () => {
     expect(job).toMatchObject({ status: "in_progress", parentId: l.id });
   });
 
-  it("counts as one also as a crew member, with a job or adopted", async () => {
+  it("counts as one also as a crew member with a job, which the Orchestrator reaches through that job", async () => {
     const lea = await member("Lea", "lead");
     const id = request("A");
     const job = await agents.add(boss, lea.id, id);
     const l = byId(job.workspaceId);
     expect((await agents.add(l, coder.id)).parentId).toBe(l.id);
     await refused(() => agents.add(l, assistant.id), "nakhoda report");
-    const mine = await open({ templateSlug: "lead" });
-    h().adoptWorkspaces({ workspaces: [mine.id], parent: boss.id });
-    await refused(() => agents.send(mine, l), "nakhoda report");
+    const other = await member("Other");
+    const contact = `nakhoda job send-back ${job.id} "<message>"`;
+    await refused(() => agents.add(boss, other.id, id), contact);
+    await rt.finish(l, "ok");
+    await vi.waitFor(() => expect(job.status).toBe("review"));
+    await vi.waitFor(() => expect(h().chat.isRunning(boss.id)).toBe(true));
+    await rt.finish(boss, "noted");
+    await h().settler.sendBack(id, "Rename it");
+    expect(rt.turnsOf(boss).at(-1)?.prompt).toContain(contact);
+  });
+
+  it("that only has work in a later request gets the user's feedback on it", async () => {
+    const l = await lead("Lead: A", request("A"));
+    const later = request("Later");
+    await agents.add(l, coder.id, later);
+    await h().settler.sendBack(later, "Rename it");
+    expect(rt.turnsOf(boss).at(-1)?.prompt).toContain(`Lead: A: nakhoda send ${l.id} "<message>"`);
+  });
+
+  it("is not limited while adopted, nor is the personal assistant, but still leads its request", async () => {
+    const id = request("A");
+    const mine = await open({ name: "mine", templateSlug: "lead" });
+    const pia = await open({ crewId: assistant.id });
+    h().adoptWorkspaces({ workspaces: [mine.id], parent: boss.id, request: id });
+    h().adoptWorkspaces({ workspaces: [pia.id], parent: boss.id });
+    const l = await lead("Lead: B", request("B"));
+    const job = await reviewed(coder.id, undefined, l);
+    const me = byId(job.workspaceId);
+    vi.spyOn(h().hierarchy, "report").mockResolvedValue({ parentId: l.id, queued: false });
+    for (const ws of [mine, pia]) {
+      await agents.send(ws, l);
+      await rt.finish(l, "ok");
+      await agents.sendBack(ws, job.id);
+      await rt.finish(me, "ok");
+      await vi.waitFor(() => expect(job.status).toBe("review"));
+      for (const from of [l, me]) {
+        await agents.send(from, ws);
+        await rt.finish(ws, "ok");
+      }
+      expect(await h().buildAgentContext(ws)).toContain("Sub-agents:");
+    }
+    const other = await member("Other");
+    await refused(() => agents.add(boss, other.id, id), `nakhoda send ${mine.id}`);
+    await refused(() => agents.add(l, other.id, id), `mine (${mine.id})`);
+    h().releaseWorkspace(mine.id);
+    h().releaseWorkspace(pia.id);
+    for (const ws of [mine, pia]) await refused(() => agents.send(ws, l));
   });
 });
 
@@ -259,6 +306,21 @@ describe("another crew member", () => {
     await expect(h().hierarchy.report(me.id, "done")).resolves.toMatchObject({ parentId: l.id });
   });
 
+  it("messages who gave it the job when it could not open there", async () => {
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+    const l = await lead("Lead: A", request("A"));
+    await open({ parent: l.id });
+    const job = await agents.add(l, coder.id);
+    const me = byId(job.workspaceId);
+    expect([me.parentId, job.parentId]).toEqual([null, l.id]);
+    await refused(() => agents.send(me, boss), `Tell your parent, Lead: A: nakhoda send ${l.id} "<message>"`);
+    await agents.send(me, l);
+    expect(rt.turnsOf(l)).toHaveLength(1);
+    // Taken over: the workspace has a parent, and the job another one.
+    me.parentId = boss.id;
+    await refused(() => agents.new(me), `nakhoda send ${l.id}`);
+  });
+
   it("without a parent is told to use its reply", async () => {
     const job = await reviewed(coder.id);
     await refused(() => agents.send(byId(job.workspaceId), boss), "put it in your reply");
@@ -266,8 +328,13 @@ describe("another crew member", () => {
 
   it("is not told to start sub-agents", async () => {
     const job = await reviewed(coder.id);
-    expect(await h().buildAgentContext(byId(job.workspaceId))).not.toContain("Sub-agents:");
-    expect(await h().buildAgentContext(boss)).toContain("Sub-agents:");
+    const pia = await open({ crewId: assistant.id });
+    for (const [ws, contact] of [[byId(job.workspaceId), "your parent, or who gave you your job"], [pia, "the pinned Orchestrator"]] as const) {
+      const context = await h().buildAgentContext(ws);
+      expect(context).toContain(`You start no agents or jobs, and message only ${contact}.`);
+      expect(context).not.toMatch(/Sub-agents:|orchestrate other agents|job add|nakhoda new/);
+    }
+    expect(await h().buildAgentContext(boss)).toMatch(/orchestrate other agents[^]*Sub-agents:/);
   });
 });
 
