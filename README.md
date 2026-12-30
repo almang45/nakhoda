@@ -160,11 +160,11 @@ nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew m
   | the pinned Orchestrator | Leads, and the crew member with the role `personal-assistant` |
   | a Lead (role `lead`, also on a crew job) | crew members and role agents of its own request; its parent |
   | another crew member: it runs a job, or was opened with a role under a parent | its parent (`nakhoda report`), or who gave it the job (`nakhoda send`, when that is another) |
-  | the personal assistant (role `personal-assistant`, your own template) | the pinned Orchestrator |
+  | the personal assistant (role `personal-assistant`, your own template) | the pinned Orchestrator; its parent |
 
   - A refused call starts, records and types nothing, and names the right contact with the command to use.
   - You are never limited: not in the web UI, nor in the CLI outside an agent or in a plain shell workspace. Neither are chats you opened without a parent, unless they are the Orchestrator, a Lead or the personal assistant, nor any session you adopted, also a Lead; every agent may message them too. Releasing an adopted Lead or personal assistant limits it again.
-  - A Lead may also work on another request, until a Lead of its own is opened for that one. A new Lead takes over a request with `job send-back` or `job start`: the jobs and their sessions move under it.
+  - A Lead may also work on another request, until a Lead of its own is opened for that one. A new Lead takes over a request with `job send-back` or `job start`: the jobs and their sessions move under it. A job that was added outside a request stays under its old parent, which also gets the result.
   - It guards against wrong routing and is no security boundary: the caller names itself. An `orchestrator.md` of your own that adds crew jobs directly has to open Leads instead; [take the new version](#role-templates-memory--transcripts), or unpin it.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.

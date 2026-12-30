@@ -121,6 +121,10 @@ describe("the pinned Orchestrator", () => {
     const l = await lead("gone", id);
     l.agentExited = true;
     await refused(() => agents.sendBack(boss, job.id), command);
+    const lost = await lead("lost", id, { backend: "tmux" });
+    await refused(() => agents.sendBack(boss, job.id), `nakhoda send ${lost.id}`);
+    h().hierarchy.observeTmuxLiveness(new Set());
+    await refused(() => agents.sendBack(boss, job.id), command);
     h().requests.close(id, "done");
     await refused(() => agents.sendBack(boss, job.id), 'nakhoda request new "<title>", then nakhoda new --template lead', "--request <request-id>");
   });
