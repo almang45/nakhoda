@@ -531,7 +531,11 @@ describe("settling a request", { timeout: 30_000 }, () => {
       finish(lead);
       return prompt;
     };
+    expect(await hint()).toMatch(/No Lead that can take a message is open[^]*Open one for it; only a job of the personal assistant [^]*job send-back/);
+    // One that is not pinned may work with the crew itself.
+    await harness().updateSettings({ orchestrator: null });
     expect(await hint()).toMatch(/No Lead that can take a message is open[^]*open one for it; else [^]*job send-back/);
+    await harness().updateSettings({ orchestrator: { workspaceId: lead.id } });
     const open = await harness().createWorkspace({ templateSlug: "lead", name: "Lead: Login", backend: "tmux", cwd: repo, request: request.id, parent: lead.id });
     expect(await hint()).toContain(`Lead: Login: nakhoda send ${open.id} `);
     // An empty list also comes from a tmux that does not answer.

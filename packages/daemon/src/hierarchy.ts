@@ -211,7 +211,11 @@ function parentNote(ws: Pick<Workspace, "adopted">, lead: boolean): string {
 export const parentPointer = (ws: Pick<Workspace, "adopted">, lead: boolean): string => `[nakhoda] ${parentNote(ws, lead)}`;
 
 /** Short note appended to every agent's system prompt so agents know the tree commands exist. */
-export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean): string {
+export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean, startsAgents = true): string {
+  if (!startsAgents) {
+    const limits = "You start no agents or jobs, and message only your parent; the personal assistant messages only the pinned Orchestrator. Nakhoda refuses the rest and names the right contact.";
+    return ws.parentId ? `${limits} ${parentNote(ws, lead)}` : limits;
+  }
   const base =
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +

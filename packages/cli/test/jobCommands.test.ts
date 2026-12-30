@@ -37,6 +37,14 @@ describe("runJobCommand parent", () => {
     expect(b.call.mock.calls[0][1]).toMatchObject({ parent: undefined });
   });
 
+  it("says who asks, also with another parent or none", async () => {
+    for (const flags of [[], ["--parent", "boss"], ["--no-parent"]]) {
+      const { call, done } = run(["job", "add", "T", ...flags], "ws-me");
+      await done;
+      expect(call).toHaveBeenCalledWith("job.add", expect.objectContaining({ fromWorkspace: "ws-me" }));
+    }
+  });
+
   it("marks a defaulted parent implicit and an explicit one not", async () => {
     const a = run(["job", "add", "T"], "ws-me");
     await a.done;

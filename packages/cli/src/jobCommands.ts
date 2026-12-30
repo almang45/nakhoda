@@ -73,7 +73,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
     parent = fromWorkspace;
     parentImplicit = true;
   }
-  const job = (await call("job.add", { title, instructions, crewId, cwd, worktree, parent, parentImplicit, space, ...work })) as {
+  const job = (await call("job.add", { title, instructions, crewId, cwd, worktree, parent, parentImplicit, ...(fromWorkspace ? { fromWorkspace } : {}), space, ...work })) as {
     id?: string;
     waitingReason?: string;
     status?: string;

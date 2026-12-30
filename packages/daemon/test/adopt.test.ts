@@ -574,6 +574,8 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
 
     it("stays when the Orchestrator asks for the next round of its job", async () => {
       const member = await harness.hireCrew({ name: "Ada", engine: "claude" });
+      // The one whose jobs the Orchestrator may send back itself.
+      member.templateSlug = "personal-assistant";
       const request = harness.requests.create({ title: "PROJ-1", fromWorkspace: lead.id });
       const j = await harness.addJob({ title: "T", instructions: "x", crewId: member.id, cwd: rt.dir, space: home.id, request: request.id });
       const ws = harness.findWorkspace(j.workspaceId!)!;

@@ -188,6 +188,9 @@ export class RequestSettler {
         'When it is busy and refuses this, keep it and send it on its note "status: done".'
       );
     }
+    if (receiver.id === this.host.orchestratorId()) {
+      return `No Lead that can take a message is open for this request. Open one for it; only a job of the personal assistant takes this directly: ${toJob}`;
+    }
     return `No Lead that can take a message is open for this request. If your role works through Leads, open one for it; else route this to the right job with: ${toJob}`;
   }
 

@@ -1390,6 +1390,7 @@ async function handleSocketCommand(
         worktree: parseOptionalBool(args.worktree, "worktree"),
         parent: optionalString(args.parent),
         parentImplicit: args.parentImplicit === true,
+        fromWorkspace: optionalString(args.fromWorkspace),
         request: optionalRequestId(args.request),
         source: parseSource(args),
         space: jobSpaceRef(args.space),

@@ -89,6 +89,8 @@ export interface ChildNote {
 export const ORCHESTRATOR_SLUG = "orchestrator";
 /** Role template of an agent that leads one request; it opens in a terminal unless told otherwise. */
 export const LEAD_SLUG = "lead";
+/** The user's own role, not a built-in: the one crew member the Orchestrator works with itself. */
+export const PERSONAL_ASSISTANT_SLUG = "personal-assistant";
 
 interface CommandInfo {
   name: string;

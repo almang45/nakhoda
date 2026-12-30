@@ -423,12 +423,11 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     await rt.harness.startWaitingJob(j.id, false, next.id);
     expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
     expect(wsOf(j).parentId).toBe(next.id);
-    // A start by the user, or from the job's own workspace, leaves the parent as it is.
-    for (const from of [undefined, j.workspaceId]) {
-      await fail(j);
-      await rt.harness.startWaitingJob(j.id, false, from);
-      expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
-    }
+    // A start by the user leaves the parent as it is; the job's own workspace may not start it.
+    await fail(j);
+    await expect(rt.harness.startWaitingJob(j.id, false, j.workspaceId)).rejects.toThrow("starts no agents or jobs");
+    await rt.harness.startWaitingJob(j.id);
+    expect(j).toMatchObject({ status: "in_progress", parentId: next.id });
   });
 
   it.each(["job start", "send-back"])("keeps its old parent's space when an agent of another one takes it over by %s", async (how) => {
@@ -618,13 +617,12 @@ describe.each(["chat", "tmux"] as const)("one session per crew member per reques
     expect(await rt.lastPrompt(wsOf(j))).toMatch(/has to run again[^]*Fix the login bug/);
   });
 
-  it("reports a send-back to the workspace that sent it, but never to the job's own", async () => {
+  it("reports a send-back to the workspace that sent it, and refuses one from the job's own", async () => {
     const j = await add();
     const ws = wsOf(j);
     await finish(j, "built");
-    await rt.harness.reviewJob(j.id, "send_back", "mine", ws.id);
+    await expect(rt.harness.reviewJob(j.id, "send_back", "mine", ws.id)).rejects.toThrow("starts no agents or jobs");
     expect([j.parentId, ws.parentId]).toEqual([boss.id, boss.id]);
-    await finish(j, "again");
     const lead = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "lead", cwd: rt.dir });
     await rt.harness.reviewJob(j.id, "send_back", "fix", lead.id);
     expect([j.parentId, ws.parentId]).toEqual([lead.id, lead.id]);
