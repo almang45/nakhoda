@@ -289,7 +289,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   still shows in the UI, in `nakhoda list` and to `wait --children`. While it works or is blocked it refuses
   `nakhoda send` from an agent, with or without `--wait`: nothing is typed or kept. When that agent is its parent, the parent
   gets one `done` note at the end of that turn, to send the message then. The daemon forgets this when it restarts, and
-  `--no-notify` turns it off. You can write to a Lead at any time.
+  `--no-notify` turns it off. You can write to a Lead in a terminal at any time.
 - `nakhoda adopt --workspace <id|name>...` moves workspaces you already have open under a parent: the caller, or
   `--parent <target>`; from outside a workspace, the pinned Orchestrator. In the web UI right-click one: **Move under the
   Orchestrator** / **Release from the Orchestrator**. Their process, history, space and account stay, no turn starts, and

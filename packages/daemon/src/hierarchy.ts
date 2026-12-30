@@ -433,12 +433,28 @@ export class AgentHierarchy {
   noteRefused(lead: Workspace, sender: Workspace): boolean {
     if (lead.parentId !== sender.id || lead.notifyParent === false) return false;
     this.refusedParent.set(lead.id, sender.id);
+    // It may be busy with a paste, which announces nothing before it ends: a failed one must still show as a change.
+    this.observeStatus(lead);
     return true;
   }
 
-  /** A message of `sender` got through to `ws`. */
-  noteAccepted(ws: Workspace, sender: Workspace | undefined): void {
-    if (sender && this.refusedParent.get(ws.id) === sender.id) this.refusedParent.delete(ws.id);
+  /** A message of `sender` (none: the user) goes to `ws`, which is marked working. Returns the undo for one that did not get there. */
+  noteAccepted(ws: Workspace, sender: Workspace | undefined): () => void {
+    const refused = this.refusedParent.get(ws.id);
+    if (!refused) return () => undefined;
+    // As in noteRefused: the note may come due during the paste.
+    this.observeStatus(ws);
+    if (sender?.id !== refused) return () => undefined;
+    // Before the paste, so that what is refused during it keeps its own promise.
+    this.refusedParent.delete(ws.id);
+    return () => {
+      if (!this.refusedParent.has(ws.id)) this.refusedParent.set(ws.id, refused);
+    };
+  }
+
+  /** `child` moved from the parent `from` to the workspace that continues it, which now gets the note that `from` was promised. */
+  moveRefused(child: Workspace, from: string): void {
+    if (this.refusedParent.get(child.id) === from && child.parentId) this.refusedParent.set(child.id, child.parentId);
   }
 
   /** `sender` (a workspace id) sends `child` a message. Returns the undo for one that did not get there. */
@@ -503,8 +519,9 @@ export class AgentHierarchy {
     // Also without a change: "working" is announced only once the message is pasted, and the turn may end before that.
     if (turn) this.followParentTurn(ws, turn);
     if (prev === undefined || prev === ws.status) return;
-    this.cancelPendingNote(ws.id);
     const lead = this.host.isLead(ws);
+    // Of any other child a later "done" says that it is over; of a Lead none may come, so its blocked or error stays due.
+    if (!lead || this.pendingNotes.get(ws.id)?.status === "done") this.cancelPendingNote(ws.id);
     const refused = lead && this.refusedParent.get(ws.id) === ws.parentId;
     // An interrupted Lead is idle, and can take the message as well.
     const status = refused && ws.status === "idle" ? "done" : ws.status;
@@ -518,23 +535,28 @@ export class AgentHierarchy {
     // The end of a turn that the parent started is noted by endParentTurn.
     if (status === "done" && (lead ? !refused : ws.adopted)) return;
     if (turn?.replied && ws.status === "error") return;
+    // Blocked again by the same prompt, say after a tool that ran beside it.
+    if (this.pendingNotes.get(ws.id)?.status === status) return;
+    this.cancelPendingNote(ws.id);
     const seen = ws.status;
     const timer = setTimeout(() => this.firePendingNote(ws.id, status, seen), this.debounceMs);
     this.pendingNotes.set(ws.id, { ws, status, detail: ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS), timer });
   }
 
+  /** Drops it, but sends a Lead's blocked or error at once. */
   private cancelPendingNote(id: string): void {
     const pending = this.pendingNotes.get(id);
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pendingNotes.delete(id);
-    // Of any other child a later "done" says that it is over; of a Lead none may come.
     if (pending.status !== "done" && this.host.isLead(pending.ws)) this.sendAutomaticNote(pending.ws, pending.status, pending.detail);
   }
 
   private firePendingNote(id: string, status: NotableStatus, seen: WorkspaceStatus): void {
-    this.pendingNotes.delete(id);
     const ws = this.byId(id);
+    // Whatever its status is by now: a paste or an interrupt under way changes it before it is announced.
+    if (ws && status !== "done" && this.host.isLead(ws)) return this.cancelPendingNote(id);
+    this.pendingNotes.delete(id);
     if (ws?.status !== seen || this.lastNotified.get(id) === status) return;
     this.lastNotified.set(id, status);
     if (status === "done") this.refusedParent.delete(id);

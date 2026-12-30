@@ -172,7 +172,6 @@ describe.each(["tmux", "chat"] as const)("a Lead on %s", (backend) => {
     const DONE = "[from lead] status: done · Turn finished";
     const refused = (why: RegExp, over?: { fromWorkspace: string; wait?: boolean }) => expect(say("1", over)).rejects.toThrow(why);
 
-
     it("is sent while it is done, idle or in error", async () => {
       for (const status of ["idle", "done", "error"] as const) {
         setStatus(lead, status);
@@ -276,6 +275,113 @@ describe.each(["tmux", "chat"] as const)("a Lead on %s", (backend) => {
       }
       expect(sentTo(lead)).toHaveLength(4);
       expect(sentTo(other)).toHaveLength(2);
+    });
+
+    describe.runIf(backend === "tmux")("while another one is being pasted", () => {
+      /** Holds the next paste until it is ended. */
+      const slowPaste = () => {
+        let end!: { ok: () => void; fail: () => void };
+        const paste = new Promise<void>((resolve, reject) => (end = { ok: resolve, fail: () => reject(new Error("paste failed")) }));
+        vi.mocked(harness.tmux.sendText).mockImplementationOnce(() => paste as never);
+        return end;
+      };
+      const begin = async (over?: { fromWorkspace?: string }) => {
+        const paste = slowPaste();
+        const sent = say("A", over).then(() => "sent", (err: Error) => err.message);
+        await vi.waitFor(() => expect(harness.findWorkspace(lead.id)?.status).toBe("working"));
+        await tick(0);
+        return { ...paste, sent };
+      };
+
+      it.each([false, true])("keeps the promise of the refused one (an older one: %s)", async (older) => {
+        await work();
+        if (older) await refused(/send it then/);
+        setStatus(lead, "done", "Turn finished");
+        const a = await begin();
+        await refused(/send it then/);
+        a.ok();
+        expect(await a.sent).toBe("sent");
+        await endTurn();
+        expect(await told()).toEqual([DONE]);
+      });
+
+      it.each(["done", "idle", "error"] as const)("notes the refused one when the paste fails and it is %s again", async (status) => {
+        setStatus(lead, status, "before");
+        await told();
+        const before = (await told()).length;
+        const a = await begin();
+        await refused(/send it then/);
+        a.fail();
+        expect(await a.sent).toMatch(/paste failed/);
+        const kind = status === "error" ? "error" : "done";
+        expect((await told()).slice(before)).toEqual([`[from lead] status: ${kind} · before`]);
+      });
+
+      it.each(["the parent", "the user"])("keeps an older promise that comes due during a failed paste of %s", async (who) => {
+        await work();
+        await refused(/send it then/);
+        await endTurn();
+        const a = await begin(who === "the user" ? {} : undefined);
+        await settle();
+        a.fail();
+        await a.sent;
+        expect(await told()).toEqual([DONE]);
+      });
+
+      it.each(["blocked", "error"] as const)("notes %s once when that comes due during a failed paste", async (status) => {
+        setStatus(lead, status, "why");
+        const a = await begin({});
+        await settle();
+        a.fail();
+        await a.sent;
+        expect(await told()).toEqual([`[from lead] status: ${status} · why`]);
+      });
+    });
+
+    it("notes an error once that comes due during an interrupt", async () => {
+      setStatus(lead, "error", "boom");
+      let end!: () => void;
+      const slow = new Promise<void>((resolve) => (end = resolve));
+      if (backend === "tmux") vi.mocked(harness.tmux.interrupt).mockImplementationOnce(() => slow);
+      else vi.mocked(harness.chat.interrupt).mockImplementationOnce(() => slow as never);
+      const cut = harness.interruptWorkspace(lead.id);
+      lead.status = "idle";
+      await settle();
+      end();
+      await cut;
+      expect(await told()).toEqual(["[from lead] status: error · boom"]);
+    });
+
+    it("notes one permission prompt once when a parallel tool shows it as working in between", async () => {
+      setStatus(lead, "blocked", "permission");
+      await tick(500);
+      setStatus(lead, "working");
+      await tick(500);
+      setStatus(lead, "blocked", "permission");
+      expect(await told()).toEqual(["[from lead] status: blocked · permission"]);
+      setStatus(lead, "working");
+      setStatus(lead, "blocked", "next");
+      expect((await told()).slice(1)).toEqual(["[from lead] status: blocked · next"]);
+    });
+
+    it.runIf(backend === "chat")("promises nothing while the process of an ended turn still closes", async () => {
+      setStatus(lead, "done", "Turn finished");
+      const running = vi.spyOn(harness.chat, "isRunning").mockReturnValue(true);
+      await refused(/^lead is just ending its turn and the message was not sent; try again in a few seconds$/);
+      running.mockRestore();
+      await say("now");
+      await endTurn();
+      expect(await told()).toEqual([]);
+    });
+
+    it.each([false, true])("moves the promise to the workspace that replaces the parent, unless that is a new chat: %s", async (newChat) => {
+      const next = await open({ backend: "tmux", name: "next" });
+      await work();
+      await refused(/send it then/);
+      (harness as unknown as { moveReferences(old: Workspace, ws: Workspace, newChat: boolean): void }).moveReferences(boss, next, newChat);
+      await endTurn();
+      await settle();
+      expect(sentTo(next)).toEqual(newChat ? [] : [DONE]);
     });
 
     it("tells every agent not to wait for a Lead's done", async () => {

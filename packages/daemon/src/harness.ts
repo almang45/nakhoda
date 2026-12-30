@@ -2443,10 +2443,12 @@ export class NakhodaHarness {
       const mine = ws.statusSource;
       // Before the paste: the turn may end while it is awaited.
       const unsent = this.hierarchy.noteSender(ws, opts?.fromWorkspace);
+      const unaccepted = this.hierarchy.noteAccepted(ws, sender);
       // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
       // A direct restore, because a transition back into "done" would toast and bump unread.
       const restore = () => {
         unsent();
+        unaccepted();
         if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
         this.emit({ type: "workspace_updated", workspace: ws });
       };
@@ -2461,7 +2463,6 @@ export class NakhodaHarness {
         restore();
         throw new AgentExitedError(workspaceLabel(ws));
       }
-      this.hierarchy.noteAccepted(ws, sender);
       this.emit({ type: "workspace_updated", workspace: ws });
       return { workspace: ws };
     }
@@ -2580,6 +2581,10 @@ export class NakhodaHarness {
     const running = ws.backend === "chat" && this.chat.isRunning(ws.id);
     const busy = running || ((ws.status === "working" || ws.status === "blocked") && acceptsNotes(ws) && !this.hierarchy.sessionLost(ws));
     if (sender && busy && this.leadsRequest(ws)) {
+      // Its status has changed already, so no note would follow.
+      if (ws.status !== "working" && ws.status !== "blocked") {
+        throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} is just ending its turn and the message was not sent; try again in a few seconds`);
+      }
       const next = this.hierarchy.noteRefused(ws, sender) ? "you get a note when its turn has ended, send it then" : "try again later";
       throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} is ${ws.status === "blocked" ? "blocked" : "busy"} and the message was not sent; ${next}`);
     }
@@ -3495,6 +3500,7 @@ export class NakhodaHarness {
       if (child.parentId !== old.id || child.id === ws.id) continue;
       child.parentId = !above.includes(child.id) && this.fitsUnder(ws, child.spaceId) ? ws.id : null;
       this.hierarchy.moveParentTurn(child, old.id);
+      if (!newChat) this.hierarchy.moveRefused(child, old.id);
       this.emit({ type: "workspace_updated", workspace: child });
     }
     for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
