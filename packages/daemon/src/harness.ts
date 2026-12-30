@@ -524,6 +524,7 @@ export class NakhodaHarness {
         const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
         return job?.archivedAt !== undefined || this.settler.closes(ws.id);
       },
+      isLead: (ws) => this.isLead(ws),
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
@@ -2360,6 +2361,29 @@ export class NakhodaHarness {
     return ws;
   }
 
+  /** A message from outside the daemon. One from an agent waits while a Lead works or is blocked: its end of turn wakes nobody who could send it then. */
+  async send(
+    idOrName: string,
+    text: string,
+    opts: { fromWorkspace?: string; wait?: boolean; attended?: boolean }
+  ): Promise<{ workspace: Workspace; reply?: string; queued?: boolean }> {
+    const ws = this.findWorkspace(idOrName);
+    const from = opts.fromWorkspace;
+    const sender = from ? this.findWorkspace(from) : undefined;
+    // After an error nothing but a new message goes on, so that one is not kept.
+    if (!ws || !from || !sender || !acceptsNotes(sender) || !this.isLead(ws) || !acceptsNotes(ws) || ws.status === "error") {
+      return this.sendMessage(idOrName, text, opts);
+    }
+    if (opts.wait) {
+      if (ws.status !== "working" && ws.status !== "blocked") return this.sendMessage(idOrName, text, opts);
+      throw new ValidationError(
+        `${workspaceLabel(ws)} is ${ws.status}, so --wait has no reply to wait for; nothing was sent. Send it without --wait: it is then delivered when that turn ends`
+      );
+    }
+    this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
+    return { workspace: ws, queued: await this.hierarchy.message(ws, text, from, sender) };
+  }
+
   async sendMessage(
     idOrName: string,
     text: string,
@@ -2416,6 +2440,9 @@ export class NakhodaHarness {
       ? `[from ${opts.fromWorkspace}] ${text}`
       : text;
 
+    // Notes that go out together name no single sender; a queued message of its parent can be among them.
+    const sender = opts?.fromWorkspace ?? opts?.notes?.find((n) => n.from === ws.parentId)?.from;
+
     const userMsg: ChatMessage = {
       id: crypto.randomUUID(),
       role: "user",
@@ -2438,7 +2465,7 @@ export class NakhodaHarness {
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
       // Before the paste: the turn may end while it is awaited.
-      const unsent = this.hierarchy.noteSender(ws, opts?.fromWorkspace);
+      const unsent = this.hierarchy.noteSender(ws, sender);
       // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
       // A direct restore, because a transition back into "done" would toast and bump unread.
       const restore = () => {
@@ -2559,7 +2586,7 @@ export class NakhodaHarness {
           },
         }
       );
-      this.hierarchy.noteSender(ws, opts?.fromWorkspace, opts?.wait);
+      this.hierarchy.noteSender(ws, sender, opts?.wait);
     });
 
     if (opts?.wait) {
@@ -3941,7 +3968,7 @@ export class NakhodaHarness {
       if (blocked) changed = undefined;
       // Its parent may have closed or been unpinned since.
       const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
-      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws)} ` : ""}`;
+      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.isLead(ws))} ` : ""}`;
       const sent = await this.tmux.sendText(sessionName, lead + text, true);
       if (untold && sent !== false) ws.parentUntold = undefined;
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
@@ -4047,7 +4074,7 @@ export class NakhodaHarness {
       template,
       crew: member ?? null,
       crewMemory,
-      hierarchyNote: hierarchyPromptNote(ws),
+      hierarchyNote: hierarchyPromptNote(ws, this.isLead(ws)),
       request: this.requests.find(ws.requestId),
       spaces: slug === ORCHESTRATOR_SLUG || this.isOrchestrator(ws.id) ? this.spaces.list() : undefined,
       projectBrief,

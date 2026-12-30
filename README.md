@@ -39,7 +39,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
   - **Infra Chip**: Live `kubectl` context/namespace + `gcloud` project indicator that flashes **red** on prod (`prod`/`prd`/`production`, excluding `nonprod`/`preprod`), with one-click switcher.
   - **Ops Drawer**: Git `.claude/worktrees` + Nakhoda `.nakhoda/worktrees` board, Claude background jobs, and bots (`launchd` jobs on macOS, systemd user units on Linux).
 - **Inter-Agent Control Socket & CLI**: Unix domain socket (mode `0600`, see [Data & socket paths](#data--socket-paths)) so every agent can spawn, message, read, and coordinate sibling agents.
-- **Parent/Child Agents**: agents spawned from inside a workspace become its children (hidden in the sidebar behind a count and status summary on the parent's row; click it to show them). A crew job is listed, there too, only while it waits for you (blocked, a question or an approval) or has an error you have not seen; finished ones are in **Requests**, and **Crew jobs** above the list shows them all. Children `report` to their parent, the parent gets a tagged note when a child is blocked/done/errored/exits, `wait --children any|all` blocks daemon-side, and killing a parent kills its subtree.
+- **Parent/Child Agents**: agents spawned from inside a workspace become its children (hidden in the sidebar behind a count and status summary on the parent's row; click it to show them). A crew job is listed, there too, only while it waits for you (blocked, a question or an approval) or has an error you have not seen; finished ones are in **Requests**, and **Crew jobs** above the list shows them all. Children `report` to their parent, the parent gets a tagged note when a child is blocked/done/errored/exits (from a Lead not for done), `wait --children any|all` blocks daemon-side, and killing a parent kills its subtree.
 
 ## Quick Start
 
@@ -284,6 +284,15 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
   notes; `nakhoda report` is always delivered. A `shell` parent never receives notes (they would run as commands):
   automatic notes are skipped and `nakhoda report` to it fails; `wait --children` still works.
+- A **Lead** (role `lead`, its own or that of its crew member) ends a turn each time it hands out work, so it sends no
+  `done` note, also when you moved it under its parent. Its `nakhoda report`, blocked, error and exit reach the parent, and
+  `done` still shows in the UI, in `nakhoda list` and to `wait --children`.
+- `nakhoda send` from an agent to a Lead that works or is blocked is queued, and says so. It is delivered once, when that
+  turn ends, so it never answers a permission prompt. After an interrupt it waits for the next message or turn. With `--wait`
+  it is refused instead and nothing is sent: a queued message has no reply to wait for. `wait --children` does not count a
+  message that is still queued. The queue is in the daemon's memory: it is lost when the daemon stops, and dropped with a
+  `parent_notes_dropped` line in the log when the Lead is closed or its agent exits. After an `error` in a terminal it
+  waits until a later turn has ended; a new message is sent at once. Your own messages and those to other agents are not queued.
 - `nakhoda adopt --workspace <id|name>...` moves workspaces you already have open under a parent: the caller, or
   `--parent <target>`; from outside a workspace, the pinned Orchestrator. In the web UI right-click one: **Move under the
   Orchestrator** / **Release from the Orchestrator**. Their process, history, space and account stay, no turn starts, and
@@ -299,7 +308,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   | Turn started by | `done` note to the parent | `wait --children` |
   |---|---|---|
   | you, in the chat or the terminal | no | skips it |
-  | the parent, with `nakhoda send` | one | waits until that turn has ended |
+  | the parent, with `nakhoda send` | one (none from a Lead) | waits until that turn has ended |
   | another workspace, a schedule or a watch | no | skips it |
 
   After `send --wait` to a chat the parent has the reply already, so neither a `done` nor an error note follows. A turn

@@ -184,8 +184,8 @@ export class RequestSettler {
     for (const lead of leads) {
       if (await this.host.agentGone(lead)) continue;
       return (
-        `Pass this on to its Lead, ${workspaceLabel(lead)}, when that is done or idle: nakhoda send ${lead.id} "<feedback>". ` +
-        'While it works, keep this and send it on its note "status: done".'
+        `Pass this on to its Lead, ${workspaceLabel(lead)}: nakhoda send ${lead.id} "<feedback>". ` +
+        "While it works or is blocked, the message is queued and delivered when its turn ends."
       );
     }
     return `No Lead that can take a message is open for this request. If your role works through Leads, open one for it; else route this to the right job with: ${toJob}`;
