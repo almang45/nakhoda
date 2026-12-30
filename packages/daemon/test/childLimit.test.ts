@@ -110,6 +110,21 @@ describe("the child limit and closed requests", () => {
     expect(h().findWorkspace(job.workspaceId!)?.parentId).toBe(boss.id);
   });
 
+  it("gives a full Lead no place for a new session of another Lead's job", async () => {
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "2");
+    const [mine, other] = [await child(boss), await child(boss)];
+    vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
+    const { job, ws } = await jobUnder(other);
+    await rt.finish(ws, "built");
+    await vi.waitFor(() => expect(job.status).toBe("review"));
+    await child(mine);
+    job.status = "failed";
+    await h().startWaitingJob(job.id, true, mine.id);
+    expect(job.parentId).toBe(mine.id);
+    expect(job.workspaceId).not.toBe(ws.id);
+    expect(h().findWorkspace(job.workspaceId!)?.parentId).toBeNull();
+  });
+
   it("counts children again once their request is open again, and leaves them where they are", async () => {
     vi.stubEnv("NAKHODA_MAX_CHILDREN", "1");
     const r = request();
