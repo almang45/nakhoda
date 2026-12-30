@@ -24,6 +24,7 @@ export class SettleChangedError extends ValidationError {}
 
 /** One settle at work. It closes every workspace first and looks at the worktrees after that, so the order of closing does not matter. */
 export interface SettledClose {
+  requestId: string;
   /** Running workspaces the user agreed to stop. */
   stop: string[];
   /** Folders of agents that were stopped by this decision; they may still write there. */
@@ -229,7 +230,7 @@ export class RequestSettler {
   }
 
   private async closeAll(id: string, stop: string[]): Promise<{ closed: number; warnings: string[] }> {
-    const how: SettledClose = { stop, stopped: [], releases: [] };
+    const how: SettledClose = { requestId: id, stop, stopped: [], releases: [] };
     const warnings: string[] = [];
     const planned = this.closing(id);
     for (const root of this.roots(id)) {

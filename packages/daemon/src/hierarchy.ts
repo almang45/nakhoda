@@ -224,8 +224,8 @@ export interface HierarchyHost {
   touch(ws: Workspace): void;
 }
 
-/** What the chat shows of a note; `head` is how much of its text only repeats the other fields. */
-export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle" | "decision"> & { head: number };
+/** What the chat shows of a note; `head` is how much of its text only repeats the other fields, `jobId` is for the queue only. */
+export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle" | "decision"> & { head: number; jobId?: string };
 
 const REPORT_CARD: NoteCard = { kind: "report", head: 0 };
 
@@ -255,7 +255,7 @@ const senderPrefix = (fromName: string): string => `[from ${fromName}] `;
 /** Finds each note in the message they are delivered as: one per line block, each behind its sender. */
 function childNotes(queue: QueuedNote[]): ChildNote[] {
   let at = 0;
-  return queue.map(({ text, fromName, card: { head, ...card } }) => {
+  return queue.map(({ text, fromName, card: { head, jobId: _queueOnly, ...card } }) => {
     const start = at + senderPrefix(fromName).length;
     const end = start + text.length;
     at = end + 1;
@@ -621,12 +621,16 @@ export class AgentHierarchy {
     this.flushParent(to.id);
   }
 
-  /** Before `ws` leaves the state. */
-  passOnClosing(ws: Workspace): void {
+  /** Before `ws` leaves the state; the results of `settledJobs` are dropped with it. */
+  passOnClosing(ws: Workspace, settledJobs: ReadonlySet<string>): void {
     const queue = this.outbox.get(ws.id);
     if (!queue) return;
     this.outbox.delete(ws.id);
-    this.passOn(ws, queue, "removed");
+    const kept = queue.filter((n) => !settledJobs.has(n.card.jobId ?? ""));
+    if (kept.length < queue.length) {
+      logEvent("info", "hierarchy", "parent_notes_dropped", { parentId: ws.id, dropped: queue.length - kept.length, reason: "request settled" });
+    }
+    this.passOn(ws, kept, "removed");
   }
 
   /** Job results queued for a session that is gone; its other notes wait, as it may be resumed, and so do results that nobody else can get. */

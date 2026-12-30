@@ -2761,7 +2761,7 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
-    this.sendJobResult(ws, job, { kind, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
+    this.sendJobResult(ws, job, { kind, jobId: job.id, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
       logEvent("error", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, error: errorMessage(err) })
     );
   }
@@ -3137,15 +3137,14 @@ export class NakhodaHarness {
     }
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
-    // Before the tree changes: what a Lead still waits for goes to whoever it reports to, unless its request is settled.
-    if (!settled) {
-      this.hierarchy.passOnClosing(ws);
-      if (ws.parentId && this.isLead(ws)) {
-        // A job in review or failed can get another round.
-        const open = state.jobs.filter((j) => j.parentId === ws.id && j.status !== "done");
-        for (const j of open) j.parentId = ws.parentId;
-        if (open.length > 0) this.emitJobs();
-      }
+    // Before the tree changes: what a Lead still waits for goes to whoever it reports to, except for a request that is being settled.
+    const settledJobs = new Set(settled && state.jobs.filter((j) => j.requestId === settled.requestId).map((j) => j.id));
+    this.hierarchy.passOnClosing(ws, settledJobs);
+    if (ws.parentId && this.isLead(ws)) {
+      // A job in review or failed can get another round.
+      const open = state.jobs.filter((j) => j.parentId === ws.id && j.status !== "done" && !settledJobs.has(j.id));
+      for (const j of open) j.parentId = ws.parentId;
+      if (open.length > 0) this.emitJobs();
     }
     const pinned = this.orchestrator() === ws;
     const childIds = this.hierarchy.orphanChildren(ws.id);

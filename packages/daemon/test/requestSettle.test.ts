@@ -125,6 +125,45 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(work.job.parentId).toBe(boss.id);
   });
 
+  it.each(["cancel", "approve"])("%s passes on what its Lead holds for another request, and nothing of its own", async (decision) => {
+    const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: request.id, prompt: "go" });
+    boss.notifyParent = false;
+    if (decision === "approve") {
+      // It refuses a Lead that works; one that was interrupted holds its notes while it is idle.
+      finish(boss);
+      harness().hierarchy.holdNotesAfterInterrupt(boss.id);
+    }
+    const other = harness().requests.create({ title: "Other" }).id;
+    const own = await job("own", { parent: boss.id });
+    const queued = await job("queued", { parent: boss.id, request: other });
+    const running = await job("running", { parent: boss.id, request: other });
+    for (const { ws } of [own, queued, running]) ws.notifyParent = false;
+    // Else it is stopped together with the Lead.
+    running.ws.outliveParent = true;
+    finish(own.ws);
+    finish(queued.ws);
+    await vi.waitFor(() => expect(harness().hierarchy.waitingNotes(boss.id)).toBe(2));
+
+    expect((await settle(decision, decision === "cancel" ? [boss.id] : undefined)).status).toBe(200);
+    expect(harness().findWorkspace(boss.id)).toBeUndefined();
+    expect([own, queued, running].map((j) => j.job.parentId)).toEqual([boss.id, lead.id, lead.id]);
+    finish(running.ws);
+    const heard = () => lead.messages.flatMap((m) => m.notes ?? []).filter((n) => n.kind === "review" || n.decision);
+    const drain = () => {
+      if (harness().chat.isRunning(lead.id)) finish(lead);
+      harness().hierarchy.flushQueued();
+    };
+    await vi.waitFor(() => {
+      drain();
+      expect(heard()).toHaveLength(3);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    drain();
+    expect(heard().map((n) => n.jobTitle ?? "decision").sort()).toEqual(["decision", "queued", "running"]);
+    // Only the queue needs it.
+    expect(heard().every((n) => !("jobId" in n))).toBe(true);
+  });
+
   it("approve accepts reviewed jobs, closes their workspaces, and removes only worktrees without unsaved work", async () => {
     const clean = await job("clean");
     const pushed = await job("pushed");
