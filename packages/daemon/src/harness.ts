@@ -595,7 +595,7 @@ export class NakhodaHarness {
       workspaces: () => this.store.getState().workspaces,
       orchestratorId: () => this.orchestrator()?.id,
       isLead: (ws) => this.isLead(ws),
-      leadOf: (requestId, except) => this.reachableLead(requestId, except),
+      leadOf: (requestId) => this.reachableLead(requestId),
       isRunning: (ws) => this.isRunning(ws),
       approve: (jobId) => this.reviewJob(jobId, "approve"),
       close: (id, how) => this.removeWorkspace(id, how),
@@ -2707,22 +2707,18 @@ export class NakhodaHarness {
     return ws.jobId ? this.store.getState().jobs.find((j) => j.id === ws.jobId) : undefined;
   }
 
-  /** Undefined for a session the user opened, also when it was moved under a parent, and for its helpers without a role. */
+  /** Undefined, so not limited: a session the user opened or adopted, and its helpers without a role. */
   private routeKind(ws: Pick<Workspace, "id" | "templateSlug" | "crewId" | "jobId" | "parentId" | "adopted">): RouteKind | undefined {
     if (this.isOrchestrator(ws.id)) return "orchestrator";
+    if (ws.adopted) return undefined;
     const kind = ROLE_KINDS.get(this.roleSlug(ws) ?? "");
     if (kind && kind !== "other") return kind;
-    return ws.jobId || (ws.parentId && !ws.adopted && (ws.templateSlug || ws.crewId)) ? "crew" : undefined;
-  }
-
-  /** What the rule holds it to: nothing for an adopted session, though an adopted Lead still leads its request (`leadsOf`). */
-  private heldKind(ws: Parameters<NakhodaHarness["routeKind"]>[0]): RouteKind | undefined {
-    return ws.adopted && !this.isOrchestrator(ws.id) ? undefined : this.routeKind(ws);
+    return ws.jobId || (ws.parentId && (ws.templateSlug || ws.crewId)) ? "crew" : undefined;
   }
 
   private messageTarget(ws: Workspace): RouteTarget {
     const job = this.jobOf(ws);
-    return { kind: this.heldKind(ws), id: ws.id, requestId: job?.requestId ?? ws.requestId, parentId: job?.parentId ?? ws.parentId };
+    return { kind: this.routeKind(ws), id: ws.id, requestId: job?.requestId ?? ws.requestId, parentId: job?.parentId ?? ws.parentId };
   }
 
   /** An agent or a job that does not exist yet, in the request it would join; `plain` is what one without a role is. */
@@ -2736,10 +2732,10 @@ export class NakhodaHarness {
     return { ...this.startTarget({ crewId: job.crewId }, "crew"), requestId: job.requestId, parentId: job.parentId };
   }
 
-  /** The Leads of a request that are `open`: those opened for it, else those that made it or have work in it. */
+  /** The Leads of a request that are `open`, adopted ones too: those opened for it, else those that made it or have work in it. */
   private leadsOf({ requestId, parentId }: Pick<RouteTarget, "requestId" | "parentId">, open: (lead: Workspace) => boolean): Workspace[] {
     const { workspaces, jobs } = this.store.getState();
-    const leads = workspaces.filter((w) => this.routeKind(w) === "lead" && open(w));
+    const leads = workspaces.filter((w) => this.isLead(w) && !this.isOrchestrator(w.id) && open(w));
     const opened = leads.filter((w) => requestId && w.requestId === requestId);
     const maker = this.requests.find(requestId)?.orchestratorWorkspaceId;
     const handedOut = [...jobs, ...workspaces].filter((x) => x.requestId === requestId);
@@ -2749,8 +2745,8 @@ export class NakhodaHarness {
   }
 
   /** The Lead to pass the user's feedback to; a lost session counts only once tmux confirms it. */
-  private async reachableLead(requestId: string, except: Workspace): Promise<Workspace | undefined> {
-    const gone = new Set([except]);
+  private async reachableLead(requestId: string): Promise<Workspace | undefined> {
+    const gone = new Set<Workspace>();
     for (const w of this.store.getState().workspaces) if (this.isLead(w) && (!acceptsNotes(w) || (await this.agentGone(w)))) gone.add(w);
     return this.leadsOf({ requestId }, (w) => !gone.has(w))[0];
   }
@@ -2761,7 +2757,7 @@ export class NakhodaHarness {
    */
   private assertRoute(fromWorkspace: string | undefined, to: RouteTarget): void {
     const caller = this.callingAgent(fromWorkspace);
-    const kind = caller && this.heldKind(caller);
+    const kind = caller && this.routeKind(caller);
     if (!caller || !kind || !to.kind) return;
     // The two differ when the job could not open under who gave it, for example at the child limit.
     if (to.id !== undefined && (to.id === caller.parentId || to.id === this.jobOf(caller)?.parentId)) return;
@@ -2777,7 +2773,11 @@ export class NakhodaHarness {
   private routeRefusal(caller: Workspace, kind: RouteKind, to: RouteTarget, lead: Workspace | undefined): string {
     if (kind === "orchestrator") {
       const rule = "The Orchestrator starts and messages only Leads and the personal assistant.";
-      if (lead) return `${rule} Give this to the request's Lead, ${workspaceLabel(lead)}: ${messageCommand(lead)}.`;
+      if (lead) {
+        const job = this.jobOf(lead);
+        const own = job && this.requests.ownerOf(job);
+        return `${rule} Give this to the request's Lead, ${workspaceLabel(lead)}: ${messageCommand(lead, own && own.id === to.requestId ? job : undefined)}.`;
+      }
       const request = this.requests.find(to.requestId);
       const usable = request && !request.synthetic && isOpenRequest(request);
       const first = usable ? "" : 'nakhoda request new "<title>", then ';
@@ -4177,7 +4177,7 @@ export class NakhodaHarness {
   ): Promise<string> {
     const member = ws.crewId ? this.store.getState().crew.find((c) => c.id === ws.crewId) : undefined;
     const slug = this.roleSlug(ws);
-    const held = this.heldKind(ws);
+    const held = this.routeKind(ws);
     const limits = held === "crew" || held === "assistant" ? held : undefined;
     const optional = async <T>(what: string, read: () => Promise<T>, fallback: T): Promise<T> => {
       try {

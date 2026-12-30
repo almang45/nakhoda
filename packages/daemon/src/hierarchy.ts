@@ -4,6 +4,7 @@ import type {
   ChildWaitEntry,
   ChildWaitMode,
   ChildWaitResult,
+  CrewJob,
   ReportResult,
   ServerEvent,
   Workspace,
@@ -36,9 +37,9 @@ export function acceptsNotes(parent: Workspace): boolean {
   return adapterFor(parent.engine).agent && !parent.agentExited;
 }
 
-/** How to pass a message to a Lead: one that runs a job answers with that job's result. */
-export function messageCommand(lead: Pick<Workspace, "id" | "jobId">): string {
-  return lead.jobId ? `nakhoda job send-back ${lead.jobId} "<message>"` : `nakhoda send ${lead.id} "<message>"`;
+/** How to pass a message about a request to its Lead; `job` is the Lead's own, when it belongs to that request. */
+export function messageCommand(lead: Workspace, job: CrewJob | undefined): string {
+  return job ? `nakhoda job send-back ${job.id} "<message>"` : `nakhoda send ${lead.id} "<message>"`;
 }
 
 /** Not when only the screen or a listing says so: that is also how a turn that was stopped with Esc looks. */

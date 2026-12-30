@@ -125,6 +125,13 @@ describe("the pinned Orchestrator", () => {
     await refused(() => agents.sendBack(boss, job.id), 'nakhoda request new "<title>", then nakhoda new --template lead', "--request <request-id>");
   });
 
+  it("stays limited when it was adopted earlier", async () => {
+    // Its parent closed, which leaves the mark.
+    boss.adopted = true;
+    const id = request("A");
+    await refused(() => agents.add(boss, coder.id, id), "Open a Lead");
+  });
+
   it("cannot hide behind another parent or none", async () => {
     await refused(() => h().addJob({ title: "N", instructions: "", crewId: coder.id, fromWorkspace: boss.id }), "Open a Lead");
     await refused(() => open({ creator: boss.id, templateSlug: "implementer" }), "Open a Lead");
@@ -241,6 +248,20 @@ describe("a Lead", () => {
     await rt.finish(boss, "noted");
     await h().settler.sendBack(id, "Rename it");
     expect(rt.turnsOf(boss).at(-1)?.prompt).toContain(contact);
+  });
+
+  it("on a job of one request is named by its workspace for another request it has work in", async () => {
+    const own = await agents.add(boss, (await member("Lea", "lead")).id, request("A"));
+    const l = byId(own.workspaceId);
+    const later = request("Later");
+    await agents.add(l, coder.id, later);
+    const contact = `nakhoda send ${l.id} "<message>"`;
+    const other = await member("Other");
+    await refused(() => agents.add(boss, other.id, later), contact);
+    await h().settler.sendBack(later, "Rename it");
+    const hint = rt.turnsOf(boss).at(-1)?.prompt;
+    expect(hint).toContain(contact);
+    expect(hint).toContain('on its note "status: done"');
   });
 
   it("that only has work in a later request gets the user's feedback on it", async () => {
