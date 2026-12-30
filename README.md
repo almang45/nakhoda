@@ -291,7 +291,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   explicitly and `--no-parent` opts out. [Not every agent may](#the-orchestrator): crew members start none. Trees are capped at `NAKHODA_MAX_TREE_DEPTH` levels (default 4, root
   included) and `NAKHODA_MAX_CHILDREN` children per parent (default 10). A child whose request is done or
   cancelled counts only while something runs in it. That also goes for a Lead that was given a later request: the one it was
-  opened for decides.
+  opened for decides. Finished sessions stay open and use memory until you close them, for example on the Requests page.
 - When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed,
   agent exited to its shell, or tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
   to a chat parent that is mid-turn are queued and delivered together when its turn ends. After a parent is

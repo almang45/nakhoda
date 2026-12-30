@@ -548,8 +548,7 @@ export class NakhodaHarness {
       },
       isLead: (ws) => this.leadsRequest(ws),
       isFinished: (ws) => {
-        const job = this.store.getState().jobs.find((j) => j.id === ws.jobId);
-        const request = this.requests.ownerOf({ requestId: job?.requestId ?? ws.requestId });
+        const request = this.requests.ownerOf(ws);
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
       },
       deliver: async (parentId, text, fromName, notes) => {

@@ -377,10 +377,11 @@ export class AgentHierarchy {
   resolveParent(ref: string, { replaces, adopted }: { replaces?: string; adopted?: boolean } = {}): Workspace {
     const parent = this.liveParent(ref);
     this.assertDepth(parent, 1);
-    if (adopted) return parent;
+    // A replacement adds no child, also when the one it replaces is finished and does not count.
+    if (adopted || (replaces && this.byId(replaces)?.parentId === parent.id)) return parent;
     const maxChildren = maxChildrenPerParent();
     // Those the user opened and moved here are not the parent's own fan-out.
-    if (childrenOf(parent.id, this.host.workspaces()).filter((c) => c.id !== replaces && !c.adopted && !this.host.isFinished(c)).length >= maxChildren) {
+    if (childrenOf(parent.id, this.host.workspaces()).filter((c) => !c.adopted && !this.host.isFinished(c)).length >= maxChildren) {
       throw new HierarchyError(`${parent.name} already has ${maxChildren} children (max, NAKHODA_MAX_CHILDREN)`);
     }
     return parent;
