@@ -85,7 +85,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, sliceCodePoints, type NoteCard } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, sliceCodePoints, type ChildRole, type NoteCard } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
 import { type LaunchPart, adapterFor } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
@@ -345,6 +345,21 @@ function shortTitle(raw: string): string {
   return `${chars.slice(0, space > 0 ? space : JOB_NAME_TITLE_CHARS).join("").trimEnd()}…`;
 }
 
+/** Claude Code runs these only at the start of a message, so nothing may come before them. */
+const COMMAND_LINE = /^\s*[/!#]/;
+
+const MAX_NOTES_ALONG = 20;
+/** tmux refuses a command over ~16 KiB, so a longer message goes without the notes: they must not make it fail. */
+const MAX_TEXT_WITH_NOTES = 8 * 1024;
+
+/** The status notes that started no turn and go along with `text`. */
+const untoldNotes = (ws: Workspace, text: string): ChatMessage[] =>
+  COMMAND_LINE.test(text) ? [] : ws.messages.filter((m) => m.quiet === "untold").slice(0, MAX_NOTES_ALONG);
+const withNotes = (notes: ChatMessage[], text: string): string => [...notes.map((n) => n.content), text].join("\n");
+const markTold = (notes: ChatMessage[]): void => {
+  for (const n of notes) n.quiet = "told";
+};
+
 const isFinished = (job: CrewJob): boolean => job.status === "done" || job.status === "failed";
 
 const NO_WORKSPACE = "Job has no workspace to send feedback to; start it again instead";
@@ -549,6 +564,16 @@ export class NakhodaHarness {
         return job?.archivedAt !== undefined || this.settler.closes(ws.id);
       },
       isLead: (ws) => this.leadsRequest(ws),
+      jobRound: (ws) => {
+        const job = this.jobOf(ws);
+        if (!job) return undefined;
+        if (this.runningJob(ws)) return this.turnEnds.has(ws.id) ? "ending" : "open";
+        return job.status === "failed" ? "failed" : "reported";
+      },
+      record: (parent, text, notes) => {
+        this.appendMessage(parent, { id: crypto.randomUUID(), role: "system", content: text, notes, quiet: "untold", timestamp: Date.now() });
+        this.touch(parent);
+      },
       isFinished: (ws) => {
         const request = this.requests.ownerOf(ws);
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
@@ -2518,12 +2543,14 @@ export class NakhodaHarness {
       return { workspace: ws };
     }
 
+    const untold = untoldNotes(ws, formatted);
+    const prompt = withNotes(untold, formatted);
     // Without a system prompt, and with no session between turns, every turn carries the context.
     const turnPrompt = launchOf(ws.engine).context === "prompt"
-      ? prependContext(systemPrompt, formatted)
+      ? prependContext(systemPrompt, prompt)
       : changedFile
-        ? `${contextChangedPointer(changedFile)}\n\n${formatted}`
-        : formatted;
+        ? `${contextChangedPointer(changedFile)}\n\n${prompt}`
+        : prompt;
 
     // Set after everything above that can throw, so a refused send leaves the chat's known context alone.
     // A frozen chat's latest advances only once a turn completes, so a failed turn's pointer is sent again.
@@ -2616,6 +2643,7 @@ export class NakhodaHarness {
           },
         }
       );
+      markTold(untold);
       this.hierarchy.noteSender(ws, opts?.fromWorkspace, opts?.wait);
       this.hierarchy.noteAccepted(ws, sender);
     });
@@ -2722,6 +2750,10 @@ export class NakhodaHarness {
   /** A crew member with the lead role that runs a job is a job to its parent. */
   private leadsRequest(ws: Pick<Workspace, "templateSlug" | "crewId" | "jobId">): boolean {
     return !ws.jobId && this.isLead(ws);
+  }
+
+  private childRole(ws: Pick<Workspace, "templateSlug" | "crewId" | "jobId">): ChildRole {
+    return { lead: this.leadsRequest(ws), job: ws.jobId !== undefined && !this.isLead(ws) };
   }
 
   /** The agent that makes a call. In a workspace that runs none, the user typed it. */
@@ -2940,6 +2972,7 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
+    if (ws) this.hierarchy.roundReported(ws.id);
     this.sendJobResult(ws, job, { kind, jobId: job.id, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
       logEvent("error", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, error: errorMessage(err) })
     );
@@ -2955,8 +2988,10 @@ export class NakhodaHarness {
       const { id } = receiver;
       const message = first && first !== receiver && this.isLead(first) ? passedOn(text, card.head, this.unreached(first)) : text;
       try {
-        // A job lost while it was being launched has no workspace to report from.
-        await (ws ? this.hierarchy.report(ws.id, message, id, card) : this.hierarchy.tell(id, message, job.title, card));
+        // A job lost while it was being launched has no workspace to report from, and one closed meanwhile is gone.
+        await (ws && this.findWorkspace(ws.id) === ws
+          ? this.hierarchy.report(ws.id, message, id, card)
+          : this.hierarchy.tell(id, message, ws?.name ?? job.title, { ...card, workspaceId: ws?.id }));
         return;
       } catch (err) {
         logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: id, error: errorMessage(err) });
@@ -3243,15 +3278,15 @@ export class NakhodaHarness {
     );
   }
 
-  /** Kills ws and its descendants (except --outlive-parent children, which become roots). */
-  async removeWorkspace(idOrName: string, settled?: SettledClose): Promise<WorkspaceRemovalResult> {
+  /** Kills ws and its descendants (except --outlive-parent children, which become roots). `from` is the workspace that asks for it. */
+  async removeWorkspace(idOrName: string, settled?: SettledClose, from?: string): Promise<WorkspaceRemovalResult> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) return { ok: true };
     const warnings: string[] = [];
     await this.hierarchy.removeTree(ws, async (w) => {
       const warning = await this.removeSingleWorkspace(w, settled);
       if (warning) warnings.push(w.id === ws.id ? warning : `${workspaceLabel(w)}: ${warning}`);
-    });
+    }, this.callingAgent(from)?.id);
     const record = this.store.getState().closed.find((c) => c.id === ws.id);
     return {
       ok: true,
@@ -3285,9 +3320,9 @@ export class NakhodaHarness {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
     } else {
-      this.chat.interrupt(ws.id);
-      // Now, while the request is being settled; its process may end later.
-      if (settled) this.failJob(ws, INTERRUPTED);
+      const stopped = this.chat.interrupt(ws.id);
+      // Now: its process may end only after the workspace is gone, or after the request was settled.
+      if (settled || stopped) this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
@@ -4108,12 +4143,13 @@ export class NakhodaHarness {
    * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
    */
   private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
-    if (!this.sessionBriefs.has(id) && !this.findWorkspace(id)?.parentUntold) return this.tmux.sendText(sessionName, text, true);
+    const target = this.findWorkspace(id);
+    if (!this.sessionBriefs.has(id) && !target?.parentUntold && !target?.messages.some((m) => m.quiet === "untold")) return this.tmux.sendText(sessionName, text, true);
     return serialized(`send:${id}`, async () => {
       const known = this.sessionBriefs.get(id);
       // The pointer waits for the next plain message: Claude Code runs /, ! and # only at the start of a line, and in
       // front of a dialog's answer it could make Enter confirm another option.
-      const plain = !answersDialog && !/^\s*[/!#]/.test(text);
+      const plain = !answersDialog && !COMMAND_LINE.test(text);
       let changed = plain ? await this.changedSessionBrief(id, known) : undefined;
       // A dialog may have opened while the brief was read.
       const ws = this.findWorkspace(id);
@@ -4121,8 +4157,10 @@ export class NakhodaHarness {
       if (blocked) changed = undefined;
       // Its parent may have closed or been unpinned since.
       const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
-      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.leadsRequest(ws))} ` : ""}`;
-      const sent = await this.tmux.sendText(sessionName, lead + text, true);
+      const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.childRole(ws))} ` : ""}`;
+      const notes = plain && !blocked && ws && text.length <= MAX_TEXT_WITH_NOTES ? untoldNotes(ws, text) : [];
+      const sent = await this.tmux.sendText(sessionName, withNotes(notes, lead + text), true);
+      if (sent !== false) markTold(notes);
       if (untold && sent !== false) ws.parentUntold = undefined;
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
       if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);
@@ -4229,7 +4267,7 @@ export class NakhodaHarness {
       template,
       crew: member ?? null,
       crewMemory,
-      hierarchyNote: hierarchyPromptNote(ws, this.leadsRequest(ws), limits),
+      hierarchyNote: hierarchyPromptNote(ws, this.childRole(ws), limits),
       startsAgents: !limits,
       request: this.requests.find(ws.requestId),
       spaces: slug === ORCHESTRATOR_SLUG || this.isOrchestrator(ws.id) ? this.spaces.list() : undefined,

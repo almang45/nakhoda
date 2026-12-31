@@ -1,0 +1,253 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CrewJob, Workspace, WorkspaceStatus } from "@nakhoda/shared";
+import { JobRuntime } from "./jobRuntime.js";
+
+vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
+  TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
+}));
+vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
+  ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
+}));
+vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
+
+const { NakhodaHarness } = await import("../src/harness.js");
+const { NOTE_DEBOUNCE_MS } = await import("../src/hierarchy.js");
+
+type Harness = InstanceType<typeof NakhodaHarness>;
+
+/** The faked timers run on while files are read for real. */
+async function until(done: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 2000 && !done(); i++) {
+    await vi.advanceTimersByTimeAsync(5);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  expect(done(), what).toBe(true);
+}
+/** No delivery to a parent is under way. */
+const delivered = (h: Harness) => until(() => (h.hierarchy as unknown as { flushing: Set<string> }).flushing.size === 0, "delivered");
+
+const matrix = (["chat", "tmux"] as const).flatMap((kidOn) => (["chat", "tmux"] as const).map((bossOn) => [kidOn, bossOn] as const));
+
+describe.each(matrix)("a child on %s under a parent on %s", (kidOn, bossOn) => {
+  let rt: JobRuntime;
+  let boss: Workspace;
+
+  const harness = () => rt.harness;
+  /** Every message that started a turn of the parent. */
+  const turns = (): string[] =>
+    bossOn === "chat"
+      ? rt.turnsOf(boss).map((t) => t.prompt)
+      : vi.mocked(harness().tmux.sendText).mock.calls.filter(([ref]) => ref === boss.externalRef).map(([, text]) => text);
+  const setStatus = (ws: Workspace, status: WorkspaceStatus, activity = ""): void => {
+    ws.status = status;
+    ws.activity = activity;
+    harness().emit({ type: "workspace_updated", workspace: ws });
+  };
+  /** Lets every note come due, and ends the parent's turns so that none stays queued. */
+  const settle = async (): Promise<void> => {
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS);
+      await delivered(harness());
+      if (harness().chat.isRunning(boss.id)) rt.turnsOf(boss).at(-1)!.cb.onComplete("ok");
+      setStatus(boss, "done");
+      await delivered(harness());
+    }
+  };
+  const quiet = (): string[] => boss.messages.filter((m) => m.quiet).map((m) => m.content);
+  const addJob = async (): Promise<{ job: CrewJob; kid: Workspace }> => {
+    const job = await harness().addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: rt.dir, parent: boss.id });
+    return { job, kid: harness().findWorkspace(job.workspaceId!)! };
+  };
+  const finish = async (job: CrewJob, kid: Workspace): Promise<void> => {
+    await rt.finish(kid, "all good");
+    await until(() => job.status === "review", "job review");
+  };
+  const child = () => harness().createWorkspace({ engine: "claude", backend: kidOn, name: "kid", cwd: rt.dir, parent: boss.id });
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    rt = await JobRuntime.start(NakhodaHarness, kidOn);
+    boss = await harness().createWorkspace({ engine: "claude", backend: bossOn, name: "boss", cwd: rt.dir });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rt.close();
+  });
+
+  it("starts one turn for a finished round, also when done comes late and twice", async () => {
+    const { job, kid } = await addJob();
+    await finish(job, kid);
+    await settle();
+    setStatus(kid, "working");
+    setStatus(kid, "done", "Turn finished");
+    await settle();
+    setStatus(kid, "idle");
+    setStatus(kid, "done", "Ready");
+    await settle();
+    expect(turns()).toEqual([expect.stringContaining("Job ready for review: T")]);
+    expect(quiet()).toEqual([]);
+  });
+
+  it("starts one turn for a failed round", async () => {
+    const { job, kid } = await addJob();
+    if (kidOn === "chat") {
+      const { cb } = rt.turnsOf(kid).at(-1)!;
+      cb.onUpdateWorkspace({ status: "error", activity: "Exited (1)" });
+      cb.onError("boom");
+    } else await rt.hook(kid, "StopFailure", { error: "server_error", last_assistant_message: "boom" });
+    await until(() => job.status === "failed", "job failed");
+    await settle();
+    expect(turns()).toEqual([expect.stringContaining("Job failed: T")]);
+    // Not about that round: the next error is news.
+    setStatus(kid, "working");
+    setStatus(kid, "error", "again");
+    await settle();
+    expect(turns()).toHaveLength(2);
+  });
+
+  it("still wakes the parent for a blocked child, a report and an exit after the round", async () => {
+    const { job, kid } = await addJob();
+    setStatus(kid, "blocked", "permission");
+    await settle();
+    await harness().hierarchy.report(kid.id, "which branch?");
+    await settle();
+    setStatus(kid, "working");
+    await finish(job, kid);
+    await settle();
+    harness().hierarchy.agentExited(kid);
+    await settle();
+    expect(turns()).toEqual(["status: blocked · permission", "which branch?", "Job ready for review: T", "status: exited · agent exited"].map((t) => expect.stringContaining(t)));
+  });
+
+  it("tells of a job once when the parent kills it while it runs, and passes on what it reported", async () => {
+    const { job, kid } = await addJob();
+    setStatus(boss, "working");
+    await harness().hierarchy.report(kid.id, "half way");
+    await harness().removeWorkspace(kid.id, undefined, boss.id);
+    expect(job.status).toBe("failed");
+    await settle();
+    const text = turns().join("\n");
+    expect(text).toContain("half way");
+    expect(text.match(/Job failed: T/g)).toHaveLength(1);
+    expect(quiet()).toEqual([expect.stringMatching(/^\[from .*\] status: exited · killed$/)]);
+  });
+
+  it("shows the exit of a child that the parent closed without a turn, and hands it over once", async () => {
+    const kid = await child();
+    await harness().removeWorkspace(kid.id, undefined, boss.id);
+    await settle();
+    expect(turns()).toEqual([]);
+    const line = "[from kid] status: exited · killed";
+    expect(boss.messages).toMatchObject([{ role: "system", content: line, quiet: "untold", notes: [{ kind: "exited", from: "kid", workspaceId: kid.id }] }]);
+    // Claude runs a command only at the start of a message, so the line waits.
+    await harness().sendMessage(boss.id, "/compact");
+    await settle();
+    await harness().sendMessage(boss.id, "go on");
+    await settle();
+    await harness().sendMessage(boss.id, "and on");
+    expect(turns()).toEqual(["/compact", `${line}\ngo on`, "and on"]);
+    expect(boss.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["/compact", "go on", "and on"]);
+  });
+
+  it("wakes the parent when somebody else closes a child without a job, and when its turn is done", async () => {
+    const kid = await child();
+    await harness().sendMessage(kid.id, "go", { fromWorkspace: boss.id });
+    setStatus(kid, "done", "Ready");
+    await settle();
+    await harness().removeWorkspace(kid.id);
+    await settle();
+    expect(turns()).toEqual(["status: done · Ready", "status: exited · killed"].map((t) => expect.stringContaining(t)));
+  });
+});
+
+describe("a status line without a turn", () => {
+  let rt: JobRuntime;
+  let boss: Workspace;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    rt = await JobRuntime.start(NakhodaHarness, "tmux");
+    boss = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss", cwd: rt.dir });
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rt.close();
+  });
+
+  const typed = () => vi.mocked(rt.harness.tmux.sendText).mock.calls.filter(([ref]) => ref === boss.externalRef).map(([, text]) => text);
+  const closeKid = async (): Promise<string> => {
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: rt.dir, parent: boss.id });
+    await rt.harness.removeWorkspace(kid.id, undefined, boss.id);
+    return "[from kid] status: exited · killed";
+  };
+  const addJob = async (): Promise<{ job: CrewJob; kid: Workspace }> => {
+    const job = await rt.harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: rt.dir, parent: boss.id });
+    return { job, kid: rt.harness.findWorkspace(job.workspaceId!)! };
+  };
+
+  it("waits while a result is still being read, which takes longer than the debounce", async () => {
+    const { job, kid } = await addJob();
+    await rt.say(kid, "an earlier call");
+    await rt.hook(kid, "Stop", { last_assistant_message: "the result" });
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS);
+    expect(job.status).toBe("in_progress");
+    expect([...typed(), ...boss.messages]).toEqual([]);
+    await until(() => job.status === "review", "job review");
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
+    expect(typed()).toEqual([expect.stringContaining("Job ready for review: T")]);
+    expect(boss.messages.filter((m) => m.quiet)).toEqual([]);
+  });
+
+  it("is all there is when a terminal only looks done and the job still runs", async () => {
+    const { job, kid } = await addJob();
+    rt.harness.agentStatus.transition(kid, { status: "done", activity: "Ready" }, { kind: "screen", detail: "quiet", at: 0 } as never);
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 4);
+    expect(job.status).toBe("in_progress");
+    expect(typed()).toEqual([]);
+    expect(boss.messages).toMatchObject([{ quiet: "untold", notes: [{ kind: "done" }] }]);
+  });
+
+  it("is kept over a restart of the daemon", async () => {
+    const line = await closeKid();
+    await rt.harness.store.flush();
+    rt.harness.stop();
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.store.init();
+    try {
+      await next.sendMessage(boss.id, "hi");
+      expect(vi.mocked(next.tmux.sendText).mock.calls.at(-1)?.[1]).toBe(`${line}\nhi`);
+    } finally {
+      next.stop();
+      await next.store.flush();
+    }
+  });
+
+  it("stays for the next message when one does not get there, answers a dialog, or is very long", async () => {
+    const line = await closeKid();
+    vi.mocked(rt.harness.tmux.sendText).mockRejectedValueOnce(new Error("no server"));
+    await expect(rt.harness.sendMessage(boss.id, "a")).rejects.toThrow("no server");
+    boss.status = "blocked";
+    await rt.harness.sendMessage(boss.id, "1");
+    const long = "x".repeat(9000);
+    await rt.harness.sendMessage(boss.id, long);
+    await rt.harness.sendMessage(boss.id, "b");
+    expect(typed()).toEqual([`${line}\na`, "1", long, `${line}\nb`]);
+  });
+
+  it("tells a child on a job that its reply is sent for it, but no other child and no Lead", async () => {
+    const byItself = "your final reply goes to your parent by itself";
+    const { kid } = await addJob();
+    expect(await rt.harness.buildAgentContext(kid)).toContain(byItself);
+    const free = await rt.harness.createWorkspace({ engine: "claude", name: "free", cwd: rt.dir, parent: boss.id });
+    const lead = { ...kid, templateSlug: "lead", crewId: undefined };
+    for (const ws of [free, lead]) {
+      const context = await rt.harness.buildAgentContext(ws);
+      expect(context).not.toContain(byItself);
+      expect(context).toContain("send progress and results to your parent with `nakhoda report <message>`");
+    }
+  });
+});

@@ -191,6 +191,7 @@ nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew m
 - Every code block an agent writes has a **Copy** button for its exact text, also on plain http.
 - Every chat shows the local time of its messages and a line between days; the full date is in the tooltip.
 - Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
+- A status that needs no action (see [Agent trees](#agent-trees)) is one small line in the parent's chat and starts no turn. Claude gets it together with its next message.
 
 ### Requests and job rounds
 
@@ -306,6 +307,15 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
   notes; `nakhoda report` is always delivered. A `shell` parent never receives notes (they would run as commands):
   automatic notes are skipped and `nakhoda report` to it fails; `wait --children` still works.
+- A child on a **job** sends no `done` note: "Job ready for review" or "Job failed" is the one message about a round, and starts one
+  turn of the parent. The daemon sends the child's final reply with it, so the child is told to use `nakhoda report` for questions and
+  blockers only. A later turn there, after the job is in review, is not noted either: give more work with `nakhoda job send-back`.
+  A Lead still reports its results itself.
+- These notes start no turn: `exited` when the parent closed the child itself with `nakhoda kill`, when its job failed (that message wakes it)
+  or when a job's workspace is closed, and `done` when a job's terminal looks finished but its result is not known. The parent gets them with its next
+  message that is sent through Nakhoda (not with one that starts with `/`, `!` or `#`, and in a terminal not with one that
+  answers a prompt or is over 8 KB). They are stored with the parent's messages, so they survive a restart of the daemon. Notes, reports and job results that are
+  queued for a busy parent do not: they are in memory only. The result itself stays with the job, on the Requests page and in `nakhoda request show <id> --json`.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,
   so its `done` is not noted, also when you moved it under its parent. Reports, blocked, error and exit are, and `done`
   still shows in the UI, in `nakhoda list` and to `wait --children`. While it works or is blocked it refuses

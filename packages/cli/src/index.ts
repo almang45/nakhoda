@@ -349,7 +349,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "kill") {
-    await runKill(argv, callSocket, console);
+    await runKill(argv, fromWorkspace, callSocket, console);
     return;
   }
 

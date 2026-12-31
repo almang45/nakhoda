@@ -64,6 +64,8 @@ export interface ChatMessage {
   commandAnswer?: true;
   /** The notes from children that `content` is made of. Only the daemon sets them, so text that looks like a note has none. */
   notes?: ChildNote[];
+  /** A status note that started no turn. "untold" until the agent gets it, with its next message. */
+  quiet?: "untold" | "told";
   /** A tool call after which the user was asked for an approval, an answer or a plan review. */
   asked?: true;
 }

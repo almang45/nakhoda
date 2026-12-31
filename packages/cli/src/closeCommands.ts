@@ -6,11 +6,11 @@ const REOPEN_USAGE = "Usage: nakhoda reopen <id|name> [--unchecked]";
 const KILL_USAGE = "Usage: nakhoda kill <target> [--force]";
 
 /** `nakhoda kill`; the daemon refuses the pinned Orchestrator unless --force is given. */
-export async function runKill(argv: readonly string[], call: SocketCall, io: CommandIo): Promise<void> {
+export async function runKill(argv: readonly string[], fromWorkspace: string | undefined, call: SocketCall, io: CommandIo): Promise<void> {
   const args = argv.slice(1);
   const [target, ...rest] = args.filter((a) => a !== "--force");
   if (!target || rest.length > 0 || target.startsWith("-")) throw new Error(KILL_USAGE);
-  const res = (await call("kill", { target, force: args.includes("--force") })) as WorkspaceRemovalResult;
+  const res = (await call("kill", { target, force: args.includes("--force"), fromWorkspace })) as WorkspaceRemovalResult;
   io.log(`Removed ${target}`);
   if (res.reopenable) io.log(`Reopen it with: nakhoda reopen ${target}`);
   reportRemoval(res, io);

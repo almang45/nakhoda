@@ -272,6 +272,15 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
       );
     }
 
+    if (m.quiet) {
+      return (
+        <div className="flex items-center gap-2 text-[11px] text-slate-500">
+          <span className="min-w-0 truncate" title={m.content}>{m.content}</span>
+          <MessageTime at={m.timestamp} />
+        </div>
+      );
+    }
+
     if (orchestrator && m.notes) {
       return m.notes.map((n) => {
         const child = workspaces.find((w) => w.id === n.workspaceId);

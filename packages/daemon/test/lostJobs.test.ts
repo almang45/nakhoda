@@ -324,9 +324,9 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
   });
 
   it.each([
-    ["under a running daemon", ["status: exited · session ended"]],
-    ["with the daemon", []],
-  ])("tells the parent once that the job failed when its session died %s", async (when, exit) => {
+    ["under a running daemon"],
+    ["with the daemon"],
+  ])("tells the parent once that the job failed when its session died %s", async (when) => {
     const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
     const { ws } = await start({ parent: boss.id });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -344,6 +344,6 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
       await sync();
     }
     await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
-    expect(sent).toEqual([expect.stringMatching(/^Job failed: T/), ...exit]);
+    expect(sent).toEqual([expect.stringMatching(/^Job failed: T/)]);
   });
 });

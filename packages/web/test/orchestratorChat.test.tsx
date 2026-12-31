@@ -142,6 +142,18 @@ describe("notes from children", () => {
     expect(screen.getByLabelText("Your decision: user").textContent).toContain("keep **this**");
   });
 
+  it.each([true, false])("shows a status note that started no turn as one small line (Orchestrator: %s)", (orchestrator) => {
+    const line = "[from kid] status: exited · killed";
+    const tool = { role: "tool" as const, content: "", toolName: "Bash", toolInput: "ls" };
+    const quiet = { role: "system" as const, content: line, quiet: "untold" as const, notes: [{ kind: "exited" as const, from: "kid", start: 28, end: line.length }] };
+    const { container } = render(<ChatPane workspace={chat([tool, quiet], { status: "working" })} orchestrator={orchestrator} />);
+    expect(screen.getByText(line).className).toContain("truncate");
+    expect(container.querySelector(".bg-rose-500\\/10")).toBeNull();
+    expect(screen.queryByLabelText("Exited: kid")).toBeNull();
+    // It is not part of the turn, whose last call still runs.
+    expect(screen.getAllByLabelText("Running")).toHaveLength(1);
+  });
+
   it("shows the sender beside the job title only when they differ", () => {
     render(<ChatPane workspace={noteChat({ kind: "failed", from: "Ship", jobTitle: "Ship" }, "lost")} orchestrator />);
     expect(screen.getAllByText("Ship")).toHaveLength(1);
