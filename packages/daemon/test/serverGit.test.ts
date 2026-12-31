@@ -229,6 +229,10 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect((killed.data as { warning?: string }).warning).toMatch(/Kept worktree/);
 
     const crew = server.harness.store.getState().crew[0];
+    const boss = await server.harness.createWorkspace({ backend: "chat", templateSlug: "orchestrator", cwd: repo });
+    const before = server.harness.store.getState().jobs.length;
+    expect((await sock("job.add", { title: "No", instructions: "x", crewId: crew.id, cwd: repo, fromWorkspace: boss.id })).error).toMatch(/Open a Lead/);
+    expect(server.harness.store.getState().jobs).toHaveLength(before);
     const job = await sock("job.add", { title: "Sock job", instructions: "x", crewId: crew.id, cwd: repo, worktree: true });
     expect((job.data as CrewJob).worktree).toBe(true);
 

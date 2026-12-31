@@ -4,6 +4,7 @@ import type {
   ChildWaitEntry,
   ChildWaitMode,
   ChildWaitResult,
+  CrewJob,
   ReportResult,
   ServerEvent,
   Workspace,
@@ -34,6 +35,11 @@ const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked
 /** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
 export function acceptsNotes(parent: Workspace): boolean {
   return adapterFor(parent.engine).agent && !parent.agentExited;
+}
+
+/** How to pass a message about a request to its Lead; `job` is the Lead's own, when it belongs to that request. */
+export function messageCommand(lead: Workspace, job: CrewJob | undefined): string {
+  return job ? `nakhoda job send-back ${job.id} "<message>"` : `nakhoda send ${lead.id} "<message>"`;
 }
 
 /** Not when only the screen or a listing says so: that is also how a turn that was stopped with Esc looks. */
@@ -211,7 +217,12 @@ function parentNote(ws: Pick<Workspace, "adopted">, lead: boolean): string {
 export const parentPointer = (ws: Pick<Workspace, "adopted">, lead: boolean): string => `[nakhoda] ${parentNote(ws, lead)}`;
 
 /** Short note appended to every agent's system prompt so agents know the tree commands exist. */
-export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean): string {
+export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean, limitedAs?: "crew" | "assistant"): string {
+  if (limitedAs) {
+    const contact = limitedAs === "assistant" ? "the pinned Orchestrator" : "your parent, or who gave you your job";
+    const limits = `You start no agents or jobs, and message only ${contact}. Nakhoda refuses the rest and names the right contact.`;
+    return ws.parentId ? `${limits} ${parentNote(ws, lead)}` : limits;
+  }
   const base =
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +

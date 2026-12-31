@@ -385,6 +385,7 @@ describe("a crew member as the Orchestrator", () => {
 
     it("a round asked for by the old one reports to the new one when it was still starting", async () => {
       const old = await lead();
+      harness.store.getState().crew.find((c) => c.id === "crew-concierge")!.templateSlug = "personal-assistant";
       const { id: requestId } = harness.requests.create({ title: "R", fromWorkspace: old.id });
       const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, request: requestId });
       const ws = harness.findWorkspace(job.workspaceId!)!;

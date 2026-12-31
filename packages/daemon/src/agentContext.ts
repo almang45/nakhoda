@@ -18,6 +18,8 @@ export interface AgentContextInput {
   template?: Pick<RoleTemplate, "name" | "body" | "skills"> | null;
   crew?: Pick<CrewMember, "name" | "role" | "personality" | "skills"> | null;
   crewMemory?: string;
+  /** False for one that Nakhoda lets start no agents or jobs; `hierarchyNote` says whom it may message. */
+  startsAgents?: boolean;
   /** Sub-agent instructions (`nakhoda report`, `wait --children`) from the agent hierarchy. */
   hierarchyNote?: string;
   /** The request this workspace works on. */
@@ -54,6 +56,15 @@ function section(tag: string, content: string): string {
   return trimmed ? `<${tag}>\n${trimmed}\n</${tag}>` : "";
 }
 
+const ORCHESTRATE_NOTE =
+  "You can orchestrate other agents with the `nakhoda` CLI: list, new, send (add --wait to block for the reply), " +
+  "read, interrupt, kill, notify, adopt, report, wait, crew, job add, job start, job send-back, job approve, job rm, job prune, request new/ls/show/done/cancel/link, ops, search (past transcripts), template list. " +
+  "If your role hands out crew jobs: follow-up work on one (re-review, fixes) goes to its existing session: `nakhoda job send-back <job-id> <feedback>`, or " +
+  "`job add --request <id>` for the same crew member, which becomes that job's next round. Without `--request`, `job add` is only for new work: " +
+  "when the crew member already has a job in the open request it is refused; run `nakhoda request new` first for other work.";
+
+const LIMITED_NOTE = "You can use the `nakhoda` CLI: list, read, send, report, notify, crew, request ls/show, ops, search (past transcripts), template list.";
+
 /**
  * Builds the context every Nakhoda-launched agent receives: harness identity and CLI, role template,
  * skills, crew persona and memory, then the shared MEMORY.md and USER.md. Memory sections are
@@ -62,11 +73,7 @@ function section(tag: string, content: string): string {
 export function assembleAgentContext(input: AgentContextInput): string {
   const parts: string[] = [
     `You are running inside Nakhoda Harness (workspace "${input.workspace.name}", id "${input.workspace.id}"). ` +
-      "You can orchestrate other agents with the `nakhoda` CLI: list, new, send (add --wait to block for the reply), " +
-      "read, interrupt, kill, notify, adopt, report, wait, crew, job add, job start, job send-back, job approve, job rm, job prune, request new/ls/show/done/cancel/link, ops, search (past transcripts), template list. " +
-      "If your role hands out crew jobs: follow-up work on one (re-review, fixes) goes to its existing session: `nakhoda job send-back <job-id> <feedback>`, or " +
-      "`job add --request <id>` for the same crew member, which becomes that job's next round. Without `--request`, `job add` is only for new work: " +
-      "when the crew member already has a job in the open request it is refused; run `nakhoda request new` first for other work.",
+      (input.startsAgents === false ? LIMITED_NOTE : ORCHESTRATE_NOTE),
     "Persistent memory: record durable shared facts with `nakhoda memory append MEMORY \"<fact>\"` and facts " +
       `about the user with \`nakhoda memory append USER "<fact>"\`. Keep entries short; each file is capped at ${MEMORY_LIMIT_BYTES} bytes.`,
   ];

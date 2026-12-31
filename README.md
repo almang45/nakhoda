@@ -153,6 +153,19 @@ nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew m
   3. The implementer fixes what is left, pushes and opens a PR, if the brief allows that.
   4. Once CI is green, a crew member with the role `pr-reviewer` reviews the PR, at most twice. There is no built-in role of that name; without one the reviewer does it.
   5. The Lead reports. It stops earlier when a finding of medium severity or higher is still open after the last review. A merge always waits for you.
+- **Who may start or message whom.** The daemon holds agents to this for `nakhoda new`, `job add`, `job start`, `job send-back` and `send`:
+
+  | Caller | May start or message |
+  | --- | --- |
+  | the pinned Orchestrator | Leads, and the crew member with the role `personal-assistant` |
+  | a Lead (role `lead`, also on a crew job) | crew members and role agents of its own request; its parent |
+  | another crew member: it runs a job, or was opened with a role under a parent | its parent (`nakhoda report`), or who gave it the job (`nakhoda send`, when that is another) |
+  | the personal assistant (role `personal-assistant`, your own template) | the pinned Orchestrator; its parent |
+
+  - A refused call starts, records and types nothing, and names the right contact with the command to use.
+  - You are never limited: not in the web UI, nor in the CLI outside an agent or in a plain shell workspace. Neither are chats you opened without a parent, unless they are the Orchestrator, a Lead or the personal assistant, nor any session you adopted, also a Lead; every agent may message them too. Releasing an adopted Lead or personal assistant limits it again.
+  - A Lead may also work on another request, until a Lead of its own is opened for that one. A new Lead takes over a request with `job send-back` or `job start`: the jobs and their sessions move under it. A job that was added outside a request stays under its old parent, which also gets the result.
+  - It guards against wrong routing and is no security boundary: the caller names itself. An `orchestrator.md` of your own that adds crew jobs directly has to open Leads instead; [take the new version](#role-templates-memory--transcripts), or unpin it.
 - A plain shell, a child agent or a job's workspace cannot be pinned. A pinned workspace stays open when its agent and shell exit.
 - The Orchestrator launches as a **chat**: the launch form picks the chat backend with its role, and so does `nakhoda new` without `--backend`. One that already runs in a terminal can be pinned too, but has no commands.
 - **A crew member as the Orchestrator** (`orchestrator start --crew <id>`, `POST /api/crew/<id>/orchestrator {space?, replace?}`): a member with the role template `orchestrator` (in the web UI: **Open as Orchestrator** on its card) opens as a pinned chat of its own, without a job, in its default folder and with its personality, memory, skills, environment and tool limits. Its turns count for the member.
@@ -275,7 +288,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
 ```
 
 - `nakhoda new` inside a workspace (`NAKHODA_WORKSPACE` set) creates a child of it; `--parent <target>` picks one
-  explicitly and `--no-parent` opts out. Trees are capped at `NAKHODA_MAX_TREE_DEPTH` levels (default 4, root
+  explicitly and `--no-parent` opts out. [Not every agent may](#the-orchestrator): crew members start none. Trees are capped at `NAKHODA_MAX_TREE_DEPTH` levels (default 4, root
   included) and `NAKHODA_MAX_CHILDREN` children per parent (default 10).
 - When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed,
   agent exited to its shell, or tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes

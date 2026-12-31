@@ -33,7 +33,9 @@ Usage:
   nakhoda new [--name NAME] [--template SLUG] [--engine claude|claude:<profile>|agy|shell] [--backend tmux|chat] [--cwd DIR] [--worktree]
              [--space SPACE] [--parent TARGET | --no-parent] [--no-notify] [--outlive-parent]
              [--request ID] [--source jira:PROJ-1] [--source-url URL] [prompt]
-                            inside a workspace the new agent is its child (and joins its space) unless --no-parent
+                            inside a workspace the new agent is its child (and joins its space) unless --no-parent;
+                            from an agent, new, send and job add|start|send-back are refused for a wrong target: the
+                            Orchestrator works through Leads, a Lead with the crew of its request, crew members report
   nakhoda space [list] | add <name> [--color #hex] [--account NAME] [--folder DIR] | edit <space> [--name N] [--color #hex] [--account NAME|none] [--folder DIR|none]
   nakhoda space rm <space> | move <workspace|job-id|schedule-id> <space|none>
                             group workspaces; a space's account pins plain \`claude\` for workspaces created in it,
