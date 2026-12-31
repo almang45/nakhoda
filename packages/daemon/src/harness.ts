@@ -547,6 +547,10 @@ export class NakhodaHarness {
         return job?.archivedAt !== undefined || this.settler.closes(ws.id);
       },
       isLead: (ws) => this.leadsRequest(ws),
+      isFinished: (ws) => {
+        const request = this.requests.ownerOf(ws);
+        return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
+      },
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
@@ -4784,7 +4788,7 @@ export class NakhodaHarness {
     let claim: SessionClaim | undefined;
     try {
       if (parent) {
-        // Gone, at the child cap (finished children count) or too deep: the job still runs, unparented.
+        // Gone, at the child cap (idle children of closed requests do not count) or too deep: the job still runs, unparented.
         try {
           const found = this.hierarchy.resolveParent(parent, { replaces });
           if (!acceptsNotes(found)) throw new HierarchyError(`${found.name} cannot receive notes`);

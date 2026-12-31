@@ -241,6 +241,8 @@ export interface HierarchyHost {
   isArchived(ws: Workspace): boolean;
   /** It leads a request and ends a turn each time it hands out work, so its "done" says nothing to its parent. */
   isLead(ws: Workspace): boolean;
+  /** Its request is closed and nothing runs there, so it takes no place in its parent's child limit. */
+  isFinished(ws: Workspace): boolean;
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
   /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
@@ -375,10 +377,11 @@ export class AgentHierarchy {
   resolveParent(ref: string, { replaces, adopted }: { replaces?: string; adopted?: boolean } = {}): Workspace {
     const parent = this.liveParent(ref);
     this.assertDepth(parent, 1);
-    if (adopted) return parent;
+    // A replacement adds no child, also when the one it replaces is finished and does not count.
+    if (adopted || (replaces && this.byId(replaces)?.parentId === parent.id)) return parent;
     const maxChildren = maxChildrenPerParent();
     // Those the user opened and moved here are not the parent's own fan-out.
-    if (childrenOf(parent.id, this.host.workspaces()).filter((c) => c.id !== replaces && !c.adopted).length >= maxChildren) {
+    if (childrenOf(parent.id, this.host.workspaces()).filter((c) => !c.adopted && !this.host.isFinished(c)).length >= maxChildren) {
       throw new HierarchyError(`${parent.name} already has ${maxChildren} children (max, NAKHODA_MAX_CHILDREN)`);
     }
     return parent;
