@@ -5073,8 +5073,10 @@ export class NakhodaHarness {
     const child = paneChild(panePid, (await this.processes()) ?? new Map<number, Proc>());
     if (!child) return undefined;
     try {
-      // The marker is read last: an agent that has exited since the process list was read has left it.
-      return child.early && !isInteractiveShell(await readCommand(child.pid)) && !this.paneMarkers.read(ws.id);
+      if (isInteractiveShell(await readCommand(child.pid))) return false;
+      // Read last: an agent that has exited since the process list was read has left its marker.
+      if (this.paneMarkers.read(ws.id)) return false;
+      return child.early || undefined;
     } catch (err) {
       logEvent("warn", "harness", "pane_command_unread", { workspaceId: ws.id, error: errorMessage(err) });
       return undefined;

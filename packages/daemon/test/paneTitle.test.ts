@@ -10,6 +10,7 @@ describe("isInteractiveShell", () => {
     ["-bash", true],
     ["fish -l", true],
     ["/bin/sh /opt/agent/claude --x", false],
+    ["/bin/sh -e /opt/agent/claude", false],
     ["claude --resume=1", false],
   ])("%j: %s", (command, shell) => {
     expect(isInteractiveShell(command)).toBe(shell);

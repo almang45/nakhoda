@@ -189,16 +189,14 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     const ws = await agent();
     await exit(ws);
     await fs.rm(markerOf(ws));
-    setMark(ws);
-    readProcesses.mockImplementationOnce(async () => {
-      const procs = await real.readProcesses();
-      const pid = Number(panePid(ws));
-      // The verdict on the old pane is that its agent has exited.
-      for (const p of procs.values()) if (p.ppid === pid) p.startedAt += 60_000;
+    const check = rt.harness.tmux.agentStillRuns!;
+    // The mark that is judged is the one of the old pane, whose agent has exited.
+    rt.harness.tmux.agentStillRuns = async (...args) => {
+      rt.harness.tmux.agentStillRuns = check;
       tmux("kill-session", "-t", ws.externalRef!);
       await rt.harness.ensureTerminalSession(ws, "agent");
-      return procs;
-    });
+      return check(...args);
+    };
     await expect(rt.harness.sendMessage(ws.id, "first")).rejects.toThrow();
     await ready(ws);
     await expect(fs.access(markerOf(ws))).rejects.toThrow();
@@ -210,10 +208,19 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
   it.each([
     ["ps fails", () => Promise.reject(new Error("ps failed"))],
     ["ps does not list the pane", () => Promise.resolve(new Map<number, Proc>())],
+    [
+      "what runs there started late but is no shell",
+      async (pane: number) => {
+        const procs = await real.readProcesses();
+        for (const p of procs.values()) if (p.ppid === pane) p.startedAt += 60_000;
+        return procs;
+      },
+    ],
   ])("refuses without calling it an exit when %s", async (_what, ps) => {
     const ws = await agent();
     setMark(ws);
-    readProcesses.mockImplementation(ps);
+    const pane = Number(panePid(ws));
+    readProcesses.mockImplementation(() => ps(pane));
     expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toBe("could not check whether its agent still runs");
     await expect(rt.harness.sendMessage(ws.id, "hello")).rejects.toThrow();
     await expect(fs.access(markerOf(ws))).rejects.toThrow();

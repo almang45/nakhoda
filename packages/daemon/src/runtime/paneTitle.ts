@@ -10,9 +10,9 @@ const SHELLS = new Set(["bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh
 
 /** Whether a command line is a shell that reads what is typed, not one that runs a script. */
 export function isInteractiveShell(command: string): boolean {
-  const [program, arg] = command.trim().split(/\s+/);
+  const [program, ...args] = command.trim().split(/\s+/);
   const name = path.basename(program).replace(/^-/, "");
-  return (SHELLS.has(name) || name === path.basename(process.env.SHELL ?? "")) && (arg === undefined || arg.startsWith("-"));
+  return (SHELLS.has(name) || name === path.basename(process.env.SHELL ?? "")) && args.every((arg) => arg.startsWith("-"));
 }
 
 /** The foreground command as people know it: Claude Code sets its process title to its version ("2.1.348"). */
