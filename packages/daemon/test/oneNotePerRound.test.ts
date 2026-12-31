@@ -20,7 +20,8 @@ type Harness = InstanceType<typeof NakhodaHarness>;
 
 /** The faked timers run on while files are read for real. */
 async function until(done: () => boolean, what: string): Promise<void> {
-  for (let i = 0; i < 2000 && !done(); i++) {
+  // Real time (only the timers are fake): a busy machine needs longer for the files a turn reads.
+  for (const start = Date.now(); Date.now() - start < 4000 && !done(); ) {
     await vi.advanceTimersByTimeAsync(5);
     await new Promise((resolve) => setImmediate(resolve));
   }

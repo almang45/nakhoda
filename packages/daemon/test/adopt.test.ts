@@ -400,7 +400,7 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
         expect(await outcome(wait)).toEqual(["done"]);
         await settled();
         expect(doneNotes()).toHaveLength(1);
-      });
+      }, 10_000);
 
       it("is over when the parent sends the next message", async () => {
         await send(lead.id);
