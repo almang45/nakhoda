@@ -28,7 +28,7 @@ export async function runJobCommand(argv: string[], call: SocketCall, io: Comman
   if (argv[1] === "send-back") return sendBack(argv.slice(2), call, io, fromWorkspace);
   if (argv[1] === "approve") return approveJob(argv.slice(2), call, io, fromWorkspace);
   if (argv[1] === "start") return startJob(argv.slice(2), call, io, fromWorkspace);
-  if (argv[1] === "rm") return archiveJobs(argv.slice(2), call, io);
+  if (argv[1] === "rm") return archiveJobs(argv.slice(2), call, io, fromWorkspace);
   if (argv[1] === "prune") return pruneJobs(argv.slice(2), call, io);
   if (argv[1] !== "add") return false;
   const args = argv.slice(2);
@@ -142,7 +142,7 @@ function printArchived(jobs: ArchivedJob[], verb: string, io: CommandIo): void {
   }
 }
 
-async function archiveJobs(args: string[], call: SocketCall, io: CommandIo): Promise<boolean> {
+async function archiveJobs(args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<boolean> {
   if (wantsUsage(args)) {
     io.log(RM_USAGE);
     return true;
@@ -152,7 +152,7 @@ async function archiveJobs(args: string[], call: SocketCall, io: CommandIo): Pro
   if (jobIds.length === 0) throw new Error(`Missing <job-id> for job rm\n${RM_USAGE}`);
   const bad = jobIds.find((a) => !a.trim() || a.startsWith("-"));
   if (bad !== undefined) throw new Error(`Not a job id: "${bad}"\n${RM_USAGE}`);
-  printArchived((await call("job_archive", { jobIds, ...(discardRound ? { discardRound } : {}) })) as ArchivedJob[], "Archived", io);
+  printArchived((await call("job_archive", { jobIds, ...(discardRound ? { discardRound } : {}), ...(fromWorkspace ? { fromWorkspace } : {}) })) as ArchivedJob[], "Archived", io);
   return true;
 }
 

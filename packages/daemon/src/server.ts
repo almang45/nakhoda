@@ -1423,7 +1423,7 @@ async function handleSocketCommand(
       return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh"), optionalString(args.fromWorkspace)));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
-      return harness.archiveJobs(args.jobIds.map(String), parseDiscardRound(args.discardRound));
+      return harness.archiveJobs(args.jobIds.map(String), parseDiscardRound(args.discardRound), optionalString(args.fromWorkspace));
     case "job_prune":
       return harness.pruneJobs(parseOlderThan(args.olderThan), parseOptionalBool(args.dryRun, "dryRun"));
     case "orchestrator.show":

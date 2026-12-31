@@ -383,6 +383,20 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(await rt.harness.approveJob(j.id, undefined, "one")).toMatchObject({ status: "done", droppedRound: "one" });
     });
 
+    it("lets no agent drop the round that waits for its own job by archiving it", async () => {
+      const j = await job();
+      await finish(j);
+      await rt.harness.approveJob(j.id);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      expect(() => rt.harness.archiveJobs([j.id], true, j.workspaceId)).toThrow("runs in this workspace");
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+      expect(rt.harness.archiveJobs([j.id], true, "ws-lead")).toMatchObject([{ droppedRound: "one" }]);
+      // Nothing is dropped any more.
+      j.archivedAt = undefined;
+      expect(rt.harness.archiveJobs([j.id], undefined, j.workspaceId)).toHaveLength(1);
+    });
+
     it("refuses to drop a round that no longer waits, and needs no round for the plain flag", async () => {
       const j = await job();
       await finish(j);

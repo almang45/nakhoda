@@ -211,6 +211,8 @@ describe("runJobCommand", () => {
     await runJobCommand(["job", "rm", "job-1", "--discard-round"], call, io, "/repo", "");
     expect(call).toHaveBeenLastCalledWith("job_archive", { jobIds: ["job-1"], discardRound: true });
     expect(lines).toEqual(["Archived job-1  T", "  dropped its waiting round: Fix it"]);
+    await runJobCommand(["job", "rm", "job-1", "--discard-round"], call, io, "/repo", "ws-own");
+    expect(call).toHaveBeenLastCalledWith("job_archive", { jobIds: ["job-1"], discardRound: true, fromWorkspace: "ws-own" });
     await expect(runJobCommand(["job", "rm", "--discard-round"], call, io, "/repo", "")).rejects.toThrow("Missing <job-id>");
   });
 

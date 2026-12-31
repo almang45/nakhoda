@@ -5199,13 +5199,17 @@ export class NakhodaHarness {
   /** `job approve`: only a finished round can be approved; approving a running job would lose its result. */
   async approveJob(jobId: string, fromWorkspace?: string, discard?: DiscardRound): Promise<CrewJob & DroppedRound> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
-    if (job?.workspaceId && fromWorkspace && this.findWorkspace(fromWorkspace)?.id === job.workspaceId) {
+    if (job && this.runsIn(job, fromWorkspace)) {
       throw new ValidationError(`Job ${job.id} runs in this workspace; whoever handed it out approves it`);
     }
     if (job && job.status !== "review") throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
     const waited = job?.pendingRound;
     const approved = await this.reviewJob(jobId, "approve", undefined, undefined, discard);
     return waited ? { ...approved, droppedRound: waited.feedback ?? "" } : approved;
+  }
+
+  private runsIn(job: CrewJob, fromWorkspace: string | undefined): boolean {
+    return Boolean(job.workspaceId && fromWorkspace && this.findWorkspace(fromWorkspace)?.id === job.workspaceId);
   }
 
   /** The job goes on as if the round that waits had never been asked for; undefined when none waits. */
@@ -5220,13 +5224,16 @@ export class NakhodaHarness {
   }
 
   /** All or nothing: one unknown or open job, or one with a waiting round, archives none of them. Workspaces are left alone. */
-  archiveJobs(ids: string[], discard?: DiscardRound): ArchivedJob[] {
+  archiveJobs(ids: string[], discard?: DiscardRound, fromWorkspace?: string): ArchivedJob[] {
     if (ids.length === 0) throw new ValidationError("At least one job id is required");
     const jobs = [...new Set(ids)].map((id) => {
       const job = this.store.getState().jobs.find((j) => j.id === id);
       if (!job) throw new Error(`Job not found: ${id}`);
       if (!isFinished(job)) throw new JobOpenError(job);
-      if (job.archivedAt === undefined) assertMayDrop(job, discard, "rm", this.startingRounds.has(job.id));
+      if (job.archivedAt === undefined) {
+        assertMayDrop(job, discard, "rm", this.startingRounds.has(job.id));
+        if (job.pendingRound && this.runsIn(job, fromWorkspace)) throw new ValidationError(`Job ${job.id} runs in this workspace; whoever handed it out decides on its waiting round`);
+      }
       return job;
     });
     return this.archive(jobs);

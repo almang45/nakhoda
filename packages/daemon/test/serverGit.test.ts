@@ -263,6 +263,7 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     const archive = (body: unknown) => api(`/api/jobs/${running.id}`, { method: "DELETE", body: JSON.stringify(body) });
     expect((await archive({ discardRound: "FIX-SQLI" })).status).toBe(400);
     expect((await sock("job_archive", { jobIds: [running.id] })).error).toContain("FIX-XSS");
+    expect((await sock("job_archive", { jobIds: [running.id], discardRound: true, fromWorkspace: running.workspaceId })).error).toMatch(/runs in this workspace/);
     expect((await sock("job_archive", { jobIds: [running.id], discardRound: true })).data).toMatchObject([{ droppedRound: "FIX-XSS" }]);
     running.archivedAt = undefined;
     running.status = "review";
