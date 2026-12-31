@@ -401,11 +401,26 @@ describe("the pane in use", () => {
     split({ backend: "chat" });
     focus("a");
     focusOther();
-    // What a browser sends for the element that kept the cursor.
+    // What a browser sends when the window loses the focus and gets it back, for the element that kept the cursor.
+    fireEvent.blur(window);
     fireEvent.focusIn(screen.getByLabelText("a input"));
     ctrlC();
     expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
     fireEvent.pointerDown(screen.getByLabelText("a input"));
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
+  });
+
+  it("follows Tab back to the field that had the cursor before the other pane's text was clicked, also after the window was left", () => {
+    split({ backend: "chat" });
+    focus("a");
+    fireEvent.blur(window);
+    fireEvent.focusIn(screen.getByLabelText("a input"));
+    fireEvent.pointerDown(screen.getByText("b text"));
+    ctrlC();
+    expect(api.interruptWorkspace).toHaveBeenLastCalledWith("b");
+    // The click took the cursor out of the field; no other element got it.
+    fireEvent.focusIn(screen.getByLabelText("a input"));
     ctrlC();
     expect(api.interruptWorkspace).toHaveBeenLastCalledWith("a");
   });
