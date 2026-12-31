@@ -119,6 +119,8 @@ describe("the child limit and closed requests", () => {
     await vi.waitFor(() => expect(job.status).toBe("review"));
     await child(mine);
     job.status = "failed";
+    // A session the user adopted may start any job.
+    mine.adopted = true;
     await h().startWaitingJob(job.id, true, mine.id);
     expect(job.parentId).toBe(mine.id);
     expect(job.workspaceId).not.toBe(ws.id);
