@@ -420,6 +420,8 @@ export class NakhodaHarness {
   // Addresses being imported: the duplicate check runs before several awaits, so concurrent imports need a reservation.
   private readonly herdrImports = new Set<string>();
   private readonly startingUnder = new Set<UnderWay>();
+  /** Names of workspaces that are not listed yet. */
+  private readonly startingNames = new Map<LaunchInfo, string>();
   /** Crew members whose Orchestrator chat is being opened. */
   private readonly startingOrchestrators = new Set<string>();
   private readonly backgroundAttaches = new Set<string>();
@@ -2134,12 +2136,13 @@ export class NakhodaHarness {
     let ok = false;
     try {
       // Adopting is no start: the user's own sessions may go anywhere.
-      if (!opts.adopted) this.assertRoute(opts.creator, this.startTarget(opts, "other"));
+      if (!opts.adopted) this.assertRoute(opts.creator, this.startTarget(opts, opts.crewId ? "crew" : "other"));
       const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts) : undefined;
       const ws = await this.underWay(parent, (above) => this.launchWorkspace(opts, above, timed, launch));
       ok = true;
       return ws;
     } finally {
+      this.startingNames.delete(launch);
       logEvent("debug", "harness", "workspace_create_timing", { ...launch, ok, totalMs: Date.now() - started, phaseMs });
     }
   }
@@ -2194,6 +2197,24 @@ export class NakhodaHarness {
     );
   }
 
+  /** Tool limits hold on Claude only, so on an engine of the asker's choice another member's environment could come without them. */
+  private assertMemberEngine(asker: Workspace, crewId: string, engine: AgentEngine): void {
+    const member = this.crewMember(crewId);
+    if (!member || crewEngines(member).includes(engine) || !this.losesLimits(asker, crewId)) return;
+    throw new ValidationError(
+      `${asker.name} has the environment and tool limits of ${this.memberName(memberIdOf(asker))}, so it can open ${member.name} only on that member's engines (${crewEngines(member).join(", ")}), not on ${engine}. ` +
+        `Leave --engine out, or do it yourself, outside of an agent`
+    );
+  }
+
+  /** The member's name; with the end of the id when another workspace has it, so that a message by name reaches the right one. */
+  private memberWorkspaceName(crewId: string | undefined, id: string): string | undefined {
+    const name = this.crewMember(crewId ?? "")?.name;
+    if (!name) return undefined;
+    const starting = [...this.startingNames.values()].some((n) => n.toLowerCase() === name.toLowerCase());
+    return starting || this.findWorkspace(name) ? `${name}-${id.slice(-4)}` : name;
+  }
+
   private async launchWorkspace(
     opts: Parameters<NakhodaHarness["createWorkspace"]>[0],
     above: UnderWay,
@@ -2207,6 +2228,7 @@ export class NakhodaHarness {
     if (opts.creator && !creator) throw new ValidationError(`The workspace that asks for this does not exist or was closed: ${opts.creator}. Its limits are not known, so nothing was started`);
     if (opts.launchCrewId) for (const asker of [parent, creator]) if (asker) this.assertKeepsLimits(asker, opts.launchCrewId);
     if (creator && parent) this.assertAsksOwnMember(creator, parent);
+    if (creator && opts.crewId && opts.engine) this.assertMemberEngine(creator, opts.crewId, opts.engine);
     const launchCrewId = opts.launchCrewId ?? [parent, creator].map((w) => (w ? memberIdOf(w) : undefined)).find(Boolean);
     const crosses = parent !== null && (parent.spaceId ?? null) !== (space?.id ?? null);
     const request = this.workspaceRequest(opts, parent);
@@ -2234,7 +2256,8 @@ export class NakhodaHarness {
     const defaultBackend = this.isLead(opts) || (parent && this.store.getState().settings.childrenBackend === "tmux") ? this.terminalBackend(engine) : "chat";
     const backend: RuntimeBackend = opts.backend || (adapterFor(engine).agent ? defaultBackend : "tmux");
     const name =
-      opts.name?.trim() || `${template?.slug ?? engine}-${id.slice(-4)}`;
+      opts.name?.trim() || this.memberWorkspaceName(opts.crewId, id) || `${template?.slug ?? engine}-${id.slice(-4)}`;
+    this.startingNames.set(launch, name);
     Object.assign(launch, { workspaceId: id, engine, backend });
 
     let worktree: WorkspaceWorktree | undefined;

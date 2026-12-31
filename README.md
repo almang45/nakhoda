@@ -283,6 +283,7 @@ curl -X PATCH "$NAKHODA_URL/api/settings" -H "Authorization: Bearer $TOKEN" -H '
 ```bash
 nakhoda new --name tests --engine claude "Run the test suite"   # inside a workspace: child of it
 nakhoda new --parent lead --no-notify --outlive-parent ...       # explicit parent, no auto notes, survives the parent
+nakhoda new --crew <id> --request <id> "<brief>"                 # that crew member, without a job
 nakhoda report "Tests pass on main"                              # child -> parent, delivered as "[from tests] ..."
 nakhoda wait --children all --timeout 600                        # exit 124 on timeout, summary on stdout
 ```
@@ -292,6 +293,12 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   included) and `NAKHODA_MAX_CHILDREN` children per parent (default 10). A child whose request is done or
   cancelled counts only while an agent's turn or its job runs in it. That also goes for a Lead that was given a later request: the one it was
   opened for decides. Finished sessions stay open and use memory until you close them, for example on the Requests page.
+- `nakhoda new --crew <id>` (ids from `nakhoda crew`) opens that crew member with its name, picture, role, personality,
+  memory, launch settings and first engine that is allowed there and under its cap, in the folder where you run it. `--name`,
+  `--engine`, `--backend` and `--cwd` win. While another open workspace has that name, the new one is named like `Lea-ab12`. A member with the role `lead` opens [on tmux](#child-agents-chat-or-tmux), so the
+  Orchestrator can open its own Lead this way. It cannot be combined with `--template`: the member brings its role. An agent with
+  environment or tool limits can open another member only on that member's own engines. It never pins an
+  Orchestrator; that is `nakhoda orchestrator start --crew <id>`. HTTP: `crewId` in `POST /api/workspaces`.
 - When a child settles in `blocked`, `done` or `error` (debounced 1.5 s, once per transition) or exits (killed,
   agent exited to its shell, or tmux session ended), its parent receives one `[from <child>] status: …` note through the normal send path. Notes
   to a chat parent that is mid-turn are queued and delivered together when its turn ends. After a parent is

@@ -30,9 +30,11 @@ function usage(): void {
 
 Usage:
   nakhoda list
-  nakhoda new [--name NAME] [--template SLUG] [--engine claude|claude:<profile>|agy|shell] [--backend tmux|chat] [--cwd DIR] [--worktree]
+  nakhoda new [--name NAME] [--template SLUG | --crew ID] [--engine claude|claude:<profile>|agy|shell] [--backend tmux|chat] [--cwd DIR] [--worktree]
              [--space SPACE] [--parent TARGET | --no-parent] [--no-notify] [--outlive-parent]
              [--request ID] [--source jira:PROJ-1] [--source-url URL] [prompt]
+                            --crew opens that crew member (ids from \`nakhoda crew\`) without a job: its name, role,
+                            personality, memory and engines; one with the role \`lead\` opens on tmux
                             inside a workspace the new agent is its child (and joins its space) unless --no-parent;
                             from an agent, new, send and job add|start|send-back are refused for a wrong target: the
                             Orchestrator works through Leads, a Lead with the crew of its request, crew members report
@@ -171,6 +173,7 @@ async function main(): Promise<void> {
     // Unset lets the daemon use the template's engine, falling back to claude.
     let engine: string | undefined;
     let templateSlug: string | undefined;
+    let crewId: string | undefined;
     let backend: string | undefined;
     let cwd = process.cwd();
     let parent: string | undefined;
@@ -187,6 +190,10 @@ async function main(): Promise<void> {
       if (a === "--name" && argv[i + 1]) name = argv[++i];
       else if (a === "--engine" && argv[i + 1]) engine = argv[++i];
       else if (a === "--template" && argv[i + 1]) templateSlug = argv[++i];
+      else if (a === "--crew") {
+        crewId = argv[++i];
+        if (!crewId?.trim() || crewId.startsWith("-")) throw new Error("--crew needs an ID (see nakhoda crew)");
+      }
       else if (a === "--backend" && argv[i + 1]) backend = argv[++i];
       else if (a === "--terminal") backend = "tmux";
       else if (a === "--cwd" && argv[i + 1]) cwd = path.resolve(argv[++i]);
@@ -221,6 +228,7 @@ async function main(): Promise<void> {
       outliveParent,
       worktree,
       templateSlug,
+      crewId,
       space,
       ...work,
     })) as Workspace;
