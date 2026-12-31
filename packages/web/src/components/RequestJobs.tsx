@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { CrewJob, CrewMember, JobRound, RequestCard, RequestDetail } from "@nakhoda/shared";
 import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
@@ -90,23 +90,80 @@ interface JobProps {
 
 type Act = (action: () => Promise<unknown>) => Promise<boolean>;
 
+interface DropRoundProps {
+  title: string;
+  /** The round's text as it was when the user opened this. */
+  text: string;
+  decision: "approve" | "archive";
+  busy: boolean;
+  /** Takes the focus when this closes. */
+  opener: RefObject<HTMLButtonElement | null>;
+  onKeep: () => void;
+  onDrop: () => void;
+}
+
+function DropRound({ title, text, decision, busy, opener, onKeep, onDrop }: Readonly<DropRoundProps>) {
+  const keep = useRef<HTMLButtonElement>(null);
+  const facts = useId();
+  useEffect(() => {
+    // Focused first, so an Enter still held down drops nothing.
+    keep.current?.focus();
+    return () => {
+      // Not when the user has moved on to something else.
+      if (document.activeElement === document.body) opener.current?.focus();
+    };
+  }, [opener]);
+  return (
+    <div role="group" aria-label={`Drop the waiting round of ${title}`} aria-describedby={facts} className="space-y-2 rounded border border-amber-500/30 bg-amber-500/5 p-2">
+      <div id={facts} className="space-y-2">
+        <p className="text-amber-300">
+          This drops the round that waits, for good{decision === "approve" ? ", and accepts the finished result" : ""}
+          {text ? ":" : "."}
+        </p>
+        {text && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-slate-200">{text}</p>}
+      </div>
+      <div className="flex gap-1.5">
+        <button ref={keep} onClick={onKeep} className={`${ACTION_BUTTON} border-slate-700 bg-slate-800/50 text-slate-200 hover:bg-slate-800`}>
+          Keep it
+        </button>
+        <button
+          onClick={() => {
+            if (!busy) onDrop();
+          }}
+          // Not `disabled`: that would drop the focus.
+          aria-disabled={busy}
+          className={`${ACTION_BUTTON} border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 aria-disabled:opacity-40`}
+        >
+          Drop it and {decision}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged"> & { busy: boolean; act: Act }>) {
   const [asking, setAsking] = useKept(`asking:job:${job.id}`, false);
   const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
   const run = (action: () => Promise<unknown>) => () => void act(action);
-  const [dropping, setDropping] = useState(false);
+  /** The text of the waiting round as the user was shown it. */
+  const [dropping, setDropping] = useState<string | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
   const decision = job.status === "review" ? "approve" : "archive";
   const decide = (discardRound?: string) => (decision === "approve" ? api.reviewJob(job.id, "approve", undefined, discardRound) : api.archiveJob(job.id, discardRound));
-  const waiting = roundWaits ? (job.pendingRound?.feedback ?? "") : undefined;
+  const waiting = roundWaits ? (job.pendingRound?.feedback ?? "") : null;
+  // Another round waits now, or none: what the user agreed to is not that.
+  if (dropping !== null && dropping !== waiting) setDropping(null);
+  const toggleDrop = () => setDropping(dropping === null ? waiting : null);
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
         {/* A waiting round is dropped only after the user has agreed to that. */}
         {job.status === "review" && (
           <button
+            ref={opener}
             disabled={busy}
-            onClick={roundWaits ? () => setDropping(!dropping) : run(() => decide())}
-            aria-expanded={roundWaits ? dropping : undefined}
+            onClick={roundWaits ? toggleDrop : run(() => decide())}
+            aria-expanded={roundWaits ? dropping !== null : undefined}
             aria-label={`Approve ${job.title}`}
             className={roundWaits ? QUIET_APPROVE_BUTTON : APPROVE_BUTTON}
           >
@@ -142,9 +199,10 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
         )}
         {(job.status === "done" || job.status === "failed") && job.archivedAt === undefined && (
           <button
+            ref={opener}
             disabled={busy}
-            onClick={roundWaits ? () => setDropping(!dropping) : run(() => decide())}
-            aria-expanded={roundWaits ? dropping : undefined}
+            onClick={roundWaits ? toggleDrop : run(() => decide())}
+            aria-expanded={roundWaits ? dropping !== null : undefined}
             aria-label={`Archive ${job.title}`}
             className={`${ACTION_BUTTON} border-transparent text-slate-400 hover:text-slate-200`}
           >
@@ -153,22 +211,16 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
         )}
         {job.archivedAt !== undefined && <span className="py-1 text-[11px] text-slate-500">Archived</span>}
       </div>
-      {dropping && waiting !== undefined && (
-        <div role="group" aria-label={`Drop the waiting round of ${job.title}`} className="space-y-2 rounded border border-amber-500/30 bg-amber-500/5 p-2">
-          <p className="text-amber-300">
-            This drops the round that waits, for good{decision === "approve" ? ", and accepts the finished result" : ""}
-            {waiting ? ":" : "."}
-          </p>
-          {waiting && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-slate-200">{waiting}</p>}
-          <div className="flex gap-1.5">
-            <button onClick={() => setDropping(false)} className={`${ACTION_BUTTON} border-slate-700 bg-slate-800/50 text-slate-200 hover:bg-slate-800`}>
-              Keep it
-            </button>
-            <button disabled={busy} onClick={() => void act(() => decide(waiting)).then((done) => done && setDropping(false))} className={`${ACTION_BUTTON} border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20`}>
-              Drop it and {decision}
-            </button>
-          </div>
-        </div>
+      {dropping !== null && (
+        <DropRound
+          title={job.title}
+          text={dropping}
+          decision={decision}
+          busy={busy}
+          opener={opener}
+          onKeep={() => setDropping(null)}
+          onDrop={() => void act(() => decide(dropping)).then((done) => done && setDropping(null))}
+        />
       )}
       {asking && (
         <FeedbackForm

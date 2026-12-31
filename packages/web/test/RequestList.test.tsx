@@ -56,10 +56,11 @@ const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("b
 /** Jobs that came from the fetch may be on screen before their effects ran; only then does a click show at once. */
 const settled = () => act(async () => undefined);
 /** Renders one card, opened, with these jobs. */
+let view: ReturnType<typeof render>;
 const openWith = async (jobs: CrewJob[], over: Partial<RequestCard> = {}, detail: Partial<RequestDetail> = {}) => {
   const shown = card("a", over);
   vi.mocked(api.getRequest).mockResolvedValue({ ...shown, ...detail, jobs });
-  render(list([shown]));
+  view = render(list([shown]));
   fireEvent.click(button("Request a"));
   await waitFor(() => expect(screen.queryByText("Loading jobs…")).toBeNull());
   await settled();
@@ -223,6 +224,51 @@ describe("jobs of an open card", () => {
     fireEvent.click(button("Start Job a"));
     expect(api.startJob).toHaveBeenLastCalledWith("a");
     await act(async () => undefined);
+  });
+
+  it("moves the focus into the question about a waiting round, and back when it closes", async () => {
+    vi.mocked(api.reviewJob).mockRejectedValueOnce(new Error("is being started"));
+    await openWith([job("b", { pendingRound: { kind: "fix", feedback: "Look again" } })]);
+    fireEvent.click(button("Approve Job b"));
+    expect(document.activeElement).toBe(button("Keep it"));
+    const described = screen.getByRole("group", { name: /^Drop/ }).getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(described)?.textContent).toContain("Look again");
+    fireEvent.click(button("Keep it"));
+    expect(document.activeElement).toBe(button("Approve Job b"));
+
+    fireEvent.click(button("Approve Job b"));
+    button("Drop it and approve").focus();
+    fireEvent.click(button("Drop it and approve"));
+    // Refused: the question stays, with the focus.
+    expect(await screen.findByText("is being started")).toBeTruthy();
+    expect(document.activeElement).toBe(button("Drop it and approve"));
+    fireEvent.click(button("Drop it and approve"));
+    await waitFor(() => expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull());
+    expect(document.activeElement).toBe(button("Approve Job b"));
+  });
+
+  it("closes the question about a waiting round when another one waits, and does not open it again by itself", async () => {
+    const shown = card("a");
+    const waits = (feedback: string | undefined) => job("b", feedback === undefined ? {} : { pendingRound: { kind: "fix", feedback } });
+    await openWith([waits("one")]);
+    const change = async (feedback: string | undefined, updatedAt: number) => {
+      vi.mocked(api.getRequest).mockResolvedValue({ ...shown, jobs: [waits(feedback)] });
+      const calls = vi.mocked(api.getRequest).mock.calls.length;
+      view.rerender(list([{ ...shown, updatedAt }]));
+      await waitFor(() => expect(vi.mocked(api.getRequest).mock.calls.length).toBeGreaterThan(calls));
+      await settled();
+    };
+    fireEvent.click(button("Approve Job b"));
+    await change("two", 2);
+    expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull();
+    fireEvent.click(button("Approve Job b"));
+    fireEvent.click(button("Drop it and approve"));
+    expect(api.reviewJob).toHaveBeenCalledWith("b", "approve", undefined, "two");
+    await settled();
+    fireEvent.click(button("Approve Job b"));
+    await change(undefined, 3);
+    await change("three", 4);
+    expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull();
   });
 
   it("archives a job with a waiting round only after it was shown", async () => {
