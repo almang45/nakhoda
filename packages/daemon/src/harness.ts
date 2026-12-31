@@ -587,6 +587,11 @@ export class NakhodaHarness {
         return to && { to, why: this.unreached(gone) };
       },
       touch: (ws) => this.touch(ws),
+      saveQueues: (queues) => {
+        this.store.getState().queuedNotes = queues;
+        // Not debounced: a report must survive a kill, and nothing else would send it again.
+        this.store.scheduleSave(0);
+      },
     });
     this.subscribe((event) => this.hierarchy.onEvent(event));
     // Statuses change on every hook event; the lamp must not wait for the 15s ops poll.
@@ -655,6 +660,8 @@ export class NakhodaHarness {
     await killLegacyHerdrViewerSessions(this.tmux, this.store.getState().workspaces);
     const lostJobs = this.reconcileAfterRestart();
     this.hierarchy.baseline();
+    // Before anything can queue a note, so what was there first also goes out first.
+    this.hierarchy.restoreQueues(this.store.getState().queuedNotes ?? []);
     this.settleEndedTmuxJobs();
     // Before the sync, which marks the ones it finds gone: those marked already were told by an earlier daemon.
     // The session of a job is reported with the job.
@@ -705,8 +712,28 @@ export class NakhodaHarness {
         this.tmux.captureScreen(name, 0)
       );
       await this.checkRemoteControl();
+      await this.releaseQueues(sessions);
     } catch (err) {
       logEvent("error", "harness", "status_poll_failed", { error: errorMessage(err) });
+    }
+  }
+
+  /**
+   * Lets the queues an earlier daemon left go out. By the first poll the sockets listen, so the hooks of a turn that
+   * a note starts arrive; hooks from the time without a daemon are lost, so a terminal has to show that it takes text.
+   */
+  private async releaseQueues(sessions: TmuxSessionInfo[]): Promise<void> {
+    for (const ws of this.hierarchy.unreadyReceivers()) {
+      // As at the start: a turn there would hide that its lost job needs a restart.
+      if (lostItsJob(ws)) continue;
+      const live = sessions.find((s) => s.name === ws.externalRef);
+      try {
+        if (ws.backend === "tmux" && acceptsNotes(ws) && !(live && (await this.agentStatus.takesText(ws, live, (name) => this.tmux.captureScreen(name, 0))))) continue;
+        this.hierarchy.markReady(ws.id);
+      } catch (err) {
+        // The next poll tries again; the other receivers must not wait for this one.
+        logEvent("warn", "harness", "queued_notes_check_failed", { workspaceId: ws.id, error: errorMessage(err) });
+      }
     }
   }
 

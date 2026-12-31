@@ -315,8 +315,11 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   or when a job's workspace is closed, and `done` when a job's terminal looks finished but its result is still to come. When none can come (an engine without hooks such as `agy`, or
   Claude with hooks off, in a terminal), that `done` does start a turn, and the child is told to report its result. The parent gets the quiet notes with its next
   message that is sent through Nakhoda (not with one that starts with `/`, `!` or `#`, and in a terminal not with one that
-  answers a prompt or is over 8 KB). They are stored with the parent's messages, so they survive a restart of the daemon. Notes, reports and job results that are
-  queued for a busy parent do not: they are in memory only. The result itself stays with the job, on the Requests page and in `nakhoda request show <id> --json`.
+  answers a prompt or is over 8 KB). They are stored with the parent's messages, so they survive a restart of the daemon.
+- Notes, reports and job results that are queued for a busy parent, or on their way to it, are saved in `state.json` and go out a few seconds
+  after the next start. A parent in a terminal gets them only once a hook has come from it, or its screen shows no running turn and no dialog; a chat whose own
+  job was lost gets them after that job is started again. After a crash one can arrive twice. At most 50 wait per parent (the oldest is dropped), and
+  a daemon of 0.3.14 or older drops them. A job's result also stays with the job, on the Requests page and in `nakhoda request show <id> --json`.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,
   so its `done` is not noted, also when you moved it under its parent. Reports, blocked, error and exit are, and `done`
   still shows in the UI, in `nakhoda list` and to `wait --children`. While it works or is blocked it refuses

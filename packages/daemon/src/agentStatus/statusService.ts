@@ -19,7 +19,7 @@ import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayl
 import { evaluateScreenRules } from "./screenRules.js";
 import { isResumableSessionId } from "./sessionId.js";
 import { lostItsJob, mapHookEvent, type StatusChange } from "./statusMapping.js";
-import { readFlushedTurn } from "./turnTranscript.js";
+import { readFlushedTurn, type TranscriptTurn } from "./turnTranscript.js";
 
 export { isResumableSessionId } from "./sessionId.js";
 
@@ -476,6 +476,17 @@ export class AgentStatusService {
     }
   }
 
+  /** For a status from before a restart, which may be out of date: a hook has renewed it, or the pane shows no turn and no dialog. */
+  async takesText(ws: Workspace, live: TmuxSessionInfo, capture: (sessionName: string) => Promise<string>): Promise<boolean> {
+    if (this.lastHookAt.has(ws.id)) return true;
+    if (Date.now() - live.activity < SCREEN_QUIET_MS) return false;
+    const { status } = evaluateScreenRules(ws.engine, await capture(live.name), live.currentCommand);
+    if (status !== "done") return false;
+    // A question that no rule knows is an open tool call in the transcript.
+    const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
+    return turn === null || isOver(turn);
+  }
+
   /** No hook and no pane output for HOOK_STALE_MS while working/blocked, with no web approval in flight. */
   private isHookStale(ws: Workspace, paneActivity: number, now: number): boolean {
     if (ws.status !== "working" && ws.status !== "blocked") return false;
@@ -523,8 +534,10 @@ function sourceName(source: StatusSource): string {
 /** What the whole transcript ends on: an interrupt, an error or Claude's own text ends the turn, an open tool call does not. */
 async function turnIsOver(ws: Workspace): Promise<boolean> {
   const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
-  return turn !== null && (turn.interrupted || turn.ended || turn.error !== undefined);
+  return turn !== null && isOver(turn);
 }
+
+const isOver = (turn: TranscriptTurn): boolean => turn.interrupted || turn.ended || turn.error !== undefined;
 
 const SCREEN_ACTIVITY: Record<Exclude<WorkspaceStatus, "blocked" | "error">, string> = {
   working: "Working",

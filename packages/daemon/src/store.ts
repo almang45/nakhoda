@@ -7,7 +7,7 @@ import { adoptLegacyDataDir, rewriteLegacyPaths } from "./legacyDataDir.js";
 import { assertValidToken } from "./auth.js";
 import { addLogSecret, errorMessage, logEvent, openLogFile } from "./log.js";
 import { migrateLegacyState, migrationChanged } from "./stateMigration.js";
-import { normalizeHierarchy } from "./hierarchy.js";
+import { normalizeHierarchy, normalizeQueuedNotes, type SavedQueue } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { normalizeClosed, normalizeClosedOrchestrators, type ClosedOrchestrator } from "./closedWorkspaces.js";
@@ -41,6 +41,8 @@ export interface PersistedState {
   closed: ClosedWorkspace[];
   /** Orchestrators that were closed, newest first, with the children that stayed open: the next one started from a crew card takes over. */
   closedOrchestrators?: ClosedOrchestrator[];
+  /** Notes, reports and job results that did not reach their receiver yet. An older daemon ignores and drops them. */
+  queuedNotes?: SavedQueue[];
   /** Set once errors carry `errorSeenAt`; false for a state from a version that never cleared them. */
   errorsTracked: boolean;
 }
@@ -221,6 +223,7 @@ export class DataStore {
       requests: Array.isArray(state.requests) ? state.requests : [],
       closed: normalizeClosed(state.closed),
       closedOrchestrators: normalizeClosedOrchestrators(state.closedOrchestrators),
+      queuedNotes: normalizeQueuedNotes(state.queuedNotes),
       errorsTracked: state.errorsTracked === true,
     };
   }

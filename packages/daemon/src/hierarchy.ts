@@ -1,5 +1,6 @@
 import type {
   ChildNote,
+  ChildNoteKind,
   ChildOutcome,
   ChildWaitEntry,
   ChildWaitMode,
@@ -276,6 +277,7 @@ export interface HierarchyHost {
   heirOf(gone: Workspace): Promise<Heir | undefined>;
   /** Persist and broadcast a workspace whose tree fields changed. */
   touch(ws: Workspace): void;
+  saveQueues(queues: SavedQueue[]): void;
 }
 
 /** What the chat shows of a note; `head` is how much of its text only repeats the other fields, `jobId` is for the queue only. */
@@ -289,6 +291,40 @@ interface QueuedNote {
   card: NoteCard;
   /** The user's own words to it: they go out also while the notes of its agents are held. */
   fromUser?: true;
+}
+
+/** What one receiver still has to get, oldest first. */
+export interface SavedQueue {
+  to: string;
+  notes: QueuedNote[];
+  /** The user interrupted it: see `holdNotesAfterInterrupt`. */
+  held?: true;
+}
+
+const NOTE_KINDS: ReadonlySet<unknown> = new Set<ChildNoteKind>(["review", "failed", "report", "blocked", "done", "error", "exited"]);
+
+function isQueuedNote(raw: unknown): raw is QueuedNote {
+  const { text, fromName, card } = (raw ?? {}) as Partial<QueuedNote>;
+  if (typeof text !== "string" || typeof fromName !== "string" || !card || !NOTE_KINDS.has(card.kind)) return false;
+  if (!Number.isInteger(card.head) || card.head < 0 || (card.decision !== undefined && card.decision !== true)) return false;
+  return [card.workspaceId, card.jobId, card.jobTitle].every((v) => v === undefined || typeof v === "string");
+}
+
+/** Persisted state is not trusted: a damaged note is dropped, never the whole state. */
+export function normalizeQueuedNotes(raw: unknown): SavedQueue[] | undefined {
+  if (raw === undefined) return undefined;
+  let dropped = Array.isArray(raw) ? 0 : 1;
+  const queues = (Array.isArray(raw) ? raw : []).flatMap((entry: Partial<SavedQueue> | null): SavedQueue[] => {
+    if (typeof entry?.to !== "string" || !Array.isArray(entry.notes)) {
+      dropped++;
+      return [];
+    }
+    const notes = entry.notes.filter(isQueuedNote);
+    dropped += entry.notes.length - notes.length;
+    return [{ to: entry.to, notes, ...(entry.held === true ? { held: true } : {}) }];
+  });
+  if (dropped > 0) logEvent("warn", "store", "invalid_queued_notes_dropped", { count: dropped });
+  return queues;
 }
 
 /** String.slice(0, n) without splitting a surrogate pair. */
@@ -352,8 +388,13 @@ export class AgentHierarchy {
   /** In memory only: after a restart such a turn counts as the user's, one note too few. */
   private readonly parentTurns = new Map<string, ParentTurn>();
   private readonly outbox = new Map<string, QueuedNote[]>();
-  /** Parents with a note or a queued batch in flight: a later note must not overtake it. */
-  private readonly flushing = new Set<string>();
+  /** What is in flight to a parent, a note or a queued batch: a later note must not overtake it. */
+  private readonly flushing = new Map<string, QueuedNote[]>();
+  /** Job results that look for an heir, each with the parent of the one they were for. */
+  private readonly passing = new Set<SavedQueue>();
+  /** Receivers of a queue from before a restart that are not known to take text yet. */
+  private readonly unready = new Set<string>();
+  private stopped = false;
   /** Who gets a delivery that fails, once another workspace took over from its receiver. */
   private readonly takenOver = new Map<string, string>();
   private readonly liveness = new Map<string, boolean>();
@@ -372,7 +413,35 @@ export class AgentHierarchy {
     for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, ws.status);
   }
 
+  /** Fills the queues an earlier daemon left. Each waits for `markReady`: what its receiver does now is not known yet. */
+  restoreQueues(queues: SavedQueue[]): void {
+    for (const { to, notes, held } of queues) {
+      if (notes.length === 0) continue;
+      this.enqueue(to, notes);
+      if (!this.outbox.has(to)) continue;
+      this.unready.add(to);
+      if (held) this.heldAfterInterrupt.add(to);
+    }
+    this.saveQueues();
+  }
+
+  unreadyReceivers(): Workspace[] {
+    return [...this.unready].flatMap((id) => this.byId(id) ?? []);
+  }
+
+  markReady(id: string): void {
+    if (this.unready.delete(id)) this.flushParent(id);
+  }
+
+  /** In flight counts as queued until it arrived: after a crash a note may come twice, but none is lost. */
+  private saveQueues(): void {
+    const inFlight = [...this.flushing].map(([id, notes]) => [this.receiverOf(id), notes] as const);
+    const queues = [...inFlight, ...this.outbox].map(([to, notes]): SavedQueue => ({ to, notes, ...(this.heldAfterInterrupt.has(to) ? { held: true } : {}) }));
+    this.host.saveQueues([...queues, ...this.passing]);
+  }
+
   stop(): void {
+    this.stopped = true;
     for (const { timer } of this.pendingNotes.values()) clearTimeout(timer);
     this.pendingNotes.clear();
     for (const { settling } of this.parentTurns.values()) clearTimeout(settling?.timer);
@@ -686,12 +755,13 @@ export class AgentHierarchy {
     const parent = this.byId(parentId);
     const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
     const held = this.heldAfterInterrupt.has(parentId);
-    const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
+    const waits = this.unready.has(parentId) || (note.fromUser && held ? false : held || this.outbox.has(parentId));
     if (tmuxBusy || waits || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
     }
-    this.flushing.add(parentId);
+    this.flushing.set(parentId, [note]);
+    this.saveQueues();
     try {
       await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
       this.endDelivery(parentId);
@@ -701,7 +771,8 @@ export class AgentHierarchy {
     } catch (err) {
       const receiver = this.endDelivery(parentId);
       // Refused for its space: moving it there, or a changed limit, sends the queue. Whoever took over gets it whatever failed.
-      if (receiver === parentId && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+      // Refused by the shutdown: kept for the next daemon.
+      if (receiver === parentId && !this.stopped && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
         // Nothing else may send what waited behind this one.
         this.flushParent(parentId);
         throw err;
@@ -717,6 +788,7 @@ export class AgentHierarchy {
     const receiver = this.receiverOf(id);
     this.takenOver.delete(id);
     this.flushing.delete(id);
+    this.saveQueues();
     return receiver;
   }
 
@@ -733,7 +805,7 @@ export class AgentHierarchy {
     for (const [id, receiver] of this.takenOver) if (receiver === from) this.takenOver.set(id, to);
     if (this.flushing.has(from)) this.takenOver.set(from, to);
     const queue = this.outbox.get(from);
-    if (!queue) return;
+    if (!queue) return this.saveQueues();
     this.outbox.delete(from);
     this.enqueue(to, queue);
     this.flushParent(to);
@@ -746,17 +818,27 @@ export class AgentHierarchy {
       if (dropped > 0) logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId: gone.id, dropped, reason: why });
     };
     drop(notes.length - results.length, reason);
+    const search: SavedQueue | undefined = results.length > 0 && gone.parentId ? { to: gone.parentId, notes: results } : undefined;
+    if (search) this.passing.add(search);
+    this.saveQueues();
     if (results.length === 0) return;
-    this.host.heirOf(gone).then(
-      (heir) => {
-        if (heir) this.passTo(gone, heir, results);
-        else drop(results.length, `${reason}, no receiver`);
-      },
-      (err: unknown) => drop(results.length, errorMessage(err))
-    );
+    this.host
+      .heirOf(gone)
+      .then(
+        (heir) => {
+          if (heir) this.passTo(gone, heir, results);
+          else drop(results.length, `${reason}, no receiver`);
+        },
+        (err: unknown) => drop(results.length, errorMessage(err))
+      )
+      .finally(() => {
+        if (search && this.passing.delete(search)) this.saveQueues();
+      });
   }
 
   private passTo(gone: Workspace, { to, why }: Heir, results: QueuedNote[]): void {
+    // Nor is it known of an heir before the first look at it.
+    if (this.unready.has(gone.id)) this.unready.add(to.id);
     this.enqueue(to.id, results.map((n) => ({ ...n, text: passedOn(n.text, n.card.head, why) })));
     logEvent("info", "hierarchy", "job_results_passed_on", { parentId: gone.id, to: to.id, count: results.length });
     this.flushParent(to.id);
@@ -806,6 +888,7 @@ export class AgentHierarchy {
       logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped });
     }
     this.outbox.set(parentId, queue);
+    this.saveQueues();
   }
 
   /**
@@ -815,6 +898,7 @@ export class AgentHierarchy {
   holdNotesAfterInterrupt(parentId: string): void {
     if (this.heldAfterInterrupt.has(parentId)) return;
     this.heldAfterInterrupt.add(parentId);
+    this.saveQueues();
     logEvent("debug", "hierarchy", "parent_notes_held", { parentId, reason: "interrupted" });
   }
 
@@ -834,8 +918,10 @@ export class AgentHierarchy {
     // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
     if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working") {
       this.heldAfterInterrupt.delete(parent.id);
+      this.saveQueues();
       logEvent("debug", "hierarchy", "parent_notes_released", { parentId: parent.id });
     }
+    if (this.unready.has(parent.id)) return;
     const held = this.heldAfterInterrupt.has(parent.id);
     const waiting = this.outbox.get(parent.id);
     // Also while its notes are held: no turn will come to release them.
@@ -848,7 +934,8 @@ export class AgentHierarchy {
     if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !n.fromUser));
     else this.outbox.delete(parent.id);
-    this.flushing.add(parent.id);
+    this.flushing.set(parent.id, queue);
+    this.saveQueues();
     const [first] = queue;
     const delivery =
       queue.length === 1
@@ -1057,6 +1144,7 @@ export class AgentHierarchy {
     this.lastStatus.delete(id);
     this.lastNotified.delete(id);
     this.liveness.delete(id);
+    this.unready.delete(id);
     this.heldAfterInterrupt.delete(id);
     // Not one in flight: that delivery still has to find out who took over.
     if (!this.flushing.has(id)) this.takenOver.delete(id);
@@ -1064,6 +1152,7 @@ export class AgentHierarchy {
     if (queued) {
       this.outbox.delete(id);
       logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId: id, dropped: queued.length, reason: "removed" });
+      this.saveQueues();
     }
   }
 
