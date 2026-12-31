@@ -211,8 +211,8 @@ const ADOPTED_LEAD_NOTE =
 const CHILD_NOTE = "You are a child agent: send progress and results to your parent with `nakhoda report <message>`.";
 
 const JOB_NOTE =
-  "You are a child agent on a job: when your turn ends, your final reply goes to your parent by itself, so do not also report it. " +
-  "Use `nakhoda report <message>` for a question or a blocker only; it arrives at once.";
+  "You are a child agent on a job: the final reply of a job round goes to your parent by itself, so do not also report it. " +
+  "Use `nakhoda report <message>` for a question or a blocker, and to answer a message that starts with `[from <name>]`: that is no job round, so your reply to it is not sent.";
 
 /** `job`: it runs one whose result the daemon sends. Not for a Lead there, which ends turns before it has a result. */
 export interface ChildRole {
@@ -240,7 +240,7 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">,
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +
     "A child on a job sends no done: its result arrives as \"Job ready for review\" or \"Job failed\". " +
-    "If one does send done, its result cannot be told: read it with `nakhoda read <child>`. " +
+    "If one does send done, it answered a message of yours, or its job may have ended without a result: look with `nakhoda read <child> --screen`. " +
     "A Lead's done arrives only after it was busy and refused a message of yours. So do not wait for it, also when your role says otherwise: try to send.";
   if (!ws.parentId) return base;
   return `${base} ${parentNote(ws, role)}`;
@@ -248,9 +248,12 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">,
 
 /**
  * Where the last round of a workspace's job stands. "ending": its turn is over and the result is being read;
- * "open": it runs, or ended without a proof of it; "unwatched": the same, and nothing will ever prove its end.
+ * "open": it runs, or ended without a proof of it.
  */
-export type JobRoundState = "open" | "unwatched" | "ending" | "reported" | "failed";
+export type JobRoundState = "open" | "ending" | "reported" | "failed";
+
+/** Whatever ends its workspace now also ends the round, and that is reported. */
+const isUnfinished = (round: JobRoundState | undefined): boolean => round === "open" || round === "ending";
 
 interface Heir {
   to: Workspace;
@@ -353,7 +356,7 @@ function childNotes(queue: QueuedNote[]): ChildNote[] {
   });
 }
 
-/** A turn of an adopted child that its parent started with a message; every other turn there is the user's. */
+/** A turn that its parent started with a message, of an adopted child or of one whose job round is over: no result follows it. */
 interface ParentTurn {
   child: Workspace;
   parentId: string;
@@ -410,7 +413,11 @@ export class AgentHierarchy {
 
   /** Record current statuses so state loaded from disk is not mistaken for fresh transitions. */
   baseline(): void {
-    for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, ws.status);
+    for (const ws of this.host.workspaces()) {
+      this.lastStatus.set(ws.id, ws.status);
+      // Who started a turn that still runs is not saved: rather one note too many than a parent that waits forever.
+      if (ws.parentId && !ws.adopted && ws.status === "working" && this.roundIsOver(ws)) this.parentTurns.set(ws.id, { child: ws, parentId: ws.parentId, replied: false });
+    }
   }
 
   /** Fills the queues an earlier daemon left. Each waits for `markReady`: what its receiver does now is not known yet. */
@@ -586,7 +593,7 @@ export class AgentHierarchy {
 
   /** `sender` (a workspace id) sends `child` a message. Returns the undo for one that did not get there. */
   noteSender(child: Workspace, sender: string | undefined, replied = false): () => void {
-    if (!child.adopted || !child.parentId || sender !== child.parentId) return () => undefined;
+    if (!child.parentId || sender !== child.parentId || !(child.adopted || this.roundIsOver(child))) return () => undefined;
     const before = this.parentTurns.get(child.id);
     // Another message into the same turn: one end, one note.
     if (before?.parentId === sender && !before.settling) return () => undefined;
@@ -598,6 +605,11 @@ export class AgentHierarchy {
       this.unsettle(turn);
       this.endParentTurn(turn, "stopped");
     };
+  }
+
+  private roundIsOver(ws: Workspace): boolean {
+    const round = this.host.jobRound(ws);
+    return round !== undefined && !isUnfinished(round);
   }
 
   /** `child` moved from the parent `from` to the workspace that takes its place, and so does the turn that `from` started. */
@@ -635,7 +647,7 @@ export class AgentHierarchy {
     this.parentTurns.delete(child.id);
     turn.ended = settling ? "done" : outcome;
     // Released, or under another parent since: nobody there asked for this turn.
-    if (turn.ended !== "done" || turn.replied || !child.adopted || this.host.isLead(child) || child.parentId !== turn.parentId) return;
+    if (turn.ended !== "done" || turn.replied || this.host.isLead(child) || child.parentId !== turn.parentId) return;
     this.sendAutomaticNote(child, "done", (settling?.detail ?? child.activity).slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
@@ -705,8 +717,12 @@ export class AgentHierarchy {
       this.refusedParent.delete(id);
     }
     this.lastNotified.set(id, status);
-    // The job still runs as far as anyone knows, and its result will wake the parent. An unwatched one has no other message.
-    this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS), status === "done" && round === "open");
+    this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
+  }
+
+  /** The turn of a running job is over, but nothing proves it and its status is no "done": no result may ever come. */
+  endUnproven(ws: Workspace): void {
+    if (!ws.adopted && !this.host.isLead(ws)) this.sendAutomaticNote(ws, "done", ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
   /** For an end that shows as a plain "idle" before the exit itself is noted. */
@@ -714,15 +730,12 @@ export class AgentHierarchy {
     this.endParentTurn(this.parentTurns.get(id), "exited");
   }
 
-  /** `by`: the workspace that closed it. */
-  noteExited(ws: Workspace, reason: string, by?: string): void {
+  /** `quiet`: this exit has woken or surely will wake the parent by other means, or is of no use to it. */
+  noteExited(ws: Workspace, reason: string, quiet = false): void {
     this.cancelPendingNote(ws.id);
     this.parentTurnExited(ws.id);
     this.refusedParent.delete(ws.id);
-    const round = this.host.jobRound(ws);
-    // An unfinished round is failed with the exit, and that failure is what wakes the parent.
-    const jobTells = round !== undefined && (round !== "reported" || reason === KILLED);
-    this.sendAutomaticNote(ws, "exited", reason, jobTells || (by !== undefined && by === ws.parentId));
+    this.sendAutomaticNote(ws, "exited", reason, quiet);
   }
 
   /** `quiet`: nothing to act on, so it starts no turn. */
@@ -984,12 +997,12 @@ export class AgentHierarchy {
 
   /** The agent is gone although its pane lives on as a shell. */
   agentExited(ws: Workspace): void {
-    this.noteExited(ws, "agent exited");
+    this.noteExited(ws, "agent exited", isUnfinished(this.host.jobRound(ws)));
     this.evaluateWaiters();
   }
 
-  /** tmux sessions can die without Nakhoda removing the workspace; treat that as the child exiting. */
-  observeTmuxLiveness(liveSessions: ReadonlySet<string>): void {
+  /** tmux sessions can die without Nakhoda removing the workspace; treat that as the child exiting. `settled`: whose job that just ended. */
+  observeTmuxLiveness(liveSessions: ReadonlySet<string>, settled: ReadonlySet<string> = new Set()): void {
     let changed = false;
     for (const ws of this.host.workspaces()) {
       if (ws.backend !== "tmux" || !ws.externalRef) continue;
@@ -1000,7 +1013,7 @@ export class AgentHierarchy {
       changed = true;
       // Workspaces loaded from disk have no record yet: their first observation is a baseline, not an exit.
       // An agent that left a shell behind was already reported when it exited.
-      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended");
+      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended", settled.has(ws.id) || isUnfinished(this.host.jobRound(ws)));
     }
     if (changed) this.evaluateWaiters();
   }
@@ -1108,12 +1121,15 @@ export class AgentHierarchy {
     try {
       for (const ws of doomed) {
         try {
+          const round = this.host.jobRound(ws);
+          // The result of an idle one was told before.
+          const told = isUnfinished(round) || (round !== undefined && ws.status !== "working" && ws.status !== "blocked");
           await removeOne(ws);
           if (ws.id !== root.id) {
             logEvent("info", "hierarchy", "child_removed_with_parent", { workspaceId: ws.id, rootId: root.id });
           }
           // The caller may have left it open.
-          if (!this.byId(ws.id)) this.noteExited(ws, KILLED, by);
+          if (!this.byId(ws.id)) this.noteExited(ws, KILLED, told || (by !== undefined && by === ws.parentId));
         } catch (err) {
           failures.push(`${ws.name}: ${errorMessage(err)}`);
           logEvent("error", "hierarchy", "cascade_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });

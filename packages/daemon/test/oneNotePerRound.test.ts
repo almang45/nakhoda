@@ -13,6 +13,7 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { tmuxQuote } = await import("../src/runtime/tmux.js");
 const { NOTE_DEBOUNCE_MS } = await import("../src/hierarchy.js");
 
 type Harness = InstanceType<typeof NakhodaHarness>;
@@ -152,6 +153,72 @@ describe.each(matrix)("a child on %s under a parent on %s", (kidOn, bossOn) => {
     expect(boss.messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual(["/compact", "go on", "and on"]);
   });
 
+  it("wakes the parent for the answer to a message it sent after the round, once, and for no other turn there", async () => {
+    const { job, kid } = await addJob();
+    await finish(job, kid);
+    await settle();
+    await harness().sendMessage(kid.id, "why X?", { fromWorkspace: boss.id });
+    if (kidOn === "chat") {
+      const { cb } = rt.turnsOf(kid).at(-1)!;
+      cb.onUpdateWorkspace({ status: "done", activity: "Ready" });
+      cb.onComplete("because");
+    } else await rt.hook(kid, "Stop", { last_assistant_message: "because" });
+    await settle();
+    expect(turns()).toEqual(["Job ready for review: T", "status: done"].map((t) => expect.stringContaining(t)));
+    // Late, twice, and of a turn that the user started.
+    setStatus(kid, "idle");
+    setStatus(kid, "done", "Ready");
+    await settle();
+    await harness().sendMessage(kid.id, "thanks");
+    setStatus(kid, "done", "Ready");
+    await settle();
+    expect(turns()).toHaveLength(2);
+  });
+
+  it.each(["reported", "failed"])("wakes the parent when the session crashes or is closed in a turn after a %s round", async (how) => {
+    for (const end of ["exit", "close"]) {
+      const { job, kid } = await addJob();
+      if (how === "reported") await finish(job, kid);
+      else (harness() as unknown as { failJob(ws: Workspace, why: string): void }).failJob(kid, "boom");
+      await settle();
+      const before = turns().length;
+      setStatus(kid, "working");
+      if (end === "exit") harness().hierarchy.agentExited(kid);
+      else {
+        rt.turnsOf(kid).at(-1)?.cb.onComplete("");
+        await harness().removeWorkspace(kid.id);
+      }
+      await settle();
+      expect(turns().slice(before)).toEqual([expect.stringContaining("status: exited")]);
+      setStatus(boss, "done");
+    }
+  });
+
+  it("fails a job whose workspace is closed before its first turn, and tells the parent once", async () => {
+    let reached: Workspace | undefined;
+    let go = (): void => undefined;
+    const internals = harness() as unknown as { startCheckpoint(ws: Workspace): Promise<void> };
+    vi.spyOn(internals, "startCheckpoint").mockImplementation((ws) => {
+      reached = ws;
+      return new Promise((resolve) => (go = () => resolve()));
+    });
+    const adding = harness().addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: rt.dir, parent: boss.id }).catch((err: unknown) => err);
+    await until(() => reached !== undefined, "checkpoint");
+    if (kidOn === "tmux") {
+      // Its prompt is an argument, so it is listed only once it runs.
+      go();
+      await adding;
+    }
+    const kid = harness().findWorkspace(reached!.id)!;
+    await harness().removeWorkspace(kid.id);
+    go();
+    await adding;
+    await settle();
+    expect(harness().store.getState().jobs[0]).toMatchObject({ status: "failed", resultSummary: expect.not.stringContaining("not found") as string });
+    expect(turns()).toEqual([expect.stringContaining("Job failed: T")]);
+    expect(quiet()).toEqual([expect.stringContaining("exited · killed")]);
+  });
+
   it("wakes the parent when somebody else closes a child without a job, and when its turn is done", async () => {
     const kid = await child();
     await harness().sendMessage(kid.id, "go", { fromWorkspace: boss.id });
@@ -205,15 +272,80 @@ describe("a status line without a turn", () => {
   const looksDone = (kid: Workspace) =>
     rt.harness.agentStatus.transition(kid, { status: "done", activity: "Ready" }, { kind: "screen", rule: "quiet", detail: "quiet", at: 0 });
 
-  it("is all there is when a terminal with hooks only looks done and the job still runs", async () => {
+  it.each(["a quiet screen", "Claude idle at its prompt"])("does not replace the done of a job when nothing proves its end: %s", async (how) => {
     const { job, kid } = await addJob();
     await rt.hook(kid, "UserPromptSubmit");
-    looksDone(kid);
-    await until(() => boss.messages.length > 0, "status line");
+    if (how === "a quiet screen") looksDone(kid);
+    else await rt.hook(kid, "Notification", { notification_type: "idle_prompt" });
+    await until(() => typed().length > 0, "note");
     await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 4);
     expect(job.status).toBe("in_progress");
-    expect(typed()).toEqual([]);
-    expect(boss.messages).toMatchObject([{ quiet: "untold", notes: [{ kind: "done" }] }]);
+    expect(typed()).toEqual([expect.stringContaining("status: done · ")]);
+    expect(boss.messages.filter((m) => m.quiet)).toEqual([]);
+  });
+
+  it("wakes for a session that is lost in a turn after a failed round, but not for one that failed its job itself", async () => {
+    const sync = () => (rt.harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
+    const live = (...open: Workspace[]) =>
+      vi.mocked(rt.harness.tmux.listSessions).mockResolvedValue(open.map((w) => ({ name: w.externalRef!, currentCommand: "claude", activity: 1, windows: 1, attached: false, cwd: rt.dir })));
+    vi.mocked(rt.harness.tmux.sessionGone).mockResolvedValue(true);
+    const { job, kid } = await addJob();
+    live(boss, kid);
+    await sync();
+    await rt.hook(kid, "StopFailure", { error: "server_error", last_assistant_message: "boom" });
+    await until(() => job.status === "failed", "job failed");
+    await until(() => typed().length === 1, "failure");
+    boss.status = "done";
+    await rt.hook(kid, "UserPromptSubmit");
+    live(boss);
+    await sync();
+    await until(() => typed().length === 2, "exit");
+    expect(typed()[1]).toContain("status: exited · session ended");
+    boss.status = "done";
+    const other = await addJob();
+    live(boss, other.kid);
+    await sync();
+    live(boss);
+    await sync();
+    await until(() => typed().length === 3, "second failure");
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
+    expect(typed().slice(2)).toEqual([expect.stringContaining("Job failed: T")]);
+    expect(boss.messages.filter((m) => m.quiet)).toHaveLength(1);
+  });
+
+  it("goes along only as far as tmux takes the whole command", async () => {
+    const line = await closeKid();
+    const size = (text: string): number => Buffer.byteLength(tmuxQuote(text));
+    const fits = "語".repeat(4000);
+    const full = "語".repeat(5110);
+    const quotes = "'".repeat(3065);
+    for (const text of [full, quotes, fits]) await rt.harness.sendMessage(boss.id, text);
+    expect(typed()).toEqual([full, quotes, `${line}\n${fits}`]);
+    expect(Math.max(...typed().map(size))).toBeLessThan(16_000);
+  });
+
+  it("stays for the next message when Stop comes before its Enter", async () => {
+    const line = await closeKid();
+    vi.mocked(rt.harness.tmux.sendText).mockImplementationOnce(async () => {
+      await rt.harness.interruptWorkspace(boss.id);
+      return true;
+    });
+    await rt.harness.sendMessage(boss.id, "a");
+    await rt.harness.sendMessage(boss.id, "b");
+    expect(typed()).toEqual([`${line}\na`, `${line}\nb`]);
+  });
+
+  it("stays for the next message when the process of a chat did not start", async () => {
+    const chat = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "chat", cwd: rt.dir });
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: rt.dir, parent: chat.id });
+    await rt.harness.removeWorkspace(kid.id, undefined, chat.id);
+    const line = "[from kid] status: exited · killed";
+    await rt.harness.sendMessage(chat.id, "a");
+    rt.turnsOf(chat).at(-1)!.cb.onError("spawn claude ENOENT");
+    await rt.harness.sendMessage(chat.id, "b");
+    rt.turnsOf(chat).at(-1)!.cb.onComplete("ok");
+    await rt.harness.sendMessage(chat.id, "c");
+    expect(rt.turnsOf(chat).map((t) => t.prompt)).toEqual([`${line}\na`, `${line}\nb`, "c"]);
   });
 
   it.each(["claude without hooks", "agy"])("does not replace the done of a job in a terminal whose end nothing reports: %s", async (engine) => {
@@ -255,16 +387,19 @@ describe("a status line without a turn", () => {
     await expect(rt.harness.sendMessage(boss.id, "a")).rejects.toThrow("no server");
     boss.status = "blocked";
     await rt.harness.sendMessage(boss.id, "1");
-    const long = "x".repeat(9000);
+    const long = "x".repeat(15_340);
     await rt.harness.sendMessage(boss.id, long);
     await rt.harness.sendMessage(boss.id, "b");
     expect(typed()).toEqual([`${line}\na`, "1", long, `${line}\nb`]);
   });
 
   it("tells a child on a job that its reply is sent for it, but no other child and no Lead", async () => {
-    const byItself = "your final reply goes to your parent by itself";
+    const byItself = "the final reply of a job round goes to your parent by itself";
     const { kid } = await addJob();
-    expect(await rt.harness.buildAgentContext(kid)).toContain(byItself);
+    const told = await rt.harness.buildAgentContext(kid);
+    expect(told).toContain(byItself);
+    expect(told).toContain("to answer a message that starts with `[from <name>]`");
+    expect(await rt.harness.buildAgentContext(boss)).toContain("look with `nakhoda read <child> --screen`");
     const free = await rt.harness.createWorkspace({ engine: "claude", name: "free", cwd: rt.dir, parent: boss.id });
     const lead = { ...kid, templateSlug: "lead", crewId: undefined };
     for (const ws of [free, lead]) {

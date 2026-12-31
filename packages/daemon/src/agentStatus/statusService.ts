@@ -34,6 +34,8 @@ export interface TurnEnd {
   /** Claude's final reply, or the error text; absent when the end was noticed without a Stop hook. */
   reply?: string;
   fromHook: boolean;
+  /** Claude reported that it waits at its prompt, which gives the parent no "done" of its own. */
+  idle?: true;
 }
 
 export interface AgentStatusDeps {
@@ -123,7 +125,7 @@ export class AgentStatusService {
       this.deps.onTmuxTurnEnd?.(ws, { status: change.status, reply, fromHook: source.kind === "hook" });
     } else if (wasBusy && change.status === "idle" && source.kind === "hook" && source.event === "Notification") {
       // Claude waits at its prompt, but its Stop never came (lost, or the user pressed Esc): the transcript decides.
-      this.deps.onTmuxTurnEnd?.(ws, { status: "done", fromHook: false });
+      this.deps.onTmuxTurnEnd?.(ws, { status: "done", fromHook: false, idle: true });
     }
   }
 

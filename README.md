@@ -307,15 +307,18 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
   notes; `nakhoda report` is always delivered. A `shell` parent never receives notes (they would run as commands):
   automatic notes are skipped and `nakhoda report` to it fails; `wait --children` still works.
-- A child on a **job** sends no `done` note: "Job ready for review" or "Job failed" is the one message about a round, and starts one
-  turn of the parent. The daemon sends the child's final reply with it, so the child is told to use `nakhoda report` for questions and
-  blockers only. A later turn there, after the job is in review, is not noted either: give more work with `nakhoda job send-back`.
+- A child on a **job** sends no `done` note for a job round: "Job ready for review" or "Job failed" is the one message about it, and
+  starts one turn of the parent. The daemon sends the child's final reply with it, so the child is told to use `nakhoda report` for
+  questions, for blockers and to answer a message of its parent. When the parent sends the child a message after the round (`nakhoda send`),
+  the end of that turn is noted as `done`; other later turns there are not. More work goes with `nakhoda job send-back`.
   A Lead still reports its results itself.
-- These notes start no turn: `exited` when the parent closed the child itself with `nakhoda kill`, when its job failed (that message wakes it)
-  or when a job's workspace is closed, and `done` when a job's terminal looks finished but its result is still to come. When none can come (an engine without hooks such as `agy`, or
-  Claude with hooks off, in a terminal), that `done` does start a turn, and the child is told to report its result. The parent gets the quiet notes with its next
+- When nothing proves the end of a job in a terminal (an engine without hooks such as `agy`, Claude with hooks off, or a lost hook without a
+  transcript), its `done` does wake the parent: `nakhoda read <child> --screen` shows what is there.
+- An `exited` note starts no turn when something else told the parent, or it knows already: it closed the child itself with `nakhoda kill`,
+  the same exit failed the child's job, or somebody closed the idle workspace of a job. The parent gets these quiet notes with its next
   message that is sent through Nakhoda (not with one that starts with `/`, `!` or `#`, and in a terminal not with one that
-  answers a prompt or is over 8 KB). They are stored with the parent's messages, so they survive a restart of the daemon.
+  answers a prompt, and only as many as fit into the 15 KB that tmux takes at once). They are stored with the parent's messages, so they
+  survive a restart of the daemon, and are sent again when that message did not arrive.
 - Notes, reports and job results that are queued for a busy parent, or on their way to it, are saved in `state.json` and go out a few seconds
   after the next start. A parent in a terminal gets them only once a hook has come from it, or its screen shows no running turn and no dialog; a chat whose own
   job was lost gets them after that job is started again. After a crash one can arrive twice. At most 50 wait per parent (the oldest is dropped), and

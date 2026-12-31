@@ -69,7 +69,7 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
-import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
+import { TmuxBackend, type TmuxSessionInfo, tmuxQuote } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram } from "./runtime/paneTitle.js";
@@ -349,13 +349,18 @@ function shortTitle(raw: string): string {
 const COMMAND_LINE = /^\s*[/!#]/;
 
 const MAX_NOTES_ALONG = 20;
-/** tmux refuses a command over ~16 KiB, so a longer message goes without the notes: they must not make it fail. */
-const MAX_TEXT_WITH_NOTES = 8 * 1024;
+/** tmux refuses a command over ~16 KiB, this text as it is quoted there and ~200 bytes around it. */
+const MAX_TMUX_TEXT_BYTES = 15 * 1024;
 
 /** The status notes that started no turn and go along with `text`. */
 const untoldNotes = (ws: Workspace, text: string): ChatMessage[] =>
   COMMAND_LINE.test(text) ? [] : ws.messages.filter((m) => m.quiet === "untold").slice(0, MAX_NOTES_ALONG);
 const withNotes = (notes: ChatMessage[], text: string): string => [...notes.map((n) => n.content), text].join("\n");
+/** The first of `notes` that tmux still takes together with `text`: they must not make it fail. */
+function fittingNotes(notes: ChatMessage[], text: string): ChatMessage[] {
+  const tooMany = notes.findIndex((_, i) => Buffer.byteLength(tmuxQuote(withNotes(notes.slice(0, i + 1), text))) > MAX_TMUX_TEXT_BYTES);
+  return tooMany < 0 ? notes : notes.slice(0, tooMany);
+}
 const markTold = (notes: ChatMessage[]): void => {
   for (const n of notes) n.quiet = "told";
 };
@@ -567,7 +572,7 @@ export class NakhodaHarness {
       jobRound: (ws) => {
         const job = this.jobOf(ws);
         if (!job) return undefined;
-        if (this.runningJob(ws)) return this.turnEnds.has(ws.id) ? "ending" : this.endIsWatched(ws) ? "open" : "unwatched";
+        if (this.runningJob(ws)) return this.turnEnds.has(ws.id) ? "ending" : "open";
         return job.status === "failed" ? "failed" : "reported";
       },
       record: (parent, text, notes) => {
@@ -645,6 +650,8 @@ export class NakhodaHarness {
     });
   }
 
+  /** How often each terminal was interrupted. */
+  private readonly stops = new Map<string, number>();
   private mapMcp: MapMcp | null = null;
   private mapLib: Promise<MapLib | null> | null = null;
 
@@ -1357,21 +1364,23 @@ export class NakhodaHarness {
     }
     // A job's tokens are counted together with its result, below.
     for (const w of lost) if (!this.runningJob(w)) await this.countTmuxTurn(w);
-    await this.failLostJobs(tmuxByName);
+    const settled = await this.failLostJobs(tmuxByName);
     if (touched.size > 0) {
       this.store.scheduleSave();
     }
-    this.hierarchy.observeTmuxLiveness(new Set(tmuxByName.keys()));
+    this.hierarchy.observeTmuxLiveness(new Set(tmuxByName.keys()), settled);
     await this.hierarchy.passOnLost();
     return tmuxSessions;
   }
 
-  /** Fails running jobs whose session tmux confirms is gone: an empty session list alone may be a tmux timeout. */
-  private async failLostJobs(live: ReadonlyMap<string, TmuxSessionInfo>): Promise<void> {
+  /** Fails running jobs whose session tmux confirms is gone: an empty session list alone may be a tmux timeout. Returns their workspaces. */
+  private async failLostJobs(live: ReadonlyMap<string, TmuxSessionInfo>): Promise<Set<string>> {
+    const settled = new Set<string>();
     for (const w of this.store.getState().workspaces) {
       if (w.backend !== "tmux" || !w.externalRef || live.has(w.externalRef) || !this.runningJob(w)) continue;
       if (!(await this.tmux.sessionGone(w.externalRef))) continue;
       const job = this.runningJob(w);
+      if (job) settled.add(w.id);
       await this.cutTmuxTurn(w, "The terminal session ended before the job completed.", true);
       // A pane marker means the agent had exited (by the user, or a crash) before its session ended.
       if (job?.status !== "failed" || job.resultSummary === INTERRUPTED || this.paneMarkers.read(w.id)) continue;
@@ -1379,6 +1388,7 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: w });
       this.store.scheduleSave();
     }
+    return settled;
   }
 
   /** What a workspace's tmux session runs: `hc attach` for a Herdr import, else the agent. */
@@ -2608,6 +2618,8 @@ export class NakhodaHarness {
           onUsage: (u) => this.trackUsage(this.recordTurnUsage(ws, u, mapFlags)),
           onSuggestion: (text) => this.emit({ type: "prompt_suggestion", workspaceId: ws.id, text }),
           onMessage: (msg) => {
+            // Only now: the process may not have started at all.
+            markTold(untold);
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
             else this.appendMessage(ws, msg);
@@ -2629,6 +2641,7 @@ export class NakhodaHarness {
             this.store.scheduleSave();
           },
           onComplete: (finalText) => {
+            markTold(untold);
             if (frozen?.pending !== undefined) {
               frozen.latest = frozen.pending;
               frozen.pending = undefined;
@@ -2670,7 +2683,6 @@ export class NakhodaHarness {
           },
         }
       );
-      markTold(untold);
       this.hierarchy.noteSender(ws, opts?.fromWorkspace, opts?.wait);
       this.hierarchy.noteAccepted(ws, sender);
     });
@@ -2783,11 +2795,6 @@ export class NakhodaHarness {
     // Asked at launch, before any hook can have come.
     const watched = ws.backend === "chat" || this.terminalBackend(ws.engine) === "tmux";
     return { lead: this.leadsRequest(ws), job: ws.jobId !== undefined && !this.isLead(ws) && watched };
-  }
-
-  /** The end of its job's turn will be recognised: a chat reports it, a terminal only through Claude's hooks, once one arrived. */
-  private endIsWatched(ws: Workspace): boolean {
-    return ws.backend === "chat" || (isClaudeEngine(ws.engine) && (this.agentStatus.usesHooks(ws) || ws.transcriptPath !== undefined));
   }
 
   /** The agent that makes a call. In a workspace that runs none, the user typed it. */
@@ -2919,6 +2926,7 @@ export class NakhodaHarness {
       if (ws.status === "working" || ws.status === "blocked") return;
       this.addTmuxUsage(ws, turn, since);
       this.settleTmuxJob(ws, end, turn);
+      if (end.idle && this.runningJob(ws)) this.hierarchy.endUnproven(ws);
     } finally {
       if (this.turnEnds.get(ws.id) === end) this.turnEnds.delete(ws.id);
     }
@@ -3132,6 +3140,7 @@ export class NakhodaHarness {
     this.hierarchy.holdNotesAfterInterrupt(ws.id);
     let chatStopped = false;
     if (ws.backend === "tmux" && ws.externalRef) {
+      this.stops.set(ws.id, (this.stops.get(ws.id) ?? 0) + 1);
       await this.tmux.interrupt(ws.externalRef);
     } else {
       chatStopped = this.chat.interrupt(ws.id);
@@ -3354,14 +3363,15 @@ export class NakhodaHarness {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
     } else {
-      const stopped = this.chat.interrupt(ws.id);
-      // Now: its process may end only after the workspace is gone, or after the request was settled.
-      if (settled || stopped) this.failJob(ws, INTERRUPTED);
+      this.chat.interrupt(ws.id);
+      // Now: its process may end only after the workspace is gone, or after the request was settled, and before its first turn it has none.
+      this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
     this.chatContexts.delete(ws.id);
     this.sessionBriefs.delete(ws.id);
+    this.stops.delete(ws.id);
     await this.contextFiles.remove(ws.id).catch((err: unknown) => {
       logEvent("warn", "harness", "context_file_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
     });
@@ -4192,9 +4202,11 @@ export class NakhodaHarness {
       // Its parent may have closed or been unpinned since.
       const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
       const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.childRole(ws))} ` : ""}`;
-      const notes = plain && !blocked && ws && text.length <= MAX_TEXT_WITH_NOTES ? untoldNotes(ws, text) : [];
+      const notes = plain && !blocked && ws ? fittingNotes(untoldNotes(ws, text), lead + text) : [];
+      const stops = this.stops.get(id);
       const sent = await this.tmux.sendText(sessionName, withNotes(notes, lead + text), true);
-      if (sent !== false) markTold(notes);
+      // Stopped before its Enter, the text was cleared again, which counts as sent.
+      if (sent !== false && this.stops.get(id) === stops) markTold(notes);
       if (untold && sent !== false) ws.parentUntold = undefined;
       // Known only once sent, and not when the session was relaunched or removed meanwhile.
       if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);
@@ -4778,6 +4790,8 @@ export class NakhodaHarness {
   }
 
   private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId" | "updatedAt">, err: unknown): void {
+    // Its workspace was closed during the start, which failed the job and told its parent.
+    if (job.status === "failed") return;
     // Refused for its space: a job that never ran fails with the reason, a later round leaves the job as it was.
     const refusedRound = err instanceof EngineSpaceError && prev.status !== "todo";
     if (err instanceof HierarchyError || err instanceof OverCapError || refusedRound) return this.releaseJobClaim(job, prev, err);
