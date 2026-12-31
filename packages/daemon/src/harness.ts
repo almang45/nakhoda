@@ -355,13 +355,32 @@ const MAX_NOTES_ALONG = 20;
 /** tmux refuses a command over ~16 KiB, this text as it is quoted there and ~200 bytes around it. */
 const MAX_TMUX_TEXT_BYTES = 15 * 1024;
 
+/** Kept free of that for the pointers that go in front of a note. */
+const POINTER_BYTES = 1024;
+const quotedBytes = (text: string): number => Buffer.byteLength(tmuxQuote(text));
+const fitsTerminal = (text: string): boolean => quotedBytes(text) <= MAX_TMUX_TEXT_BYTES - POINTER_BYTES;
+
+/** A note as it is typed into the terminal of `ws`, whose messages keep all of it. */
+function typedNote(ws: Workspace, text: string): string {
+  if (fitsTerminal(text)) return text;
+  const mark = `… [shortened for the terminal; read all of it with: nakhoda read ${ws.id}]`;
+  let room = MAX_TMUX_TEXT_BYTES - POINTER_BYTES - quotedBytes(mark);
+  let end = 0;
+  for (const char of text) {
+    room -= quotedBytes(char) - 2;
+    if (room < 0) break;
+    end += char.length;
+  }
+  return text.slice(0, end) + mark;
+}
+
 /** The status notes that started no turn and go along with `text`. */
 const untoldNotes = (ws: Workspace, text: string): ChatMessage[] =>
   COMMAND_LINE.test(text) ? [] : ws.messages.filter((m) => m.quiet === "untold").slice(0, MAX_NOTES_ALONG);
 const withNotes = (notes: ChatMessage[], text: string): string => [...notes.map((n) => n.content), text].join("\n");
 /** The first of `notes` that tmux still takes together with `text`: they must not make it fail. */
 function fittingNotes(notes: ChatMessage[], text: string): ChatMessage[] {
-  const tooMany = notes.findIndex((_, i) => Buffer.byteLength(tmuxQuote(withNotes(notes.slice(0, i + 1), text))) > MAX_TMUX_TEXT_BYTES);
+  const tooMany = notes.findIndex((_, i) => quotedBytes(withNotes(notes.slice(0, i + 1), text)) > MAX_TMUX_TEXT_BYTES);
   return tooMany < 0 ? notes : notes.slice(0, tooMany);
 }
 const markTold = (notes: ChatMessage[]): void => {
@@ -586,6 +605,7 @@ export class NakhodaHarness {
         const request = this.requests.ownerOf(ws);
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
       },
+      fits: (to, text) => to.backend !== "tmux" || fitsTerminal(text),
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
@@ -653,6 +673,8 @@ export class NakhodaHarness {
     });
   }
 
+  /** The latest launch of each job, known by its `prev`: an earlier one that ends late must not touch the job. */
+  private readonly launches = new WeakMap<CrewJob, object>();
   /** How often each terminal was interrupted. */
   private readonly stops = new Map<string, number>();
   /** Receivers whose waiting queue the user was told about. */
@@ -742,9 +764,15 @@ export class NakhodaHarness {
       if (lostItsJob(ws)) continue;
       const live = sessions.find((s) => s.name === ws.externalRef);
       try {
-        if (ws.backend === "tmux" && acceptsNotes(ws) && !(live && (await this.agentStatus.takesText(ws, live, (name) => this.tmux.captureScreen(name, 0))))) {
-          this.showWaiting(ws);
-          continue;
+        if (ws.backend === "tmux" && acceptsNotes(ws)) {
+          const state = live ? await this.agentStatus.takesText(ws, live, (name) => this.tmux.captureScreen(name, 0)) : "unsure";
+          if (state === "unsure") this.showWaiting(ws);
+          if (state !== "yes") continue;
+        }
+        // Left on, the flag would read as a dialog that the next message answers.
+        if (this.waitingShown.delete(ws.id) && ws.status !== "blocked") {
+          ws.needsAttention = false;
+          this.touch(ws);
         }
         this.hierarchy.markReady(ws.id);
       } catch (err) {
@@ -2584,11 +2612,16 @@ export class NakhodaHarness {
         unsent();
         unaccepted();
         if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
+        // A note is sent again, and each try would leave a copy.
+        const at = opts?.notes ? ws.messages.indexOf(userMsg) : -1;
+        if (at >= 0) ws.messages.splice(at, 1);
+        this.store.scheduleSave();
         this.emit({ type: "workspace_updated", workspace: ws });
       };
+      const typed = opts?.notes ? typedNote(ws, formatted) : formatted;
       let sent: boolean;
       try {
-        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
+        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${typed}` : typed, answersDialog);
       } catch (err) {
         restore();
         throw err;
@@ -2947,7 +2980,10 @@ export class NakhodaHarness {
       if (ws.status === "working" || ws.status === "blocked") return;
       this.addTmuxUsage(ws, turn, since);
       this.settleTmuxJob(ws, end, turn);
-      if (end.idle && this.runningJob(ws)) this.hierarchy.endUnproven(ws);
+      if (!end.idle) return;
+      if (this.runningJob(ws)) this.hierarchy.endUnproven(ws);
+      // Without a proof rather one note too many.
+      else this.hierarchy.idleTurnEnded(ws.id, turn?.interrupted ? "stopped" : "done");
     } finally {
       if (this.turnEnds.get(ws.id) === end) this.turnEnds.delete(ws.id);
     }
@@ -4811,8 +4847,8 @@ export class NakhodaHarness {
   }
 
   private failJobStart(job: CrewJob, prev: Pick<CrewJob, "status" | "resultSummary" | "waitingReason" | "blockedUntil" | "workspaceId" | "updatedAt">, err: unknown): void {
-    // Its workspace was closed during the start, which failed the job and told its parent.
-    if (job.status === "failed") return;
+    // Its workspace was closed during the start, which failed the job and told its parent. It may run again since.
+    if (job.status === "failed" || this.launches.get(job) !== prev) return;
     // Refused for its space: a job that never ran fails with the reason, a later round leaves the job as it was.
     const refusedRound = err instanceof EngineSpaceError && prev.status !== "todo";
     if (err instanceof HierarchyError || err instanceof OverCapError || refusedRound) return this.releaseJobClaim(job, prev, err);
@@ -4897,6 +4933,7 @@ export class NakhodaHarness {
     this.settler.assertStartable(job);
     // Claimed before the first await: a concurrent start must see in_progress and be refused.
     const prev = { status: job.status, resultSummary: job.resultSummary, waitingReason: job.waitingReason, blockedUntil: job.blockedUntil, workspaceId: job.workspaceId, updatedAt: job.updatedAt };
+    this.launches.set(job, prev);
     job.status = "in_progress";
     job.resultSummary = undefined;
     job.waitingReason = undefined;
@@ -5030,6 +5067,7 @@ export class NakhodaHarness {
     const running = ws.backend === "chat" || ws.status === "working" || ws.status === "blocked";
     if (running) {
       job.status = "in_progress";
+      this.hierarchy.roundStarted(ws.id);
       openRound(job, { kind: round.kind ?? this.followUpKind(job), workspaceId: ws.id, feedback: round.feedback, ...(freshReason ? { freshReason } : {}) });
       job.pendingRound = undefined;
     }

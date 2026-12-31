@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, Workspace, WorkspaceStatus } from "@nakhoda/shared";
 import { JobRuntime } from "./jobRuntime.js";
@@ -176,6 +177,43 @@ describe.each(matrix)("a child on %s under a parent on %s", (kidOn, bossOn) => {
     expect(turns()).toHaveLength(2);
   });
 
+  it("counts a report as the answer to such a message, but not an error after it, nor for the next message", async () => {
+    const { job, kid } = await addJob();
+    await finish(job, kid);
+    await settle();
+    const ask = () => harness().sendMessage(kid.id, "why X?", { fromWorkspace: boss.id });
+    await ask();
+    await harness().hierarchy.report(kid.id, "because");
+    setStatus(kid, "done", "Ready");
+    await settle();
+    expect(turns()).toEqual(["Job ready for review: T", "because"].map((t) => expect.stringContaining(t)));
+    if (kidOn === "chat") rt.turnsOf(kid).at(-1)!.cb.onComplete("");
+    await ask();
+    await harness().hierarchy.report(kid.id, "again");
+    setStatus(kid, "error", "boom");
+    await settle();
+    expect(turns().slice(2)).toEqual(["again", "status: error · boom"].map((t) => expect.stringContaining(t)));
+  });
+
+  it("keeps the result of a retry when the first start ends late, after its workspace was closed", async () => {
+    const waiting: Array<() => void> = [];
+    vi.spyOn(harness() as unknown as { startCheckpoint(ws: Workspace): Promise<void> }, "startCheckpoint").mockImplementation(() => new Promise((resolve) => waiting.push(resolve)));
+    // Its prompt is sent after the checkpoint only on chat.
+    if (kidOn === "tmux") return;
+    const first = harness().addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: rt.dir, parent: boss.id }).catch((err: unknown) => err);
+    await until(() => waiting.length === 1, "first start");
+    const job = harness().store.getState().jobs[0];
+    await harness().removeWorkspace(job.workspaceId!);
+    const retry = harness().startJob(job.id);
+    await until(() => waiting.length === 2, "retry");
+    waiting[0]();
+    await first;
+    expect(job.status).toBe("in_progress");
+    waiting[1]();
+    await retry;
+    await finish(job, harness().findWorkspace(job.workspaceId!)!);
+  });
+
   it.each(["reported", "failed"])("wakes the parent when the session crashes or is closed in a turn after a %s round", async (how) => {
     for (const end of ["exit", "close"]) {
       const { job, kid } = await addJob();
@@ -312,6 +350,49 @@ describe("a status line without a turn", () => {
     await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
     expect(typed().slice(2)).toEqual([expect.stringContaining("Job failed: T")]);
     expect(boss.messages.filter((m) => m.quiet)).toHaveLength(1);
+  });
+
+  const answered = async (): Promise<{ job: CrewJob; kid: Workspace }> => {
+    const { job, kid } = await addJob();
+    await rt.finish(kid, "all good");
+    await until(() => job.status === "review", "job review");
+    await until(() => typed().length === 1, "result");
+    await delivered(rt.harness);
+    boss.status = "done";
+    await rt.harness.sendMessage(kid.id, "why X?", { fromWorkspace: boss.id });
+    await rt.hook(kid, "UserPromptSubmit");
+    return { job, kid };
+  };
+
+  it.each(["finished", "interrupted"])("lets the transcript tell how a turn of the parent ended whose Stop was lost: %s", async (how) => {
+    const { kid } = await answered();
+    await rt.say(kid, "because");
+    if (how === "interrupted") {
+      const entry = { type: "user", timestamp: new Date(Date.now() + 5).toISOString(), message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } };
+      await fs.appendFile(kid.transcriptPath!, `${JSON.stringify(entry)}\n`);
+    }
+    await rt.hook(kid, "Notification", { notification_type: "idle_prompt" });
+    const inner = rt.harness as unknown as { turnEnds: Map<string, unknown> };
+    await until(() => inner.turnEnds.size === 0, "transcript read");
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
+    await delivered(rt.harness);
+    expect(typed().slice(1)).toEqual(how === "finished" ? [expect.stringContaining("status: done")] : []);
+  });
+
+  it("gives only the result when a round starts right after the answer to a message", async () => {
+    const { job, kid } = await answered();
+    await rt.finish(kid, "because");
+    await rt.harness.reviewJob(job.id, "send_back", "more");
+    expect(job.status).toBe("in_progress");
+    await rt.finish(kid, "more done");
+    await until(() => job.status === "review", "job review");
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS);
+      await delivered(rt.harness);
+      boss.status = "done";
+      rt.harness.emit({ type: "workspace_updated", workspace: boss });
+    }
+    expect(typed().slice(1)).toEqual([expect.stringContaining("more done")]);
   });
 
   it("goes along only as far as tmux takes the whole command", async () => {

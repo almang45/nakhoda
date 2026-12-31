@@ -54,6 +54,8 @@ export const SCREEN_QUIET_MS = 2000;
 export const HOOK_STALE_MS = 5 * 60 * 1000;
 /** The key hints under Claude's own menus, such as the /model picker, which no transcript shows. */
 const OPEN_MENU = /\besc to (?:cancel|exit|close|go back)\b|\benter to (?:confirm|select|submit)\b/i;
+/** They are the last thing on the screen; further up it is text that quotes them. */
+const MENU_HINT_LINES = 3;
 // A listing taken this soon after another source set the status may still show what was before it.
 const LISTING_SETTLE_MS = 2000;
 /** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
@@ -491,23 +493,23 @@ export class AgentStatusService {
    * Whether a terminal whose status is from before a restart takes text. In doubt it does not: an Enter could answer a
    * dialog. Sure is a hook or a listing of this run, or a screen without turn or dialog whose transcript shows the turn is over.
    */
-  async takesText(ws: Workspace, live: TmuxSessionInfo, capture: (sessionName: string) => Promise<string>): Promise<boolean> {
-    if (this.lastHookAt.has(ws.id) || this.listed.has(ws.id)) return true;
-    if (ws.claudeBg || Date.now() - live.activity < SCREEN_QUIET_MS) return false;
+  async takesText(ws: Workspace, live: TmuxSessionInfo, capture: (sessionName: string) => Promise<string>): Promise<"yes" | "busy" | "unsure"> {
+    if (this.lastHookAt.has(ws.id) || this.listed.has(ws.id)) return "yes";
+    if (Date.now() - live.activity < SCREEN_QUIET_MS) return "busy";
     const screen = await capture(live.name);
-    if (OPEN_MENU.test(screenTail(screen).join("\n"))) return false;
     const { status } = evaluateScreenRules(ws.engine, screen, live.currentCommand);
-    if (!isClaudeEngine(ws.engine)) return status === "done";
+    if (status === "working") return "busy";
+    if (ws.claudeBg || OPEN_MENU.test(screenTail(screen, MENU_HINT_LINES).join("\n"))) return "unsure";
+    if (!isClaudeEngine(ws.engine)) return status === "done" ? "yes" : "unsure";
+    // An old error stays on the screen while Claude waits at its prompt; a turn whose Stop was lost is judged by `pollScreens`.
+    if ((status !== "done" && status !== "error") || ws.status === "working" || ws.status === "blocked") return "unsure";
     const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
-    if (turn) {
-      // An old error stays on the screen while Claude waits at its prompt; a turn whose Stop was lost is judged by `pollScreens`.
-      if ((status !== "done" && status !== "error") || !isOver(turn) || ws.status === "working" || ws.status === "blocked") return false;
-      // As "error" it would get nothing for as long as nobody uses it.
-      if (ws.status === "error") this.transition(ws, { status: "idle", activity: SCREEN_ACTIVITY.idle }, { kind: "screen", rule: QUIET_GUESS, detail: "The turn is over", at: Date.now() });
-      return true;
-    }
     // Without a transcript a quiet screen says enough only after someone used the terminal, as it does without a restart.
-    return status === "done" && this.usedSince.has(ws.id);
+    if (!turn) return status === "done" && this.usedSince.has(ws.id) ? "yes" : "unsure";
+    if (!isOver(turn)) return "unsure";
+    // As "error" it would get nothing for as long as nobody uses it.
+    if (ws.status === "error") this.transition(ws, { status: "idle", activity: SCREEN_ACTIVITY.idle }, { kind: "screen", rule: QUIET_GUESS, detail: "The turn is over", at: Date.now() });
+    return "yes";
   }
 
   /** No hook and no pane output for HOOK_STALE_MS while working/blocked, with no web approval in flight. */

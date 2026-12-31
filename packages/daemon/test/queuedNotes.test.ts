@@ -21,6 +21,7 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
+const { tmuxQuote } = await import("../src/runtime/tmux.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
@@ -265,6 +266,41 @@ describe("notes that did not arrive before the daemon stopped", () => {
       expect(toasts).toEqual(["boss: 1 message waiting"]);
     });
 
+    it("are not called waiting while a turn runs, and take the mark back when they go out", async () => {
+      const boss = await restarted();
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+      screen = "Working… (esc to interrupt)";
+      await poll();
+      expect(boss.needsAttention).toBe(false);
+      screen = "> ";
+      await poll();
+      expect(boss.needsAttention).toBe(true);
+      harness.agentStatus.noteEnter(boss.id);
+      await poll();
+      await until(() => expect(got(boss)).toEqual(["[from kid] one"]));
+      expect(boss.needsAttention).toBe(false);
+    });
+
+    it("go out when only text further up names a menu key", async () => {
+      screen = "Press Esc to cancel, it says.\n\none\ntwo\n> ";
+      const over = await turnOver(reply);
+      const boss = await restarted((w) => over({ workspaces: [w] }));
+      await until(() => expect(got(boss)).toEqual(["[from kid] one"]));
+    });
+
+    it("read the transcript only once the screen looks free", async () => {
+      screen = "Do you want to proceed?\n❯ 1. Yes";
+      const over = await turnOver(reply);
+      const read = vi.spyOn(fs, "open");
+      const reads = () => read.mock.calls.filter(([file]) => file === path.join(dir, "t.jsonl")).length;
+      await restarted((w) => over({ workspaces: [w] }));
+      expect(reads()).toBe(0);
+      screen = "> ";
+      await poll();
+      expect(reads()).toBeGreaterThan(0);
+    });
+
     it("wait for a question that only the transcript shows", async () => {
       const file = path.join(dir, "t.jsonl");
       await fs.writeFile(file, entry("assistant", [{ type: "tool_use", name: "AskUserQuestion", input: {} }]));
@@ -384,6 +420,64 @@ describe("notes that did not arrive before the daemon stopped", () => {
     expect(lines.match(/review\d+/g)).toHaveLength(30);
     expect(lines.match(/failed\d+/g)).toHaveLength(22);
     expect(lines).not.toMatch(/report\d|blocked\d/);
+  });
+
+  describe("that are too long for one message to a terminal", () => {
+    const size = (text: string): number => Buffer.byteLength(tmuxQuote(text));
+    /** As tmux does. */
+    const refuseLong = () =>
+      vi.mocked(harness.tmux.sendText).mockImplementation(async (_ref, text) => {
+        if (size(text) > 16_000) throw new Error("command too long");
+        return true;
+      });
+
+    it("go out in parts, in order, one per turn, and also after a failure without a copy left behind", async () => {
+      const texts = ["a", "b", "c", "d"].map((c) => c.repeat(6000));
+      const boss = await queued("tmux", texts);
+      refuseLong();
+      vi.mocked(harness.tmux.sendText).mockRejectedValueOnce(new Error("no server"));
+      const parts = [`[from kid] ${texts[0]}\n[from kid] ${texts[1]}`, `[from kid] ${texts[2]}\n[from kid] ${texts[3]}`];
+      setStatus(boss, "done");
+      await until(() => expect(got(boss)).toHaveLength(1));
+      await until(() => expect(harness.hierarchy.waitingNotes(boss.id)).toBe(4));
+      expect(boss.messages).toEqual([]);
+      setStatus(boss, "done");
+      await until(() => expect(harness.hierarchy.waitingNotes(boss.id)).toBe(2));
+      expect(boss.status).toBe("working");
+      await until(async () => expect(await savedTexts()).toEqual(texts.slice(2)));
+      setStatus(boss, "done");
+      await until(async () => expect(await savedTexts()).toEqual([]));
+      expect(got(boss).slice(1)).toEqual(parts);
+      expect(boss.messages.map((m) => m.content)).toEqual(parts);
+    });
+
+    it.each(["queued", "direct"])("are shortened with a pointer to all of it when one alone is too long: %s", async (how) => {
+      const text = "語".repeat(6000);
+      const boss = how === "queued" ? await queued("tmux", [text, "next"]) : await open("boss", "tmux");
+      refuseLong();
+      if (how === "direct") {
+        boss.status = "done";
+        const kid = await open("kid", "chat", boss);
+        expect(await harness.hierarchy.report(kid.id, text)).toMatchObject({ queued: false });
+      } else setStatus(boss, "done");
+      await until(() => expect(boss.messages).toHaveLength(1));
+      const [typed] = got(boss);
+      expect(typed).toMatch(new RegExp(`^\\[from kid\\] 語{4000,}… \\[shortened for the terminal; read all of it with: nakhoda read ${boss.id}\\]$`));
+      expect((await harness.readWorkspace(boss.id)).messages?.map((m) => m.content)).toEqual([`[from kid] ${text}`]);
+      expect(harness.hierarchy.waitingNotes(boss.id)).toBe(how === "queued" ? 1 : 0);
+    });
+  });
+
+  it.each(["working", "blocked"] as const)("are followed by the end of a turn that the parent started and that was %s at the restart", async (status) => {
+    const boss = await open("boss", "tmux");
+    const kid = await open("kid", "tmux", boss);
+    await harness.store.flush();
+    await crash((s) => {
+      for (const w of s.workspaces as Workspace[]) Object.assign(w, w.name === "kid" ? { status, jobId: "job-1" } : { status: "done" });
+      (s.jobs as unknown[]).push({ id: "job-1", title: "J", crewId: "crew-concierge", status: "review", workspaceId: kid.id, parentId: boss.id });
+    });
+    setStatus(byName("kid"), "done");
+    await vi.waitFor(() => expect(got(byName("boss"))).toEqual([expect.stringContaining("status: done")]), { timeout: 4000 });
   });
 
   it("are still queued when a delivery finds the parent busy", async () => {

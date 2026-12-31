@@ -310,7 +310,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
 - A child on a **job** sends no `done` note for a job round: "Job ready for review" or "Job failed" is the one message about it, and
   starts one turn of the parent. The daemon sends the child's final reply with it, so the child is told to use `nakhoda report` for
   questions, for blockers and to answer a message of its parent. When the parent sends the child a message after the round (`nakhoda send`),
-  the end of that turn is noted as `done`; other later turns there are not. More work goes with `nakhoda job send-back`.
+  the end of that turn is noted as `done`, unless the child answered with `nakhoda report`; other later turns there are not. More work goes with `nakhoda job send-back`.
   A Lead still reports its results itself.
 - When nothing proves the end of a job in a terminal (an engine without hooks such as `agy`, Claude with hooks off, or a lost hook without a
   transcript), its `done` does wake the parent: `nakhoda read <child> --screen` shows what is there.
@@ -322,8 +322,9 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
 - Notes, reports and job results that are queued for a busy parent, or on their way to it, are saved in `state.json` and go out a few seconds
   after the next start. A parent in a terminal gets them only once it is sure to take text: a hook or `claude agents` has told its state since
   the start, or its screen shows no running turn, dialog or menu and its transcript shows that the turn is over. A Claude terminal without a
-  transcript waits until you use it. A parent that is still not sure after 30 seconds is marked as needing attention, with a notification.
-  A chat whose own job was lost gets them after that job is started again. After a crash one can arrive twice. At most 50 wait per parent: the
+  transcript waits until you use it. A parent that is still not sure after 30 seconds, with no turn running on its screen, is marked as needing attention, with a notification.
+  A terminal takes about 15 KB at once, so a longer queue goes out in parts, one per turn, and a single longer note is shortened there:
+  `nakhoda read <parent>` shows all of it. A chat whose own job was lost gets them after that job is started again. After a crash one can arrive twice. At most 50 wait per parent: the
   oldest status notes are dropped first, then the oldest reports, never a job result. A daemon of 0.3.14 or older drops them all. A job's
   result also stays with the job, on the Requests page and in `nakhoda request show <id> --json`.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,

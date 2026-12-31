@@ -271,7 +271,9 @@ export interface HierarchyHost {
   isFinished(ws: Workspace): boolean;
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
-  /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
+  /** `to` takes `text` as one message. */
+  fits(to: Workspace, text: string): boolean;
+  /** Regular send path; a text that does not fit arrives shortened. Rejects with ChatBusyError while the parent is mid-turn. */
   deliver(parentId: string, text: string, fromName: string | undefined, notes: ChildNote[]): Promise<void>;
   /** Shows a note in the parent's chat without a turn; its agent gets it with its next message. */
   record(parent: Workspace, text: string, notes: ChildNote[]): void;
@@ -346,6 +348,7 @@ export function passedOn(text: string, head: number, why: string): string {
 }
 
 const senderPrefix = (fromName: string): string => `[from ${fromName}] `;
+const joined = (notes: QueuedNote[]): string => notes.map((n) => senderPrefix(n.fromName) + n.text).join("\n");
 
 /** Finds each note in the message they are delivered as: one per line block, each behind its sender. */
 function childNotes(queue: QueuedNote[]): ChildNote[] {
@@ -364,6 +367,8 @@ interface ParentTurn {
   parentId: string;
   /** The parent gets the reply itself (`send --wait`), so a note would cost it a second turn for the same result. */
   replied: boolean;
+  /** The child of a job sent its answer with `nakhoda report`. Unlike with `replied`, an error is still news. */
+  reported?: boolean;
   /** Done, unless the child works on within the debounce; `detail` is what it said then. */
   settling?: { timer: NodeJS.Timeout; detail: string };
   ended?: ChildOutcome;
@@ -418,7 +423,8 @@ export class AgentHierarchy {
     for (const ws of this.host.workspaces()) {
       this.lastStatus.set(ws.id, ws.status);
       // Who started a turn that still runs is not saved: rather one note too many than a parent that waits forever.
-      if (ws.parentId && !ws.adopted && ws.status === "working" && this.roundIsOver(ws)) this.parentTurns.set(ws.id, { child: ws, parentId: ws.parentId, replied: false });
+      const busy = ws.status === "working" || ws.status === "blocked";
+      if (ws.parentId && !ws.adopted && busy && this.roundIsOver(ws)) this.parentTurns.set(ws.id, { child: ws, parentId: ws.parentId, replied: false });
     }
   }
 
@@ -540,7 +546,10 @@ export class AgentHierarchy {
       );
     }
     // An explicit report ignores --no-notify: that flag only silences automatic notes.
+    const turn = this.parentTurns.get(child.id);
     const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { ...card, workspaceId: child.id } });
+    // The child of a job answers with a report, as it is told to. shortcut: a mere question or progress counts as the answer too.
+    if (turn?.parentId === parent.id && this.host.jobRound(child)) turn.reported = true;
     logEvent("info", "hierarchy", "report_sent", { childId: child.id, parentId: parent.id, queued });
     return { parentId: parent.id, queued };
   }
@@ -598,7 +607,10 @@ export class AgentHierarchy {
     if (!child.parentId || sender !== child.parentId || !(child.adopted || this.roundIsOver(child))) return () => undefined;
     const before = this.parentTurns.get(child.id);
     // Another message into the same turn: one end, one note.
-    if (before?.parentId === sender && !before.settling) return () => undefined;
+    if (before?.parentId === sender && !before.settling) {
+      before.reported = false;
+      return () => undefined;
+    }
     if (before) this.endParentTurn(before, "stopped");
     const turn: ParentTurn = { child, parentId: sender, replied };
     this.parentTurns.set(child.id, turn);
@@ -621,6 +633,7 @@ export class AgentHierarchy {
     turn.parentId = child.parentId;
     // The reply goes to the old one.
     turn.replied = false;
+    turn.reported = false;
   }
 
   private unsettle(turn: ParentTurn): void {
@@ -630,6 +643,8 @@ export class AgentHierarchy {
 
   private followParentTurn(ws: Workspace, turn: ParentTurn): void {
     if (ws.status === "working" || ws.status === "blocked") return this.unsettle(turn);
+    // Claude waits at its prompt but no Stop came: `idleTurnEnded` tells how the turn ended.
+    if (ws.status === "idle" && ws.backend === "tmux" && ws.statusSource?.kind === "hook" && ws.statusSource.event === "Notification") return;
     if (ws.status !== "done") return this.endParentTurn(turn, ws.status === "error" ? "error" : "stopped");
     if (ws.backend === "chat") return this.endParentTurn(turn, "done");
     if (turn.settling) return;
@@ -641,6 +656,21 @@ export class AgentHierarchy {
     turn.settling = { timer, detail: ws.activity };
   }
 
+  /** The transcript has told how a turn without a Stop ended. */
+  idleTurnEnded(id: string, outcome: "done" | "stopped"): void {
+    this.endParentTurn(this.parentTurns.get(id), outcome);
+    this.evaluateWaiters();
+  }
+
+  /** A job round took over the turn that the parent's message started: its result is what the parent waits for now. */
+  roundStarted(id: string): void {
+    const turn = this.parentTurns.get(id);
+    if (!turn) return;
+    turn.replied = true;
+    this.endParentTurn(turn, "stopped");
+    this.evaluateWaiters();
+  }
+
   /** The only way out of a turn. One that settles was finished before whatever ends it now. */
   private endParentTurn(turn: ParentTurn | undefined, outcome: ChildOutcome): void {
     if (!turn || turn.ended) return;
@@ -649,7 +679,7 @@ export class AgentHierarchy {
     this.parentTurns.delete(child.id);
     turn.ended = settling ? "done" : outcome;
     // Released, or under another parent since: nobody there asked for this turn.
-    if (turn.ended !== "done" || turn.replied || this.host.isLead(child) || child.parentId !== turn.parentId) return;
+    if (turn.ended !== "done" || turn.replied || turn.reported || this.host.isLead(child) || child.parentId !== turn.parentId) return;
     this.sendAutomaticNote(child, "done", (settling?.detail ?? child.activity).slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
@@ -936,7 +966,14 @@ export class AgentHierarchy {
     if (parent) this.flushOutbox(parent, parent.status);
   }
 
-  /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
+  /** The first of `queue` that fit into one message, at least one: a longer batch would fail again and again. */
+  private batchOf(parent: Workspace, queue: QueuedNote[]): QueuedNote[] {
+    let count = 1;
+    while (count < queue.length && this.host.fits(parent, joined(queue.slice(0, count + 1)))) count++;
+    return queue.slice(0, count);
+  }
+
+  /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. What does not fit goes out after that turn. */
   private flushOutbox(parent: Workspace, prevStatus?: WorkspaceStatus): void {
     // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
     if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working") {
@@ -953,9 +990,10 @@ export class AgentHierarchy {
       this.passOn(parent, waiting, "takes no notes");
       return;
     }
-    const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
-    if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
-    if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !n.fromUser));
+    const ready = held ? waiting?.filter((n) => n.fromUser) : waiting;
+    if (!waiting || !ready?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
+    const queue = this.batchOf(parent, ready);
+    if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !queue.includes(n)));
     else this.outbox.delete(parent.id);
     this.flushing.set(parent.id, queue);
     this.saveQueues();
@@ -963,7 +1001,7 @@ export class AgentHierarchy {
     const delivery =
       queue.length === 1
         ? this.host.deliver(parent.id, first.text, first.fromName, childNotes(queue))
-        : this.host.deliver(parent.id, queue.map((n) => senderPrefix(n.fromName) + n.text).join("\n"), undefined, childNotes(queue));
+        : this.host.deliver(parent.id, joined(queue), undefined, childNotes(queue));
     void delivery
       .then(
         () => {
