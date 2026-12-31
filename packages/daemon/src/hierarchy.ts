@@ -338,6 +338,8 @@ export function sliceCodePoints(text: string, n: number): string {
 
 const isJobResult = ({ card }: QueuedNote): boolean => card.kind === "review" || card.kind === "failed";
 
+const isStatusNote = (n: QueuedNote): boolean => !isJobResult(n) && n.card.kind !== "report";
+
 /** A job result for someone further up; `head` is the length of its first line and the blank one after it. */
 export function passedOn(text: string, head: number, why: string): string {
   return sliceCodePoints(`${text.slice(0, head)}${why}\n\n${text.slice(head)}`, MAX_REPORT_CHARS);
@@ -895,9 +897,17 @@ export class AgentHierarchy {
     const queue = this.outbox.get(parentId) ?? [];
     if (front) queue.unshift(...notes);
     else queue.push(...notes);
-    const dropped = queue.length - MAX_QUEUED_NOTES;
+    let dropped = 0;
+    // Status notes go first, then reports; a job result never, as nothing else tells the parent of it.
+    for (const droppable of [isStatusNote, (n: QueuedNote) => !isJobResult(n)]) {
+      while (queue.length > MAX_QUEUED_NOTES) {
+        const oldest = queue.findIndex(droppable);
+        if (oldest < 0) break;
+        queue.splice(oldest, 1);
+        dropped++;
+      }
+    }
     if (dropped > 0) {
-      queue.splice(0, dropped);
       logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped });
     }
     this.outbox.set(parentId, queue);

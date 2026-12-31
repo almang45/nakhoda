@@ -75,6 +75,18 @@ describe("notes that did not arrive before the daemon stopped", () => {
     await harness.init();
   };
 
+  const entry = (type: "assistant" | "user", content: unknown) =>
+    `${JSON.stringify({ type, timestamp: new Date().toISOString(), message: { ...(type === "assistant" ? { id: "m", model: "claude-opus-5-5" } : {}), content } })}\n`;
+  const reply = entry("assistant", [{ type: "text", text: "Done." }]);
+  /** The turn of the parent ended while no daemon ran, and its transcript holds `entries`. */
+  const turnOver = async (...entries: string[]): Promise<(s: Record<string, unknown>) => void> => {
+    const transcriptPath = path.join(dir, "t.jsonl");
+    await fs.writeFile(transcriptPath, entries.join(""));
+    return (s) => {
+      for (const w of s.workspaces as Workspace[]) if (w.name === "boss") Object.assign(w, { status: "done", transcriptPath });
+    };
+  };
+
   beforeEach(async () => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-queue-"));
@@ -105,10 +117,7 @@ describe("notes that did not arrive before the daemon stopped", () => {
 
   it.each(["chat", "tmux"] as const)("go out in order after a crash, once a parent on %s can take them, and leave the disk then", async (backend) => {
     await queued(backend, ["one", "two"]);
-    await crash((s) => {
-      // Its turn ended while no daemon ran.
-      if (backend === "tmux") for (const w of s.workspaces as Workspace[]) if (w.name === "boss") w.status = "done";
-    });
+    await crash(backend === "tmux" ? await turnOver(reply) : undefined);
     expect(got(byName("boss"))).toEqual([]);
     expect(await savedTexts()).toEqual(["one", "two"]);
     await poll();
@@ -127,9 +136,7 @@ describe("notes that did not arrive before the daemon stopped", () => {
     void harness.hierarchy.report(kid.id, "result");
     await until(async () => expect(await savedTexts()).toEqual(["result"]));
     await until(async () => expect((await saved()).workspaces.find((w) => w.name === "boss")).toBeDefined());
-    await crash((s) => {
-      for (const w of s.workspaces as Workspace[]) if (w.name === "boss") w.status = "done";
-    });
+    await crash(await turnOver(reply));
     await poll();
     await until(() => expect(got(byName("boss"))).toEqual(["[from kid] result"]));
   });
@@ -174,9 +181,13 @@ describe("notes that did not arrive before the daemon stopped", () => {
     const hook = (ws: Workspace, event: string) =>
       harness.agentStatus.handleHook({ workspace: ws.id, event, payload: { hook_event_name: event, session_id: SESSION } });
 
-    it("wait while it shows a permission prompt, and go out after it", async () => {
-      screen = "Do you want to proceed?\n❯ 1. Yes";
-      const boss = await restarted();
+    it.each([
+      ["a permission prompt", "Do you want to proceed?\n❯ 1. Yes"],
+      ["a menu of Claude's own", "Select model\n❯ 1. Default\n  2. Other\nEnter to confirm · Esc to exit"],
+    ])("wait while it shows %s, and go out after it", async (_name, shown) => {
+      screen = shown;
+      const over = await turnOver(reply);
+      const boss = await restarted((w) => over({ workspaces: [w] }));
       await poll();
       expect(got(boss)).toEqual([]);
       // Nor is a new one typed into it.
@@ -187,13 +198,79 @@ describe("notes that did not arrive before the daemon stopped", () => {
       await until(() => expect(got(boss)).toEqual(["[from kid] one\n[from kid] two"]));
     });
 
+    it.each([
+      ["an old error is still on the screen", "API Error: 500 Internal server error\n\n> ", [reply]],
+      ["a local command came after it", "> ", [reply, entry("user", "<command-name>/model</command-name>\n<command-message>model</command-message>"), entry("user", "<local-command-stdout>Set model</local-command-stdout>")]],
+    ])("go out when the turn is over and %s", async (_name, shown, entries) => {
+      screen = shown;
+      const over = await turnOver(...entries);
+      const boss = await restarted((w) => over({ workspaces: [w] }));
+      await until(() => expect(got(boss)).toEqual(["[from kid] one"]));
+    });
+
+    it("go out when the end of the turn was lost and only an old error is on the screen", async () => {
+      screen = "API Error: 500 Internal server error\n\n> ";
+      await queued("tmux", ["one"]);
+      const over = await turnOver(reply);
+      const long = Date.now() - 10 * 60_000;
+      await crash((s) => {
+        over(s);
+        for (const w of s.workspaces as Workspace[]) if (w.name === "boss") Object.assign(w, { status: "working", statusSource: { kind: "hook", event: "UserPromptSubmit", at: long } });
+      });
+      const boss = byName("boss");
+      vi.mocked(harness.tmux.listSessions).mockResolvedValue([{ name: boss.externalRef!, windows: 1, attached: false, cwd: dir, currentCommand: "claude", activity: long }]);
+      await poll();
+      await until(() => expect(got(boss)).toEqual(["[from kid] one"]));
+    });
+
+    it("wait for a background session until claude agents lists it", async () => {
+      screen = "Pick a colour\n❯ 1. Red";
+      const over = await turnOver(reply);
+      const boss = await restarted((w) => {
+        over({ workspaces: [w] });
+        w.claudeBg = { id: "a1b2c3d4", sessionId: SESSION };
+      });
+      expect(got(boss)).toEqual([]);
+      harness.agentStatus.applyListed(boss, "blocked", Date.now());
+      await poll();
+      expect(got(boss)).toEqual([]);
+      harness.agentStatus.applyListed(boss, "done", Date.now());
+      await poll();
+      await until(() => expect(got(boss)).toEqual(["[from kid] one"]));
+    });
+
+    it("wait without a transcript until someone used the terminal", async () => {
+      screen = "Pick a colour\n❯ 1. Red";
+      const boss = await restarted();
+      expect(got(boss)).toEqual([]);
+      harness.agentStatus.noteEnter(boss.id);
+      screen = "> ";
+      await poll();
+      await until(() => expect(got(boss)).toEqual(["[from kid] one"]));
+    });
+
+    it("are shown to the user when they wait for long, once", async () => {
+      const boss = await restarted();
+      const toasts: string[] = [];
+      harness.subscribe((e) => {
+        if (e.type === "toast") toasts.push(e.toast.title);
+      });
+      await poll();
+      expect(boss.needsAttention).toBeFalsy();
+      const now = Date.now();
+      vi.spyOn(Date, "now").mockReturnValue(now + 31_000);
+      await poll();
+      await poll();
+      expect(boss.needsAttention).toBe(true);
+      expect(toasts).toEqual(["boss: 1 message waiting"]);
+    });
+
     it("wait for a question that only the transcript shows", async () => {
       const file = path.join(dir, "t.jsonl");
-      const entry = (content: unknown[]) => `${JSON.stringify({ type: "assistant", timestamp: new Date().toISOString(), message: { id: "m", model: "claude-opus-5-5", content } })}\n`;
-      await fs.writeFile(file, entry([{ type: "tool_use", name: "AskUserQuestion", input: {} }]));
+      await fs.writeFile(file, entry("assistant", [{ type: "tool_use", name: "AskUserQuestion", input: {} }]));
       const boss = await restarted((w) => (w.transcriptPath = file));
       expect(got(boss)).toEqual([]);
-      await fs.writeFile(file, entry([{ type: "text", text: "Done." }]));
+      await fs.writeFile(file, reply);
       await poll();
       await until(() => expect(got(boss)).toHaveLength(1));
     });
@@ -290,6 +367,23 @@ describe("notes that did not arrive before the daemon stopped", () => {
     expect(harness.hierarchy.waitingNotes(byName("boss").id)).toBe(50);
     await poll();
     await until(() => expect(got(byName("boss"))[0]).toMatch(/^\[from kid\] n10\n[^]*n59$/));
+  });
+
+  it("give up status notes first at the limit, then reports, but never a job result", async () => {
+    await queued("chat", ["one"]);
+    await crash((s) => {
+      const note = (kind: string, count: number) => Array.from({ length: count }, (_, i) => ({ text: `${kind}${i}`, fromName: "kid", card: { kind, head: 0 } }));
+      const [queue] = s.queuedNotes as Array<{ notes: unknown[] }>;
+      queue.notes = [...note("review", 30), ...note("report", 25), ...note("blocked", 3), ...note("failed", 22)];
+    });
+    const { id } = byName("boss");
+    expect(harness.hierarchy.waitingNotes(id)).toBe(52);
+    await poll();
+    await until(() => expect(got(byName("boss"))).toHaveLength(1));
+    const lines = got(byName("boss"))[0];
+    expect(lines.match(/review\d+/g)).toHaveLength(30);
+    expect(lines.match(/failed\d+/g)).toHaveLength(22);
+    expect(lines).not.toMatch(/report\d|blocked\d/);
   });
 
   it("are still queued when a delivery finds the parent busy", async () => {

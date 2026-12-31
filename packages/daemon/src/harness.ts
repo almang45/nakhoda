@@ -154,6 +154,9 @@ const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
 const REMOTE_CONNECT_MS = 30_000;
 
+/** A receiver that still gives no sign this long after a start is shown to the user. */
+const SHOW_WAITING_MS = 30_000;
+
 /** Status source of a workspace whose tmux session is gone. */
 const SESSION_LOST = "tmux session not found";
 
@@ -652,6 +655,9 @@ export class NakhodaHarness {
 
   /** How often each terminal was interrupted. */
   private readonly stops = new Map<string, number>();
+  /** Receivers whose waiting queue the user was told about. */
+  private readonly waitingShown = new Set<string>();
+  private restoredAt = 0;
   private mapMcp: MapMcp | null = null;
   private mapLib: Promise<MapLib | null> | null = null;
 
@@ -668,6 +674,7 @@ export class NakhodaHarness {
     const lostJobs = this.reconcileAfterRestart();
     this.hierarchy.baseline();
     // Before anything can queue a note, so what was there first also goes out first.
+    this.restoredAt = Date.now();
     this.hierarchy.restoreQueues(this.store.getState().queuedNotes ?? []);
     this.settleEndedTmuxJobs();
     // Before the sync, which marks the ones it finds gone: those marked already were told by an earlier daemon.
@@ -735,13 +742,27 @@ export class NakhodaHarness {
       if (lostItsJob(ws)) continue;
       const live = sessions.find((s) => s.name === ws.externalRef);
       try {
-        if (ws.backend === "tmux" && acceptsNotes(ws) && !(live && (await this.agentStatus.takesText(ws, live, (name) => this.tmux.captureScreen(name, 0))))) continue;
+        if (ws.backend === "tmux" && acceptsNotes(ws) && !(live && (await this.agentStatus.takesText(ws, live, (name) => this.tmux.captureScreen(name, 0))))) {
+          this.showWaiting(ws);
+          continue;
+        }
         this.hierarchy.markReady(ws.id);
       } catch (err) {
         // The next poll tries again; the other receivers must not wait for this one.
         logEvent("warn", "harness", "queued_notes_check_failed", { workspaceId: ws.id, error: errorMessage(err) });
       }
     }
+  }
+
+  /** Only the user can tell what a terminal does that gives no sign. Once, and not before `claude agents` had its first turn to say so. */
+  private showWaiting(ws: Workspace): void {
+    const count = this.hierarchy.waitingNotes(ws.id);
+    if (count === 0 || this.waitingShown.has(ws.id) || Date.now() - this.restoredAt < SHOW_WAITING_MS) return;
+    this.waitingShown.add(ws.id);
+    ws.needsAttention = true;
+    logEvent("warn", "harness", "queued_notes_waiting", { workspaceId: ws.id, count });
+    this.notify(`${workspaceLabel(ws)}: ${counted(count, "message")} waiting`, "Nakhoda cannot tell whether it takes text since the restart. Look at its terminal and send it a message.", "warning", ws.id, true);
+    this.touch(ws);
   }
 
   /** Remote Control is per account and Claude starts without it when it is off, so say once that a child has none. */

@@ -89,6 +89,14 @@ describe("turn transcript", () => {
     expect(await readTranscriptTurn(file, 0)).toMatchObject({ error: undefined, text: "ok", ended: true });
   });
 
+  it("does not take a local command for a prompt, but a shell command of the user", async () => {
+    const local = ["<command-name>/model</command-name>", "<local-command-caveat>x</local-command-caveat>", "<local-command-stdout>Set model</local-command-stdout>"];
+    await write([said(1, "a", usage(1, 1), "ok"), ...local.map((text, i) => user(2 + i, text))]);
+    expect(await readTranscriptTurn(file, 0)).toMatchObject({ text: "ok", ended: true });
+    await write([said(1, "a", usage(1, 1), "ok"), user(2, "<bash-input>ls</bash-input>")]);
+    expect(await readTranscriptTurn(file, 0)).toMatchObject({ ended: false });
+  });
+
   it("sees an interrupt until the user sends something else", async () => {
     const stopped = [said(1, "a", usage(1, 1), "partial"), user(2, "[Request interrupted by user for tool use]")];
     await write(stopped);

@@ -16,7 +16,7 @@ import { describeChatRequest, validateDecisionExtras } from "./chatApprovals.js"
 import { PROMPT_WITHDRAWN, chatPromptsViaStdio } from "../runtime/chatRunner.js";
 import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
-import { evaluateScreenRules } from "./screenRules.js";
+import { evaluateScreenRules, screenTail } from "./screenRules.js";
 import { isResumableSessionId } from "./sessionId.js";
 import { lostItsJob, mapHookEvent, type StatusChange } from "./statusMapping.js";
 import { readFlushedTurn, type TranscriptTurn } from "./turnTranscript.js";
@@ -52,6 +52,8 @@ export interface AgentStatusDeps {
 export const SCREEN_QUIET_MS = 2000;
 // A hook-driven pane this quiet while working/blocked most likely missed its Stop hook; re-judge the screen.
 export const HOOK_STALE_MS = 5 * 60 * 1000;
+/** The key hints under Claude's own menus, such as the /model picker, which no transcript shows. */
+const OPEN_MENU = /\besc to (?:cancel|exit|close|go back)\b|\benter to (?:confirm|select|submit)\b/i;
 // A listing taken this soon after another source set the status may still show what was before it.
 const LISTING_SETTLE_MS = 2000;
 /** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
@@ -80,6 +82,10 @@ export class AgentStatusService {
   private viewerProbe: () => boolean = () => false;
   // Workspace id -> when its last hook arrived.
   private readonly lastHookAt = new Map<string, number>();
+  /** Whose state `claude agents` told in this run. */
+  private readonly listed = new Set<string>();
+  /** Terminals that got a message or an Enter in this run. */
+  private readonly usedSince = new Set<string>();
   private readonly screenJudgedAt = new Map<string, number>();
   private readonly enteredAt = new Map<string, number>();
 
@@ -134,6 +140,7 @@ export class AgentStatusService {
    * broadcasts, so this does not publish, but it still clears attention and fires transition effects.
    */
   runtimeTransition(ws: Workspace, change: StatusChange, detail: string): void {
+    if (change.status === "working") this.usedSince.add(ws.id);
     this.apply(ws, change, { kind: "runtime", detail, at: Date.now() });
   }
 
@@ -375,6 +382,7 @@ export class AgentStatusService {
   /** The user pressed Enter in the workspace's terminal. */
   noteEnter(workspaceId: string): void {
     this.enteredAt.set(workspaceId, Date.now());
+    this.usedSince.add(workspaceId);
   }
 
   /**
@@ -393,6 +401,7 @@ export class AgentStatusService {
       return;
     }
     let { status, activity } = listed;
+    this.listed.add(ws.id);
     // "done" means a turn ended; a session that was not seen working stays as it was.
     if (status === "done" && ws.status !== "working" && ws.status !== "blocked" && ws.status !== "done") {
       status = "idle";
@@ -478,15 +487,27 @@ export class AgentStatusService {
     }
   }
 
-  /** For a status from before a restart, which may be out of date: a hook has renewed it, or the pane shows no turn and no dialog. */
+  /**
+   * Whether a terminal whose status is from before a restart takes text. In doubt it does not: an Enter could answer a
+   * dialog. Sure is a hook or a listing of this run, or a screen without turn or dialog whose transcript shows the turn is over.
+   */
   async takesText(ws: Workspace, live: TmuxSessionInfo, capture: (sessionName: string) => Promise<string>): Promise<boolean> {
-    if (this.lastHookAt.has(ws.id)) return true;
-    if (Date.now() - live.activity < SCREEN_QUIET_MS) return false;
-    const { status } = evaluateScreenRules(ws.engine, await capture(live.name), live.currentCommand);
-    if (status !== "done") return false;
-    // A question that no rule knows is an open tool call in the transcript.
+    if (this.lastHookAt.has(ws.id) || this.listed.has(ws.id)) return true;
+    if (ws.claudeBg || Date.now() - live.activity < SCREEN_QUIET_MS) return false;
+    const screen = await capture(live.name);
+    if (OPEN_MENU.test(screenTail(screen).join("\n"))) return false;
+    const { status } = evaluateScreenRules(ws.engine, screen, live.currentCommand);
+    if (!isClaudeEngine(ws.engine)) return status === "done";
     const turn = await readFlushedTurn(ws.transcriptPath, 0, undefined, 0);
-    return turn === null || isOver(turn);
+    if (turn) {
+      // An old error stays on the screen while Claude waits at its prompt; a turn whose Stop was lost is judged by `pollScreens`.
+      if ((status !== "done" && status !== "error") || !isOver(turn) || ws.status === "working" || ws.status === "blocked") return false;
+      // As "error" it would get nothing for as long as nobody uses it.
+      if (ws.status === "error") this.transition(ws, { status: "idle", activity: SCREEN_ACTIVITY.idle }, { kind: "screen", rule: QUIET_GUESS, detail: "The turn is over", at: Date.now() });
+      return true;
+    }
+    // Without a transcript a quiet screen says enough only after someone used the terminal, as it does without a restart.
+    return status === "done" && this.usedSince.has(ws.id);
   }
 
   /** No hook and no pane output for HOOK_STALE_MS while working/blocked, with no web approval in flight. */
@@ -520,6 +541,8 @@ export class AgentStatusService {
     this.lastHookAt.delete(workspaceId);
     this.screenJudgedAt.delete(workspaceId);
     this.enteredAt.delete(workspaceId);
+    this.listed.delete(workspaceId);
+    this.usedSince.delete(workspaceId);
   }
 
   stop(): void {

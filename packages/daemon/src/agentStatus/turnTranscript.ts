@@ -36,6 +36,8 @@ interface Call {
 
 // The model Claude names on entries it wrote itself, without an API call.
 const SYNTHETIC = "<synthetic>";
+/** What Claude Code itself did for a command such as /model, not a prompt. A `!` command is one: Claude answers it. */
+const LOCAL_COMMAND = /^<(?:command-name|local-command-[a-z]+)>/;
 const INTERRUPTED = "[Request interrupted by user";
 const MATCH_CHARS = 500;
 // Claude writes the transcript asynchronously, so the final reply can land just after the Stop hook.
@@ -136,8 +138,9 @@ export async function readTranscriptTurn(file: string, since: number): Promise<T
     if (entry.isSidechain || (entry.type !== "assistant" && entry.type !== "user")) continue;
     // A filler such as "No response requested.", not a reply.
     if (entry.message?.model === SYNTHETIC && !entry.isApiErrorMessage) continue;
-    seen = true;
     const said = textOf(entry.message?.content);
+    if (entry.type === "user" && said !== undefined && LOCAL_COMMAND.test(said)) continue;
+    seen = true;
     error = entry.isApiErrorMessage ? (said ?? "API error") : undefined;
     ended = entry.type === "assistant" && error === undefined && said !== undefined && !callsTool(entry.message?.content);
     interrupted = entry.type === "user" && Boolean(said?.startsWith(INTERRUPTED));
