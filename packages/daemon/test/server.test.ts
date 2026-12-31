@@ -150,6 +150,24 @@ describe("server error mapping", () => {
     expect(res.headers.get("content-security-policy")).toContain("default-src 'self'");
   });
 
+  it("tells about jobs lost with the daemon only when the port and the socket are open", async () => {
+    const { store } = server.harness;
+    const boss = await server.harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    await server.harness.addJob({ title: "T", instructions: "x", crewId: store.getState().crew[0].id, cwd: dir, parent: boss.id });
+    await server.close();
+    const { NakhodaHarness } = await import("../src/harness.js");
+    const socket = store.socketPath;
+    const seen: string[] = [];
+    vi.spyOn(NakhodaHarness.prototype, "sendMessage").mockImplementation(async function (this: InstanceType<typeof NakhodaHarness>, _to, text) {
+      const answer = await socketCommand(socket, { cmd: "list" });
+      seen.push(`${text.split("\n")[0]} ${String(answer.ok)}`);
+      return { workspace: this.findWorkspace(boss.id)! };
+    });
+    server = await startServer({ host: "127.0.0.1", port: 0, dataDir: dir });
+    await vi.waitFor(() => expect(seen).toEqual([expect.stringMatching(/^Job failed: T .* true$/)]));
+    vi.mocked(NakhodaHarness.prototype.sendMessage).mockRestore();
+  });
+
   it("handles a connection error on a refused upgrade", () => {
     const socket = new PassThrough();
     server.httpServer.emit("upgrade", { url: "/ws/events", headers: {}, socket: {} }, socket, Buffer.alloc(0));

@@ -308,7 +308,8 @@ export async function startServer(options: {
   }
   // Before init: restored workspaces may run git (worktree checks) right away.
   await configureGitSshAuthSock();
-  await harness.init();
+  let opened = (): void => undefined;
+  await harness.init(new Promise<void>((resolve) => (opened = resolve)));
 
   const token = harness.store.getToken();
   if (!token) {
@@ -1265,6 +1266,7 @@ export async function startServer(options: {
     await listenOn(unixServer, socketPath);
     // The socket is the CLI's trust boundary, so a failed chmod must abort startup.
     await fs.chmod(socketPath, 0o600);
+    opened();
   } catch (err) {
     harness.stop();
     unixServer.close();

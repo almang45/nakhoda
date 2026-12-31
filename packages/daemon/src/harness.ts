@@ -636,7 +636,12 @@ export class NakhodaHarness {
   private mapMcp: MapMcp | null = null;
   private mapLib: Promise<MapLib | null> | null = null;
 
-  async init(): Promise<void> {
+  /** Results of jobs wait for this: one can start a turn, and an agent needs the socket to act on it. */
+  private listening?: Promise<void>;
+
+  /** `listening` resolves once the HTTP port and the control socket are open. */
+  async init(listening?: Promise<void>): Promise<void> {
+    this.listening = listening?.then(() => void (this.listening = undefined));
     await this.store.init();
     await this.pruneChats();
     await this.keymap.load();
@@ -663,9 +668,10 @@ export class NakhodaHarness {
     await this.noteLostLeads(leads);
     for (const job of lostJobs) {
       // A parent that lost its own job too is not woken: a turn there would hide that it needs a restart.
-      const parent = job.parentId ? this.findWorkspace(job.parentId) : undefined;
-      if (parent && lostItsJob(parent)) continue;
-      this.reportFailure(job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined, job);
+      const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+      const { first, receiver } = await this.resultReceivers(ws, job);
+      if ([first, receiver].some((parent) => parent && lostItsJob(parent))) continue;
+      this.reportFailure(ws, job);
     }
   }
 
@@ -676,7 +682,9 @@ export class NakhodaHarness {
       // Also when idle: Claude's own last hook can have said so as the machine went down.
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Session ended" }, SESSION_LOST);
       this.touch(ws);
-      this.hierarchy.noteExited(ws, "session ended");
+      const tell = (): void => this.hierarchy.noteExited(ws, "session ended");
+      if (this.listening) void this.listening.then(tell);
+      else tell();
     }
   }
 
@@ -2963,12 +2971,20 @@ export class NakhodaHarness {
     );
   }
 
-  private async sendJobResult(ws: Workspace | undefined, job: CrewJob, card: NoteCard, text: string): Promise<void> {
+  /** Who should get a job's result, and who can. */
+  private async resultReceivers(ws: Workspace | undefined, job: CrewJob): Promise<{ first?: Workspace; receiver?: Workspace }> {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
     const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
     const parent = ws && this.parentOf(ws);
-    const first = asker ?? parent;
-    let receiver = (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws));
+    return { first: asker ?? parent, receiver: (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws)) };
+  }
+
+  private async sendJobResult(ws: Workspace | undefined, job: CrewJob, card: NoteCard, text: string): Promise<void> {
+    // Not awaited without need: this has to go out before the note that its workspace exited.
+    if (this.listening) await this.listening;
+    const found = await this.resultReceivers(ws, job);
+    const { first } = found;
+    let { receiver } = found;
     while (receiver) {
       const { id } = receiver;
       const message = first && first !== receiver && this.isLead(first) ? passedOn(text, card.head, this.unreached(first)) : text;

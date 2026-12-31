@@ -47,13 +47,13 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
   const hook = (ws: Workspace, event: string, payload: Record<string, unknown> = {}) =>
     harness.agentStatus.handleHook({ workspace: ws.id, event, payload: { hook_event_name: event, session_id: SESSION, ...payload } });
   /** The daemon and tmux die; a new daemon starts on what was saved. */
-  const restart = async (beforeInit?: () => void): Promise<void> => {
+  const restart = async (beforeInit?: () => void, listening?: Promise<void>): Promise<void> => {
     await harness.store.flush();
     harness.stop();
     await boot();
     vi.mocked(harness.tmux.sessionGone).mockResolvedValue(true);
     beforeInit?.();
-    await harness.init();
+    await harness.init(listening);
   };
   const start = async (opts: { parent?: string; request?: string } = {}): Promise<{ job: CrewJob; ws: Workspace }> => {
     const job = await harness.addJob({ title: "T", instructions: "Do it", crewId: "crew-concierge", cwd: dir, ...opts });
@@ -86,6 +86,18 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("tells the parent only once the daemon listens", async () => {
+    const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    await start({ parent: boss.id });
+    let opened = (): void => undefined;
+    await restart(undefined, new Promise<void>((resolve) => (opened = resolve)));
+    const told = () => turns().filter((t) => t.workspace.id === boss.id && t.prompt.includes("Job failed: T"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(told()).toHaveLength(0);
+    opened();
+    await vi.waitFor(() => expect(told()).toHaveLength(1));
   });
 
   it("counts until it is opened, over polls and further restarts", async () => {
@@ -196,6 +208,20 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
       expect(needsYou()).toContain(mid.ws.id);
     });
 
+    it.each([
+      ["its parent, as nobody else asked for it", async () => undefined],
+      ["its parent, as the one that asked cannot take notes", async () => (await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: dir })).id],
+    ])("does not wake %s, when that lost its own job too", async (_name, asker) => {
+      const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+      const mid = await start({ parent: boss.id });
+      const { job } = await start({ parent: mid.ws.id });
+      job.parentId = await asker();
+      await restart();
+      await vi.waitFor(() => expect(reports(boss.id)).toHaveLength(1));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(turns().map((t) => t.workspace.id)).toEqual([boss.id]);
+    });
+
     it("tells the parent about a job that was lost before it had a workspace", async () => {
       const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
       const { job } = await start({ parent: boss.id });
@@ -297,6 +323,18 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     const told = harness.findWorkspace(boss.id)!.messages.filter((m) => m.role === "user").map((m) => m.content);
     expect(told).toEqual([expect.stringContaining("Job failed: T")]);
     expect(harness.hierarchy.waitingNotes(boss.id)).toBe(0);
+  });
+
+  it("tells of a Lead whose session is gone only once the daemon listens", async () => {
+    const boss = await harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    const lead = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "lead", cwd: dir, templateSlug: "lead", parent: boss.id });
+    let opened = (): void => undefined;
+    const exited: string[] = [];
+    const record = () => void vi.spyOn(harness.hierarchy, "noteExited").mockImplementation((ws) => void exited.push(ws.id));
+    await restart(record, new Promise<void>((resolve) => (opened = resolve)));
+    expect(exited).toEqual([]);
+    opened();
+    await vi.waitFor(() => expect(exited).toEqual([lead.id]));
   });
 
   it.each(["resume", "agent", "shell"] as const)("is idle again once its terminal is relaunched (%s)", async (launch) => {
