@@ -226,6 +226,20 @@ describe("jobs of an open card", () => {
     await act(async () => undefined);
   });
 
+  it("offers to approve a job that failed only because its follow-up could not start", async () => {
+    const pendingRound = { kind: "fix" as const, feedback: "Look again" };
+    const round = { round: 1, kind: "implement" as const, startedAt: 1, endedAt: 2 };
+    await openWith([job("a", { status: "failed", pendingRound, rounds: [round] }), job("b", { status: "failed", pendingRound, rounds: [{ ...round, failed: true }] })]);
+    expect(screen.queryByRole("button", { name: "Archive Job a" })).toBeNull();
+    expect(button("Retry Job a")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve Job b" })).toBeNull();
+    expect(button("Archive Job b")).toBeTruthy();
+    fireEvent.click(button("Approve Job a"));
+    fireEvent.click(button("Drop it and approve"));
+    expect(api.reviewJob).toHaveBeenCalledWith("a", "approve", undefined, "Look again");
+    await settled();
+  });
+
   it("moves the focus into the question about a waiting round, and back when it closes", async () => {
     vi.mocked(api.reviewJob).mockRejectedValueOnce(new Error("is being started"));
     await openWith([job("b", { pendingRound: { kind: "fix", feedback: "Look again" } })]);

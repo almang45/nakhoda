@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { CrewJob, CrewMember, JobRound, RequestCard, RequestDetail } from "@nakhoda/shared";
+import { onlyStartFailed, type CrewJob, type CrewMember, type JobRound, type RequestCard, type RequestDetail } from "@nakhoda/shared";
 import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
@@ -147,7 +147,8 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
   /** The text of the waiting round as the user was shown it. */
   const [dropping, setDropping] = useState<string | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const decision = job.status === "review" ? "approve" : "archive";
+  const approvable = job.status === "review" || onlyStartFailed(job);
+  const decision = approvable ? "approve" : "archive";
   const decide = (discardRound?: string) => (decision === "approve" ? api.reviewJob(job.id, "approve", undefined, discardRound) : api.archiveJob(job.id, discardRound));
   const waiting = roundWaits ? (job.pendingRound?.feedback ?? "") : null;
   // Another round waits now, or none: what the user agreed to is not that.
@@ -161,7 +162,7 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
     <>
       <div className="flex flex-wrap gap-1.5">
         {/* A waiting round is dropped only after the user has agreed to that. */}
-        {job.status === "review" && (
+        {approvable && (
           <button
             ref={opener}
             disabled={busy}
@@ -200,7 +201,7 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
             </button>
           </>
         )}
-        {(job.status === "done" || job.status === "failed") && job.archivedAt === undefined && (
+        {(job.status === "done" || job.status === "failed") && !approvable && job.archivedAt === undefined && (
           <button
             ref={opener}
             disabled={busy}

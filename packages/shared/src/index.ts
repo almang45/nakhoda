@@ -510,6 +510,12 @@ export function isSkillFolderName(name: string): boolean {
   return SKILL_FOLDER_PATTERN.test(name);
 }
 
+/** The finished round still stands: the job is failed only because the follow-up that waits could not start. */
+export function onlyStartFailed({ status, pendingRound, rounds }: Pick<CrewJob, "status" | "pendingRound" | "rounds">): boolean {
+  const last = rounds?.at(-1);
+  return status === "failed" && pendingRound !== undefined && last?.endedAt !== undefined && !last.failed;
+}
+
 /** What the UI and notifications call a workspace: the session name its agent set, else its own name. */
 export function workspaceLabel(w: Pick<Workspace, "name" | "title">): string {
   return w.title ?? w.name;

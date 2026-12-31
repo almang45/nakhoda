@@ -1,4 +1,5 @@
 import {
+  onlyStartFailed,
   workspaceLabel,
   type CrewJob,
   type SettleDecision,
@@ -231,9 +232,9 @@ export class RequestSettler {
     return this.host.jobs().filter((j) => j.requestId === id);
   }
 
-  /** Jobs in review with a round that never started. */
+  /** Jobs with a finished round to accept and a later one that never started. */
   private waiting(id: string): SettlePlan["waiting"] {
-    return this.jobsOf(id).flatMap((j) => (j.status === "review" && j.pendingRound ? [{ id: j.id, title: j.title, round: j.pendingRound.feedback ?? "" }] : []));
+    return this.jobsOf(id).flatMap((j) => ((j.status === "review" || onlyStartFailed(j)) && j.pendingRound ? [{ id: j.id, title: j.title, round: j.pendingRound.feedback ?? "" }] : []));
   }
 
   private liveOrchestrator(request: WorkRequest): Workspace | undefined {

@@ -61,6 +61,7 @@ import {
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
+  onlyStartFailed,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
   LEAD_SLUG,
@@ -138,7 +139,7 @@ import {
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 import { CrewAvatars, avatarVersion, encodeAvatar } from "./crewAvatar.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
-import { RequestService, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
+import { RequestService, capText, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
 import { KeymapStore } from "./keymap.js";
 
 export type EventListener = (event: ServerEvent) => void;
@@ -5202,7 +5203,7 @@ export class NakhodaHarness {
     if (job && this.runsIn(job, fromWorkspace)) {
       throw new ValidationError(`Job ${job.id} runs in this workspace; whoever handed it out approves it`);
     }
-    if (job && job.status !== "review") throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
+    if (job && job.status !== "review" && !onlyStartFailed(job)) throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
     const waited = job?.pendingRound;
     const approved = await this.reviewJob(jobId, "approve", undefined, undefined, discard);
     return waited ? { ...approved, droppedRound: waited.feedback ?? "" } : approved;
@@ -5218,9 +5219,15 @@ export class NakhodaHarness {
   private dropRound(job: CrewJob): DroppedRound | undefined {
     const waiting = job.pendingRound;
     if (!waiting) return undefined;
+    const last = job.rounds?.at(-1);
+    if (onlyStartFailed(job)) {
+      // Left failed, a retry would run the finished round again.
+      job.status = "done";
+      job.resultSummary = last?.resultText?.slice(0, 800);
+    }
     job.pendingRound = undefined;
-    // A state of an older version has the dropped text here, which a later start would send as the finished round's.
-    if (job.feedback === waiting.feedback) job.feedback = job.rounds?.at(-1)?.feedback;
+    // A state of an older version has the dropped text here, which a later start would send as the finished round's. A retry has that round's own, uncapped.
+    if (job.feedback === waiting.feedback && capText(job.feedback ?? "") !== last?.feedback) job.feedback = last?.feedback;
     logEvent("info", "crew", "job_round_dropped", { jobId: job.id, kind: waiting.kind });
     return { droppedRound: waiting.feedback ?? "" };
   }

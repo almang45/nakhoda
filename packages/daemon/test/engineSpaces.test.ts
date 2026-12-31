@@ -414,6 +414,67 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
     });
 
+    describe("after the launch of a follow-up failed", () => {
+      const failedFollowUp = async (approvedBefore = false) => {
+        const request = rt.harness.requests.create({ title: "jobs-PROJ-1" }).id;
+        const j = await job({ request });
+        await finish(j);
+        if (approvedBefore) await rt.harness.approveJob(j.id);
+        await rt.harness.removeWorkspace(j.workspaceId ?? "");
+        vi.spyOn(rt.harness, "createWorkspace").mockRejectedValueOnce(new Error("no worktree"));
+        await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toThrow("no worktree");
+        expect(j).toMatchObject({ status: "failed", pendingRound: { feedback: "one" } });
+        return { j, request };
+      };
+      const finished = { status: "done", pendingRound: undefined, resultSummary: "built" };
+
+      it("approves the finished round when the follow-up is dropped", async () => {
+        const { j } = await failedFollowUp();
+        await expect(rt.harness.approveJob(j.id)).rejects.toThrow("--discard-round");
+        expect(await rt.harness.approveJob(j.id, undefined, "one")).toMatchObject({ ...finished, droppedRound: "one" });
+        expect(j.rounds).toMatchObject([{ approved: true }]);
+      });
+
+      it.each([true, false])("archives it as done, so that a start does not run the finished round again (approved before: %s)", async (approvedBefore) => {
+        const { j } = await failedFollowUp(approvedBefore);
+        rt.harness.archiveJobs([j.id], "one");
+        expect(j).toMatchObject(finished);
+        expect(j.rounds?.[0].approved).toBe(approvedBefore ? true : undefined);
+        await expect(rt.harness.startWaitingJob(j.id)).rejects.toThrow("has nothing waiting");
+        expect(j.rounds).toHaveLength(1);
+      });
+
+      it("accepts it with its whole request", async () => {
+        const { j, request } = await failedFollowUp();
+        const { waiting } = await rt.harness.settler.plan(request, "approve");
+        expect(waiting).toEqual([{ id: j.id, title: "Build", round: "one" }]);
+        await rt.harness.settler.settle(request, "approve", { stop: [], approve: [], discard: [{ id: j.id, round: "one" }] });
+        expect(j).toMatchObject(finished);
+        expect(j.rounds).toMatchObject([{ approved: true }]);
+      });
+
+      it("leaves a job whose last round failed as it was, with the whole text of that round for a retry", async () => {
+        const request = rt.harness.requests.create({ title: "jobs-PROJ-1" }).id;
+        const j = await job({ request });
+        await finish(j);
+        const long = "x".repeat(20_000);
+        await rt.harness.reviewJob(j.id, "send_back", long);
+        if (backend === "chat") rt.turnsOf(wsOf(j)).at(-1)?.cb.onError("boom");
+        await rt.harness.removeWorkspace(j.workspaceId ?? "");
+        expect(j).toMatchObject({ status: "failed", rounds: [{}, { failed: true }] });
+        vi.spyOn(rt.harness, "createWorkspace").mockRejectedValueOnce(new Error("no worktree"));
+        await expect(rt.harness.startJob(j.id)).rejects.toThrow("no worktree");
+        expect(j.pendingRound?.feedback).toBe(long);
+        await expect(rt.harness.approveJob(j.id, undefined, true)).rejects.toThrow("only a job in review");
+        expect((await rt.harness.settler.plan(request, "approve")).waiting).toEqual([]);
+        rt.harness.archiveJobs([j.id], true);
+        expect(j).toMatchObject({ status: "failed", pendingRound: undefined });
+        expect(j.feedback?.length).toBe(long.length);
+        await rt.harness.startJob(j.id);
+        expect(await rt.lastPrompt(wsOf(j))).toContain(long);
+      });
+    });
+
     it("keeps the whole text of the finished round when a later one is dropped", async () => {
       const j = await job();
       await finish(j);
