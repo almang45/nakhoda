@@ -6,7 +6,6 @@ import type {
   CrewMember,
   NotificationToast,
   OpsSnapshot,
-  RequestCard,
   RequestsView,
   RoleTemplate,
   RuntimeBackend,
@@ -838,12 +837,17 @@ export function App() {
     const crewId = workspaceId && workspaces.find((w) => w.id === workspaceId)?.crewId;
     return crewId ? crew.find((c) => c.id === crewId) : undefined;
   };
+  /** Counts up when the reader goes elsewhere, or asks for another job. */
+  const moves = useRef(0);
+  useEffect(() => {
+    moves.current++;
+  }, [nav, activeId]);
   const openJob = async (jobId: string) => {
+    const asked = ++moves.current;
     try {
       const job = (await api.listJobs()).find((j) => j.id === jobId);
-      // A job without a request is in the group of the workspace that started it.
-      const inCard = (c: RequestCard) => (job?.requestId ? c.id === job.requestId : c.synthetic && c.orchestratorWorkspaceId === job?.parentId);
-      const card = job && requests?.cards.find(inCard);
+      if (moves.current !== asked) return;
+      const card = job && requests?.cards.find((c) => c.id === job.requestId);
       if (!card) throw new Error("It is not in Requests any more.");
       setJobTarget({ jobId, requestId: card.id });
       setNav("crew");

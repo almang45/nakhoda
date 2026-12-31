@@ -214,8 +214,8 @@ describe("App keymap (Linux defaults)", () => {
     render(<App />);
     const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
     const card = (id: string, over: Partial<RequestCard>): RequestCard => ({ id, title: id, status: "active", lane: "in_progress", needs: [], links: [], usage, createdAt: 1, updatedAt: 1, ...over });
-    const cards = [card("other", { synthetic: true, orchestratorWorkspaceId: "b" }), card("group", { synthetic: true, orchestratorWorkspaceId: "a" })];
-    const job: CrewJob = { id: "job-of-a", title: "Ship", instructions: "", crewId: "c", cwd: "/", status: "review", parentId: "a", createdAt: 1, updatedAt: 1, usage };
+    const cards = [card("other", { synthetic: true, orchestratorWorkspaceId: "a" }), card("group", { synthetic: true, orchestratorWorkspaceId: "gone" })];
+    const job: CrewJob = { id: "job-of-a", title: "Ship", instructions: "", crewId: "c", cwd: "/", status: "review", parentId: "a", requestId: "group", createdAt: 1, updatedAt: 1, usage };
     vi.mocked(api.getRequest).mockResolvedValue({ ...cards[1], jobs: [job] });
     FakeSocket.last?.emit({ ...snapshot([{ ...ws("a"), backend: "chat" }], []), requests: { cards, other: [] } });
     vi.mocked(api.listJobs).mockResolvedValueOnce([]).mockResolvedValueOnce([job]);
@@ -224,6 +224,19 @@ describe("App keymap (Linux defaults)", () => {
     fireEvent.click(screen.getByRole("button", { name: "job of a" }));
     expect((await screen.findByText("Ship")).closest("li")).toBe(document.activeElement);
     expect(vi.mocked(api.getRequest).mock.calls).toEqual([["group"]]);
+  });
+
+  it("does not pull the reader back for a job link that answers after they went elsewhere", async () => {
+    render(<App />);
+    const card: RequestCard = { id: "r", title: "r", status: "active", lane: "in_progress", needs: [], links: [], usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, createdAt: 1, updatedAt: 1 };
+    FakeSocket.last?.emit({ ...snapshot([{ ...ws("a"), backend: "chat" }], []), requests: { cards: [card], other: [] } });
+    let answer: (jobs: CrewJob[]) => void = () => undefined;
+    vi.mocked(api.listJobs).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(screen.getByRole("button", { name: "job of a" }));
+    press(window, { ctrlKey: true, key: ",", code: "Comma" });
+    await act(async () => answer([{ id: "job-of-a", requestId: "r" } as CrewJob]));
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "In progress" })).toBeNull();
   });
 
   it("takes a job without a workspace for closed, also when no workspace is open", async () => {

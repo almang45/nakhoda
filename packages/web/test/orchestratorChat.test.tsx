@@ -245,6 +245,25 @@ describe("notes from children", () => {
     document.getSelection()!.removeAllRanges();
   });
 
+  it("opens the selected notes for a copy that starts outside the transcript, but not for one from a text field or another chat", async () => {
+    const { rerender } = render(<ChatPane workspace={chat([message])} orchestrator />);
+    const first = line("Ready for review: kid");
+    document.getSelection()!.selectAllChildren(document.body);
+    fireEvent.copy(screen.getByRole("textbox", { name: "Message lead" }));
+    expect(first.open).toBe(false);
+    fireEvent.copy(document.body);
+    expect(first.open).toBe(true);
+    await waitFor(() => expect(first.open).toBe(false));
+    // A selection elsewhere on the page.
+    document.getSelection()!.selectAllChildren(screen.getByText("/status"));
+    fireEvent.copy(document.body);
+    expect(first.open).toBe(false);
+    rerender(<ChatPane workspace={chat([message])} />);
+    document.getSelection()!.selectAllChildren(document.body);
+    expect(() => fireEvent.copy(document.body)).not.toThrow();
+    document.getSelection()!.removeAllRanges();
+  });
+
   it("leaves text without the daemon's mark, and every other chat, as it was", () => {
     render(<ChatPane workspace={chat([{ role: "user", content }])} orchestrator workspaces={[kid]} />);
     expect(screen.queryByLabelText("Ready for review: kid")).toBeNull();

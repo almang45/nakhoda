@@ -154,10 +154,6 @@ function Links({ card, pulls }: Readonly<{ card: RequestCard; pulls: PullRequest
 
 function Card({ card, pulls, onDecide, shownJob, ...shared }: Readonly<{ card: RequestCard; pulls: PullRequests; onDecide: Decide; shownJob?: ShownJob } & Shared>) {
   const [open, setOpen] = useKept(`open:${card.id}`, false);
-  const forJob = shownJob !== undefined;
-  useEffect(() => {
-    if (forJob) setOpen(true);
-  }, [forJob, setOpen]);
   const { source, synthetic, status, usage } = card;
   const facts = [
     ...(status === "active" || synthetic ? [] : [words(status)]),
@@ -223,16 +219,26 @@ interface Props extends Shared {
 /** Every request in three lanes. Memoized: the app renders again with every streamed message. */
 export const RequestList = memo(function RequestList({ view, worktrees, target, ...shared }: Readonly<Props>) {
   const [search, setSearch] = useState("");
-  const [showDone, setShowDone] = useState(() => view?.cards.some((c) => c.id === target?.requestId && c.lane === "done") ?? false);
-  const arrived = useRef(false);
+  const [showDone, setShowDone] = useState(false);
+  const [doneFor, setDoneFor] = useState<JobTarget | null>(null);
+  if (view && target && target !== doneFor) {
+    setDoneFor(target);
+    if (view.cards.some((c) => c.id === target.requestId && c.lane === "done")) setShowDone(true);
+  }
+  // Here and not in the card, which is drawn anew in each lane: one that the reader closed stays closed.
+  const [, setTargetOpen] = useKept(`open:${target?.requestId}`, false);
+  useEffect(() => {
+    if (target) setTargetOpen(true);
+  }, [target, setTargetOpen]);
+  const arrived = useRef<JobTarget | null>(null);
   /** Once: the job is drawn anew when its card changes lanes, and must not take the focus again. */
   const arrive = useCallback((job: HTMLElement | null) => {
-    if (!job || arrived.current) return;
-    arrived.current = true;
+    if (!job || !target || arrived.current === target) return;
+    arrived.current = target;
     // jsdom has no scrollIntoView.
     job.scrollIntoView?.({ block: "center" });
     job.focus({ preventScroll: true });
-  }, []);
+  }, [target]);
   const [doneLimit, setDoneLimit] = useState(PAGE);
   // Above the lanes: the card moves, and may go, while the decision is carried out.
   const [deciding, setDeciding] = useState<{ card: RequestCard; decision: SettleDecision } | null>(null);

@@ -91,6 +91,37 @@ describe("a link to one job", () => {
   });
 });
 
+describe("the card of a linked job", () => {
+  const target = { jobId: "j", requestId: "a" };
+  const page = (shown: RequestCard | null, to: typeof target | null = target) => (
+    <RequestList target={to} view={shown && { cards: [shown], other: [] }} crew={[rina]} workspaceIds={new Set()} onOpenWorkspace={onOpen} />
+  );
+  beforeEach(() => void vi.mocked(api.getRequest).mockResolvedValue({ ...card("a"), jobs: [job("j")] }));
+
+  it("stays closed in its next lane once the reader closed it, and opens for a new link", async () => {
+    const { rerender } = render(page(card("a")));
+    await screen.findByText("Job j");
+    fireEvent.click(button("Request a"));
+    rerender(page(card("a", { lane: "needs_you" })));
+    await settled();
+    expect(screen.queryByText("Job j")).toBeNull();
+    rerender(page(card("a", { lane: "needs_you" }), { ...target }));
+    expect((await screen.findByText("Job j")).closest("li")).toBe(document.activeElement);
+  });
+
+  it("is shown in Done also when the link comes after the list, or the list after the link", async () => {
+    const done = card("a", { lane: "done", status: "done" });
+    const { rerender, unmount } = render(page(done, null));
+    expect(titles("Done")).toEqual([]);
+    rerender(page(done));
+    await screen.findByText("Job j");
+    unmount();
+    const late = render(page(null));
+    late.rerender(page(done));
+    await screen.findByText("Job j");
+  });
+});
+
 describe("lanes", () => {
   it("puts each card in the lane the daemon gave it, real requests before synthetic ones, and keeps Done closed", () => {
     render(list([card("old", { synthetic: true, lane: "needs_you" }), card("new", { lane: "needs_you" }), card("runs"), card("over", { lane: "done", status: "done" })]));
