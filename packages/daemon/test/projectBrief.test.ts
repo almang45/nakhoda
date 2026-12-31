@@ -41,7 +41,7 @@ describe("project brief in the agent context", () => {
   /** The brief as a later chat turn reads it: after waiting for the build. */
   const waitedBrief = () =>
     (harness as unknown as { projectBrief: (w: object, r: undefined, refresh: "wait") => Promise<string> }).projectBrief(ws("claude", repo), undefined, "wait");
-  const ws = (engine: "claude" | "agy", cwd: string) => ({ id: "ws-1", name: "alpha", engine, cwd, crewId: undefined, templateSlug: undefined, parentId: null });
+  const ws = (engine: "claude" | "agy", cwd: string) => ({ id: "ws-1", name: "alpha", engine, backend: "chat" as const, cwd, crewId: undefined, templateSlug: undefined, parentId: null });
   const build = (engine: "claude" | "agy" = "claude", cwd = repo) => harness.buildAgentContext(ws(engine, cwd));
 
   beforeEach(async () => {

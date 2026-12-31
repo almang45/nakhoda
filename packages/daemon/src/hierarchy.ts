@@ -239,6 +239,7 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">,
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +
     "A child on a job sends no done: its result arrives as \"Job ready for review\" or \"Job failed\". " +
+    "If one does send done, its result cannot be told: read it with `nakhoda read <child>`. " +
     "A Lead's done arrives only after it was busy and refused a message of yours. So do not wait for it, also when your role says otherwise: try to send.";
   if (!ws.parentId) return base;
   return `${base} ${parentNote(ws, role)}`;
@@ -246,9 +247,9 @@ export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">,
 
 /**
  * Where the last round of a workspace's job stands. "ending": its turn is over and the result is being read;
- * "open": it runs, or ended without a proof of it.
+ * "open": it runs, or ended without a proof of it; "unwatched": the same, and nothing will ever prove its end.
  */
-export type JobRoundState = "open" | "ending" | "reported" | "failed";
+export type JobRoundState = "open" | "unwatched" | "ending" | "reported" | "failed";
 
 interface Heir {
   to: Workspace;
@@ -635,7 +636,7 @@ export class AgentHierarchy {
       this.refusedParent.delete(id);
     }
     this.lastNotified.set(id, status);
-    // The job still runs as far as anyone knows, so its parent has nothing to act on yet.
+    // The job still runs as far as anyone knows, and its result will wake the parent. An unwatched one has no other message.
     this.sendAutomaticNote(ws, status, ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS), status === "done" && round === "open");
   }
 

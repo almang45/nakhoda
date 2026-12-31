@@ -312,7 +312,8 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   blockers only. A later turn there, after the job is in review, is not noted either: give more work with `nakhoda job send-back`.
   A Lead still reports its results itself.
 - These notes start no turn: `exited` when the parent closed the child itself with `nakhoda kill`, when its job failed (that message wakes it)
-  or when a job's workspace is closed, and `done` when a job's terminal looks finished but its result is not known. The parent gets them with its next
+  or when a job's workspace is closed, and `done` when a job's terminal looks finished but its result is still to come. When none can come (an engine without hooks such as `agy`, or
+  Claude with hooks off, in a terminal), that `done` does start a turn, and the child is told to report its result. The parent gets the quiet notes with its next
   message that is sent through Nakhoda (not with one that starts with `/`, `!` or `#`, and in a terminal not with one that
   answers a prompt or is over 8 KB). They are stored with the parent's messages, so they survive a restart of the daemon. Notes, reports and job results that are
   queued for a busy parent do not: they are in memory only. The result itself stays with the job, on the Requests page and in `nakhoda request show <id> --json`.

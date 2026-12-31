@@ -36,7 +36,7 @@ describe("map library unavailable", () => {
     const harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
     await harness.store.init();
     (harness as unknown as { mapMcp: object }).mapMcp = { file: "/m.json", prefix: "'nakhoda'" };
-    const ws = { id: "w", name: "n", engine: "claude" as const, cwd: dir, crewId: undefined, templateSlug: undefined, parentId: null };
+    const ws = { id: "w", name: "n", engine: "claude" as const, backend: "chat" as const, cwd: dir, crewId: undefined, templateSlug: undefined, parentId: null };
     const first = await harness.buildAgentContext(ws);
     const second = await harness.buildAgentContext(ws);
     expect(first).not.toContain("project-brief");

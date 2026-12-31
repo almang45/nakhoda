@@ -202,13 +202,36 @@ describe("a status line without a turn", () => {
     expect(boss.messages.filter((m) => m.quiet)).toEqual([]);
   });
 
-  it("is all there is when a terminal only looks done and the job still runs", async () => {
+  const looksDone = (kid: Workspace) =>
+    rt.harness.agentStatus.transition(kid, { status: "done", activity: "Ready" }, { kind: "screen", rule: "quiet", detail: "quiet", at: 0 });
+
+  it("is all there is when a terminal with hooks only looks done and the job still runs", async () => {
     const { job, kid } = await addJob();
-    rt.harness.agentStatus.transition(kid, { status: "done", activity: "Ready" }, { kind: "screen", detail: "quiet", at: 0 } as never);
+    await rt.hook(kid, "UserPromptSubmit");
+    looksDone(kid);
+    await until(() => boss.messages.length > 0, "status line");
     await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 4);
     expect(job.status).toBe("in_progress");
     expect(typed()).toEqual([]);
     expect(boss.messages).toMatchObject([{ quiet: "untold", notes: [{ kind: "done" }] }]);
+  });
+
+  it.each(["claude without hooks", "agy"])("does not replace the done of a job in a terminal whose end nothing reports: %s", async (engine) => {
+    const { job, kid } = await addJob();
+    if (engine === "agy") kid.engine = "agy";
+    else vi.spyOn(rt.harness.agentStatus, "claudeSettingsPath", "get").mockReturnValue(null);
+    expect(await rt.harness.buildAgentContext(kid)).toContain("send progress and results to your parent with `nakhoda report <message>`");
+    looksDone(kid);
+    await until(() => typed().length > 0, "note");
+    await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 4);
+    expect(job.status).toBe("in_progress");
+    expect(typed()).toEqual([expect.stringContaining("status: done · Ready")]);
+    expect(boss.messages.filter((m) => m.quiet)).toEqual([]);
+    // Its exit fails the job, and that is one message again.
+    boss.status = "done";
+    kid.agentExited = true;
+    rt.harness.hierarchy.agentExited(kid);
+    expect(boss.messages.filter((m) => m.quiet)).toHaveLength(1);
   });
 
   it("is kept over a restart of the daemon", async () => {

@@ -567,7 +567,7 @@ export class NakhodaHarness {
       jobRound: (ws) => {
         const job = this.jobOf(ws);
         if (!job) return undefined;
-        if (this.runningJob(ws)) return this.turnEnds.has(ws.id) ? "ending" : "open";
+        if (this.runningJob(ws)) return this.turnEnds.has(ws.id) ? "ending" : this.endIsWatched(ws) ? "open" : "unwatched";
         return job.status === "failed" ? "failed" : "reported";
       },
       record: (parent, text, notes) => {
@@ -2752,8 +2752,15 @@ export class NakhodaHarness {
     return !ws.jobId && this.isLead(ws);
   }
 
-  private childRole(ws: Pick<Workspace, "templateSlug" | "crewId" | "jobId">): ChildRole {
-    return { lead: this.leadsRequest(ws), job: ws.jobId !== undefined && !this.isLead(ws) };
+  private childRole(ws: Pick<Workspace, "templateSlug" | "crewId" | "jobId" | "engine" | "backend">): ChildRole {
+    // Asked at launch, before any hook can have come.
+    const watched = ws.backend === "chat" || this.terminalBackend(ws.engine) === "tmux";
+    return { lead: this.leadsRequest(ws), job: ws.jobId !== undefined && !this.isLead(ws) && watched };
+  }
+
+  /** The end of its job's turn will be recognised: a chat reports it, a terminal only through Claude's hooks, once one arrived. */
+  private endIsWatched(ws: Workspace): boolean {
+    return ws.backend === "chat" || (isClaudeEngine(ws.engine) && (this.agentStatus.usesHooks(ws) || ws.transcriptPath !== undefined));
   }
 
   /** The agent that makes a call. In a workspace that runs none, the user typed it. */
@@ -4236,7 +4243,7 @@ export class NakhodaHarness {
    * Without `brief` it is a launch: the brief comes from the index as it stands.
    */
   async buildAgentContext(
-    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "cwd" | "requestId" | "jobId">,
+    ws: Pick<Workspace, "id" | "name" | "crewId" | "templateSlug" | "parentId" | "adopted" | "engine" | "backend" | "cwd" | "requestId" | "jobId">,
     report?: ContextRead,
     brief?: string
   ): Promise<string> {
