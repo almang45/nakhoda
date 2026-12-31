@@ -26,7 +26,7 @@ vi.mock("../src/handStarted.js", async (importOriginal) => ({
 const real = await vi.importActual<typeof import("../src/handStarted.js")>("../src/handStarted.js");
 
 const { NakhodaHarness } = await import("../src/harness.js");
-const { AGENT_EXITED_OPTION, paneCommand } = await import("../src/runtime/paneLifecycle.js");
+const { AGENT_EXITED_OPTION, AgentExitedError, paneCommand } = await import("../src/runtime/paneLifecycle.js");
 
 const hasTmux = (): boolean => {
   try {
@@ -166,9 +166,15 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
   });
 
   it.each([
-    ["its own mark", undefined],
-    ["the mark of an older wrapper", "1"],
-  ])("types nothing into the shell of an agent that exited at once and whose marker file was lost: %s", async (_what, value) => {
+    ["its own mark", undefined, false],
+    ["the mark of an older wrapper", "1", false],
+    ["the mark of an older wrapper, and a script as $SHELL", "1", true],
+  ])("types nothing into the shell of an agent that exited at once and whose marker file was lost: %s", async (_what, value, script) => {
+    if (script) {
+      const shell = path.join(rt.dir, "my-shell");
+      await fs.writeFile(shell, '#!/bin/sh\nwhile read -r line; do eval "$line"; done\n', { mode: 0o755 });
+      vi.stubEnv("SHELL", shell);
+    }
     await fs.writeFile(path.join(rt.dir, ".local", "bin", "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const ws = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: rt.dir });
     await vi.waitFor(() => expect(mark(ws)).toBe(panePid(ws)), { timeout: 5000 });
@@ -183,6 +189,31 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     expect(await fs.readFile(markerOf(ws), "utf8")).toBe("shell");
     expect(screen(ws)).not.toContain("pwned");
     await expect(fs.access(path.join(rt.dir, "pwned"))).rejects.toThrow();
+  });
+
+  it("only refuses when the agent's command names the user's shell", async () => {
+    const ws = await agent();
+    setMark(ws);
+    // The stand-in runs as "/bin/sh <path>/claude …".
+    vi.stubEnv("SHELL", path.join(rt.dir, ".local", "bin", "claude"));
+    expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toBe("could not check whether its agent still runs");
+    await expect(rt.harness.sendMessage(ws.id, "hello")).rejects.toThrow(/plain shell/);
+    await expect(fs.access(markerOf(ws))).rejects.toThrow();
+  });
+
+  it("refuses as exited when the lost marker file cannot be written again", async () => {
+    const ws = await agent();
+    await exit(ws);
+    await fs.rm(markerOf(ws));
+    const panes = path.dirname(markerOf(ws));
+    await fs.chmod(panes, 0o500);
+    try {
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toBeInstanceOf(AgentExitedError);
+      await expect(fs.access(markerOf(ws))).rejects.toThrow();
+    } finally {
+      await fs.chmod(panes, 0o700);
+    }
+    expect(screen(ws)).not.toContain("pwned");
   });
 
   it("leaves a new agent alone that a relaunch started during the check", async () => {

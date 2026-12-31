@@ -8,9 +8,18 @@ const PLACEHOLDER_TITLES = new Set(["claude code", "claude"]);
 // A raw shell sitting at its prompt: its workspace keeps its own name.
 const SHELLS = new Set(["bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh", "nu", "login"]);
 
-/** Whether a command line is a shell that reads what is typed, not one that runs a script. */
+/** Whether the user's shell is named after the program: a $SHELL that is a script runs like that, but an agent may be given the path too. */
+export function hasUserShellArg(command: string): boolean {
+  const shell = process.env.SHELL;
+  return Boolean(shell) && `${command.trim()} `.includes(` ${shell} `);
+}
+
+/** Whether a command line is a shell that reads what is typed, not one that runs a script other than $SHELL. */
 export function isInteractiveShell(command: string): boolean {
-  const [program, ...args] = command.trim().split(/\s+/);
+  const line = command.trim();
+  if (line === process.env.SHELL) return true;
+  const script = ` ${process.env.SHELL}`;
+  const [program, ...args] = (line.endsWith(script) ? line.slice(0, -script.length) : line).split(/\s+/);
   const name = path.basename(program).replace(/^-/, "");
   return (SHELLS.has(name) || name === path.basename(process.env.SHELL ?? "")) && args.every((arg) => arg.startsWith("-"));
 }

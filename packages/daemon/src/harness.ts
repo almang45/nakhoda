@@ -73,7 +73,7 @@ import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReop
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
-import { applyPaneTitles, foregroundProgram, isInteractiveShell } from "./runtime/paneTitle.js";
+import { applyPaneTitles, foregroundProgram, hasUserShellArg, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
   buildAgentEnv,
@@ -5073,10 +5073,11 @@ export class NakhodaHarness {
     const child = paneChild(panePid, (await this.processes()) ?? new Map<number, Proc>());
     if (!child) return undefined;
     try {
-      if (isInteractiveShell(await readCommand(child.pid))) return false;
+      const command = await readCommand(child.pid);
+      if (isInteractiveShell(command)) return false;
       // Read last: an agent that has exited since the process list was read has left its marker.
       if (this.paneMarkers.read(ws.id)) return false;
-      return child.early || undefined;
+      return (child.early && !hasUserShellArg(command)) || undefined;
     } catch (err) {
       logEvent("warn", "harness", "pane_command_unread", { workspaceId: ws.id, error: errorMessage(err) });
       return undefined;
@@ -5087,7 +5088,14 @@ export class NakhodaHarness {
   private async agentStillRuns(sessionName: string, mark: ExitMark): Promise<boolean> {
     const ws = this.store.getState().workspaces.find((w) => w.externalRef === sessionName);
     const isFalse = ws && (await this.isFalseExit(ws, mark));
-    if (ws && isFalse === false) await this.restoreMarker(ws, sessionName, mark.panePid);
+    if (ws && isFalse === false) {
+      try {
+        await this.restoreMarker(ws, sessionName, mark.panePid);
+      } catch (err) {
+        // The send is refused as exited all the same; callers act on that error.
+        logEvent("error", "harness", "exit_marker_restore_failed", { workspaceId: ws.id, error: errorMessage(err) });
+      }
+    }
     return isFalse === true;
   }
 
