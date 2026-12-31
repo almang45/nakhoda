@@ -272,6 +272,28 @@ describe("server error mapping", () => {
     expect(reply).toEqual({ ok: false, error: expect.stringMatching(/engine/) });
   });
 
+  it("opens a crew member over the socket and HTTP, but not an unknown one or one with a template", async () => {
+    const { harness } = server;
+    const lea = await harness.hireCrew({ name: "Lea", engine: "claude", templateSlug: "lead", defaultCwd: dir });
+    const viaSocket = (args: object) => socketCommand(harness.store.socketPath, { cmd: "new", args });
+    const viaHttp = async (body: object) => {
+      const res = await api("/api/workspaces", { method: "POST", body: JSON.stringify(body) });
+      return { status: res.status, body: await res.json() };
+    };
+    expect(await viaSocket({ crewId: lea.id })).toMatchObject({ ok: true, data: { crewId: lea.id, name: "Lea" } });
+    expect(await viaHttp({ crewId: lea.id })).toMatchObject({ status: 201, body: { crewId: lea.id, name: "Lea" } });
+    const count = harness.store.getState().workspaces.length;
+    for (const [args, error] of [
+      // Not a repository: reaching the worktree step would give another error.
+      [{ crewId: "crew-gone", cwd: dir, worktree: true }, "Crew member not found: crew-gone"],
+      [{ crewId: lea.id, templateSlug: "lead" }, expect.stringContaining("use either --crew (crewId) or --template (templateSlug), not both")],
+    ] as const) {
+      expect(await viaSocket(args)).toEqual({ ok: false, error });
+      expect(await viaHttp(args)).toEqual({ status: 400, body: { error } });
+    }
+    expect(harness.store.getState().workspaces).toHaveLength(count);
+  });
+
   it("control socket creates children, reports, and cleans up a wait when the client disconnects", async () => {
     const sock = server.harness.store.socketPath;
     const parent = await socketCommand(sock, { cmd: "new", args: { engine: "claude", backend: "tmux", name: "boss" } });

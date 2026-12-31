@@ -152,6 +152,15 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
+/** What a new workspace runs as: a crew member, which brings its own role, or a role template. */
+function parseRole(harness: NakhodaHarness, args: Record<string, unknown>): { crewId?: string; templateSlug?: string } {
+  const crewId = optionalString(args.crewId);
+  const templateSlug = optionalTemplateSlug(args.templateSlug);
+  if (crewId && templateSlug) throw new ValidationError("A crew member brings its own role: use either --crew (crewId) or --template (templateSlug), not both");
+  if (crewId && !harness.store.getState().crew.some((c) => c.id === crewId)) throw new ValidationError(`Crew member not found: ${crewId}`);
+  return { crewId, templateSlug };
+}
+
 /** A repo-relative path, kept verbatim: file names may start or end with spaces. */
 function parseDiffPath(value: unknown): string {
   if (!isPathString(value)) {
@@ -405,10 +414,9 @@ export async function startServer(options: {
           backend: parseBackend(body.backend),
           cwd: typeof body.cwd === "string" ? body.cwd : undefined,
           prompt: typeof body.prompt === "string" ? body.prompt : undefined,
-          crewId: typeof body.crewId === "string" ? body.crewId : undefined,
+          ...parseRole(harness, body),
           parent: optionalString(body.parent),
           worktree: parseOptionalBool(body.worktree, "worktree"),
-          templateSlug: optionalTemplateSlug(body.templateSlug),
           space: optionalSpaceRef(body.space),
           request: optionalRequestId(body.request),
           source: parseSource(body),
@@ -1312,7 +1320,7 @@ async function handleSocketCommand(
         notifyParent: args.notify !== false,
         outliveParent: args.outliveParent === true,
         worktree: parseOptionalBool(args.worktree, "worktree"),
-        templateSlug: optionalTemplateSlug(args.templateSlug),
+        ...parseRole(harness, args),
         space: optionalSpaceRef(args.space),
         creator: optionalString(args.fromWorkspace),
         request: optionalRequestId(args.request),
