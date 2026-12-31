@@ -379,6 +379,8 @@ export interface SettlePlan {
   approving: Array<{ id: string; title: string }>;
   /** Jobs that stay as they are. */
   unfinished: Array<{ id: string; title: string; status: JobStatus }>;
+  /** Those of `unfinished` that become done only when the user agrees to drop the round that waits; `round` is its text. */
+  waiting: Array<{ id: string; title: string; round: string }>;
   /** Agents that would be stopped. An approval is refused while there are any; a cancel must name each. */
   running: Array<{ id: string; name: string }>;
   closing: Array<{ id: string; name: string }>;
@@ -450,8 +452,14 @@ export interface CrewJob {
   usage: TokenUsage;
 }
 
+/** What an approval or archive says when it dropped a round that waited. */
+export interface DroppedRound {
+  /** The round's text, "" when it had none. */
+  droppedRound?: string;
+}
+
 /** One job that was archived, or would be by a dry run. */
-export interface ArchivedJob {
+export interface ArchivedJob extends DroppedRound {
   id: string;
   title: string;
   /** Set only while the job's workspace still exists; archiving never removes it. */

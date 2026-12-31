@@ -15,10 +15,12 @@ export const EXIT_JOB_QUEUED = 75;
 
 const JOB_USAGE = "Usage: nakhoda job add <title> [instructions] [--crew ID] [--cwd DIR] [--worktree] [--parent TARGET | --no-parent] [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]\n  --cwd DIR: the job's folder (default: this one); without --space the job opens in the space whose folder holds it, else in its parent's; --space none: in no space\n  --request ID where the crew member already has a job: the work becomes that job's next round, in the same session, folder and worktree\n  without --request that is refused; for other work run `nakhoda request new` first\n  exit 75: job created but not running (all profiles over cap, or no engine allowed in its space); run it later with `nakhoda job start <job-id>`";
 const SEND_BACK_USAGE = "Usage: nakhoda job send-back <job-id> <feedback>";
-const APPROVE_USAGE = "Usage: nakhoda job approve <job-id>\n  accepts the result of a job in review; do this before `nakhoda request done`";
+const APPROVE_USAGE = "Usage: nakhoda job approve <job-id> [--discard-round]\n  accepts the result of a job in review; do this before `nakhoda request done`\n  --discard-round: also when a follow-up waits that never ran; that follow-up is dropped for good, the finished result is accepted";
 const START_USAGE = "Usage: nakhoda job start <job-id> [--fresh]\n  runs a queued or failed job, or a follow-up that could not start\n  --fresh: in a new session with the task, the last result and the pending feedback, for a session that cannot go on (e.g. \"prompt is too long\")";
-const RM_USAGE = "Usage: nakhoda job rm <job-id>...\n  archives done or failed jobs; their workspaces are left alone";
+const RM_USAGE = "Usage: nakhoda job rm <job-id>... [--discard-round]\n  archives done or failed jobs; their workspaces are left alone\n  --discard-round: also those with a follow-up that never ran; that follow-up is dropped for good";
 const PRUNE_USAGE = "Usage: nakhoda job prune [--older-than 30d] [--dry-run]\n  archives done or failed jobs last updated before the cutoff (hours or days: 12h, 30d)";
+
+const DISCARD_FLAG = "--discard-round";
 
 /** Handles `nakhoda job add|start|send-back|approve|rm|prune ...`; returns false for any other command. */
 export async function runJobCommand(argv: string[], call: SocketCall, io: CommandIo, cwd: string, fromWorkspace = process.env.NAKHODA_WORKSPACE): Promise<boolean> {
@@ -109,9 +111,11 @@ async function approveJob(args: string[], call: SocketCall, io: CommandIo, fromW
     io.log(APPROVE_USAGE);
     return true;
   }
-  const [jobId] = args;
-  if (args.length !== 1 || !jobId.trim() || jobId.startsWith("-")) throw new Error(`job approve needs one <job-id>\n${APPROVE_USAGE}`);
-  io.log(JSON.stringify(await call("job.approve", { jobId, ...(fromWorkspace ? { fromWorkspace } : {}) }), null, 2));
+  const discardRound = args.includes(DISCARD_FLAG);
+  const ids = args.filter((a) => a !== DISCARD_FLAG);
+  const [jobId] = ids;
+  if (ids.length !== 1 || !jobId.trim() || jobId.startsWith("-")) throw new Error(`job approve needs one <job-id>\n${APPROVE_USAGE}`);
+  io.log(JSON.stringify(await call("job.approve", { jobId, ...(discardRound ? { discardRound } : {}), ...(fromWorkspace ? { fromWorkspace } : {}) }), null, 2));
   return true;
 }
 
@@ -133,6 +137,7 @@ const wantsUsage = (args: string[]): boolean => args.some((a) => a === "-h" || a
 function printArchived(jobs: ArchivedJob[], verb: string, io: CommandIo): void {
   for (const j of jobs) {
     io.log(`${verb} ${j.id}  ${j.title}`);
+    if (j.droppedRound !== undefined) io.log(`  dropped its waiting round${j.droppedRound ? `: ${j.droppedRound}` : ""}`);
     if (j.workspaceId) io.log(`  workspace still exists; remove it with: nakhoda kill ${j.workspaceId}`);
   }
 }
@@ -142,10 +147,12 @@ async function archiveJobs(args: string[], call: SocketCall, io: CommandIo): Pro
     io.log(RM_USAGE);
     return true;
   }
-  if (args.length === 0) throw new Error(`Missing <job-id> for job rm\n${RM_USAGE}`);
-  const bad = args.find((a) => !a.trim() || a.startsWith("-"));
+  const discardRound = args.includes(DISCARD_FLAG);
+  const jobIds = args.filter((a) => a !== DISCARD_FLAG);
+  if (jobIds.length === 0) throw new Error(`Missing <job-id> for job rm\n${RM_USAGE}`);
+  const bad = jobIds.find((a) => !a.trim() || a.startsWith("-"));
   if (bad !== undefined) throw new Error(`Not a job id: "${bad}"\n${RM_USAGE}`);
-  printArchived((await call("job_archive", { jobIds: args })) as ArchivedJob[], "Archived", io);
+  printArchived((await call("job_archive", { jobIds, ...(discardRound ? { discardRound } : {}) })) as ArchivedJob[], "Archived", io);
   return true;
 }
 

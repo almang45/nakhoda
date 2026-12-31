@@ -164,6 +164,33 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(heard().every((n) => !("jobId" in n))).toBe(true);
   });
 
+  it("approve leaves a job with a waiting round alone, and accepts it only when the user agreed to drop that round", async () => {
+    const waits = await job("waits", { worktree: false });
+    const other = await job("other", { worktree: false });
+    for (const { ws } of [waits, other]) {
+      ws.notifyParent = false;
+      finish(ws);
+    }
+    await quietLead(2);
+    for (const { job: j } of [waits, other]) j.pendingRound = { kind: "fix", feedback: `redo ${j.title}` };
+    const post = (discard: unknown) => api<SettleResult>(`/api/requests/${request.id}/settle`, { decision: "approve", approve: [], discard });
+
+    const planned = (await plan("approve")).body;
+    expect(planned.approving).toEqual([]);
+    expect(planned.waiting.map((w) => w.round).sort()).toEqual(["redo other", "redo waits"]);
+    expect(planned.unfinished).toHaveLength(2);
+    expect((await plan("cancel")).body.waiting).toEqual([]);
+    expect((await post("all")).status).toBe(400);
+    // It changed after the plan was shown.
+    expect(await post([{ id: waits.job.id, round: "older" }])).toMatchObject({ status: 409, body: { code: "settle_changed" } });
+    expect(harness().requests.require(request.id).status).toBe("active");
+
+    expect((await post([{ id: waits.job.id, round: "redo waits" }])).status).toBe(200);
+    expect(waits.job).toMatchObject({ status: "done", pendingRound: undefined });
+    expect(waits.job.rounds?.at(-1)).toMatchObject({ approved: true, resultText: "ok" });
+    expect(other.job).toMatchObject({ status: "review", pendingRound: { feedback: "redo other" } });
+  });
+
   it("approve accepts reviewed jobs, closes their workspaces, and removes only worktrees without unsaved work", async () => {
     const clean = await job("clean");
     const pushed = await job("pushed");

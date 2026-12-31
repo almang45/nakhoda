@@ -201,6 +201,19 @@ describe("runJobCommand", () => {
     expect(help.lines[0]).toMatch(/^Usage: nakhoda job start/);
   });
 
+  it("drops a waiting round only with the flag, and says what was dropped", async () => {
+    const call = vi.fn(async () => [{ id: "job-1", title: "T", droppedRound: "Fix it" }]);
+    const lines: string[] = [];
+    const io = { log: (line: string) => void lines.push(line) };
+    await runJobCommand(["job", "approve", "--discard-round", "job-1"], call, io, "/repo", "");
+    expect(call).toHaveBeenLastCalledWith("job.approve", { jobId: "job-1", discardRound: true });
+    lines.length = 0;
+    await runJobCommand(["job", "rm", "job-1", "--discard-round"], call, io, "/repo", "");
+    expect(call).toHaveBeenLastCalledWith("job_archive", { jobIds: ["job-1"], discardRound: true });
+    expect(lines).toEqual(["Archived job-1  T", "  dropped its waiting round: Fix it"]);
+    await expect(runJobCommand(["job", "rm", "--discard-round"], call, io, "/repo", "")).rejects.toThrow("Missing <job-id>");
+  });
+
   it("approves one job", async () => {
     const { call, lines, done } = run(["job", "approve", "job-1"]);
     await expect(done).resolves.toBe(true);

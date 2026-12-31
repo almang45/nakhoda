@@ -9,7 +9,7 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { SettleChangedError } from "./requestSettle.js";
-import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
+import { type DiscardRound, JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
@@ -138,6 +138,13 @@ async function readBody(req: http.IncomingMessage, required = false): Promise<Re
     throw new HttpError(400, "JSON body must be an object");
   }
   return parsed as Record<string, unknown>;
+}
+
+/** `true` drops whatever round waits, a text only the round that reads so. */
+function parseDiscardRound(value: unknown): DiscardRound | undefined {
+  if (value === undefined || value === null || value === false) return undefined;
+  if (value === true || typeof value === "string") return value;
+  throw new ValidationError("discardRound must be true or the text of the round that waits");
 }
 
 function parseNotifyLevel(value: unknown): NotificationToast["level"] {
@@ -683,7 +690,8 @@ export async function startServer(options: {
       if (jobIdMatch && req.method === "DELETE") {
         const jobId = decodeURIComponent(jobIdMatch[1]);
         if (!harness.store.getState().jobs.some((j) => j.id === jobId)) throw new HttpError(404, `Job not found: ${jobId}`);
-        sendJson(res, 200, harness.archiveJobs([jobId])[0]);
+        const { discardRound } = await readBody(req);
+        sendJson(res, 200, harness.archiveJobs([jobId], parseDiscardRound(discardRound))[0]);
         return;
       }
 
@@ -701,7 +709,7 @@ export async function startServer(options: {
           const decision = body.decision === "send_back" ? "send_back" : "approve";
           const reviewed =
             decision === "approve"
-              ? harness.approveJob(jobId)
+              ? harness.approveJob(jobId, undefined, parseDiscardRound(body.discardRound))
               : harness.reviewJob(jobId, decision, typeof body.feedback === "string" ? body.feedback : undefined);
           sendJson(res, 200, withoutRounds(await reviewed));
           return;
@@ -1406,12 +1414,12 @@ async function handleSocketCommand(
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));
     case "job.approve":
-      return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace)));
+      return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace), parseDiscardRound(args.discardRound)));
     case "job.start":
       return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh"), optionalString(args.fromWorkspace)));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
-      return harness.archiveJobs(args.jobIds.map(String));
+      return harness.archiveJobs(args.jobIds.map(String), parseDiscardRound(args.discardRound));
     case "job_prune":
       return harness.pruneJobs(parseOlderThan(args.olderThan), parseOptionalBool(args.dryRun, "dryRun"));
     case "orchestrator.show":

@@ -56,6 +56,15 @@ export async function worktreeInUse(wt: WorkspaceWorktree, others: Workspace[], 
   return undefined;
 }
 
+/** The waiting rounds the user agreed to drop, each with the text shown. */
+export function parseDiscards(value: unknown): Array<{ id: string; round: string }> {
+  if (value === undefined) return [];
+  const isDiscard = (d: unknown): d is { id: string; round: string } =>
+    typeof d === "object" && d !== null && "id" in d && typeof d.id === "string" && "round" in d && typeof d.round === "string";
+  if (Array.isArray(value) && value.every(isDiscard)) return value;
+  throw new ValidationError("discard must be a list of {id, round}");
+}
+
 export interface SettleHost {
   jobs(): CrewJob[];
   workspaces(): Workspace[];
@@ -65,7 +74,8 @@ export interface SettleHost {
   leadOf(requestId: string): Promise<Workspace | undefined>;
   /** Its turn or its process has not ended, or its job has not. */
   isRunning(ws: Workspace): boolean;
-  approve(jobId: string): Promise<CrewJob>;
+  /** `discard`: the text of the waiting round to drop. */
+  approve(jobId: string, discard?: string): Promise<CrewJob>;
   close(id: string, how: SettledClose): Promise<WorkspaceRemovalResult>;
   tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean>;
 }
@@ -73,7 +83,7 @@ export interface SettleHost {
 /**
  * The user's decisions on a whole request. Nothing here merges, and `nakhoda request done|cancel` does not come here.
  *
- * - The user confirms a plan: which jobs become done, which running agents stop. Anything else that would be accepted or
+ * - The user confirms a plan: which jobs become done, which waiting rounds are dropped, which running agents stop. Anything else that would be accepted or
  *   stopped by now is refused with the new plan.
  * - Each workspace is asked again right before it closes. One that started meanwhile stays, with those above it.
  * - Worktrees go last, each asked again right before; whatever cannot be told keeps one.
@@ -127,6 +137,7 @@ export class RequestSettler {
     return {
       decision,
       approving: jobs.filter(accepted).map(({ id: jobId, title }) => ({ id: jobId, title })),
+      waiting: decision === "approve" ? this.waiting(id) : [],
       unfinished: jobs.filter((j) => j.status !== "done" && !accepted(j)).map(({ id: jobId, title, status }) => ({ id: jobId, title, status })),
       running: running.map(named),
       closing: closing.map(named),
@@ -135,8 +146,15 @@ export class RequestSettler {
     };
   }
 
-  /** `stop`: the running workspaces the user agreed to stop. `approve`: the jobs the user was shown as becoming done. */
-  async settle(id: string, decision: SettleDecision, { stop, approve }: { stop: string[]; approve: string[] }): Promise<SettleResult> {
+  /**
+   * `stop`: the running workspaces the user agreed to stop. `approve`: the jobs the user was shown as becoming done.
+   * `discard`: the waiting rounds the user agreed to drop, whose jobs become done too.
+   */
+  async settle(
+    id: string,
+    decision: SettleDecision,
+    { stop, approve, discard = [] }: { stop: string[]; approve: string[]; discard?: Array<{ id: string; round: string }> }
+  ): Promise<SettleResult> {
     const request = this.settleable(id, decision);
     const wasOpen = isOpenRequest(request);
     if (this.settling.has(id)) throw new ValidationError(`Request ${id} is being closed already`);
@@ -145,12 +163,17 @@ export class RequestSettler {
     if (decision === "approve" && (approved.length !== new Set(approve).size || !approved.every((j) => approve.includes(j.id)))) {
       throw new SettleChangedError("Other jobs are in review now than the ones you were shown. Look at them and confirm again");
     }
+    const waiting = decision === "approve" ? this.waiting(id) : [];
+    if (decision === "approve" && !discard.every((d) => waiting.some((w) => w.id === d.id && w.round === d.round))) {
+      throw new SettleChangedError("A round that waits is not the one you were shown any more. Look at it and confirm again");
+    }
     this.settling.add(id);
     try {
       const status = decision === "approve" ? "done" : "cancelled";
       // First, so that no new work joins it from here on.
       if (wasOpen) this.requests.close(id, status);
       for (const job of approved) await this.host.approve(job.id);
+      for (const w of waiting) if (discard.some((d) => d.id === w.id)) await this.host.approve(w.id, w.round);
       const { closed, warnings } = await this.closeAll(id, stop);
       // Again: jobs that ended above are settled with it, and `/status` compares their times. Not when one was left open: its result is news.
       if (wasOpen && !this.leftOpen(id)) this.requests.close(id, status);
@@ -202,6 +225,11 @@ export class RequestSettler {
 
   private jobsOf(id: string): CrewJob[] {
     return this.host.jobs().filter((j) => j.requestId === id);
+  }
+
+  /** Jobs in review with a round that never started. */
+  private waiting(id: string): SettlePlan["waiting"] {
+    return this.jobsOf(id).flatMap((j) => (j.status === "review" && j.pendingRound ? [{ id: j.id, title: j.title, round: j.pendingRound.feedback ?? "" }] : []));
   }
 
   private liveOrchestrator(request: WorkRequest): Workspace | undefined {

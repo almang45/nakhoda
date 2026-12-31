@@ -77,9 +77,9 @@ Usage:
   nakhoda job start <job-id> [--fresh]
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
-  nakhoda job approve <job-id>
+  nakhoda job approve <job-id> [--discard-round]
                             accept the result of a job in review; before \`request done\`, which only lists open jobs
-  nakhoda job rm <job-id>... | job prune [--older-than 30d] [--dry-run]
+  nakhoda job rm <job-id>... [--discard-round] | job prune [--older-than 30d] [--dry-run]
                             archive done or failed jobs (hidden, not deleted); workspaces are left alone
   nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL]
                             track one piece of work; jobs and agents started from this workspace join its newest

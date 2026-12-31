@@ -4,7 +4,7 @@ import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucid
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
 import { useKept } from "../kept";
-import { ACTION_BUTTON, APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
+import { ACTION_BUTTON, APPROVE_BUTTON, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { CrewAvatar } from "./CrewAvatar";
 import { FeedbackForm } from "./FeedbackForm";
@@ -94,13 +94,23 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
   const [asking, setAsking] = useKept(`asking:job:${job.id}`, false);
   const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
   const run = (action: () => Promise<unknown>) => () => void act(action);
+  const [dropping, setDropping] = useState(false);
+  const decision = job.status === "review" ? "approve" : "archive";
+  const decide = (discardRound?: string) => (decision === "approve" ? api.reviewJob(job.id, "approve", undefined, discardRound) : api.archiveJob(job.id, discardRound));
+  const waiting = roundWaits ? (job.pendingRound?.feedback ?? "") : undefined;
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
-        {/* The daemon refuses an approval that would drop a waiting round. */}
-        {job.status === "review" && !roundWaits && (
-          <button disabled={busy} onClick={run(() => api.reviewJob(job.id, "approve"))} aria-label={`Approve ${job.title}`} className={APPROVE_BUTTON}>
-            <CheckCircle2 className="h-3 w-3" /> Approve
+        {/* A waiting round is dropped only after the user has agreed to that. */}
+        {job.status === "review" && (
+          <button
+            disabled={busy}
+            onClick={roundWaits ? () => setDropping(!dropping) : run(() => decide())}
+            aria-expanded={roundWaits ? dropping : undefined}
+            aria-label={`Approve ${job.title}`}
+            className={roundWaits ? QUIET_APPROVE_BUTTON : APPROVE_BUTTON}
+          >
+            <CheckCircle2 className="h-3 w-3" /> {roundWaits ? "Approve…" : "Approve"}
           </button>
         )}
         {job.status === "review" && (live || (resumable && owner)) && (
@@ -131,12 +141,35 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
           </>
         )}
         {(job.status === "done" || job.status === "failed") && job.archivedAt === undefined && (
-          <button disabled={busy} onClick={run(() => api.archiveJob(job.id))} aria-label={`Archive ${job.title}`} className={`${ACTION_BUTTON} border-transparent text-slate-400 hover:text-slate-200`}>
-            <Archive className="h-3 w-3" /> Archive
+          <button
+            disabled={busy}
+            onClick={roundWaits ? () => setDropping(!dropping) : run(() => decide())}
+            aria-expanded={roundWaits ? dropping : undefined}
+            aria-label={`Archive ${job.title}`}
+            className={`${ACTION_BUTTON} border-transparent text-slate-400 hover:text-slate-200`}
+          >
+            <Archive className="h-3 w-3" /> {roundWaits ? "Archive…" : "Archive"}
           </button>
         )}
         {job.archivedAt !== undefined && <span className="py-1 text-[11px] text-slate-500">Archived</span>}
       </div>
+      {dropping && waiting !== undefined && (
+        <div role="group" aria-label={`Drop the waiting round of ${job.title}`} className="space-y-2 rounded border border-amber-500/30 bg-amber-500/5 p-2">
+          <p className="text-amber-300">
+            This drops the round that waits, for good{decision === "approve" ? ", and accepts the finished result" : ""}
+            {waiting ? ":" : "."}
+          </p>
+          {waiting && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-slate-200">{waiting}</p>}
+          <div className="flex gap-1.5">
+            <button onClick={() => setDropping(false)} className={`${ACTION_BUTTON} border-slate-700 bg-slate-800/50 text-slate-200 hover:bg-slate-800`}>
+              Keep it
+            </button>
+            <button disabled={busy} onClick={() => void act(() => decide(waiting)).then((done) => done && setDropping(false))} className={`${ACTION_BUTTON} border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20`}>
+              Drop it and {decision}
+            </button>
+          </div>
+        </div>
+      )}
       {asking && (
         <FeedbackForm
           id={`job:${job.id}`}

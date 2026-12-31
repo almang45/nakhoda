@@ -29,7 +29,8 @@ function Facts({ title, items, tone = "text-slate-200", note }: Readonly<{ title
   );
 }
 
-function Plan({ plan }: Readonly<{ plan: SettlePlan }>) {
+function Plan({ plan, drop, onDrop }: Readonly<{ plan: SettlePlan; drop: boolean; onDrop: (drop: boolean) => void }>) {
+  const waits = (id: string): boolean => plan.waiting.some((w) => w.id === id);
   return (
     <>
       <Facts
@@ -38,7 +39,20 @@ function Plan({ plan }: Readonly<{ plan: SettlePlan }>) {
         tone="text-rose-300"
       />
       <Facts title="Accepted" items={plan.approving.map((j) => j.title)} />
-      <Facts title="Will not be finished" items={plan.unfinished.map((j) => `${j.title} (${words(j.status)})`)} tone="text-amber-300" />
+      <Facts title="Will not be finished" items={plan.unfinished.filter((j) => !waits(j.id)).map((j) => `${j.title} (${words(j.status)})`)} tone="text-amber-300" />
+      {plan.waiting.length > 0 && (
+        <div>
+          <Facts
+            title={drop ? "Accepted, and the round that waits is dropped" : "Will not be finished, as a round waits to be started"}
+            items={plan.waiting.map((w) => (w.round ? `${w.title}: ${w.round}` : w.title))}
+            tone="text-amber-300"
+          />
+          <label className="mt-1 flex items-center gap-2 text-slate-200">
+            <input type="checkbox" checked={drop} onChange={(e) => onDrop(e.target.checked)} />
+            Drop these rounds for good and accept the finished results
+          </label>
+        </div>
+      )}
       <Facts title="Workspaces that close" items={plan.closing.map((w) => w.name)} />
       <Facts title="Worktrees that are removed" items={plan.worktrees.filter((w) => !w.keep).map((w) => `${w.path} (${w.branch})`)} note="With the files git ignores there, such as .env." />
       <Facts
@@ -66,6 +80,7 @@ export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Pro
   const [plan, setPlan] = useState<SettlePlan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [drop, setDrop] = useState(false);
   const [result, setResult] = useState<SettleResult | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const text = TEXT[card.leftOpen ? "close" : decision];
@@ -98,7 +113,7 @@ export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Pro
     setBusy(true);
     setError(null);
     try {
-      const done = await api.settleRequest(card.id, agreed);
+      const done = await api.settleRequest(card.id, { ...agreed, waiting: drop ? agreed.waiting : [] });
       if (done.warnings.length === 0) onClose();
       else setResult(done);
     } catch (err) {
@@ -106,6 +121,7 @@ export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Pro
       if ((err as { code?: string }).code === "settle_changed") {
         // The new plan needs a new confirmation.
         setPlan(null);
+        setDrop(false);
         await loadPlan();
       }
     } finally {
@@ -126,7 +142,7 @@ export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Pro
         <p className="break-words font-medium text-slate-200">{card.title}</p>
         <div id="settle-facts" aria-live="polite" className="min-h-0 space-y-3 overflow-y-auto leading-relaxed">
           {result && <Facts title={`Workspaces closed: ${result.closed}`} items={result.warnings} tone="text-amber-300" />}
-          {!result && plan && <Plan plan={plan} />}
+          {!result && plan && <Plan plan={plan} drop={drop} onDrop={setDrop} />}
           {!result && !plan && !error && <p className="text-slate-500">Checking agents and worktrees…</p>}
         </div>
         {error && (
