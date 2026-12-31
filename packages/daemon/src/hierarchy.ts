@@ -281,8 +281,11 @@ export interface HierarchyHost {
   touch(ws: Workspace): void;
 }
 
-/** What the chat shows of a note; `head` is how much of its text only repeats the other fields, `jobId` is set for a job's result only. */
-export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobId" | "jobTitle" | "decision"> & { head: number };
+/**
+ * What the chat shows of a note; `head` is how much of its text only repeats the other fields. `jobId` is set for a job's
+ * result only, which is dropped with its settled request; the job of the child of any other note is in `childJobId`.
+ */
+export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobId" | "jobTitle" | "decision"> & { head: number; childJobId?: string };
 
 const REPORT_CARD: NoteCard = { kind: "report", head: 0 };
 
@@ -333,11 +336,10 @@ function fitted(parent: Workspace | undefined, note: QueuedNote): QueuedNote {
 }
 
 /** Finds each note in the message they are delivered as: one per line block, each behind its sender. */
-function childNotes(queue: QueuedNote[], workspaceOf: (id: string) => Workspace | undefined): ChildNote[] {
+function childNotes(queue: QueuedNote[]): ChildNote[] {
   let at = 0;
-  return queue.map(({ text, fromName, card: { head, ...card } }) => {
-    // Looked up here: in the queue, a note with a job id is dropped once that job's request is settled.
-    const jobId = card.jobId ?? workspaceOf(card.workspaceId ?? "")?.jobId;
+  return queue.map(({ text, fromName, card: { head, childJobId, ...card } }) => {
+    const jobId = card.jobId ?? childJobId;
     const start = at + senderPrefix(fromName).length;
     const end = start + text.length;
     at = end + 1;
@@ -496,7 +498,7 @@ export class AgentHierarchy {
       );
     }
     // An explicit report ignores --no-notify: that flag only silences automatic notes.
-    const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { ...card, workspaceId: child.id } });
+    const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { ...card, workspaceId: child.id, childJobId: child.jobId } });
     logEvent("info", "hierarchy", "report_sent", { childId: child.id, parentId: parent.id, queued });
     return { parentId: parent.id, queued };
   }
@@ -712,9 +714,9 @@ export class AgentHierarchy {
     const words = kind === "unknown" ? UNKNOWN_DETAIL : detail;
     const head = `status: ${kind}${words ? " · " : ""}`;
     // "report": clients up to 0.3.12 fail on a kind they do not know.
-    const card: NoteCard = { kind: kind === "unknown" ? "report" : kind, workspaceId: child.id, head: kind === "unknown" ? 0 : head.length };
+    const card: NoteCard = { kind: kind === "unknown" ? "report" : kind, workspaceId: child.id, childJobId: child.jobId, head: kind === "unknown" ? 0 : head.length };
     const note: QueuedNote = { text: head + words, fromName: child.name, card };
-    if (quiet) return this.host.record(parent, senderPrefix(note.fromName) + note.text, this.childNotes([note]));
+    if (quiet) return this.host.record(parent, senderPrefix(note.fromName) + note.text, childNotes([note]));
     this.deliverTo(parentId, note).then(
       (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
@@ -741,7 +743,7 @@ export class AgentHierarchy {
     this.flushing.add(parentId);
     try {
       const sent = fitted(parent, note);
-      await this.host.deliver(parentId, sent.text, sent.fromName, this.childNotes([sent]));
+      await this.host.deliver(parentId, sent.text, sent.fromName, childNotes([sent]));
       this.endDelivery(parentId);
       // Its turn may have ended while the note was pasted; nothing else sends what was queued meanwhile.
       this.flushParent(parentId);
@@ -858,10 +860,6 @@ export class AgentHierarchy {
     }
   }
 
-  private childNotes(queue: QueuedNote[]): ChildNote[] {
-    return childNotes(queue, (id) => this.byId(id));
-  }
-
   private enqueue(parentId: string, added: QueuedNote[], front = false): void {
     const parent = this.byId(parentId);
     // Closed while they were in flight: nothing would ever send or drop them.
@@ -940,8 +938,8 @@ export class AgentHierarchy {
     const [first] = sent;
     const delivery =
       sent.length === 1
-        ? this.host.deliver(parent.id, first.text, first.fromName, this.childNotes(sent))
-        : this.host.deliver(parent.id, joined(sent), undefined, this.childNotes(sent));
+        ? this.host.deliver(parent.id, first.text, first.fromName, childNotes(sent))
+        : this.host.deliver(parent.id, joined(sent), undefined, childNotes(sent));
     void delivery
       .then(
         () => {

@@ -131,6 +131,18 @@ describe.each(matrix)("a child on %s under a parent on %s", (kidOn, bossOn) => {
     expect(quiet()).toEqual(containing("status: exited · killed"));
   });
 
+  it("keeps the job of a waiting note whose child was closed before it was delivered", async () => {
+    const { job, kid } = await addJob();
+    setStatus(boss, "working");
+    await rt.harness.hierarchy.report(kid.id, "half way");
+    await rt.harness.removeWorkspace(kid.id);
+    await settle();
+    const notes = boss.messages.flatMap((m) => m.notes ?? []);
+    expect(notes.find((n) => n.kind === "report")).toMatchObject({ from: kid.name, jobId: job.id });
+    expect(notes.map((n) => n.jobId)).toEqual(notes.map(() => job.id));
+    expect(notes[0]).not.toHaveProperty("childJobId");
+  });
+
   it("shows the exit of a child that the parent closed without a turn, and hands it over once, also after a reload", async () => {
     const kid = await child();
     await rt.harness.removeWorkspace(kid.id, undefined, boss.id);
