@@ -349,6 +349,40 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(rt.harness.archiveJobs([j.id])).toEqual([expect.not.objectContaining({ droppedRound: expect.anything() })]);
     });
 
+    it.each([
+      ["sent back", true],
+      ["sent back", false],
+      ["started", true],
+      ["started", false],
+    ])("drops no waiting round while the job is %s (in a request: %s), and does so once that failed", async (how, inRequest) => {
+      const request = inRequest ? rt.harness.requests.create({ title: "jobs-PROJ-1" }).id : undefined;
+      const j = await job({ request });
+      await finish(j);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      state().settings.engineSpaces = undefined;
+      let fail = (_err: Error): void => undefined;
+      const send = vi.spyOn(rt.harness, "sendMessage").mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)));
+      const start = how === "started" ? rt.harness.startWaitingJob(j.id) : rt.harness.reviewJob(j.id, "send_back", "two");
+      const failed = expect(start).rejects.toThrow("no luck");
+      await vi.waitFor(() => expect(send).toHaveBeenCalled());
+
+      await expect(rt.harness.approveJob(j.id, undefined, "one")).rejects.toThrow("is being started");
+      if (request) {
+        const settle = rt.harness.settler.settle(request, "approve", { stop: [], approve: [], discard: [{ id: j.id, round: "one" }] });
+        await expect(settle).rejects.toThrow("is being started");
+        expect(rt.harness.requests.require(request).status).toBe("active");
+      }
+      j.status = "done";
+      expect(() => rt.harness.archiveJobs([j.id], true)).toThrow("is being started");
+      j.status = "review";
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+
+      fail(new Error("no luck"));
+      await failed;
+      expect(await rt.harness.approveJob(j.id, undefined, "one")).toMatchObject({ status: "done", droppedRound: "one" });
+    });
+
     it("refuses to drop a round that no longer waits, and needs no round for the plain flag", async () => {
       const j = await job();
       await finish(j);

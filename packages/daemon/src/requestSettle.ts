@@ -76,6 +76,8 @@ export interface SettleHost {
   isRunning(ws: Workspace): boolean;
   /** `discard`: the text of the waiting round to drop. */
   approve(jobId: string, discard?: string): Promise<CrewJob>;
+  /** A round of the job is being started, so a waiting one cannot be dropped now. */
+  roundStarting(jobId: string): boolean;
   close(id: string, how: SettledClose): Promise<WorkspaceRemovalResult>;
   tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean>;
 }
@@ -167,6 +169,8 @@ export class RequestSettler {
     if (decision === "approve" && !discard.every((d) => waiting.some((w) => w.id === d.id && w.round === d.round))) {
       throw new SettleChangedError("A round that waits is not the one you were shown any more. Look at it and confirm again");
     }
+    const starting = waiting.find((w) => discard.some((d) => d.id === w.id) && this.host.roundStarting(w.id));
+    if (starting) throw new ValidationError(`The waiting round of job ${starting.title} (${starting.id}) is being started; try again in a moment`);
     this.settling.add(id);
     try {
       const status = decision === "approve" ? "done" : "cancelled";

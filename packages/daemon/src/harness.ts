@@ -373,8 +373,9 @@ export type DiscardRound = true | string;
 const MAX_WAITING_CHARS = 1000;
 
 /** Nothing drops a waiting round by default, and what was agreed to for one round does not count for another. */
-function assertMayDrop(job: CrewJob, discard: DiscardRound | undefined, command: "approve" | "rm"): void {
+function assertMayDrop(job: CrewJob, discard: DiscardRound | undefined, command: "approve" | "rm", starting: boolean): void {
   const waiting = job.pendingRound && (job.pendingRound.feedback ?? "");
+  if (starting && waiting !== undefined) throw new ValidationError(`The waiting round of job ${job.id} is being started; try again in a moment`);
   if (discard === true || discard === waiting) return;
   if (waiting === undefined) throw new ValidationError(`The round of job ${job.id} that you were shown does not wait any more; look at the job again`);
   const text = waiting.length > MAX_WAITING_CHARS ? `${sliceCodePoints(waiting, MAX_WAITING_CHARS)}…` : waiting;
@@ -622,6 +623,7 @@ export class NakhodaHarness {
       leadOf: (requestId) => this.reachableLead(requestId),
       isRunning: (ws) => this.isRunning(ws),
       approve: (jobId, discard) => this.reviewJob(jobId, "approve", undefined, undefined, discard),
+      roundStarting: (jobId) => this.startingRounds.has(jobId),
       close: (id, how) => this.removeWorkspace(id, how),
       tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
     });
@@ -4810,7 +4812,21 @@ export class NakhodaHarness {
     if (canSendBack && (job.status === "review" || job.status === "done") && !job.pendingRound) {
       throw new ValidationError(`Job ${job.id} is ${job.status} and has nothing waiting; use nakhoda job send-back for more work`);
     }
-    return this.startJob(jobId, fresh, fromWorkspace);
+    return this.whileStarting(jobId, () => this.startJob(jobId, fresh, fromWorkspace));
+  }
+
+  /** Starts under way per job, in memory only. Their text has been read, so a waiting round dropped now would still run. */
+  private readonly startingRounds = new Map<string, number>();
+
+  private async whileStarting<T>(jobId: string, run: () => Promise<T>): Promise<T> {
+    this.startingRounds.set(jobId, (this.startingRounds.get(jobId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (this.startingRounds.get(jobId) ?? 1) - 1;
+      if (left > 0) this.startingRounds.set(jobId, left);
+      else this.startingRounds.delete(jobId);
+    }
   }
 
   /**
@@ -4973,7 +4989,7 @@ export class NakhodaHarness {
    * that resumes the session, else a new session with the reason recorded on the round.
    */
   private async nextRound(job: CrewJob, asked: FollowUp, asker?: Workspace): Promise<void> {
-    return this.underWay(asker, (above) => serialized(`job:${job.id}`, () => this.runRound(job, asked, above)));
+    return this.whileStarting(job.id, () => this.underWay(asker, (above) => serialized(`job:${job.id}`, () => this.runRound(job, asked, above))));
   }
 
   private async runRound(job: CrewJob, asked: FollowUp, above: UnderWay): Promise<void> {
@@ -5139,7 +5155,7 @@ export class NakhodaHarness {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (decision === "approve") {
-      assertMayDrop(job, discard, "approve");
+      assertMayDrop(job, discard, "approve", this.startingRounds.has(job.id));
       this.dropRound(job);
       job.status = "done";
       closeRound(job);
@@ -5160,19 +5176,20 @@ export class NakhodaHarness {
       if (!ws) throw new ValidationError(NO_WORKSPACE);
       const refused = this.workspaceRefusal(ws);
       if (refused) this.refuseRound(job, this.withPending(job, round), refused);
-      const next = this.withPending(job, round);
-      try {
-        await this.sendRound(job, ws, next);
-      } catch (err) {
-        // Nothing can take the text there; a start resumes the session with it in a new workspace.
-        if (!(await this.agentGone(ws))) throw err;
-        // Again: another text may have been kept while this one was being sent.
-        this.keepRound(job, this.withPending(job, round));
-        this.store.scheduleSave();
-        this.emitJobs();
-        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
-        throw err;
-      }
+      await this.whileStarting(job.id, async () => {
+        try {
+          await this.sendRound(job, ws, this.withPending(job, round));
+        } catch (err) {
+          // Nothing can take the text there; a start resumes the session with it in a new workspace.
+          if (!(await this.agentGone(ws))) throw err;
+          // Again: another text may have been kept while this one was being sent.
+          this.keepRound(job, this.withPending(job, round));
+          this.store.scheduleSave();
+          this.emitJobs();
+          if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
+          throw err;
+        }
+      });
     }
     this.store.scheduleSave();
     this.emitJobs();
@@ -5209,7 +5226,7 @@ export class NakhodaHarness {
       const job = this.store.getState().jobs.find((j) => j.id === id);
       if (!job) throw new Error(`Job not found: ${id}`);
       if (!isFinished(job)) throw new JobOpenError(job);
-      if (job.archivedAt === undefined) assertMayDrop(job, discard, "rm");
+      if (job.archivedAt === undefined) assertMayDrop(job, discard, "rm", this.startingRounds.has(job.id));
       return job;
     });
     return this.archive(jobs);
