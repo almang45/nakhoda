@@ -15,6 +15,7 @@ vi.mock("../src/api", () => ({
     saveKeymap: vi.fn(async () => ({ bindings: {}, issues: [] })),
     deleteWorkspace: vi.fn(async () => ({ ok: true })),
     getRequest: vi.fn(),
+    listJobs: vi.fn(),
     reopenWorkspace: vi.fn(async () => ({ workspace: {}, warnings: [] })),
   },
 }));
@@ -42,11 +43,12 @@ vi.mock("../src/components/SchedulesSkillsView", () => ({ SchedulesSkillsView: (
 vi.mock("../src/components/MemoryView", () => ({ MemoryView: () => null }));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => null }));
 vi.mock("../src/components/ChatPane", () => ({
-  ChatPane: ({ workspace }: { workspace: Workspace }) => (
+  ChatPane: ({ workspace, onOpenJob }: { workspace: Workspace; onOpenJob: (id: string) => void }) => (
     <div data-testid="pane">
       {workspace.name}
       <p>{workspace.name} text</p>
       <textarea aria-label={`${workspace.name} input`} />
+      <button aria-label={`job of ${workspace.name}`} onClick={() => onOpenJob(`job-of-${workspace.id}`)} />
     </div>
   ),
 }));
@@ -206,6 +208,22 @@ describe("App keymap (Linux defaults)", () => {
     // What is outside any request waits just the same.
     FakeSocket.last?.emit({ type: "requests_updated", requests: { cards: [], other: [{ kind: "workspace", title: "Stray" }] } });
     expect(screen.getByRole("button", { name: /^Requests/ }).textContent).toContain("1 needs you");
+  });
+
+  it("shows the job of a note on the Requests page, also one without a request, and says so when it is gone", async () => {
+    render(<App />);
+    const usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    const card = (id: string, over: Partial<RequestCard>): RequestCard => ({ id, title: id, status: "active", lane: "in_progress", needs: [], links: [], usage, createdAt: 1, updatedAt: 1, ...over });
+    const cards = [card("other", { synthetic: true, orchestratorWorkspaceId: "b" }), card("group", { synthetic: true, orchestratorWorkspaceId: "a" })];
+    const job: CrewJob = { id: "job-of-a", title: "Ship", instructions: "", crewId: "c", cwd: "/", status: "review", parentId: "a", createdAt: 1, updatedAt: 1, usage };
+    vi.mocked(api.getRequest).mockResolvedValue({ ...cards[1], jobs: [job] });
+    FakeSocket.last?.emit({ ...snapshot([{ ...ws("a"), backend: "chat" }], []), requests: { cards, other: [] } });
+    vi.mocked(api.listJobs).mockResolvedValueOnce([]).mockResolvedValueOnce([job]);
+    fireEvent.click(screen.getByRole("button", { name: "job of a" }));
+    expect(await screen.findByText("Could not show the job")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "job of a" }));
+    expect((await screen.findByText("Ship")).closest("li")).toBe(document.activeElement);
+    expect(vi.mocked(api.getRequest).mock.calls).toEqual([["group"]]);
   });
 
   it("takes a job without a workspace for closed, also when no workspace is open", async () => {

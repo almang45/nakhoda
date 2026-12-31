@@ -6,6 +6,7 @@ import type {
   CrewMember,
   NotificationToast,
   OpsSnapshot,
+  RequestCard,
   RequestsView,
   RoleTemplate,
   RuntimeBackend,
@@ -35,7 +36,7 @@ import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewAvatar } from "./components/CrewAvatar";
 import { CrewRoster } from "./components/CrewRoster";
-import { RequestList } from "./components/RequestList";
+import { RequestList, type JobTarget } from "./components/RequestList";
 import { RequestsBadge } from "./components/RequestsBadge";
 import { waitingCount } from "./requestText";
 import { UsageView } from "./components/UsageView";
@@ -173,6 +174,8 @@ export function App() {
   const [requests, setRequests] = useState<RequestsView | null>(null);
   /** The requests beside the Orchestrator chat; kept here because a pane forgets its state when another workspace is shown. */
   const [showRequests, setShowRequests] = useState(false);
+  /** The job that the Requests page was opened for. */
+  const [jobTarget, setJobTarget] = useState<JobTarget | null>(null);
   const [schedules, setSchedules] = useState<ScheduledPrompt[]>([]);
   const [ops, setOps] = useState<OpsSnapshot | null>(null);
   const accounts = useMemo(() => ops?.accountGuard.availableAccounts ?? [], [ops]);
@@ -336,6 +339,8 @@ export function App() {
 
   useEscape(showNew, () => setShowNew(false));
   useEscape(opsDrawerOpen, () => setOpsDrawerOpen(false));
+  // The next visit to the page is not for that job.
+  if (nav !== "crew" && jobTarget) setJobTarget(null);
   // Crew, Schedules, Memory and Settings go back to the workspaces once no popup is left open.
   useEscape(nav !== "workspace", () => setNav("workspace"), true);
 
@@ -833,7 +838,20 @@ export function App() {
     const crewId = workspaceId && workspaces.find((w) => w.id === workspaceId)?.crewId;
     return crewId ? crew.find((c) => c.id === crewId) : undefined;
   };
-  const requestList = <RequestList view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
+  const openJob = async (jobId: string) => {
+    try {
+      const job = (await api.listJobs()).find((j) => j.id === jobId);
+      // A job without a request is in the group of the workspace that started it.
+      const inCard = (c: RequestCard) => (job?.requestId ? c.id === job.requestId : c.synthetic && c.orchestratorWorkspaceId === job?.parentId);
+      const card = job && requests?.cards.find(inCard);
+      if (!card) throw new Error("It is not in Requests any more.");
+      setJobTarget({ jobId, requestId: card.id });
+      setNav("crew");
+    } catch (err) {
+      pushToast({ id: `job-${jobId}-${Date.now()}`, title: "Could not show the job", body: err instanceof Error ? err.message : String(err), level: "error" });
+    }
+  };
+  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
 
   const renderWorkspacePane = (ws: Workspace | null) => {
     if (!ws) {
@@ -863,6 +881,7 @@ export function App() {
         noImages={ops?.noChatImages?.[ws.engine.split(":")[0]]}
         workspaces={workspaces}
         onOpenWorkspace={openWorkspace}
+        onOpenJob={(id) => void openJob(id)}
         onDelete={onDelete}
         requests={{ view: requestList, waiting: requestsWaiting, open: showRequests, onToggle: setShowRequests, onOpenPage: () => setNav("crew") }}
       />

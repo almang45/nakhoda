@@ -41,7 +41,7 @@ function ToolInput({ call }: Readonly<{ call: ChatMessage }>) {
 }
 
 const LINE = "rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-xs";
-const SUMMARY = "flex cursor-pointer items-center gap-2 text-slate-300";
+export const SUMMARY = "flex cursor-pointer items-center gap-2 text-slate-300";
 
 interface Props {
   calls: ChatMessage[];

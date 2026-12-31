@@ -282,7 +282,7 @@ describe("tool calls in a chat", () => {
     const note: Message = { role: "user", content: text, notes: [{ kind: "report", from: "kid", start: 0, end: text.length }] };
     const answer: Message[] = [{ role: "user", content: "/status" }, { role: "system", content: "Nothing", commandAnswer: true }];
     render(<ChatPane workspace={chat([tool("A"), tool("B"), note, tool("C"), tool("D"), ...answer, tool("E"), tool("F")])} orchestrator />);
-    expect(lines()).toEqual(["2 tool calls", "2 tool calls", "2 tool calls"]);
+    expect(lines()).toEqual(["2 tool calls", "kid· Report", "2 tool calls", "2 tool calls"]);
   });
 
   it("ends a group at an approval", () => {

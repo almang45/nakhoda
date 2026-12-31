@@ -72,6 +72,25 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("a link to one job", () => {
+  it("opens its card and puts the job first, in Done and archived too, and focuses it once", async () => {
+    const cards = Array.from({ length: 30 }, (_, i) => card(`d${i}`, { lane: "done", status: "done" }));
+    const jobs = [...Array.from({ length: 25 }, (_, i) => job(`${i}`, { status: "done" })), job("old", { status: "done", archivedAt: 5 })];
+    vi.mocked(api.getRequest).mockResolvedValue({ ...cards[29], jobs });
+    const target = { jobId: "old", requestId: "d29" };
+    const page = (shown: RequestCard[]) => <RequestList target={target} view={{ cards: shown, other: [] }} crew={[rina]} workspaceIds={new Set()} onOpenWorkspace={onOpen} />;
+    const { rerender } = render(page(cards));
+    const found = (await screen.findByText("Job old")).closest("li")!;
+    expect(titles("Done")[0]).toBe("Request d29");
+    expect(document.activeElement).toBe(found);
+    // It is drawn anew in another lane.
+    found.blur();
+    rerender(page([card("d29")]));
+    await screen.findByText("Job old");
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
 describe("lanes", () => {
   it("puts each card in the lane the daemon gave it, real requests before synthetic ones, and keeps Done closed", () => {
     render(list([card("old", { synthetic: true, lane: "needs_you" }), card("new", { lane: "needs_you" }), card("runs"), card("over", { lane: "done", status: "done" })]));

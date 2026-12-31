@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { CHAT_IMAGE_TYPES, CHAT_PERMISSION_MODES, MAX_CHAT_IMAGES, parseOrchestratorCommand, type ChatMessage, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type CrewMember, type OpsSnapshot, type Workspace } from "@nakhoda/shared";
 import {
   ArrowDown,
   Bot,
+  ChevronRight,
   ImagePlus,
   Send,
   Square,
@@ -30,14 +31,14 @@ import { CommandButtons, useCommandList } from "./CommandList";
 import { DayLine, MessageTime } from "./MessageTime";
 import { OrchestratorHeader } from "./OrchestratorHeader";
 import { WorkingLine, turnState } from "./WorkingLine";
-import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
+import { SUMMARY, ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
 import { useStickToEnd } from "../stickToEnd";
 import { useSuggestion } from "../suggestion";
 import { dayOf, isTime, useToday } from "../time";
 
 interface Props {
   workspace: Workspace;
-  /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are cards. */
+  /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are lines that open. */
   orchestrator?: boolean;
   /** The crew member the Orchestrator is a chat of. */
   member?: CrewMember;
@@ -45,9 +46,11 @@ interface Props {
   overCap?: OpsSnapshot["orchestratorOverCap"];
   /** Why this chat takes no images; absent when it does. */
   noImages?: string;
-  /** The open workspaces, for the links on those cards. */
+  /** The open workspaces, for the links beside those lines. */
   workspaces?: Workspace[];
   onOpenWorkspace?: (id: string) => void;
+  /** Shows a job on the Requests page. */
+  onOpenJob?: (jobId: string) => void;
   onDelete?: () => void;
   /** The Requests view beside the Orchestrator's chat. */
   requests?: RequestsPanel;
@@ -79,28 +82,61 @@ const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
 /** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */
 const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"]);
 
-/** One note from a child. Label, child and link come from the daemon; `text` is what the child wrote. */
-function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
+/** Open until the reader closes them: they need the user. */
+const URGENT_NOTES: ReadonlySet<ChildNoteKind> = new Set(["blocked", "failed", "error"]);
+
+/** The child's name without the job title that the daemon puts behind the crew member's, cut with "…" when long. */
+function whoOf({ from, jobTitle }: ChildNote): string {
+  const at = from.indexOf(": ");
+  if (!jobTitle || at < 0) return from;
+  const title = from.slice(at + 2);
+  return title === jobTitle || (title.endsWith("…") && jobTitle.startsWith(title.slice(0, -1))) ? from.slice(0, at) : from;
+}
+
+/** One note from a child, as a line that opens to `text`, what the child wrote. The line comes from the daemon. */
+function NoteCard({ id, note, text }: Readonly<{ id: string; note: ChildNote; text: string }>) {
+  const urgent = URGENT_NOTES.has(note.kind);
+  // Kept: the link to the job takes the reader away from this chat.
+  const [open, setOpen] = useKept(`note:${id}`, urgent || note.decision === true);
   const [label, color] = note.decision ? ["Your decision", "text-emerald-300"] : NOTE_LABELS[note.kind];
+  const who = whoOf(note);
+  const line = (
+    <>
+      <span className="min-w-0 truncate text-slate-100">{who}</span>
+      {note.jobTitle && note.jobTitle !== who && <span title={note.jobTitle} className="min-w-0 shrink-[4] truncate text-slate-400">· {note.jobTitle}</span>}
+      <span className={`shrink-0 font-semibold ${color}`}>· {label}</span>
+    </>
+  );
   return (
-    <section aria-label={`${label}: ${note.from}`} className="w-[85%] min-w-0 rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
-      <div className="flex items-center gap-2">
-        <span className={`shrink-0 font-semibold ${color}`}>{label}</span>
-        <span className="truncate text-slate-100">{note.jobTitle ?? note.from}</span>
-        {note.jobTitle && note.jobTitle !== note.from && <span className="truncate text-slate-500">{note.from}</span>}
-        {onOpen && (
-          <button onClick={onOpen} aria-label={`Open ${note.from}`} className="ml-auto shrink-0 text-indigo-300 hover:underline">
-            Open
-          </button>
-        )}
-      </div>
-      {text.trim() && (
-        <div className="mt-1 max-h-40 overflow-y-auto [--code-top:0px]">
-          {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
-        </div>
+    <section
+      aria-label={`${label}: ${note.from}`}
+      className={`min-w-0 max-w-[85%] flex-1 rounded-lg border px-3 py-2 text-xs text-slate-300 ${urgent ? "border-rose-500/40 bg-rose-500/5" : "border-slate-700/80 bg-slate-900/60"}`}
+    >
+      {text.trim() ? (
+        <details data-note open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="group">
+          <summary className={SUMMARY}>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform group-open:rotate-90" />
+            {line}
+          </summary>
+          <div className="mt-2">
+            {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+          </div>
+        </details>
+      ) : (
+        <div className="flex items-center gap-2">{line}</div>
       )}
     </section>
   );
+}
+
+/** Browsers leave the text of a closed <details> out of a copied selection: the selected notes are open while they copy. */
+function copyClosedNotes(e: ClipboardEvent<HTMLElement>): void {
+  const selection = document.getSelection();
+  if (!selection?.rangeCount) return;
+  const range = selection.getRangeAt(0);
+  const closed = [...e.currentTarget.querySelectorAll<HTMLDetailsElement>("details[data-note]:not([open])")].filter((d) => range.intersectsNode(d));
+  for (const d of closed) d.open = true;
+  if (closed.length > 0) window.setTimeout(() => closed.forEach((d) => (d.open = false)));
 }
 
 /** Text at the cursor as if it was typed: the browser's undo keeps it, and React hears its input event. */
@@ -140,7 +176,7 @@ function dayStarts(items: Array<ChatMessage | ChatMessage[]>): Map<number, numbe
   return starts;
 }
 
-export function ChatPane({ workspace, orchestrator = false, member, overCap, noImages, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
+export function ChatPane({ workspace, orchestrator = false, member, overCap, noImages, workspaces = [], onOpenWorkspace, onOpenJob, onDelete, requests }: Props) {
   const pane = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -335,10 +371,24 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     if (orchestrator && m.notes) {
       return m.notes.map((n) => {
         const child = workspaces.find((w) => w.id === n.workspaceId);
+        const { jobId } = n;
         return (
-          <div key={n.start} className="flex items-end gap-2">
-            <NoteCard note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />
-            <MessageTime at={m.timestamp} />
+          <div key={n.start} className="flex items-start gap-2">
+            <NoteCard id={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} />
+            {/* Beside the line, not in its <summary>: that is a button itself. */}
+            <div className="flex shrink-0 items-center gap-2 py-2 text-xs">
+              {jobId && onOpenJob && (
+                <button onClick={() => onOpenJob(jobId)} aria-label={`Show the job of ${n.from} in Requests`} className="text-indigo-300 hover:underline">
+                  Job
+                </button>
+              )}
+              {child && onOpenWorkspace && (
+                <button onClick={() => onOpenWorkspace(child.id)} aria-label={`Open ${n.from}`} className="text-indigo-300 hover:underline">
+                  Open
+                </button>
+              )}
+              <MessageTime at={m.timestamp} />
+            </div>
           </div>
         );
       });
@@ -431,6 +481,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
             // The keyboard scrolls it; a scroller with buttons or links in it gets no tab stop of its own.
             tabIndex={0}
             onScroll={measure}
+            onCopy={copyClosedNotes}
             // Toggle events do not bubble; captured, this also sees the <details> in an agent's answer. React has it, its types do not.
             {...{ onToggleCapture: measure }}
             className="h-full overflow-y-auto px-4 py-4 [--code-top:-1rem] space-y-3 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500"

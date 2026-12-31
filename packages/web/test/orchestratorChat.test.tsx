@@ -107,15 +107,15 @@ describe("notes from children", () => {
   };
   const kid = chat([], { id: "ws-kid", name: "kid" });
 
-  it("shows one card per note with its status and a link to an open child", () => {
+  it("shows one line per note with its status and a link to an open child", () => {
     const open = vi.fn();
     const { container } = render(<ChatPane workspace={chat([message])} orchestrator workspaces={[kid]} onOpenWorkspace={open} />);
     const card = within(screen.getByLabelText("Ready for review: kid"));
-    expect(card.getByText("Ship")).toBeTruthy();
+    expect(card.getByText("· Ship")).toBeTruthy();
     expect(card.getByText(/^Approve/)).toBeTruthy();
-    fireEvent.click(card.getByRole("button", { name: "Open kid" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open kid" }));
     expect(open).toHaveBeenCalledWith("ws-kid");
-    expect(within(screen.getByLabelText("Report: gone")).queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open gone" })).toBeNull();
     expect(screen.getByText("hi").hasAttribute("data-pane")).toBe(false);
     expect(container.innerHTML).not.toContain("onerror");
     expect(screen.queryByText(/\[from kid\]/)).toBeNull();
@@ -127,7 +127,7 @@ describe("notes from children", () => {
   it.each(["failed", "blocked", "done", "error", "exited"] as const)("shows the text of a %s note as it was written", (kind) => {
     const text = "# not a heading\nPromise<Foo> in <name>\n  - a_b_c **x** www.example.com";
     const { container } = render(<ChatPane workspace={noteChat({ kind, from: "kid" }, text)} orchestrator />);
-    const body = container.querySelector("section .whitespace-pre-wrap");
+    const body = container.querySelector("details .whitespace-pre-wrap");
     expect(body?.textContent).toBe(text);
     expect(body?.children).toHaveLength(0);
   });
@@ -160,6 +160,89 @@ describe("notes from children", () => {
     cleanup();
     render(<ChatPane workspace={noteChat({ kind: "failed", from: "kid", jobTitle: "Ship" }, "lost")} orchestrator />);
     expect(screen.getByText("kid")).toBeTruthy();
+  });
+
+  const line = (name: string) => screen.getByLabelText(name).querySelector("details")!;
+  const flip = (details: HTMLDetailsElement, open: boolean) => {
+    details.open = open;
+    fireEvent(details, new Event("toggle"));
+  };
+
+  it.each([
+    ["review", false],
+    ["report", false],
+    ["done", false],
+    ["exited", false],
+    ["blocked", true],
+    ["failed", true],
+    ["error", true],
+  ] as const)("has a %s note open from the start: %s", (kind, open) => {
+    const { container } = render(<ChatPane workspace={noteChat({ kind, from: "kid" }, "text")} orchestrator />);
+    expect(container.querySelector("details")!.open).toBe(open);
+  });
+
+  it("never collapses the user's own decision by itself", () => {
+    render(<ChatPane workspace={noteChat({ kind: "report", from: "user", decision: true }, "keep")} orchestrator />);
+    expect(line("Your decision: user").open).toBe(true);
+  });
+
+  it("keeps what the reader opened and closed when messages arrive, and when the chat comes back", () => {
+    const failed = { role: "user" as const, content: "boom", notes: [{ kind: "failed" as const, from: "bad", start: 0, end: 4 }] };
+    const pane = (more: Array<Partial<ChatMessage>> = []) => <ChatPane workspace={chat([message, failed, ...more])} orchestrator />;
+    const states = () => ["Ready for review: kid", "Report: gone", "Job failed: bad"].map((name) => line(name).open);
+    const { rerender, unmount } = render(pane());
+    expect(states()).toEqual([false, false, true]);
+    flip(line("Ready for review: kid"), true);
+    flip(line("Job failed: bad"), false);
+    rerender(pane([{ role: "assistant", content: "new" }]));
+    expect(states()).toEqual([true, false, false]);
+    unmount();
+    render(pane());
+    expect(states()).toEqual([true, false, false]);
+  });
+
+  it("says crew member, job and kind in the line, with no control inside it", () => {
+    render(<ChatPane workspace={chat([message])} orchestrator workspaces={[kid]} onOpenWorkspace={vi.fn()} onOpenJob={vi.fn()} />);
+    const summary = line("Ready for review: kid").querySelector("summary")!;
+    expect(summary.textContent).toBe("kid· Ship· Ready for review");
+    expect(summary.querySelector("button, a")).toBeNull();
+  });
+
+  it.each([
+    ["Rina: Ship", "Ship", "Rina· Ship"],
+    ["Rina: Ship the…", "Ship the whole thing", "Rina· Ship the whole thing"],
+    ["Rina: other", "Ship", "Rina: other· Ship"],
+    ["Rina: Ship", undefined, "Rina: Ship"],
+  ])("does not say the job twice for %s with job %s", (from, jobTitle, text) => {
+    const { container } = render(<ChatPane workspace={noteChat({ kind: "review", from, jobTitle }, "x")} orchestrator />);
+    expect(container.querySelector("summary")!.textContent).toBe(`${text}· Ready for review`);
+  });
+
+  it("links to the job without opening the line; a note without a job id has no link", () => {
+    const onOpenJob = vi.fn();
+    const [review, report] = message.notes;
+    render(<ChatPane workspace={chat([{ ...message, notes: [{ ...review, jobId: "job-1" }, report] }])} orchestrator onOpenJob={onOpenJob} />);
+    fireEvent.click(screen.getByRole("button", { name: "Show the job of kid in Requests" }));
+    expect(onOpenJob).toHaveBeenCalledWith("job-1");
+    expect(line("Ready for review: kid").open).toBe(false);
+    expect(screen.queryByRole("button", { name: "Show the job of gone in Requests" })).toBeNull();
+  });
+
+  it("has nothing to open for a note without text", () => {
+    render(<ChatPane workspace={noteChat({ kind: "done", from: "kid" }, "")} orchestrator />);
+    expect(line("Done: kid")).toBeNull();
+    expect(screen.getByLabelText("Done: kid").textContent).toBe("kid· Done");
+  });
+
+  it("holds the full text while closed, and opens the selected notes only for a copy", async () => {
+    render(<ChatPane workspace={chat([message])} orchestrator />);
+    const [first, second] = [line("Ready for review: kid"), line("Report: gone")];
+    expect(first.textContent).toContain("Approve");
+    document.getSelection()!.selectAllChildren(first);
+    fireEvent.copy(first);
+    expect([first.open, second.open]).toEqual([true, false]);
+    await waitFor(() => expect(first.open).toBe(false));
+    document.getSelection()!.removeAllRanges();
   });
 
   it("leaves text without the daemon's mark, and every other chat, as it was", () => {
