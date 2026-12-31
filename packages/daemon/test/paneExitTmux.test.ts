@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, Workspace } from "@nakhoda/shared";
+import type { Proc } from "../src/handStarted.js";
 import { JobRuntime, sessionOf } from "./jobRuntime.js";
 
 // Real tmux on a socket of its own; only Claude and the chat runtime are stand-ins.
@@ -16,6 +17,13 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
   listAccountSessions: vi.fn(async () => ({ agents: [], interactive: [], running })),
 }));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
+
+const readProcesses = vi.hoisted(() => vi.fn<() => Promise<Map<number, Proc>>>());
+vi.mock("../src/handStarted.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/handStarted.js")>()),
+  readProcesses,
+}));
+const real = await vi.importActual<typeof import("../src/handStarted.js")>("../src/handStarted.js");
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { AGENT_EXITED_OPTION, paneCommand } = await import("../src/runtime/paneLifecycle.js");
@@ -38,6 +46,7 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
   const tmux = (...args: string[]) => execFileSync("tmux", ["-L", SOCKET, ...args], { encoding: "utf8" }).trim();
   const mark = (ws: Workspace) => tmux("show-options", "-pqv", "-t", ws.externalRef!, AGENT_EXITED_OPTION);
   const setMark = (ws: Workspace) => tmux("set-option", "-p", "-t", ws.externalRef!, AGENT_EXITED_OPTION, "1");
+  const panePid = (ws: Workspace) => tmux("display-message", "-p", "-t", ws.externalRef!, "#{pane_pid}");
   const screen = (ws: Workspace) => tmux("capture-pane", "-p", "-t", ws.externalRef!);
   const markerOf = (ws: Workspace) => path.join(rt.dir, "panes", ws.id);
   const wsOf = (j: CrewJob): Workspace => rt.harness.findWorkspace(j.workspaceId ?? "")!;
@@ -45,8 +54,17 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
   const exit = async (ws: Workspace) => {
     tmux("send-keys", "-t", ws.externalRef!, "/exit", "Enter");
     await vi.waitFor(async () => expect(await fs.readFile(markerOf(ws), "utf8")).toBe("shell"), { timeout: 5000 });
-    await vi.waitFor(() => expect(mark(ws)).toBe("1"), { timeout: 5000 });
+    await vi.waitFor(() => expect(mark(ws)).toBe(panePid(ws)), { timeout: 5000 });
   };
+  /** Waits until the shell after the agent reads what is typed: the wrapper's drain has ended. */
+  const shellReads = (ws: Workspace) =>
+    vi.waitFor(
+      () => {
+        tmux("send-keys", "-t", ws.externalRef!, "echo sh$((40+2))", "Enter");
+        expect(screen(ws)).toContain("sh42");
+      },
+      { timeout: 5000, interval: 300 }
+    );
   const agent = async (): Promise<Workspace> => {
     const ws = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: rt.dir });
     await ready(ws);
@@ -70,6 +88,7 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
   beforeEach(async () => {
     vi.stubEnv("NAKHODA_TMUX_SOCKET", SOCKET);
     vi.stubEnv("SHELL", "/bin/sh");
+    readProcesses.mockImplementation(real.readProcesses);
     rt = await JobRuntime.start(NakhodaHarness, "tmux");
     // The daemon looks in ~/.local/bin before PATH, where the real Claude may be.
     const bin = path.join(rt.dir, ".local", "bin");
@@ -112,7 +131,7 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/plain shell/);
     // tmux refuses too, for a send that passed the marker check just before the exit.
     expect(await rt.harness.tmux.sendText(ws.externalRef!, "touch pwned")).toBe(false);
-    expect(mark(ws)).toBe("1");
+    expect(mark(ws)).toBe(panePid(ws));
     expect(screen(ws)).not.toContain("pwned");
     expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toMatch(/agent has exited/);
   });
@@ -125,6 +144,7 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     expect(mark(ws)).toBe("");
     setMark(ws);
     expect(await rt.harness.explainWorkspace(ws.id)).not.toHaveProperty("refusesMessages");
+    expect(mark(ws)).toBe("1");
   });
 
   it("marks the pane again when its agent exits while the mark is being cleared", async () => {
@@ -133,12 +153,73 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     const check = rt.harness.tmux.agentStillRuns!;
     rt.harness.tmux.agentStillRuns = async (...args) => {
       const runs = await check(...args);
-      if (runs) await exit(ws);
+      if (runs) {
+        await exit(ws);
+        // As a wrapper of an older version marks it.
+        setMark(ws);
+      }
       return runs;
     };
     await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/plain shell/);
     expect(mark(ws)).toBe("1");
     expect(screen(ws)).not.toContain("pwned");
+  });
+
+  it.each([
+    ["its own mark", undefined],
+    ["the mark of an older wrapper", "1"],
+  ])("types nothing into the shell of an agent that exited at once and whose marker file was lost: %s", async (_what, value) => {
+    await fs.writeFile(path.join(rt.dir, ".local", "bin", "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const ws = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: rt.dir });
+    await vi.waitFor(() => expect(mark(ws)).toBe(panePid(ws)), { timeout: 5000 });
+    await shellReads(ws);
+    if (value) setMark(ws);
+    await fs.rm(markerOf(ws));
+
+    expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toMatch(/agent has exited/);
+    await expect(fs.access(markerOf(ws))).rejects.toThrow();
+    await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/plain shell/);
+    expect(mark(ws)).toBe(value ?? panePid(ws));
+    expect(await fs.readFile(markerOf(ws), "utf8")).toBe("shell");
+    expect(screen(ws)).not.toContain("pwned");
+    await expect(fs.access(path.join(rt.dir, "pwned"))).rejects.toThrow();
+  });
+
+  it("leaves a new agent alone that a relaunch started during the check", async () => {
+    const ws = await agent();
+    await exit(ws);
+    await fs.rm(markerOf(ws));
+    setMark(ws);
+    readProcesses.mockImplementationOnce(async () => {
+      const procs = await real.readProcesses();
+      const pid = Number(panePid(ws));
+      // The verdict on the old pane is that its agent has exited.
+      for (const p of procs.values()) if (p.ppid === pid) p.startedAt += 60_000;
+      tmux("kill-session", "-t", ws.externalRef!);
+      await rt.harness.ensureTerminalSession(ws, "agent");
+      return procs;
+    });
+    await expect(rt.harness.sendMessage(ws.id, "first")).rejects.toThrow();
+    await ready(ws);
+    await expect(fs.access(markerOf(ws))).rejects.toThrow();
+    expect(mark(ws)).toBe("");
+    await rt.harness.sendMessage(ws.id, "second");
+    await vi.waitFor(() => expect(screen(ws)).toContain("agent got: second"));
+  });
+
+  it.each([
+    ["ps fails", () => Promise.reject(new Error("ps failed"))],
+    ["ps does not list the pane", () => Promise.resolve(new Map<number, Proc>())],
+  ])("refuses without calling it an exit when %s", async (_what, ps) => {
+    const ws = await agent();
+    setMark(ws);
+    readProcesses.mockImplementation(ps);
+    expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toBe("could not check whether its agent still runs");
+    await expect(rt.harness.sendMessage(ws.id, "hello")).rejects.toThrow();
+    await expect(fs.access(markerOf(ws))).rejects.toThrow();
+    readProcesses.mockImplementation(real.readProcesses);
+    await rt.harness.sendMessage(ws.id, "again");
+    await vi.waitFor(() => expect(screen(ws)).toContain("agent got: again"));
   });
 
   it("sends a job back to its live agent although the pane is marked, in the same workspace", async () => {
@@ -157,12 +238,10 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     // Past the time in which a child still counts as started with its pane.
     await new Promise((resolve) => setTimeout(resolve, 3100));
     await exit(ws);
-    // The wrapper's drain of typed input has ended once the shell answers.
-    await vi.waitFor(() => {
-      tmux("send-keys", "-t", ws.externalRef!, "echo sh$((40+2))", "Enter");
-      expect(screen(ws)).toContain("sh42");
-    }, { timeout: 5000, interval: 300 });
+    await shellReads(ws);
     await fs.rm(markerOf(ws));
+    // As a wrapper of an older version marks it.
+    setMark(ws);
 
     running.add(session);
     await expect(rt.harness.reviewJob(job.id, "send_back", "FIX-IT")).rejects.toThrow(/still open/);

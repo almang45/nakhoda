@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
-import { applyPaneTitles, cleanPaneTitle } from "../src/runtime/paneTitle.js";
+import { applyPaneTitles, cleanPaneTitle, isInteractiveShell } from "../src/runtime/paneTitle.js";
 
 const hosts = new Set(["box.local", "box", "localhost"]);
+
+describe("isInteractiveShell", () => {
+  it.each([
+    ["/bin/zsh", true],
+    ["-bash", true],
+    ["fish -l", true],
+    ["/bin/sh /opt/agent/claude --x", false],
+    ["claude --resume=1", false],
+  ])("%j: %s", (command, shell) => {
+    expect(isInteractiveShell(command)).toBe(shell);
+  });
+});
 
 describe("cleanPaneTitle", () => {
   it.each([

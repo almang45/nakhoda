@@ -34,10 +34,20 @@ export async function readProcesses(): Promise<Map<number, Proc>> {
   return parsePs(stdout);
 }
 
-/** Whether the agent a pane was started with still runs: the pane wrapper starts it at once, and a shell only after it. */
-export function firstChildRuns(panePid: number, procs: ReadonlyMap<number, Proc>): boolean {
+/** The full command line of a process; fails when it is gone. */
+export async function readCommand(pid: number): Promise<string> {
+  const { stdout } = await execFileAsync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { timeout: 5000, killSignal: "SIGKILL" });
+  return stdout.trim();
+}
+
+/**
+ * The child a pane's wrapper runs now: it starts the agent at once, and a shell only after it. `early`: young enough to
+ * be the agent, but the shell after an agent that exited at once is too.
+ */
+export function paneChild(panePid: number, procs: ReadonlyMap<number, Proc>): { pid: number; early: boolean } | undefined {
   const pane = procs.get(panePid);
-  return pane !== undefined && [...procs.values()].some((p) => p.ppid === panePid && p.startedAt <= pane.startedAt + START_SLACK_MS);
+  const children = pane ? [...procs].filter(([, p]) => p.ppid === panePid).map(([pid, p]) => ({ pid, early: p.startedAt <= pane.startedAt + START_SLACK_MS })) : [];
+  return children.find((c) => c.early) ?? children[0];
 }
 
 /** Pids from the pane's own child down to the pid; empty when it does not run in that pane. */

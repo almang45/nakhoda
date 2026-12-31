@@ -29,7 +29,7 @@ vi.mock("../src/handStarted.js", async (importOriginal) => ({
 }));
 
 const { startServer } = await import("../src/server.js");
-const { firstChildRuns, parsePs, sessionInPane } = await import("../src/handStarted.js");
+const { paneChild, parsePs, sessionInPane } = await import("../src/handStarted.js");
 type MockOps = InstanceType<typeof import("./runtimeMocks.js").MockOpsManager>;
 type MockTmux = InstanceType<typeof import("./runtimeMocks.js").MockTmuxBackend>;
 type Internals = {
@@ -49,14 +49,14 @@ const START = 1_700_000_000_000;
 const proc = (ppid: number, over: Partial<Proc> = {}): Proc => ({ ppid, foreground: true, startedAt: START, ...over });
 const session = (pid: number, sessionId = S1, state?: string): OpenSession => ({ pid, sessionId, startedAt: START + 500, state });
 
-describe("firstChildRuns", () => {
+describe("paneChild", () => {
   it.each([
-    ["the agent, started with the pane", [[PANE, proc(1)], [CLAUDE, proc(PANE, { startedAt: START + 1000 })]], true],
-    ["the shell, started after the agent", [[PANE, proc(1)], [150, proc(PANE, { startedAt: START + 60_000 })]], false],
-    ["a process of another pane", [[PANE, proc(1)], [CLAUDE, proc(300)]], false],
-    ["nothing known of the pane", [[CLAUDE, proc(PANE)]], false],
-  ] as Array<[string, Array<[number, Proc]>, boolean]>)("%s: %s", (_what, procs, runs) => {
-    expect(firstChildRuns(PANE, new Map(procs))).toBe(runs);
+    ["the agent, started with the pane", [[PANE, proc(1)], [CLAUDE, proc(PANE, { startedAt: START + 1000 })]], { pid: CLAUDE, early: true }],
+    ["the shell, started after the agent", [[PANE, proc(1)], [150, proc(PANE, { startedAt: START + 60_000 })]], { pid: 150, early: false }],
+    ["no process of another pane", [[PANE, proc(1)], [CLAUDE, proc(300)]], undefined],
+    ["nothing when the pane is not listed", [[CLAUDE, proc(PANE)]], undefined],
+  ] as Array<[string, Array<[number, Proc]>, ReturnType<typeof paneChild>]>)("finds %s", (_what, procs, child) => {
+    expect(paneChild(PANE, new Map(procs))).toEqual(child);
   });
 });
 

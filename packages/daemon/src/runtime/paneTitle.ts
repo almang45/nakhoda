@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 import type { Workspace } from "@nakhoda/shared";
 
 const MAX_TITLE_CHARS = 120;
@@ -6,6 +7,13 @@ const MAX_TITLE_CHARS = 120;
 const PLACEHOLDER_TITLES = new Set(["claude code", "claude"]);
 // A raw shell sitting at its prompt: its workspace keeps its own name.
 const SHELLS = new Set(["bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh", "nu", "login"]);
+
+/** Whether a command line is a shell that reads what is typed, not one that runs a script. */
+export function isInteractiveShell(command: string): boolean {
+  const [program, arg] = command.trim().split(/\s+/);
+  const name = path.basename(program).replace(/^-/, "");
+  return (SHELLS.has(name) || name === path.basename(process.env.SHELL ?? "")) && (arg === undefined || arg.startsWith("-"));
+}
 
 /** The foreground command as people know it: Claude Code sets its process title to its version ("2.1.348"). */
 export function foregroundProgram(command: string): string {
