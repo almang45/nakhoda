@@ -218,8 +218,37 @@ export class TmuxBackend {
 
   private readonly sendChains = new Map<string, Promise<void>>();
 
-  /** Runs `command` in the pane unless its agent has exited, in one tmux step; false when refused. */
+  /** Set by the harness: whether a pane marked as exited still runs its agent, so something else set the mark. */
+  agentStillRuns?: (sessionName: string, panePid: number) => Promise<boolean>;
+
+  /** Whether sendText would reach the agent now; types nothing. */
+  async takesText(sessionName: string): Promise<boolean> {
+    return this.chained(sessionName, () => this.guardedSend(sessionName, "display-message -p ''"));
+  }
+
+  /** Runs `command` in the pane unless its agent has exited; false when refused. */
   private async guardedSend(sessionName: string, command: string): Promise<boolean> {
+    if (await this.sendUnlessExited(sessionName, command)) return true;
+    return (await this.clearFalseExit(sessionName)) && this.sendUnlessExited(sessionName, command);
+  }
+
+  /** Call inside the session's send chain: between the clear and the second check nothing else may type. */
+  private async clearFalseExit(sessionName: string): Promise<boolean> {
+    if (!this.agentStillRuns) return false;
+    const panePid = Number(await this.run(["display-message", "-p", "-t", sessionName, "#{pane_pid}"]));
+    if (!(await this.agentStillRuns(sessionName, panePid))) return false;
+    await this.run(["set-option", "-p", "-u", "-t", sessionName, AGENT_EXITED_OPTION]);
+    // An agent that exits from here on sets the option again; one that exited just before the clear lost its mark to it.
+    if (!(await this.agentStillRuns(sessionName, panePid))) {
+      await this.run(["set-option", "-p", "-t", sessionName, AGENT_EXITED_OPTION, "1"]);
+      return false;
+    }
+    logEvent("warn", "tmux", "false_exit_mark_cleared", { session: sessionName });
+    return true;
+  }
+
+  /** Check and command are one tmux step. */
+  private async sendUnlessExited(sessionName: string, command: string): Promise<boolean> {
     const out = await this.run([
       "if-shell",
       "-F",

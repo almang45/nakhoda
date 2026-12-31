@@ -842,6 +842,8 @@ export interface StatusExplanation {
   source: StatusSource | null;
   /** True when the engine reports state through Claude Code hooks rather than screen rules. */
   hooksEnabled: boolean;
+  /** Why messages to it are refused now; absent when it can receive them. */
+  refusesMessages?: string;
   pendingApprovals: PendingApproval[];
 }
 

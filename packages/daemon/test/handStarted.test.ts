@@ -29,7 +29,7 @@ vi.mock("../src/handStarted.js", async (importOriginal) => ({
 }));
 
 const { startServer } = await import("../src/server.js");
-const { parsePs, sessionInPane } = await import("../src/handStarted.js");
+const { firstChildRuns, parsePs, sessionInPane } = await import("../src/handStarted.js");
 type MockOps = InstanceType<typeof import("./runtimeMocks.js").MockOpsManager>;
 type MockTmux = InstanceType<typeof import("./runtimeMocks.js").MockTmuxBackend>;
 type Internals = {
@@ -48,6 +48,17 @@ const START = 1_700_000_000_000;
 
 const proc = (ppid: number, over: Partial<Proc> = {}): Proc => ({ ppid, foreground: true, startedAt: START, ...over });
 const session = (pid: number, sessionId = S1, state?: string): OpenSession => ({ pid, sessionId, startedAt: START + 500, state });
+
+describe("firstChildRuns", () => {
+  it.each([
+    ["the agent, started with the pane", [[PANE, proc(1)], [CLAUDE, proc(PANE, { startedAt: START + 1000 })]], true],
+    ["the shell, started after the agent", [[PANE, proc(1)], [150, proc(PANE, { startedAt: START + 60_000 })]], false],
+    ["a process of another pane", [[PANE, proc(1)], [CLAUDE, proc(300)]], false],
+    ["nothing known of the pane", [[CLAUDE, proc(PANE)]], false],
+  ] as Array<[string, Array<[number, Proc]>, boolean]>)("%s: %s", (_what, procs, runs) => {
+    expect(firstChildRuns(PANE, new Map(procs))).toBe(runs);
+  });
+});
 
 describe("sessionInPane", () => {
   const find = (sessions: OpenSession[], procs: Array<[number, Proc]>) => sessionInPane(PANE, sessions, new Map(procs))?.sessionId;

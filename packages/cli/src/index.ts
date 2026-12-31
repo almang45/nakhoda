@@ -293,6 +293,7 @@ async function main(): Promise<void> {
     const info = (await callSocket("explain", { target })) as StatusExplanation;
     console.log(`${info.name} (${info.workspaceId}) [${info.engine} / ${info.backend}]`);
     console.log(`status:   ${info.status} — ${info.activity}`);
+    if (info.refusesMessages) console.log(`messages: refused, ${info.refusesMessages}`);
     const src = info.source;
     if (!src) {
       console.log("source:   none recorded yet");

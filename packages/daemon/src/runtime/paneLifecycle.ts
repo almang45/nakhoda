@@ -28,6 +28,7 @@ export class AgentExitedError extends ValidationError {
  * - No marker, no shell: without it the daemon would type prompts into that shell.
  * - The pane option lets tmux itself refuse a send (TmuxBackend.sendText) that raced the marker check. It is set
  *   before the drain, so every send either lands before it and is drained, or is refused.
+ * - Only on the pane this wrapper is the process of: run by an agent (its tests, say), it inherits that agent's TMUX_PANE.
  * - Input typed while the agent was shutting down is drained, or the shell would run it.
  * A killed session or tmux server takes this wrapper with it, so only a deliberate exit ever writes "closed".
  */
@@ -39,7 +40,7 @@ if [ $# -gt 0 ]; then
   while jobs %% >/dev/null 2>&1; do fg >/dev/null 2>&1; done
   set +m
   printf shell > "$m" || exit 1
-  [ -z "$TMUX" ] || tmux set-option -p -t "$TMUX_PANE" ${AGENT_EXITED_OPTION} 1 || exit 1
+  [ -z "$TMUX" ] || tmux if-shell -F -t "$TMUX_PANE" "#{==:#{pane_pid},$$}" "set-option -p -t $TMUX_PANE ${AGENT_EXITED_OPTION} 1" || exit 1
   stty -icanon -echo min 0 time 1 && dd of=/dev/null 2>/dev/null
   stty sane
 fi

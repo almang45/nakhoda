@@ -35,6 +35,7 @@ import {
   type RuntimeBackend,
   type ScheduleNotifyOn,
   type ScheduledPrompt,
+  type StatusExplanation,
   type RollbackResult,
   type ServerEvent,
   type Space,
@@ -99,7 +100,7 @@ import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd 
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { isBusy, listAccountSessions, parseBackgroundId, stopBackgroundSession, type AccountSessions } from "./claudeBackground.js";
-import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
+import { firstChildRuns, readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation, storedSessions, type StoredSession } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertDirectory, assertWorkdirsExist, claudeConfigDir, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, normalizeWorkdir, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
@@ -534,6 +535,7 @@ export class NakhodaHarness {
       logEvent("warn", "harness", "context_file_not_grantable", { dir: this.contextFiles.dir });
     }
     this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
+    this.tmux.agentStillRuns = (sessionName, panePid) => this.agentStillRuns(sessionName, panePid);
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
       async (sched) => {
@@ -4025,10 +4027,11 @@ export class NakhodaHarness {
     return this.agentStatus.handleHook(args, signal);
   }
 
-  explainWorkspace(idOrName: string): ReturnType<AgentStatusService["explain"]> {
+  async explainWorkspace(idOrName: string): Promise<StatusExplanation> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
-    return this.agentStatus.explain(ws);
+    const refusesMessages = await this.refusesMessages(ws);
+    return { ...this.agentStatus.explain(ws), ...(refusesMessages ? { refusesMessages } : {}) };
   }
 
   markRead(id: string): void {
@@ -4963,12 +4966,19 @@ export class NakhodaHarness {
     // A follow-up means nothing to a session that was just started or cleared: the job's own is resumed elsewhere.
     const unused = ws?.sessionUnused === true;
     if (ws && !leaveSession && !unused && !(await this.agentGone(ws))) {
-      if (!(await this.sendRound(job, ws, round))) throw new ValidationError(`The round was interrupted before it started; job ${job.id} is unchanged`);
-      if (above.parent) {
-        job.parentId = above.parent.id;
-        this.adopt(ws, above.parent);
+      const sent = await this.sendRound(job, ws, round).catch(async (err: unknown) => {
+        if (err instanceof AgentExitedError && (await this.agentGone(ws))) return "exited";
+        throw err;
+      });
+      if (!sent) throw new ValidationError(`The round was interrupted before it started; job ${job.id} is unchanged`);
+      // Only the send showed that the agent has exited: its session is resumed below.
+      if (sent !== "exited") {
+        if (above.parent) {
+          job.parentId = above.parent.id;
+          this.adopt(ws, above.parent);
+        }
+        return;
       }
-      return;
     }
     // Leaving a session must not cut off a turn the user started in it.
     const refuseBusy = (): void => {
@@ -5050,6 +5060,35 @@ export class NakhodaHarness {
   private async overCap(engine: AgentEngine, { defaultClaudeAccount }: Pick<NakhodaSettings, "defaultClaudeAccount">): Promise<boolean> {
     const guard = await this.ops.readAccountGuard(defaultClaudeAccount ?? null);
     return !firstUnderCap([engine], guard);
+  }
+
+  /**
+   * For a pane whose tmux option says the agent exited. Its wrapper writes the marker file first, so without one something
+   * else set the option, or the file was lost. Lost: it is written again, so a job goes on in a resumed session.
+   */
+  private async agentStillRuns(sessionName: string, panePid: number): Promise<boolean> {
+    const ws = this.store.getState().workspaces.find((w) => w.externalRef === sessionName);
+    const procs = ws && (await this.processes());
+    // Read after the process list: an agent that has exited since then has left its marker.
+    if (!ws || !procs || this.paneMarkers.read(ws.id)) return false;
+    if (firstChildRuns(panePid, procs)) return true;
+    logEvent("warn", "harness", "exit_marker_restored", { workspaceId: ws.id });
+    await this.paneMarkers.reset(ws.id, "shell");
+    return false;
+  }
+
+  /** Why messages to this workspace are refused now; undefined when they are not. */
+  private async refusesMessages(ws: Workspace): Promise<string | undefined> {
+    if (ws.backend !== "tmux" || !ws.externalRef) return undefined;
+    if (await this.tmux.sessionGone(ws.externalRef)) return "its terminal session has ended; resume or restart it";
+    const exited = adapterFor(ws.engine).agent && this.paneMarkers.read(ws.id);
+    try {
+      if (!exited && (await this.tmux.takesText(ws.externalRef))) return undefined;
+    } catch (err) {
+      logEvent("warn", "harness", "message_check_failed", { workspaceId: ws.id, error: errorMessage(err) });
+      return "tmux did not answer";
+    }
+    return "its agent has exited and its terminal is a plain shell; resume or restart the agent";
   }
 
   private async agentGone(ws: Workspace): Promise<boolean> {

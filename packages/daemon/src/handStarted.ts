@@ -34,6 +34,12 @@ export async function readProcesses(): Promise<Map<number, Proc>> {
   return parsePs(stdout);
 }
 
+/** Whether the agent a pane was started with still runs: the pane wrapper starts it at once, and a shell only after it. */
+export function firstChildRuns(panePid: number, procs: ReadonlyMap<number, Proc>): boolean {
+  const pane = procs.get(panePid);
+  return pane !== undefined && [...procs.values()].some((p) => p.ppid === panePid && p.startedAt <= pane.startedAt + START_SLACK_MS);
+}
+
 /** Pids from the pane's own child down to the pid; empty when it does not run in that pane. */
 function pathFrom(panePid: number, pid: number, procs: ReadonlyMap<number, Proc>): number[] {
   const path: number[] = [];
