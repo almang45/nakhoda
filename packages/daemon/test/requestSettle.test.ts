@@ -160,8 +160,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     drain();
     expect(heard().map((n) => n.jobTitle ?? "decision").sort()).toEqual(["decision", "queued", "running"]);
-    // Only the queue needs it.
-    expect(heard().every((n) => !("jobId" in n))).toBe(true);
+    expect(heard().map((n) => n.jobId).sort()).toEqual([queued.job.id, running.job.id, undefined].sort());
   });
 
   it("approve leaves a job with a waiting round alone, and accepts it only when the user agreed to drop that round", async () => {
