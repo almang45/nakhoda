@@ -281,7 +281,7 @@ describe("server error mapping", () => {
       return { status: res.status, body: await res.json() };
     };
     expect(await viaSocket({ crewId: lea.id })).toMatchObject({ ok: true, data: { crewId: lea.id, name: "Lea" } });
-    expect(await viaHttp({ crewId: lea.id })).toMatchObject({ status: 201, body: { crewId: lea.id, name: "Lea" } });
+    expect(await viaHttp({ crewId: lea.id })).toMatchObject({ status: 201, body: { crewId: lea.id, name: expect.stringMatching(/^Lea-\w{4}$/) } });
     const count = harness.store.getState().workspaces.length;
     for (const [args, error] of [
       // Not a repository: reaching the worktree step would give another error.

@@ -61,6 +61,21 @@ describe("nakhoda new --crew", () => {
     expect((await from(boss, lea, { name: "Lead: A" })).name).toBe("Lead: A");
   });
 
+  it("adds the end of the id to the name of a member that is already open, also when both open at once", async () => {
+    const names = async (...opens: Promise<Workspace>[]) => (await Promise.all(opens)).map((w) => w.name.replace(w.id.slice(-4), "<id>"));
+    // On tmux, so that both wait for their terminal.
+    expect(await names(from(boss, lea), from(boss, lea))).toEqual(["Lea", "Lea-<id>"]);
+    expect(await names(from(boss, lea), from(boss, lea, { name: "Lea" }))).toEqual(["Lea-<id>", "Lea"]);
+    await open({ name: "CODER" });
+    expect(await names(open({ crewId: coder.id }))).toEqual(["Coder-<id>"]);
+  });
+
+  it("gives the plain name again after a launch that failed", async () => {
+    vi.mocked(h().tmux.createSession).mockRejectedValueOnce(new Error("no tmux"));
+    await expect(from(boss, lea)).rejects.toThrow("no tmux");
+    expect((await from(boss, lea)).name).toBe("Lea");
+  });
+
   it("takes tmux for a Lead only; others follow childrenBackend, and explicit choices win", async () => {
     expect((await open({ crewId: coder.id, parent: boss.id })).backend).toBe("chat");
     state().settings.childrenBackend = "tmux";
@@ -77,6 +92,9 @@ describe("nakhoda new --crew", () => {
     const lead = await from(boss, lea, { request });
     const child = await from(lead, coder);
     expect(child).toMatchObject({ parentId: lead.id, requestId: request });
+    const plain = await hire("Plain");
+    expect(await from(lead, plain)).toMatchObject({ parentId: lead.id, crewId: plain.id });
+    await refused(() => from(boss, plain), "The Orchestrator starts and messages only Leads");
     await refused(() => from(lead, lea), "A Lead starts and messages only the crew members");
     const other = await from(boss, lea, { request: h().requests.create({ title: "B", fromWorkspace: boss.id }).id });
     await refused(() => from(other, coder, { request }), "That work is led by");
