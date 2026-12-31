@@ -2409,6 +2409,7 @@ export class NakhodaHarness {
     if (job) {
       job.workspaceId = ws.id;
       job.session = undefined;
+      if (job.pendingRound) job.feedback = job.pendingRound.feedback;
       job.pendingRound = undefined;
       openRound(job, { kind: "implement", ...opts.round, workspaceId: ws.id });
       const owner = this.requests.ownerOf(job);
@@ -4975,9 +4976,9 @@ export class NakhodaHarness {
       job.status = "in_progress";
       openRound(job, { kind: round.kind ?? this.followUpKind(job), workspaceId: ws.id, feedback: round.feedback, ...(freshReason ? { freshReason } : {}) });
       job.pendingRound = undefined;
+      job.feedback = round.feedback;
     }
     job.archivedAt = undefined;
-    job.feedback = round.feedback;
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
@@ -5049,7 +5050,6 @@ export class NakhodaHarness {
 
   private keepRound(job: CrewJob, round: FollowUp): void {
     job.pendingRound = { kind: round.kind ?? this.followUpKind(job), ...(round.feedback === undefined ? {} : { feedback: round.feedback }) };
-    job.feedback = round.feedback;
     // Work waits again, so it must be visible again.
     job.archivedAt = undefined;
     job.updatedAt = Date.now();
@@ -5217,8 +5217,8 @@ export class NakhodaHarness {
     const waiting = job.pendingRound;
     if (!waiting) return undefined;
     job.pendingRound = undefined;
-    // It held the dropped text, which a later start would send as the finished round's.
-    job.feedback = job.rounds?.at(-1)?.feedback;
+    // A state of an older version has the dropped text here, which a later start would send as the finished round's.
+    if (job.feedback === waiting.feedback) job.feedback = job.rounds?.at(-1)?.feedback;
     logEvent("info", "crew", "job_round_dropped", { jobId: job.id, kind: waiting.kind });
     return { droppedRound: waiting.feedback ?? "" };
   }
