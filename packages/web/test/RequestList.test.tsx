@@ -244,12 +244,13 @@ describe("jobs of an open card", () => {
     expect(document.activeElement).toBe(button("Drop it and approve"));
     fireEvent.click(button("Drop it and approve"));
     await waitFor(() => expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull());
-    expect(document.activeElement).toBe(button("Approve Job b"));
+    // Not a button: the next one there archives at once.
+    expect(document.activeElement).toBe(button("Approve Job b").closest("li"));
   });
 
   it("closes the question about a waiting round when another one waits, and does not open it again by itself", async () => {
     const shown = card("a");
-    const waits = (feedback: string | undefined) => job("b", feedback === undefined ? {} : { pendingRound: { kind: "fix", feedback } });
+    const waits = (feedback: string | undefined) => job("b", feedback === undefined ? { status: "done" } : { pendingRound: { kind: "fix", feedback } });
     await openWith([waits("one")]);
     const change = async (feedback: string | undefined, updatedAt: number) => {
       vi.mocked(api.getRequest).mockResolvedValue({ ...shown, jobs: [waits(feedback)] });
@@ -267,6 +268,7 @@ describe("jobs of an open card", () => {
     await settled();
     fireEvent.click(button("Approve Job b"));
     await change(undefined, 3);
+    expect(document.activeElement).toBe(button("Archive Job b").closest("li"));
     await change("three", 4);
     expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull();
   });

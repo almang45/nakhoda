@@ -5208,8 +5208,10 @@ export class NakhodaHarness {
     return waited ? { ...approved, droppedRound: waited.feedback ?? "" } : approved;
   }
 
+  /** Also an earlier workspace of the job, which `job start --fresh` can leave open. */
   private runsIn(job: CrewJob, fromWorkspace: string | undefined): boolean {
-    return Boolean(job.workspaceId && fromWorkspace && this.findWorkspace(fromWorkspace)?.id === job.workspaceId);
+    const caller = fromWorkspace ? this.findWorkspace(fromWorkspace) : undefined;
+    return caller !== undefined && (caller.id === job.workspaceId || caller.jobId === job.id);
   }
 
   /** The job goes on as if the round that waits had never been asked for; undefined when none waits. */

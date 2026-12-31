@@ -397,6 +397,23 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(rt.harness.archiveJobs([j.id], undefined, j.workspaceId)).toHaveLength(1);
     });
 
+    it("lets no earlier workspace of the job drop its waiting round either", async () => {
+      const j = await job();
+      await finish(j);
+      const earlier = wsOf(j);
+      j.status = "failed";
+      await rt.harness.startJob(j.id, true);
+      expect(j.workspaceId).not.toBe(earlier.id);
+      expect(rt.harness.findWorkspace(earlier.id)).toBeDefined();
+      await finish(j);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      await expect(rt.harness.approveJob(j.id, earlier.id, true)).rejects.toThrow("runs in this workspace");
+      j.status = "done";
+      expect(() => rt.harness.archiveJobs([j.id], true, earlier.id)).toThrow("runs in this workspace");
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+    });
+
     it("keeps the whole text of the finished round when a later one is dropped", async () => {
       const j = await job();
       await finish(j);

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { CrewJob, CrewMember, JobRound, RequestCard, RequestDetail } from "@nakhoda/shared";
 import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
@@ -96,23 +96,22 @@ interface DropRoundProps {
   text: string;
   decision: "approve" | "archive";
   busy: boolean;
-  /** Takes the focus when this closes. */
-  opener: RefObject<HTMLButtonElement | null>;
   onKeep: () => void;
   onDrop: () => void;
 }
 
-function DropRound({ title, text, decision, busy, opener, onKeep, onDrop }: Readonly<DropRoundProps>) {
+function DropRound({ title, text, decision, busy, onKeep, onDrop }: Readonly<DropRoundProps>) {
   const keep = useRef<HTMLButtonElement>(null);
   const facts = useId();
   useEffect(() => {
     // Focused first, so an Enter still held down drops nothing.
     keep.current?.focus();
+    const card = keep.current?.closest("li");
     return () => {
-      // Not when the user has moved on to something else.
-      if (document.activeElement === document.body) opener.current?.focus();
+      // Closed without "Keep it": the button may be a plain Archive by now, where an Enter archives at once.
+      if (document.activeElement === document.body) card?.focus();
     };
-  }, [opener]);
+  }, []);
   return (
     <div role="group" aria-label={`Drop the waiting round of ${title}`} aria-describedby={facts} className="space-y-2 rounded border border-amber-500/30 bg-amber-500/5 p-2">
       <div id={facts} className="space-y-2">
@@ -153,7 +152,11 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
   const waiting = roundWaits ? (job.pendingRound?.feedback ?? "") : null;
   // Another round waits now, or none: what the user agreed to is not that.
   if (dropping !== null && dropping !== waiting) setDropping(null);
-  const toggleDrop = () => setDropping(dropping === null ? waiting : null);
+  const keepRound = () => {
+    opener.current?.focus();
+    setDropping(null);
+  };
+  const toggleDrop = () => (dropping === null ? setDropping(waiting) : keepRound());
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
@@ -217,8 +220,7 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
           text={dropping}
           decision={decision}
           busy={busy}
-          opener={opener}
-          onKeep={() => setDropping(null)}
+          onKeep={keepRound}
           onDrop={() => void act(() => decide(dropping)).then((done) => done && setDropping(null))}
         />
       )}
@@ -257,7 +259,7 @@ function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
   };
   const { workspaceId, pendingRound, rounds = [] } = job;
   return (
-    <li className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs">
+    <li tabIndex={-1} className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {owner && <CrewAvatar member={owner} size={24} />}
         <span className="min-w-0 break-words font-semibold text-slate-100">{job.title}</span>
