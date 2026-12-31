@@ -65,8 +65,8 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       },
       { timeout: 5000, interval: 300 }
     );
-  const agent = async (): Promise<Workspace> => {
-    const ws = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: rt.dir });
+  const agent = async (prompt?: string): Promise<Workspace> => {
+    const ws = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd: rt.dir, prompt });
     await ready(ws);
     return ws;
   };
@@ -191,11 +191,18 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     await expect(fs.access(path.join(rt.dir, "pwned"))).rejects.toThrow();
   });
 
-  it("only refuses when the agent's command names the user's shell", async () => {
-    const ws = await agent();
+  it("reaches a live agent whose prompt mentions the user's shell", async () => {
+    const ws = await agent("run it with /opt/my-shell and report");
     setMark(ws);
-    // The stand-in runs as "/bin/sh <path>/claude …".
-    vi.stubEnv("SHELL", path.join(rt.dir, ".local", "bin", "claude"));
+    vi.stubEnv("SHELL", "/opt/my-shell");
+    await rt.harness.sendMessage(ws.id, "hello");
+    await vi.waitFor(() => expect(screen(ws)).toContain("agent got: hello"));
+  });
+
+  it("only refuses when the agent's command ends with the user's shell", async () => {
+    const ws = await agent("run it with /opt/my-shell");
+    setMark(ws);
+    vi.stubEnv("SHELL", "/opt/my-shell");
     expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toBe("could not check whether its agent still runs");
     await expect(rt.harness.sendMessage(ws.id, "hello")).rejects.toThrow(/plain shell/);
     await expect(fs.access(markerOf(ws))).rejects.toThrow();

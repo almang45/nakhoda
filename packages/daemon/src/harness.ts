@@ -73,7 +73,7 @@ import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReop
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
-import { applyPaneTitles, foregroundProgram, hasUserShellArg, isInteractiveShell } from "./runtime/paneTitle.js";
+import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
   buildAgentEnv,
@@ -5077,7 +5077,7 @@ export class NakhodaHarness {
       if (isInteractiveShell(command)) return false;
       // Read last: an agent that has exited since the process list was read has left its marker.
       if (this.paneMarkers.read(ws.id)) return false;
-      return (child.early && !hasUserShellArg(command)) || undefined;
+      return (child.early && !endsWithUserShell(command)) || undefined;
     } catch (err) {
       logEvent("warn", "harness", "pane_command_unread", { workspaceId: ws.id, error: errorMessage(err) });
       return undefined;

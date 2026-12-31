@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
-import { applyPaneTitles, cleanPaneTitle, hasUserShellArg, isInteractiveShell } from "../src/runtime/paneTitle.js";
+import { applyPaneTitles, cleanPaneTitle, endsWithUserShell, isInteractiveShell } from "../src/runtime/paneTitle.js";
 
 const hosts = new Set(["box.local", "box", "localhost"]);
 
@@ -26,10 +26,11 @@ describe("isInteractiveShell", () => {
     ["claude --tool /opt/my shell", false, true],
     ["/bin/sh /opt/agent/claude /opt/my shell", false, true],
     ["/bin/sh /opt/my shell-agent", false, false],
-  ])("with a script as $SHELL, %j: shell %s, names it %s", (command, shell, named) => {
+    ["claude --append-system-prompt use /opt/my shell for scripts", false, false],
+  ])("with a script as $SHELL, %j: shell %s, ends with it %s", (command, shell, last) => {
     vi.stubEnv("SHELL", "/opt/my shell");
     expect(isInteractiveShell(command)).toBe(shell);
-    expect(hasUserShellArg(command)).toBe(named);
+    expect(endsWithUserShell(command)).toBe(last);
   });
 });
 
