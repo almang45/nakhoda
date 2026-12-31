@@ -144,6 +144,22 @@ describe("server error mapping", () => {
     expect(answer).toMatch(/^content-security-policy: default-src 'self'/im);
   });
 
+  it("closes a refused upgrade although the client keeps its side open", async () => {
+    const connections = () => new Promise<number>((resolve, reject) => server.httpServer.getConnections((err, n) => (err ? reject(err) : resolve(n))));
+    const conn = net.createConnection({ port: port(), host: "127.0.0.1", allowHalfOpen: true });
+    let answer = "";
+    conn.on("error", () => undefined);
+    conn.on("data", (chunk) => (answer += chunk.toString("utf8")));
+    conn.write(`${["GET /ws/nothing HTTP/1.1", ...upgradeHeaders()].join("\r\n")}\r\n\r\n`);
+    try {
+      await vi.waitFor(() => expect(answer).toMatch(/^HTTP\/1\.1 404 [^]*\r\n\r\n$/));
+      await vi.waitFor(async () => expect(await connections()).toBe(0));
+      expect(conn.writableEnded).toBe(false);
+    } finally {
+      conn.destroy();
+    }
+  });
+
   it("sends the content security policy with a refused origin", async () => {
     const res = await api("/api/snapshot", { headers: { origin: "https://other.example.com" } });
     expect(res.status).toBe(403);

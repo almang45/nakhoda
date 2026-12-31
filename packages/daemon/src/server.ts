@@ -221,7 +221,9 @@ function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
   const text = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
   // Node hands the socket over without an error listener, and the client may already be gone.
   socket.on("error", (err) => logEvent("debug", "ws", "rejected_socket_error", { error: err.message }));
-  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`);
+  const answer = `HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`;
+  // Ending closes only our side, so a client that never closes its own would hold the connection.
+  socket.end(answer, () => socket.destroy());
 }
 
 /** The request URL, or null when it cannot be parsed or percent-decoded. A path that decodes as a whole does so in each segment. */
