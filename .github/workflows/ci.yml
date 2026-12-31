@@ -35,6 +35,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-workspace
+      # paneExitTmux.test.ts runs real tmux panes.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
       # Downstream packages resolve @nakhoda/shared through its built dist/ types.
       - run: pnpm --filter @nakhoda/shared build
       - run: pnpm test
@@ -168,6 +170,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-workspace
+      # paneExitTmux.test.ts runs real tmux panes.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
       # Produces packages/{daemon,cli,map,web}/coverage/lcov.info, which sonar-project.properties points Sonar at.
       - run: pnpm --filter ./packages/daemon --filter ./packages/cli --filter ./packages/map --filter ./packages/web test:coverage
       - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
