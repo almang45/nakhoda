@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
+import type { AgentEngine, ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
 import { adapterFor } from "../engines/index.js";
+import { errorMessage } from "../log.js";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
@@ -13,6 +14,9 @@ import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSe
 export function chatPromptsViaStdio(): boolean {
   return process.env.NAKHODA_CHAT_RUNTIME !== "legacy";
 }
+
+/** The prompt of such a chat is a command-line argument, whose size the system limits. */
+export const promptIsArgument = (engine: AgentEngine): boolean => !isClaudeEngine(engine) || !chatPromptsViaStdio();
 
 /** Abort reason when Claude itself withdraws a prompt (control_cancel_request) while the turn goes on. */
 export const PROMPT_WITHDRAWN = "withdrawn";
@@ -249,13 +253,28 @@ export class ChatRunner {
       updatedAt: Date.now(),
     });
 
-    const child = spawn(bin, args, {
-      cwd: workspace.cwd,
-      env,
-      stdio: [permissionHandler ? "pipe" : "ignore", "pipe", "pipe"],
-      // Own process group, so signalTurn reaches the whole tree.
-      detached: true,
-    });
+    const failStart = (err: unknown): void => {
+      cb.onUpdateWorkspace({
+        status: "error",
+        activity: `Failed to start ${bin}`,
+        needsAttention: true,
+        updatedAt: Date.now(),
+      });
+      cb.onError(`Could not spawn ${bin}: ${errorMessage(err)}`);
+    };
+    let child: ChildProcess;
+    try {
+      child = spawn(bin, args, {
+        cwd: workspace.cwd,
+        env,
+        stdio: [permissionHandler ? "pipe" : "ignore", "pipe", "pipe"],
+        // Own process group, so signalTurn reaches the whole tree.
+        detached: true,
+      });
+    } catch (err) {
+      // Arguments that are too long (E2BIG) throw here; a missing program emits "error".
+      return failStart(err);
+    }
     const turn: ActiveTurn = { child, interrupted: false };
     this.active.set(workspace.id, turn);
     // Open permission prompts by request id; all are aborted once the process is gone.
@@ -479,13 +498,7 @@ export class ChatRunner {
       release();
       if (settled) return;
       settled = true;
-      cb.onUpdateWorkspace({
-        status: "error",
-        activity: `Failed to start ${bin}`,
-        needsAttention: true,
-        updatedAt: Date.now(),
-      });
-      cb.onError(`Could not spawn ${bin}: ${err.message}`);
+      failStart(err);
     });
 
     child.on("exit", () => {

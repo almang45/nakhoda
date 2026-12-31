@@ -323,8 +323,13 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   after the next start. A parent in a terminal gets them only once it is sure to take text: a hook or `claude agents` has told its state since
   the start, or its screen shows no running turn, dialog or menu and its transcript shows that the turn is over. A Claude terminal without a
   transcript waits until you use it. A parent that is still not sure after 30 seconds, with no turn running on its screen, is marked as needing attention, with a notification.
-  A terminal takes about 15 KB at once, so a longer queue goes out in parts, one per turn, and a single longer note is shortened there:
-  `nakhoda read <parent>` shows all of it. A chat whose own job was lost gets them after that job is started again. After a crash one can arrive twice. At most 50 wait per parent: the
+  This also holds for a message that comes only after the start. A terminal takes about 15 KB at once, and a chat whose prompt is a command-line
+  argument (`agy`, or `NAKHODA_CHAT_RUNTIME=legacy`) 64 KB, so a longer queue goes out in parts, one per turn. A single longer note is shortened
+  for a terminal: `nakhoda read <parent>` shows all of it.
+- A delivery that fails is tried again after 3 seconds, then after twice as long each time, up to 5 minutes, or when the parent's next turn ends.
+  When a terminal may still hold the text, Nakhoda first presses Enter alone and types it again only when Claude's transcript does not show it.
+  Only a parent whose agent or workspace is gone gets nothing more: a job result then goes to the next one above it, and other notes are dropped.
+- A chat whose own job was lost gets what is queued for it after that job is started again. After a crash one can arrive twice. At most 50 wait per parent: the
   oldest status notes are dropped first, then the oldest reports, never a job result. A daemon of 0.3.14 or older drops them all. A job's
   result also stays with the job, on the Requests page and in `nakhoda request show <id> --json`.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,

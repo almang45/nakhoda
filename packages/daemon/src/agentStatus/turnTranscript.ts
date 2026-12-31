@@ -175,6 +175,22 @@ function sumCalls(main: Call[], subagents: Call[]): TurnUsage {
   return usage;
 }
 
+/** Whether the user's side of the transcript holds `text`, written after `since`: it was submitted. */
+export async function promptRecorded(file: string | undefined, text: string, since: number): Promise<boolean> {
+  if (!file) return false;
+  // Claude may fold or trim the white space of a paste.
+  const norm = (s: string) => sanitizeText(s, s.length).replace(/\s+/g, " ").trim();
+  const start = norm(text).slice(0, MATCH_CHARS);
+  try {
+    for await (const { type, isSidechain, message } of entriesAfter(file, since)) {
+      if (type === "user" && !isSidechain && norm(textOf(message?.content) ?? "").includes(start)) return true;
+    }
+  } catch (err) {
+    logEvent("warn", "transcript", "prompt_lookup_failed", { error: errorMessage(err) });
+  }
+  return false;
+}
+
 /** Reads the turn once its final reply is on disk; after `retries` (~2 s) it settles for what is there. */
 export async function readFlushedTurn(
   file: string | undefined,

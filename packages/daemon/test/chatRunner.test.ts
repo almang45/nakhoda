@@ -158,13 +158,13 @@ describe("ChatRunner turns ended by a signal", () => {
   });
 
   /** The stub runs as the shell engine, which starts it by full path: no real agent can be found instead. */
-  const run = async (script: string) => {
+  const run = async (script: string, prompt = "x") => {
     const stub = path.join(dir, "agent");
     await fs.writeFile(stub, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
     vi.stubEnv("SHELL", stub);
     const patches: Array<Partial<Workspace>> = [];
     const ended = new Promise<string>((resolve) =>
-      runner.runTurn({ ...workspace(), engine: "shell" }, "x", { socketPath: "/tmp/x.sock", serverUrl: "http://127.0.0.1:1" }, {
+      runner.runTurn({ ...workspace(), engine: "shell" }, prompt, { socketPath: "/tmp/x.sock", serverUrl: "http://127.0.0.1:1" }, {
         onMessage: () => undefined,
         onUpdateWorkspace: (patch) => patches.push(patch),
         onComplete: () => resolve("complete"),
@@ -174,6 +174,14 @@ describe("ChatRunner turns ended by a signal", () => {
     );
     return { ended, patches };
   };
+
+  it("reports arguments that the system refuses as an error, and takes the next turn", async () => {
+    const { ended, patches } = await run("exit 0", "x".repeat(8 * 1024 * 1024));
+    expect(await ended).toMatch(/^Could not spawn .*E2BIG/);
+    expect(patches.at(-1)).toMatchObject({ status: "error", activity: expect.stringMatching(/^Failed to start/), needsAttention: true });
+    expect(runner.isRunning("ws-0000dddd")).toBe(false);
+    expect(await (await run("exit 0")).ended).toBe("complete");
+  });
 
   it("reports a signal Nakhoda did not send as an error", async () => {
     const { ended, patches } = await run("kill -KILL $$");

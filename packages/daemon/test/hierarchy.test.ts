@@ -26,6 +26,7 @@ const {
   normalizeHierarchy,
   parseWaitMode,
   parseWaitTimeout,
+  RETRY_MS,
 } = await import("../src/hierarchy.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
@@ -544,7 +545,8 @@ describe("agent hierarchy", () => {
       const report = harness.hierarchy.report(child.id, "one");
       await harness.removeWorkspace(parent.id);
       refuse();
-      await report;
+      // Told, so that it can go elsewhere.
+      await expect(report).rejects.toThrow(ChatBusyError);
       expect(harness.hierarchy.waitingNotes(parent.id)).toBe(0);
     });
 
@@ -559,16 +561,19 @@ describe("agent hierarchy", () => {
         if (how === "fails") throw new Error("no");
         return send(...args);
       });
-      const first = harness.hierarchy.report(child.id, "one").catch((err: Error) => err.message);
+      const first = harness.hierarchy.report(child.id, "one");
       expect(await harness.hierarchy.report(child.id, "two")).toMatchObject({ queued: true });
       release();
-      expect(await first).toEqual(how === "fails" ? "no" : { parentId: parent.id, queued: false });
-      if (how === "arrives") {
-        chat().turns.at(-1)?.cb.onComplete("ok");
-        setStatus(parent, "done");
-      }
+      expect(await first).toEqual({ parentId: parent.id, queued: how === "fails" });
       const got = () => parent.messages.filter((m) => m.role === "user").map((m) => m.content);
-      await vi.waitFor(() => expect(got()).toEqual([...(how === "arrives" ? ["[from kid] one"] : []), "[from kid] two"]));
+      if (how === "fails") {
+        expect(got()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(RETRY_MS);
+      }
+      await vi.waitFor(() => expect(got()).toEqual(["[from kid] one"]));
+      chat().turns.at(-1)?.cb.onComplete("ok");
+      setStatus(parent, "done");
+      await vi.waitFor(() => expect(got()).toEqual(["[from kid] one", "[from kid] two"]));
     });
 
     it("delivers straight away to an idle tmux parent", async () => {

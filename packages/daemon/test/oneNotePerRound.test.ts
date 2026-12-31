@@ -364,9 +364,13 @@ describe("a status line without a turn", () => {
     return { job, kid };
   };
 
-  it.each(["finished", "interrupted"])("lets the transcript tell how a turn of the parent ended whose Stop was lost: %s", async (how) => {
+  it.each(["finished", "interrupted", "failed"])("lets the transcript tell how a turn of the parent ended whose Stop was lost: %s", async (how) => {
     const { kid } = await answered();
     await rt.say(kid, "because");
+    if (how === "failed") {
+      const entry = { type: "assistant", isApiErrorMessage: true, timestamp: new Date(Date.now() + 5).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "API Error: 529" }] } };
+      await fs.appendFile(kid.transcriptPath!, `${JSON.stringify(entry)}\n`);
+    }
     if (how === "interrupted") {
       const entry = { type: "user", timestamp: new Date(Date.now() + 5).toISOString(), message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } };
       await fs.appendFile(kid.transcriptPath!, `${JSON.stringify(entry)}\n`);
@@ -376,7 +380,7 @@ describe("a status line without a turn", () => {
     await until(() => inner.turnEnds.size === 0, "transcript read");
     await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS * 2);
     await delivered(rt.harness);
-    expect(typed().slice(1)).toEqual(how === "finished" ? [expect.stringContaining("status: done")] : []);
+    expect(typed().slice(1)).toEqual(how === "interrupted" ? [] : [expect.stringContaining(how === "failed" ? "status: error · API Error: 529" : "status: done")]);
   });
 
   it("gives only the result when a round starts right after the answer to a message", async () => {

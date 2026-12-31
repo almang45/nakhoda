@@ -23,6 +23,7 @@ vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runti
 const { NakhodaHarness } = await import("../src/harness.js");
 const { tmuxQuote } = await import("../src/runtime/tmux.js");
 const { ChatBusyError } = await import("../src/runtime/chatRunner.js");
+const { TmuxDeliveryUnknownError } = await import("../src/runtime/tmux.js");
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 const never = () => new Promise<never>(() => undefined);
@@ -441,6 +442,7 @@ describe("notes that did not arrive before the daemon stopped", () => {
       await until(() => expect(got(boss)).toHaveLength(1));
       await until(() => expect(harness.hierarchy.waitingNotes(boss.id)).toBe(4));
       expect(boss.messages).toEqual([]);
+      setStatus(boss, "working");
       setStatus(boss, "done");
       await until(() => expect(harness.hierarchy.waitingNotes(boss.id)).toBe(2));
       expect(boss.status).toBe("working");
@@ -477,7 +479,213 @@ describe("notes that did not arrive before the daemon stopped", () => {
       (s.jobs as unknown[]).push({ id: "job-1", title: "J", crewId: "crew-concierge", status: "review", workspaceId: kid.id, parentId: boss.id });
     });
     setStatus(byName("kid"), "done");
-    await vi.waitFor(() => expect(got(byName("boss"))).toEqual([expect.stringContaining("status: done")]), { timeout: 4000 });
+    await vi.waitFor(() => expect(harness.hierarchy.waitingNotes(byName("boss").id)).toBe(1), { timeout: 4000 });
+    harness.agentStatus.noteEnter(byName("boss").id);
+    await poll();
+    await until(() => expect(got(byName("boss"))).toEqual([expect.stringContaining("status: done")]));
+  });
+
+  describe("whose delivery failed", () => {
+    /** The next text to a terminal fails with `err`; `submitted`: Claude has it all the same. */
+    const failOnce = (err: Error, submitted = false) =>
+      vi.mocked(harness.tmux.sendText).mockImplementationOnce(async (_ref, text) => {
+        if (submitted) await record(text);
+        throw err;
+      });
+    const transcript = () => path.join(dir, "t.jsonl");
+    const record = async (text: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await fs.appendFile(transcript(), entry("user", text));
+    };
+    const idleBoss = async (): Promise<{ boss: Workspace; kid: Workspace }> => {
+      const boss = await open("boss", "tmux");
+      boss.status = "done";
+      return { boss, kid: await open("kid", "chat", boss) };
+    };
+    const history = (ws: Workspace) => ws.messages.map((m) => m.content);
+    const settled = (ws: Workspace) => until(async () => {
+      expect(harness.hierarchy.waitingNotes(ws.id)).toBe(0);
+      expect(await savedTexts()).toEqual([]);
+    });
+    /** Ends the wait for the next try. */
+    const nextTurn = (ws: Workspace) => {
+      setStatus(ws, "working");
+      setStatus(ws, "done");
+    };
+
+    it("keep a job result for an idle terminal and send it again by themselves", async () => {
+      const { boss } = await idleBoss();
+      const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: boss.id });
+      const turn = (harness.chat as unknown as MockChatRunner).turns.find((t) => t.workspace.id === job.workspaceId)!;
+      failOnce(new Error("no server"));
+      turn.cb.onUpdateWorkspace({ status: "done", activity: "Done" });
+      turn.cb.onComplete("all good");
+      await until(async () => expect(await savedTexts()).toEqual([expect.stringContaining("Job ready for review: T")]));
+      expect(harness.hierarchy.waitingNotes(boss.id)).toBe(1);
+      expect(history(boss)).toEqual([]);
+      // Any other event of the parent does not start the next try.
+      harness.emit({ type: "workspace_updated", workspace: boss });
+      expect(got(boss)).toHaveLength(1);
+      await vi.waitFor(() => expect(got(boss)).toHaveLength(2), { timeout: 4500 });
+      await settled(boss);
+      expect(history(boss)).toEqual([expect.stringContaining("all good")]);
+    }, 10_000);
+
+    it.each([
+      ["that it was submitted at once", true],
+      ["it after another Enter", false],
+    ])("are not typed twice when only Enter failed and the transcript shows %s", async (_name, submitted) => {
+      const { boss, kid } = await idleBoss();
+      await fs.writeFile(transcript(), entry("user", "[from kid] one"));
+      boss.transcriptPath = transcript();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      failOnce(new TmuxDeliveryUnknownError("timed out"), submitted);
+      expect(await harness.hierarchy.report(kid.id, "one")).toMatchObject({ queued: !submitted });
+      if (!submitted) {
+        await harness.hierarchy.report(kid.id, "two");
+        vi.mocked(harness.tmux.sendText).mockImplementationOnce(async () => {
+          await record("[from kid]  one ");
+          return true;
+        });
+        nextTurn(boss);
+        await until(async () => expect(await savedTexts()).toEqual(["two"]));
+      } else await settled(boss);
+      expect(got(boss)).toEqual(submitted ? ["[from kid] one"] : ["[from kid] one", ""]);
+      expect(history(boss)).toEqual(["[from kid] one"]);
+    });
+
+    it("are taken as sent when the transcript shows them only later, without a turn that never ends", async () => {
+      const { boss, kid } = await idleBoss();
+      boss.transcriptPath = transcript();
+      failOnce(new TmuxDeliveryUnknownError("timed out"));
+      expect(await harness.hierarchy.report(kid.id, "one")).toMatchObject({ queued: true });
+      await record("[from kid] one");
+      nextTurn(boss);
+      await settled(boss);
+      expect(got(boss)).toEqual(["[from kid] one"]);
+      expect(history(boss)).toEqual(["[from kid] one"]);
+      expect(boss.status).toBe("done");
+    });
+
+    it("are typed again when neither the transcript nor another Enter shows them", async () => {
+      const { boss, kid } = await idleBoss();
+      await fs.writeFile(transcript(), "");
+      boss.transcriptPath = transcript();
+      failOnce(new Error("no server"));
+      await harness.hierarchy.report(kid.id, "one");
+      nextTurn(boss);
+      await vi.waitFor(() => expect(got(boss)).toEqual(["[from kid] one", "", "[from kid] one"]), { timeout: 7000 });
+      await settled(boss);
+      expect(history(boss)).toEqual(["[from kid] one"]);
+    }, 10_000);
+
+    it("get only another Enter without a transcript when just the Enter is in doubt", async () => {
+      const { boss, kid } = await idleBoss();
+      failOnce(new TmuxDeliveryUnknownError("timed out"));
+      await harness.hierarchy.report(kid.id, "one");
+      nextTurn(boss);
+      await settled(boss);
+      expect(got(boss)).toEqual(["[from kid] one", ""]);
+    });
+
+    it("go out by themselves when the parent was refused as busy just as its turn ended", async () => {
+      const { boss, kid } = await idleBoss();
+      failOnce(new ChatBusyError(boss.id));
+      await harness.hierarchy.report(kid.id, "one");
+      await harness.hierarchy.report(kid.id, "two");
+      await vi.waitFor(() => expect(got(boss).slice(1)).toEqual(["[from kid] one\n[from kid] two"]), { timeout: 4500 });
+    }, 10_000);
+
+    it("survive a crash before the next try", async () => {
+      const { boss, kid } = await idleBoss();
+      failOnce(new Error("no server"));
+      await harness.hierarchy.report(kid.id, "one");
+      await until(async () => expect(await savedTexts()).toEqual(["one"]));
+      expect(got(boss)).toHaveLength(1);
+      await crash(await turnOver(reply));
+      await poll();
+      await until(() => expect(got(byName("boss"))).toEqual(["[from kid] one"]));
+    });
+
+    it.each(["direct", "queued"])("go to the heir when the parent closes meanwhile, if they are a job result: %s", async (how) => {
+      const top = await open("top", "chat");
+      const boss = await open("boss", "chat", top);
+      const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: boss.id });
+      const kid = harness.findWorkspace(job.workspaceId!)!;
+      kid.parentId = null;
+      if (how === "queued") setStatus(boss, "working");
+      let fail!: () => void;
+      const send = harness.sendMessage.bind(harness);
+      vi.spyOn(harness, "sendMessage").mockImplementation((id, ...rest) => (id === boss.id ? new Promise((_, reject) => (fail = () => reject(new Error("closed")))) : send(id, ...rest)));
+      const turn = (harness.chat as unknown as MockChatRunner).turns.find((t) => t.workspace.id === kid.id)!;
+      turn.cb.onComplete("all good");
+      if (how === "queued") {
+        vi.spyOn(harness.chat, "isRunning").mockReturnValue(false);
+        await until(() => expect(harness.hierarchy.waitingNotes(boss.id) + Number(fail !== undefined)).toBe(1));
+        setStatus(boss, "done");
+      }
+      await until(() => expect(fail).toBeDefined());
+      await harness.removeWorkspace(boss.id, undefined, top.id);
+      fail();
+      await until(() => expect(got(top)).toEqual([expect.stringContaining("all good")]));
+    });
+  });
+
+  describe("for the one who takes over from a parent that nobody looked at since the restart", () => {
+    const menu = "Select model\n❯ 1. Default\nEnter to confirm · Esc to exit";
+    const pair = async (): Promise<{ boss: Workspace; top: Workspace }> => {
+      const top = await open("top", "tmux");
+      const boss = await open("boss", "tmux", top);
+      await open("kid", "chat", boss);
+      setStatus(boss, "working");
+      await harness.store.flush();
+      const over = await turnOver(reply);
+      await crash((s) => {
+        over(s);
+        for (const w of s.workspaces as Workspace[]) if (w.name === "top") Object.assign(w, { status: "done", transcriptPath: transcriptOf() });
+        s.queuedNotes = [{ to: boss.id, notes: [{ text: "Job ready", fromName: "kid", card: { kind: "review", head: 0 } }] }];
+      });
+      screen = menu;
+      return { boss: byName("boss"), top: byName("top") };
+    };
+    const transcriptOf = () => path.join(dir, "t.jsonl");
+
+    it.each(["closes", "is replaced"])("wait for a look at it too when the parent %s", async (how) => {
+      const { boss, top } = await pair();
+      if (how === "closes") await harness.removeWorkspace(boss.id, undefined, top.id);
+      else harness.hierarchy.moveNotes(boss.id, top.id);
+      await until(() => expect(harness.hierarchy.waitingNotes(top.id)).toBe(1));
+      await poll();
+      expect(got(top)).toEqual([]);
+      screen = "> ";
+      await poll();
+      await until(() => expect(got(top)).toEqual([expect.stringContaining("Job ready")]));
+    });
+
+    it("wait also when nothing was queued before", async () => {
+      const { boss, top } = await pair();
+      await harness.hierarchy.report(boss.id, "new");
+      await poll();
+      expect(got(top)).toEqual([]);
+      expect(harness.hierarchy.waitingNotes(top.id)).toBe(1);
+    });
+  });
+
+  it.each([["agy", undefined, 2], ["claude", "legacy", 2], ["claude", undefined, 1]] as const)("go to a chat of %s (%s) in parts when they are command-line arguments", async (engine, runtime, parts) => {
+    vi.stubEnv("NAKHODA_CHAT_RUNTIME", runtime);
+    const texts = Array.from({ length: 6 }, (_, i) => String(i).repeat(15_000));
+    const boss = await harness.createWorkspace({ engine, backend: "chat", name: "boss", cwd: dir });
+    const kid = await open("kid", "chat", boss);
+    await harness.sendMessage(boss.id, "work");
+    for (const text of texts) await harness.hierarchy.report(kid.id, text);
+    for (let i = 1; i <= parts; i++) {
+      (harness.chat as unknown as MockChatRunner).turns.filter((t) => t.workspace.id === boss.id).at(-1)!.cb.onComplete("ok");
+      setStatus(boss, "done");
+      await until(() => expect(got(boss)).toHaveLength(i + 1));
+      if (parts > 1) expect(Buffer.byteLength(got(boss)[i])).toBeLessThan(128 * 1024);
+    }
+    expect(harness.hierarchy.waitingNotes(boss.id)).toBe(0);
+    for (const text of texts) expect(got(boss).join("")).toContain(text);
   });
 
   it("are still queued when a delivery finds the parent busy", async () => {

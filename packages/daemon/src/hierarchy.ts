@@ -26,9 +26,11 @@ export const DEFAULT_MAX_TREE_DEPTH = 4;
 export const NOTE_DEBOUNCE_MS = 1500;
 // A parent stuck mid-turn must not accumulate unbounded notes in daemon memory.
 const MAX_QUEUED_NOTES = 50;
+// A delivery that failed is tried again after this, then twice as long each time.
+export const RETRY_MS = 3000;
+const MAX_RETRY_MS = 5 * 60_000;
 export const MAX_REPORT_CHARS = 16 * 1024;
 const MAX_NOTE_DETAIL_CHARS = 120;
-const KILLED = "killed";
 const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
 type NotableStatus = Extract<WorkspaceStatus, "blocked" | "done" | "error">;
@@ -402,8 +404,10 @@ export class AgentHierarchy {
   private readonly flushing = new Map<string, QueuedNote[]>();
   /** Job results that look for an heir, each with the parent of the one they were for. */
   private readonly passing = new Set<SavedQueue>();
-  /** Receivers of a queue from before a restart that are not known to take text yet. */
+  /** Receivers from before a restart that are not known to take text yet: every terminal this daemon did not start, and each chat with a queue. */
   private readonly unready = new Set<string>();
+  /** A failed delivery. Its batch stays in the outbox and goes out as it was: its text may still stand in the terminal. No timer: due. */
+  private readonly retries = new Map<string, { batch: QueuedNote[]; tries: number; timer?: NodeJS.Timeout }>();
   private stopped = false;
   /** Who gets a delivery that fails, once another workspace took over from its receiver. */
   private readonly takenOver = new Map<string, string>();
@@ -430,6 +434,8 @@ export class AgentHierarchy {
 
   /** Fills the queues an earlier daemon left. Each waits for `markReady`: what its receiver does now is not known yet. */
   restoreQueues(queues: SavedQueue[]): void {
+    // Also one without a queue: whatever comes for it now must not answer a dialog that opened meanwhile.
+    for (const ws of this.host.workspaces()) if (ws.backend === "tmux" && !this.liveness.has(ws.id)) this.unready.add(ws.id);
     for (const { to, notes, held } of queues) {
       if (notes.length === 0) continue;
       this.enqueue(to, notes);
@@ -440,8 +446,9 @@ export class AgentHierarchy {
     this.saveQueues();
   }
 
+  /** Those that something waits for. */
   unreadyReceivers(): Workspace[] {
-    return [...this.unready].flatMap((id) => this.byId(id) ?? []);
+    return [...this.unready].flatMap((id) => (this.outbox.has(id) ? (this.byId(id) ?? []) : []));
   }
 
   markReady(id: string): void {
@@ -459,6 +466,7 @@ export class AgentHierarchy {
     this.stopped = true;
     for (const { timer } of this.pendingNotes.values()) clearTimeout(timer);
     this.pendingNotes.clear();
+    for (const { timer } of this.retries.values()) clearTimeout(timer);
     for (const { settling } of this.parentTurns.values()) clearTimeout(settling?.timer);
     for (const waiter of [...this.waiters]) waiter.finish(new Error("Nakhoda daemon is stopping"));
   }
@@ -657,8 +665,13 @@ export class AgentHierarchy {
   }
 
   /** The transcript has told how a turn without a Stop ended. */
-  idleTurnEnded(id: string, outcome: "done" | "stopped"): void {
-    this.endParentTurn(this.parentTurns.get(id), outcome);
+  idleTurnEnded(id: string, outcome: "done" | "stopped" | "error", detail = ""): void {
+    const turn = this.parentTurns.get(id);
+    this.endParentTurn(turn, outcome);
+    // No status tells of this error, as the hook that would was lost.
+    if (turn?.ended === "error" && !turn.replied && turn.child.parentId === turn.parentId) {
+      this.sendAutomaticNote(turn.child, "error", sliceCodePoints(detail, MAX_NOTE_DETAIL_CHARS));
+    }
     this.evaluateWaiters();
   }
 
@@ -794,7 +807,7 @@ export class AgentHierarchy {
     );
   }
 
-  /** Resolves true when the note was queued because the parent is mid-turn. */
+  /** Resolves true when the note was queued: the parent is mid-turn, or the delivery failed and is tried again. Rejects only for a parent whose agent or workspace is gone. */
   private async deliverTo(parentId: string, note: QueuedNote): Promise<boolean> {
     // Keep order: once anything is queued (or held) for this parent, later notes wait behind it.
     const parent = this.byId(parentId);
@@ -809,24 +822,66 @@ export class AgentHierarchy {
     this.saveQueues();
     try {
       await this.host.deliver(parentId, note.text, note.fromName, childNotes([note]));
+      this.endRetry(parentId);
       this.endDelivery(parentId);
       // Its turn may have ended while the note was pasted; nothing else sends what was queued meanwhile.
       this.flushParent(parentId);
       return false;
     } catch (err) {
+      // Its session is gone, which no poll has noticed yet. A result that nobody else can get waits, as in `passOnLost`.
+      const lost = parent !== undefined && isJobResult(note) && (await this.hasHeir(parent));
       const receiver = this.endDelivery(parentId);
-      // Refused for its space: moving it there, or a changed limit, sends the queue. Whoever took over gets it whatever failed.
-      // Refused by the shutdown: kept for the next daemon.
-      if (receiver === parentId && !this.stopped && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+      if (!this.byId(receiver) || (receiver === parentId && (lost || err instanceof AgentExitedError))) {
         // Nothing else may send what waited behind this one.
-        this.flushParent(parentId);
+        this.flushParent(receiver);
         throw err;
       }
       // In front: what was queued meanwhile came after it.
       this.enqueue(receiver, [note], true);
-      if (receiver !== parentId) this.flushParent(receiver);
+      if (receiver === parentId) this.retryLater(parentId, [note], err);
+      // Whoever took over gets it whatever failed.
+      else this.flushParent(receiver);
       return true;
     }
+  }
+
+  private async hasHeir(gone: Workspace): Promise<boolean> {
+    try {
+      return (await this.host.agentGone(gone)) && (await this.host.heirOf(gone)) !== undefined;
+    } catch (err) {
+      logEvent("warn", "hierarchy", "heir_lookup_failed", { parentId: gone.id, error: errorMessage(err) });
+      return false;
+    }
+  }
+
+  private endRetry(id: string): void {
+    clearTimeout(this.retries.get(id)?.timer);
+    this.retries.delete(id);
+  }
+
+  /** For a failure after which no event of the receiver may ever send the queue. */
+  private retryLater(id: string, batch: QueuedNote[], err: unknown): void {
+    // Refused for its space: moving it there, or a changed limit, sends it. Refused by the shutdown: kept for the next daemon.
+    if (this.stopped || err instanceof EngineSpaceError) return;
+    if (err instanceof ChatBusyError) {
+      // The end of that turn sends it, with all that is queued by then. Or it ended just now, and nothing more tells of it.
+      setTimeout(() => this.stopped || this.flushParent(id), RETRY_MS).unref();
+      return;
+    }
+    logEvent("error", "hierarchy", "queued_notes_failed", { parentId: id, count: batch.length, error: errorMessage(err) });
+    const before = this.retries.get(id);
+    clearTimeout(before?.timer);
+    const tries = (before?.tries ?? 0) + 1;
+    const wait = (): NodeJS.Timeout =>
+      setTimeout(() => {
+        const ws = this.byId(id);
+        // Its results go elsewhere (`passOnLost`), the rest waits for a new session.
+        if (ws && this.sessionLost(ws)) return void (retry.timer = wait());
+        retry.timer = undefined;
+        this.flushParent(id);
+      }, Math.min(RETRY_MS * 2 ** (tries - 1), MAX_RETRY_MS));
+    const retry = { batch, tries, timer: wait() as NodeJS.Timeout | undefined };
+    this.retries.set(id, retry);
   }
 
   private endDelivery(id: string): string {
@@ -882,8 +937,6 @@ export class AgentHierarchy {
   }
 
   private passTo(gone: Workspace, { to, why }: Heir, results: QueuedNote[]): void {
-    // Nor is it known of an heir before the first look at it.
-    if (this.unready.has(gone.id)) this.unready.add(to.id);
     this.enqueue(to.id, results.map((n) => ({ ...n, text: passedOn(n.text, n.card.head, why) })));
     logEvent("info", "hierarchy", "job_results_passed_on", { parentId: gone.id, to: to.id, count: results.length });
     this.flushParent(to.id);
@@ -931,7 +984,8 @@ export class AgentHierarchy {
     // Status notes go first, then reports; a job result never, as nothing else tells the parent of it.
     for (const droppable of [isStatusNote, (n: QueuedNote) => !isJobResult(n)]) {
       while (queue.length > MAX_QUEUED_NOTES) {
-        const oldest = queue.findIndex(droppable);
+        // Not what is tried again: it must go out as it was.
+        const oldest = queue.findIndex((n) => droppable(n) && !this.retries.get(parentId)?.batch.includes(n));
         if (oldest < 0) break;
         queue.splice(oldest, 1);
         dropped++;
@@ -957,6 +1011,10 @@ export class AgentHierarchy {
 
   /** Tries every queue again, for parents that were refused until a setting changed. */
   flushQueued(): void {
+    for (const retry of this.retries.values()) {
+      clearTimeout(retry.timer);
+      retry.timer = undefined;
+    }
     for (const id of [...this.outbox.keys()]) this.flushParent(id);
   }
 
@@ -992,7 +1050,15 @@ export class AgentHierarchy {
     }
     const ready = held ? waiting?.filter((n) => n.fromUser) : waiting;
     if (!waiting || !ready?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
-    const queue = this.batchOf(parent, ready);
+    const retry = this.retries.get(parent.id);
+    if (retry?.timer) {
+      // A new turn, or its end, shows that the terminal lives.
+      if (prevStatus === parent.status) return;
+      clearTimeout(retry.timer);
+      retry.timer = undefined;
+    }
+    const again = ready.filter((n) => retry?.batch.includes(n));
+    const queue = again.length > 0 ? again : this.batchOf(parent, ready);
     if (queue.length < waiting.length) this.outbox.set(parent.id, waiting.filter((n) => !queue.includes(n)));
     else this.outbox.delete(parent.id);
     this.flushing.set(parent.id, queue);
@@ -1005,6 +1071,7 @@ export class AgentHierarchy {
     void delivery
       .then(
         () => {
+          this.endRetry(parent.id);
           logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length });
           return true;
         },
@@ -1015,20 +1082,20 @@ export class AgentHierarchy {
             this.passOn(parent, queue, "agent exited");
             return false;
           }
-          // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
+          // Closed while they were in flight, so `passOnClosing` did not see them.
+          if (!this.byId(receiver)) {
+            this.passOn(parent, queue, "removed");
+            return false;
+          }
+          // Ahead of anything queued meanwhile.
           this.enqueue(receiver, queue, true);
-          if (err instanceof ChatBusyError) return false;
-          logEvent("error", "hierarchy", "queued_notes_failed", {
-            parentId: parent.id,
-            count: queue.length,
-            error: errorMessage(err),
-          });
+          if (receiver === parent.id) this.retryLater(parent.id, queue, err);
           return false;
         }
       )
       .then((sent) => {
         const receiver = this.endDelivery(parent.id);
-        // As after a single note. Not after a failure: the same batch would fail again at once.
+        // As after a single note. After a failure `retryLater` sends it.
         if (sent || receiver !== parent.id) this.flushParent(receiver);
       });
   }
@@ -1036,6 +1103,8 @@ export class AgentHierarchy {
   /** The session exists now, so the next poll that misses it is an exit rather than a first observation. */
   markSessionStarted(id: string): void {
     this.liveness.set(id, true);
+    // What failed in the one before it says nothing about this one.
+    this.endRetry(id);
   }
 
   /** The last look at tmux did not find its session. That look also finds nothing when tmux does not answer, so confirm it. */
@@ -1177,7 +1246,7 @@ export class AgentHierarchy {
             logEvent("info", "hierarchy", "child_removed_with_parent", { workspaceId: ws.id, rootId: root.id });
           }
           // The caller may have left it open.
-          if (!this.byId(ws.id)) this.noteExited(ws, KILLED, told || (by !== undefined && by === ws.parentId));
+          if (!this.byId(ws.id)) this.noteExited(ws, "killed", told || (by !== undefined && by === ws.parentId));
         } catch (err) {
           failures.push(`${ws.name}: ${errorMessage(err)}`);
           logEvent("error", "hierarchy", "cascade_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });
@@ -1209,6 +1278,7 @@ export class AgentHierarchy {
     this.lastNotified.delete(id);
     this.liveness.delete(id);
     this.unready.delete(id);
+    this.endRetry(id);
     this.heldAfterInterrupt.delete(id);
     // Not one in flight: that delivery still has to find out who took over.
     if (!this.flushing.has(id)) this.takenOver.delete(id);

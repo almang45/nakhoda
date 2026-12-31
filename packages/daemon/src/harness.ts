@@ -69,9 +69,9 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
-import { TmuxBackend, type TmuxSessionInfo, tmuxQuote } from "./runtime/tmux.js";
+import { TmuxBackend, TmuxDeliveryUnknownError, type TmuxSessionInfo, tmuxQuote } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, promptIsArgument, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
@@ -93,7 +93,7 @@ import { EngineSpaceError, engineLimit, realDir } from "./engineSpaces.js";
 import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
-import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
+import { promptRecorded, readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
 import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
@@ -360,6 +360,16 @@ const POINTER_BYTES = 1024;
 const quotedBytes = (text: string): number => Buffer.byteLength(tmuxQuote(text));
 const fitsTerminal = (text: string): boolean => quotedBytes(text) <= MAX_TMUX_TEXT_BYTES - POINTER_BYTES;
 
+/** Linux takes 128 KiB per argument; the agent context in front of the notes (`MAX_CONTEXT_BYTES`) needs up to 48 of them. */
+const MAX_ARGUMENT_NOTES_BYTES = 64 * 1024;
+function fitsMessage(to: Workspace, text: string): boolean {
+  if (to.backend === "tmux") return fitsTerminal(text);
+  return !promptIsArgument(to.engine) || Buffer.byteLength(text) <= MAX_ARGUMENT_NOTES_BYTES;
+}
+
+/** How long Claude has to record a prompt after its Enter. */
+const PROMPT_RECORD_MS = 5000;
+
 /** A note as it is typed into the terminal of `ws`, whose messages keep all of it. */
 function typedNote(ws: Workspace, text: string): string {
   if (fitsTerminal(text)) return text;
@@ -605,7 +615,7 @@ export class NakhodaHarness {
         const request = this.requests.ownerOf(ws);
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
       },
-      fits: (to, text) => to.backend !== "tmux" || fitsTerminal(text),
+      fits: fitsMessage,
       deliver: async (parentId, text, fromName, notes) => {
         await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
       },
@@ -679,6 +689,8 @@ export class NakhodaHarness {
   private readonly stops = new Map<string, number>();
   /** Receivers whose waiting queue the user was told about. */
   private readonly waitingShown = new Set<string>();
+  /** The last note to a terminal, when its delivery failed. `submitted`: it was typed, and only its Enter is in doubt. */
+  private readonly failedNotes = new Map<string, { text: string; at: number; submitted: boolean }>();
   private restoredAt = 0;
   private mapMcp: MapMcp | null = null;
   private mapLib: Promise<MapLib | null> | null = null;
@@ -2608,26 +2620,32 @@ export class NakhodaHarness {
       const unaccepted = this.hierarchy.noteAccepted(ws, sender);
       // Only undo our own mark: a hook or screen rule that moved the status during the paste wins.
       // A direct restore, because a transition back into "done" would toast and bump unread.
-      const restore = () => {
+      const restore = (keep = false) => {
         unsent();
         unaccepted();
         if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
-        // A note is sent again, and each try would leave a copy.
-        const at = opts?.notes ? ws.messages.indexOf(userMsg) : -1;
+        // A note is sent again, and each try would leave a copy. Kept when this one arrived or nothing follows it.
+        const at = opts?.notes && !keep ? ws.messages.indexOf(userMsg) : -1;
         if (at >= 0) ws.messages.splice(at, 1);
         this.store.scheduleSave();
         this.emit({ type: "workspace_updated", workspace: ws });
       };
-      const typed = opts?.notes ? typedNote(ws, formatted) : formatted;
       let sent: boolean;
       try {
-        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${typed}` : typed, answersDialog);
+        // The turn that an earlier try started may be over, so this one starts none.
+        if (opts?.notes && (await this.noteArrivedLate(ws, typedNote(ws, formatted)))) {
+          restore(true);
+          return { workspace: ws };
+        }
+        sent = opts?.notes
+          ? await this.typeNote(ws, ws.externalRef, typedNote(ws, formatted), answersDialog)
+          : await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
       } catch (err) {
         restore();
         throw err;
       }
       if (sent === false) {
-        restore();
+        restore(true);
         throw new AgentExitedError(workspaceLabel(ws));
       }
       this.emit({ type: "workspace_updated", workspace: ws });
@@ -2983,6 +3001,7 @@ export class NakhodaHarness {
       if (!end.idle) return;
       if (this.runningJob(ws)) this.hierarchy.endUnproven(ws);
       // Without a proof rather one note too many.
+      else if (turn?.error !== undefined) this.hierarchy.idleTurnEnded(ws.id, "error", turn.error);
       else this.hierarchy.idleTurnEnded(ws.id, turn?.interrupted ? "stopped" : "done");
     } finally {
       if (this.turnEnds.get(ws.id) === end) this.turnEnds.delete(ws.id);
@@ -3094,8 +3113,8 @@ export class NakhodaHarness {
         return;
       } catch (err) {
         logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: id, error: errorMessage(err) });
-        // Any other failure may have come after it got the result, and its parent must not act on it as well.
-        if (!(err instanceof AgentExitedError || (await this.agentGone(receiver)))) return;
+        // One that is still there keeps the result in its queue, and its parent must not act on it as well.
+        if (!(err instanceof AgentExitedError || !this.findWorkspace(id) || (await this.agentGone(receiver)))) return;
         receiver = await this.resultReceiver(this.parentOf(receiver), ws);
       }
     }
@@ -3252,6 +3271,7 @@ export class NakhodaHarness {
       ws.externalRef = sessionName;
       ws.activity = `tmux · ${launch === "shell" ? "shell" : ws.engine}`;
       ws.updatedAt = Date.now();
+      this.failedNotes.delete(ws.id);
       this.hierarchy.markSessionStarted(ws.id);
       this.store.scheduleSave();
       this.emit({ type: "workspace_updated", workspace: ws });
@@ -3440,6 +3460,7 @@ export class NakhodaHarness {
     });
     this.keptAfterExit.delete(ws.id);
     this.scheduleRuns.workspaceRemoved(ws.id);
+    this.failedNotes.delete(ws.id);
     const session = await this.sessionOf(ws);
     const reopenable = canReopen(ws) && (await this.maySavedSessionExist(ws));
     // Before the state drops them: a daemon killed in between has them in one place or the other.
@@ -4269,6 +4290,48 @@ export class NakhodaHarness {
       if (changed && sent !== false && this.sessionBriefs.get(id) === known) this.sessionBriefs.set(id, changed.brief);
       return sent;
     });
+  }
+
+  /**
+   * Types a note. After a failure its text may still stand at the prompt: the next try, unless `noteArrivedLate`, presses
+   * Enter alone first, and types it again only when the transcript does not show it then.
+   */
+  private async typeNote(ws: Workspace, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
+    const mark = ws.statusSource;
+    const stops = this.stops.get(ws.id);
+    const failed = this.failedNotes.get(ws.id);
+    const arrived = (since: number): Promise<boolean> => promptRecorded(ws.transcriptPath, text, since);
+    if (failed?.text === text && (ws.transcriptPath || failed.submitted)) {
+      if ((await this.tmux.sendText(sessionName, "", true)) === false) return this.noteTyped(ws, false);
+      // Without a transcript nothing tells more. After a Stop see `dropEnter`.
+      if (!ws.transcriptPath || this.stops.get(ws.id) !== stops) return this.noteTyped(ws);
+      for (const end = Date.now() + PROMPT_RECORD_MS; Date.now() < end; ) {
+        if (await arrived(failed.at)) return this.noteTyped(ws);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      // Something else started a turn there, or the daemon stops: kept for later.
+      if (this.stopped || ws.statusSource !== mark || this.stops.get(ws.id) !== stops) throw new ChatBusyError(ws.id);
+    }
+    const at = failed?.text === text ? failed.at : Date.now();
+    try {
+      return this.noteTyped(ws, await this.sendToSession(ws.id, sessionName, text, answersDialog));
+    } catch (err) {
+      if (await arrived(at)) return this.noteTyped(ws);
+      this.failedNotes.set(ws.id, { text, at, submitted: err instanceof TmuxDeliveryUnknownError });
+      throw err;
+    }
+  }
+
+  /** The last try to send `text` failed, but Claude has it. */
+  private async noteArrivedLate(ws: Workspace, text: string): Promise<boolean> {
+    const failed = this.failedNotes.get(ws.id);
+    if (failed?.text !== text || !(await promptRecorded(ws.transcriptPath, text, failed.at))) return false;
+    return this.noteTyped(ws);
+  }
+
+  private noteTyped(ws: Workspace, sent = true): boolean {
+    this.failedNotes.delete(ws.id);
+    return sent;
   }
 
   /** The current repo brief if it differs from `known`, with the context file rewritten to hold it. */
