@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -315,6 +316,36 @@ describe("a harness whose chat lingers for a suggestion", () => {
     await linger(id);
     await harness.sendMessage(id, "again", { attended: true, wait: true });
     expect(await log()).toEqual(["prompt hi", "exit", "prompt again"]);
+  });
+
+  it("ends every other agent and saves the state when one signal fails on stop", async () => {
+    const ids = ["ws-0000aaaa", "ws-0000bbbb", "ws-0000cccc", "ws-0000eeee"];
+    vi.stubEnv("SHELL", "/bin/sh");
+    for (const ws of ids) harness.store.getState().workspaces.push(workspace({ id: ws, name: ws, cwd: dir, engine: ws < "ws-0000cccc" ? "shell" : "claude" }));
+    await harness.sendMessage(ids[0], "exec sleep 30");
+    await harness.sendMessage(ids[1], "exec sleep 30");
+    await linger(ids[2]);
+    await linger(ids[3]);
+    const { active, lingering } = harness.chat as unknown as Record<"active" | "lingering", Map<string, { child: ChildProcess }>>;
+    const refused = [active.get(ids[0])!.child, lingering.get(ids[2])!.child];
+    const realKill = process.kill.bind(process);
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (refused.some((child) => pid === -child.pid!)) throw Object.assign(new Error("kill EINVAL"), { code: "EINVAL" });
+      return realKill(pid, signal);
+    });
+    try {
+      harness.findWorkspace(ids[0])!.name = "renamed";
+      harness.stop();
+      await harness.flushAfterStop();
+      await vi.waitFor(() => expect(ids.map((ws) => harness.chat.hasProcess(ws))).toEqual([true, false, true, false]));
+      const saved = JSON.parse(await fs.readFile(path.join(dir, "data", "state.json"), "utf8")) as { workspaces: Workspace[] };
+      expect(saved.workspaces.find((w) => w.id === ids[0])?.name).toBe("renamed");
+      const logged = vi.mocked(process.stderr.write).mock.calls.map(([line]) => String(line)).filter((line) => line.includes("signal_failed"));
+      expect(logged.map((line) => (JSON.parse(line) as { workspaceId: string }).workspaceId)).toEqual([ids[0], ids[2]]);
+    } finally {
+      kill.mockRestore();
+      for (const child of refused) child.kill("SIGKILL");
+    }
   });
 
   it.each([true, false])("starts a job again in a new workspace (fresh: %s)", async (fresh) => {

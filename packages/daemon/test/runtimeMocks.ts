@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
 import { andonState } from "../src/ops/andon.js";
-import type { ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
+import type { ChatRunner, ChatTurnCallbacks } from "../src/runtime/chatRunner.js";
 
 // The real module, not the mock: importing it normally from inside its own vi.mock factory deadlocks.
 const { ChatBusyError } = await vi.importActual<typeof import("../src/runtime/chatRunner.js")>(
@@ -49,6 +49,7 @@ export class MockChatRunner {
 
   isRunning = vi.fn((workspaceId: string): boolean => this.active.has(workspaceId));
   interrupt = vi.fn((workspaceId: string): boolean => this.active.has(workspaceId));
+  afterUndelivered = vi.fn(async (workspaceId: string): ReturnType<ChatRunner["afterUndelivered"]> => (this.isRunning(workspaceId) ? "refused" : "ended"));
   hasProcess = vi.fn((workspaceId: string): boolean => this.isRunning(workspaceId));
   endLingering = vi.fn(async (_workspaceId: string): Promise<void> => undefined);
   killAll = vi.fn((): void => undefined);

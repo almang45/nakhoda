@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as delay } from "node:timers/promises";
 import type { AgentEngine, ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
 import type { ChatImage } from "../chatImages.js";
 import { adapterFor } from "../engines/index.js";
+import { errorMessage, logEvent } from "../log.js";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
@@ -90,6 +92,8 @@ export class ChatBusyError extends Error {
 
 const MAX_STDERR_CHARS = 64 * 1024;
 const MAX_SUGGESTION_CHARS = 500;
+/** How long the exit of a process that could not be signalled may take to arrive before it counts as a refusal. */
+const REFUSAL_SETTLE_MS = 500;
 /** Claude needs up to 3 s to end on SIGTERM. */
 const LINGER_KILL_MS = 5000;
 /** A suggestion takes seconds; a process that stays longer hangs. */
@@ -107,14 +111,15 @@ interface ActiveTurn {
   interrupted: boolean;
 }
 
-function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (child.exitCode !== null || child.signalCode !== null) return;
+/** True when the signal was delivered. False alone is no refusal: the process may have exited (see `afterUndelivered`). */
+function signalTurn(child: ChildProcess, signal: NodeJS.Signals): boolean {
+  if (child.exitCode !== null || child.signalCode !== null) return false;
   // Turns run in their own process group so a signal reaches the whole tree (shell pipelines,
   // tool subprocesses), not just the direct child, which may ignore it while waiting.
   if (child.pid !== undefined) {
     try {
       process.kill(-child.pid, signal);
-      return;
+      return true;
     } catch (err) {
       // ESRCH, or EPERM on macOS while an exited child is not reaped yet: the group is already gone; fall through
       // to the direct child just in case.
@@ -122,7 +127,7 @@ function signalTurn(child: ChildProcess, signal: NodeJS.Signals): void {
       if (code !== "ESRCH" && code !== "EPERM") throw err;
     }
   }
-  child.kill(signal);
+  return child.kill(signal);
 }
 
 /** `claude -p` arguments for one chat turn. */
@@ -188,20 +193,50 @@ export class ChatRunner {
     return turn;
   }
 
-  interrupt(workspaceId: string): boolean {
+  /**
+   * True when a running turn got the signal. One that did not reports its real result when it ends, unless its
+   * workspace is `closing`.
+   */
+  interrupt(workspaceId: string, closing = false): boolean {
     this.stopLingering(workspaceId);
     const turn = this.active.get(workspaceId);
     if (!turn) return false;
+    if (closing) turn.interrupted = true;
+    const delivered = signalTurn(turn.child, "SIGINT");
+    if (delivered) turn.interrupted = true;
+    return delivered;
+  }
+
+  /**
+   * After an `interrupt` that was not delivered: what became of the turn. EPERM also means an exited process that is
+   * not reaped yet, whose end arrives within moments; only a turn that outlasts that time did not stop.
+   * - `ended`: it ended by itself.
+   * - `exited`: its process did, and it counts as interrupted, but one it started holds the output open and runs on.
+   * - `interrupted`: an earlier signal was delivered.
+   * - `refused`: its process runs on.
+   */
+  async afterUndelivered(workspaceId: string): Promise<"ended" | "exited" | "interrupted" | "refused"> {
+    const turn = this.active.get(workspaceId);
+    const until = Date.now() + REFUSAL_SETTLE_MS;
+    while (turn && this.active.get(workspaceId) === turn && Date.now() < until) await delay(20, undefined, { ref: false });
+    if (!turn || this.active.get(workspaceId) !== turn) return "ended";
+    const { child } = turn;
+    if (child.exitCode === null && child.signalCode === null) return turn.interrupted ? "interrupted" : "refused";
+    // No signal to what is left: without its leader the group may be empty, and its id someone else's.
     turn.interrupted = true;
-    signalTurn(turn.child, "SIGINT");
-    return true;
+    return "exited";
   }
 
   /** Terminate every running turn; used on daemon shutdown so agents are not orphaned. */
   killAll(): void {
-    for (const turn of [...this.active.values(), ...this.lingering.values()]) {
+    for (const [workspaceId, turn] of [...this.active, ...this.lingering]) {
       turn.interrupted = true;
-      signalTurn(turn.child, "SIGTERM");
+      try {
+        signalTurn(turn.child, "SIGTERM");
+      } catch (err) {
+        // One failure must not keep the other agents running, nor the daemon from saving its state.
+        logEvent("warn", "chat", "signal_failed", { workspaceId, error: errorMessage(err) });
+      }
     }
   }
 
@@ -496,6 +531,11 @@ export class ChatRunner {
     };
 
     child.on("error", (err) => {
+      // With a pid it did start, and this is a refused signal (sudo): the turn ends with the process, through "close".
+      if (child.pid !== undefined) {
+        logEvent("warn", "chat", "signal_failed", { workspaceId: workspace.id, error: errorMessage(err) });
+        return;
+      }
       abortPrompts();
       release();
       if (settled) return;

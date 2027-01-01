@@ -656,6 +656,28 @@ describe("agent hierarchy", () => {
       turn.cb.onUpdateWorkspace({ status: "done", activity: "Ready" });
       await vi.waitFor(() => expect(chat().turns.at(-1)?.prompt).toBe("[from a] half way\n[from a] more"));
     });
+
+    it.each([
+      ["sends them when the turn ends after a refused Stop", false],
+      ["still holds them after a refused Stop that followed a delivered one", true],
+    ])("%s", async (_name, stoppedBefore) => {
+      const parent = await harness.createWorkspace({ engine: "claude", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      await harness.sendMessage(parent.id, "plan");
+      await expect(harness.hierarchy.report(a.id, "half way")).resolves.toMatchObject({ queued: true });
+      if (stoppedBefore) await harness.interruptWorkspace(parent.id);
+      chat().interrupt.mockReturnValueOnce(false);
+      expect(await harness.interruptWorkspace(parent.id)).toMatchObject({ stopped: false });
+      expect(chat().turns).toHaveLength(1);
+
+      const turn = chat().turns[0];
+      turn.cb.onComplete("ok");
+      turn.cb.onUpdateWorkspace({ status: "done", activity: "Ready" });
+      if (stoppedBefore) {
+        await expect(harness.hierarchy.report(a.id, "more")).resolves.toMatchObject({ queued: true });
+        expect(chat().turns).toHaveLength(1);
+      } else await vi.waitFor(() => expect(chat().turns.at(-1)?.prompt).toBe("[from a] half way"));
+    });
   });
 
   describe("wait --children", () => {

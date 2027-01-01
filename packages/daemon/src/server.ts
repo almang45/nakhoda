@@ -537,8 +537,7 @@ export async function startServer(options: {
           return;
         }
         if (action === "interrupt" && req.method === "POST") {
-          await harness.interruptWorkspace(id);
-          sendJson(res, 200, { ok: true });
+          sendJson(res, 200, { ok: true, ...(await harness.interruptWorkspace(id)) });
           return;
         }
         if (action === "open-path" && req.method === "POST") {
@@ -1395,8 +1394,7 @@ async function handleSocketCommand(
         lastN: typeof args.n === "number" ? args.n : 5,
       });
     case "interrupt":
-      await harness.interruptWorkspace(String(args.target || ""));
-      return { ok: true };
+      return { ok: true, ...(await harness.interruptWorkspace(String(args.target || ""))) };
     case "kill": {
       const target = String(args.target || "");
       harness.assertCloseConfirmed(target, parseOptionalBool(args.force, "force"));
