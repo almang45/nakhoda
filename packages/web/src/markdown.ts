@@ -2,6 +2,7 @@ import { marked, type Token } from "marked";
 import createDOMPurify from "dompurify";
 import { addCopyButtons } from "./codeBlocks";
 import { lexWithTabs } from "./codeTabs";
+import { openableUrl } from "./terminalLinks";
 
 // Own instance: hooks are per instance, so nothing else that sanitizes can add to or lose these.
 const purifier = createDOMPurify(window);
@@ -11,9 +12,16 @@ purifier.addHook("uponSanitizeElement", (node, data) => {
   if (data.tagName === "input") data.allowedTags.input = (node as Element).getAttribute("type") === "checkbox";
 });
 
+/** A link's tooltip is its real target: agent text can name another one. */
+const showTarget = (link: Element, href: string): void => link.setAttribute("title", openableUrl(href) ?? href);
+
 // Runs last for each element, on attributes that already passed the allowlist.
 purifier.addHook("afterSanitizeAttributes", (node) => {
   if (node.nodeName === "INPUT") node.setAttribute("disabled", "");
+  const href = node.nodeName === "A" ? node.getAttribute("href") : null;
+  if (href !== null) showTarget(node, href);
+  // A title inside a link would cover the link's own.
+  else if (node.closest("a[href]")) node.removeAttribute("title");
   if (node.nodeName !== "IMG") return;
   const src = node.getAttribute("src") ?? "";
   if (/^data:/i.test(src)) return;
@@ -26,6 +34,7 @@ purifier.addHook("afterSanitizeAttributes", (node) => {
   const link = node.ownerDocument.createElement("a");
   link.href = src;
   link.textContent = label;
+  showTarget(link, src);
   node.replaceWith(link);
 });
 

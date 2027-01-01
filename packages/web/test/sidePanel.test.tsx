@@ -122,6 +122,15 @@ describe("ChatPane side panel", () => {
     expect(screen.queryByLabelText("Side panel")).toBeNull();
   });
 
+  it("keeps a Slack link in the panel in a web tab, with the new-tab link", () => {
+    const messages = [{ id: "m1", role: "assistant", content: "[thread](https://acme.slack.com/archives/C1)" }];
+    render(<ChatPane workspace={{ ...workspace, messages } as unknown as Workspace} />);
+    fireEvent.click(screen.getByText("thread"));
+    expect(screen.getByTitle("Browser").getAttribute("src")).toBe("https://acme.slack.com/archives/C1");
+    expect(screen.getByLabelText("Open in a new tab").getAttribute("href")).toBe("https://acme.slack.com/archives/C1");
+    expect(screen.queryByLabelText("Open in browser")).toBeNull();
+  });
+
   it("collapses very long files until they are opened", async () => {
     const body = Array.from({ length: 450 }, (_, i) => `+line ${i}`).join("\n");
     vi.mocked(api.getPullRequest).mockResolvedValueOnce({ ...pr, truncated: false, diff: `diff --git a/big.ts b/big.ts\n--- a/big.ts\n+++ b/big.ts\n@@ -0,0 +1,450 @@\n${body}\n` });

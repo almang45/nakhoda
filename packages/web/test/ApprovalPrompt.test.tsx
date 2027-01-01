@@ -30,6 +30,7 @@ const base: PendingApproval = { id: "ap1", toolName: "AskUserQuestion", inputSum
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   decideApproval.mockClear();
 });
 
@@ -168,5 +169,18 @@ describe("ApprovalPrompt", () => {
       ["https://example.com/c.png", "_blank", "noopener,noreferrer"],
     ]);
     expect(fireEvent.click(screen.getByText("docs"), { metaKey: true })).toBe(true);
+  });
+
+  it("logs a plan link that failed to open without its full address", async () => {
+    const url = "https://example.com/docs?sig=secret";
+    vi.spyOn(window, "open").mockImplementation(() => {
+      throw new Error(`cannot open "${url}"`);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    render(<ApprovalPrompt workspaceId="w1" approval={{ ...base, toolName: "ExitPlanMode", kind: "plan", plan: `[docs](${url})` }} />);
+    fireEvent.click(screen.getByText("docs"));
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(JSON.parse(String(warn.mock.calls[0][0]))).toMatchObject({ component: "approval", origin: "https://example.com" });
+    expect(String(warn.mock.calls[0][0])).not.toContain("secret");
   });
 });

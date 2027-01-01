@@ -2,10 +2,10 @@ import { useEffect, type RefObject } from "react";
 import { isDesktop, isPlainClick } from "./updater";
 
 /**
- * Links in agent text must never navigate the app itself away: `open` gets their address instead.
+ * Links in agent text must never navigate the app itself away: `open` gets their address and the click instead.
  * Delegated natively: the links live in sanitized HTML, not in React elements.
  */
-export function useAgentLinks(container: RefObject<HTMLElement | null>, open: (href: string) => void): void {
+export function useAgentLinks(container: RefObject<HTMLElement | null>, open: (href: string, event: MouseEvent) => void): void {
   useEffect(() => {
     const el = container.current;
     if (!el) return;
@@ -16,7 +16,7 @@ export function useAgentLinks(container: RefObject<HTMLElement | null>, open: (h
       const href = link.getAttribute("href") ?? "";
       if (href.startsWith("#")) return;
       e.preventDefault();
-      open(href);
+      open(href, e);
     };
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);

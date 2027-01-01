@@ -6,7 +6,7 @@ import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
 import { useEscape } from "../escape";
 import { renderMarkdown } from "../markdown";
-import { openExternal } from "../terminalLinks";
+import { openFromClick } from "../terminalLinks";
 import { swallowHeldEnter } from "./CommandPalette";
 
 type Extras = Omit<ApprovalDecisionBody, "decision">;
@@ -170,11 +170,7 @@ function PlanText({ plan, full = false, maxHeight }: Readonly<{ plan: string; fu
     if (full) box.current?.focus();
   }, [full]);
   // Outside the app, so typed feedback stays.
-  useAgentLinks(box, (href) => {
-    openExternal(href).catch((err: unknown) =>
-      console.warn(JSON.stringify({ component: "approval", event: "open_link_failed", error: String(err) }))
-    );
-  });
+  useAgentLinks(box, (href) => openFromClick(href, "approval"));
 
   return (
     <div className="relative flex min-h-0 flex-col">

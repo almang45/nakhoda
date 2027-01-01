@@ -7,6 +7,7 @@ import { ChevronDown, ExternalLink, FileDiff as FileDiffIcon, Globe, GitPullRequ
 import { api } from "../api";
 import { splitFileDiffs, type FileSection } from "../diffView";
 import { useEscape } from "../escape";
+import { openFromClick } from "../terminalLinks";
 import { isDesktop } from "../updater";
 import { DiffLines } from "./ChangesPanel";
 
@@ -216,7 +217,11 @@ export function SidePanel({ view, onChange, onClose }: Props) {
             {view.kind === "pr" ? "Page" : "Diff"}
           </button>
         )}
-        {!desktop && (
+        {desktop ? (
+          <button onClick={() => openFromClick(view.url, "side_panel")} title="Open in browser" aria-label="Open in browser" className="rounded p-1 text-slate-300 hover:bg-slate-700">
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        ) : (
           <a href={view.url} target="_blank" rel="noopener noreferrer" title="Open in a new tab" aria-label="Open in a new tab" className="rounded p-1 text-slate-300 hover:bg-slate-700">
             <ExternalLink className="h-3.5 w-3.5" />
           </a>

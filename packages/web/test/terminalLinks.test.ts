@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { canOpenLocally, findPathLinks, linkTargetTooltip, openableUrl, openExternal, terminalLinkActivator } from "../src/terminalLinks";
+import { canOpenLocally, findPathLinks, isSlackLink, linkTargetTooltip, openableUrl, openExternal, terminalLinkActivator } from "../src/terminalLinks";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -60,15 +60,48 @@ describe("terminal links", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("keeps the address out of the log when its host reads as a replacement pattern", async () => {
+    asDesktop();
+    const url = "http://a$&b.example/obj?sig=secret";
+    invoke.mockRejectedValue(`Launcher "/usr/bin/open" "${url}" failed`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    terminalLinkActivator(true)(click({ metaKey: true }), url);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(String(warn.mock.calls[0][0])).not.toContain("secret");
+  });
+
   it("logs only the origin when opening fails, never the token-bearing query", async () => {
     asDesktop();
-    invoke.mockRejectedValue(new Error("scope denied"));
+    invoke.mockRejectedValue(`Launcher "/usr/bin/open" "https://bucket.example/obj?X-Amz-Signature=secret" failed with ExitStatus(256)`);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     terminalLinkActivator(true)(click({ metaKey: true }), "https://bucket.example/obj?X-Amz-Signature=secret");
     await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
     const logged = String(warn.mock.calls[0][0]);
     expect(JSON.parse(logged)).toMatchObject({ event: "open_link_failed", origin: "https://bucket.example" });
     expect(logged).not.toContain("secret");
+  });
+});
+
+describe("isSlackLink", () => {
+  it("matches https slack.com and its subdomains by parsed host", () => {
+    for (const url of ["https://slack.com/x", "https://acme.slack.com/archives/C1/p1", "HTTPS://Acme.Slack.com/"]) {
+      expect(isSlackLink(url), url).toBe(true);
+    }
+  });
+
+  it("refuses look-alike hosts, http, other schemes and invalid addresses", () => {
+    for (const url of [
+      "https://slack.com.example.org/",
+      "https://notslack.com/",
+      "https://slack.com@example.org/",
+      "https://example.org/?u=https://acme.slack.com/",
+      "http://acme.slack.com/",
+      "slack://channel?id=C1",
+      "https://",
+      "acme.slack.com/archives",
+    ]) {
+      expect(isSlackLink(url), url).toBe(false);
+    }
   });
 });
 
