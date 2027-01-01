@@ -587,10 +587,10 @@ describe("server error mapping", () => {
       expect(again.status).toBe(404);
     });
 
-    it.each([true, false])("says whether an interrupt stopped the workspace (%s)", async (stopped) => {
-      vi.spyOn(server.harness, "interruptWorkspace").mockResolvedValue(stopped);
+    it.each([{ stopped: true }, { stopped: false, reason: "still runs" }])("says what an interrupt did: %o", async (result) => {
+      vi.spyOn(server.harness, "interruptWorkspace").mockResolvedValue(result);
       const res = await api("/api/workspaces/ws-1/interrupt", { method: "POST" });
-      expect(await res.json()).toEqual({ ok: true, stopped });
+      expect(await res.json()).toEqual({ ok: true, ...result });
     });
 
     it("answers a chat question with answers and sets a chat permission mode", async () => {

@@ -844,11 +844,12 @@ describe("NakhodaHarness", () => {
       vi.mocked(harness.chat.interrupt).mockReturnValue(false);
       events.length = 0;
 
-      expect(await harness.interruptWorkspace(ws.id)).toBe(false);
-      expect(await harness.interruptWorkspace(ws.id)).toBe(false);
+      const refused = { stopped: false, reason: "Stop refused, still running" };
+      expect(await harness.interruptWorkspace(ws.id)).toEqual(refused);
+      expect(await harness.interruptWorkspace(ws.id)).toEqual(refused);
       expect(ws).toMatchObject({ status: "working", activity: "Stop refused, still running" });
       expect(job.status).toBe("in_progress");
-      expect(eventsOf("toast").map((e) => e.toast)).toEqual([expect.objectContaining({ level: "warning", workspaceId: ws.id, title: expect.stringMatching(/could not be stopped$/) })]);
+      expect(eventsOf("toast").map((e) => e.toast)).toEqual([expect.objectContaining({ level: "warning", workspaceId: ws.id, title: expect.stringMatching(/is still busy$/) })]);
       await expect(harness.sendMessage(ws.id, "next")).rejects.toBeInstanceOf(ChatBusyError);
 
       cb.onComplete("built");
@@ -857,20 +858,25 @@ describe("NakhodaHarness", () => {
 
     it("counts a command that exited and left a process behind as interrupted", async () => {
       const { job, ws } = await runningJob();
-      vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
-      vi.mocked(harness.chat.afterUndelivered).mockResolvedValueOnce("exited");
-      expect(await harness.interruptWorkspace(ws.id)).toBe(true);
-      expect(ws).toMatchObject({ status: "idle", activity: "Interrupted" });
+      vi.mocked(harness.chat.interrupt).mockReturnValue(false);
+      vi.mocked(harness.chat.afterUndelivered).mockResolvedValue("exited");
+      events.length = 0;
+      const reason = "Command ended, but a process it started still runs";
+      expect(await harness.interruptWorkspace(ws.id)).toEqual({ stopped: false, reason });
+      expect(await harness.interruptWorkspace(ws.id)).toEqual({ stopped: false, reason });
+      expect(ws).toMatchObject({ status: "idle", activity: reason });
+      const told = eventsOf("toast").map((e) => e.toast).filter((t) => t.title.endsWith("is still busy"));
+      expect(told).toEqual([expect.objectContaining({ level: "warning", body: `${reason}. The chat is busy until it ends.` })]);
       expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
     });
 
     it("keeps an interrupted chat interrupted when a second Stop is refused", async () => {
       const { ws } = await runningJob();
-      expect(await harness.interruptWorkspace(ws.id)).toBe(true);
+      expect(await harness.interruptWorkspace(ws.id)).toEqual({ stopped: true });
       vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
       vi.mocked(harness.chat.afterUndelivered).mockResolvedValueOnce("interrupted");
       events.length = 0;
-      expect(await harness.interruptWorkspace(ws.id)).toBe(false);
+      expect(await harness.interruptWorkspace(ws.id)).toEqual({ stopped: false, reason: "Stop refused, still running" });
       expect(ws).toMatchObject({ status: "idle", activity: "Interrupted" });
       expect(eventsOf("toast")).toEqual([]);
     });
@@ -895,7 +901,7 @@ describe("NakhodaHarness", () => {
         return "ended";
       });
       events.length = 0;
-      expect(await harness.interruptWorkspace(ws.id)).toBe(true);
+      expect(await harness.interruptWorkspace(ws.id)).toEqual({ stopped: true });
       expect(ws).toMatchObject({ status: "done", activity: "Ready" });
       expect(eventsOf("toast").map((e) => e.toast.title)).toEqual([expect.stringMatching(/finished$/)]);
     });

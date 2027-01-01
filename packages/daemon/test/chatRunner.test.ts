@@ -240,7 +240,7 @@ describe("ChatRunner turns ended by a signal", () => {
       const outcome = runner.afterUndelivered("ws-0000dddd");
       await fs.writeFile(path.join(dir, "go"), "");
       expect(await outcome).toBe("ended");
-      // Only the interrupt's own: the group id of a closed turn may belong to someone else.
+      // Only the interrupt's own: the group id of an exited process may belong to someone else.
       expect(vi.mocked(process.kill)).toHaveBeenCalledTimes(1);
     } finally {
       allow();
@@ -248,25 +248,39 @@ describe("ChatRunner turns ended by a signal", () => {
     expect(await ended).toBe("complete");
   });
 
-  it("ends what an exited command left behind, and only then counts as interrupted", async () => {
-    const pidFile = path.join(dir, "pid");
-    const { ended } = await run(`sleep 30 & echo $! > ${pidFile}; echo started`);
+  it("falls back to the process itself when its group is gone", async () => {
+    const { ended } = await run("exec sleep 30");
+    vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
+    });
+    expect(runner.interrupt("ws-0000dddd")).toBe(true);
+    expect(await ended).toBe("interrupted");
+  });
+
+  // Detached: in a session and group of its own.
+  const leave = (detached: boolean) =>
+    `"${process.execPath}" -e 'const c = require("node:child_process").spawn("sleep", ["30"], { detached: ${detached}, stdio: "inherit" }); require("node:fs").writeFileSync("${path.join(dir, "agent.pid")}", String(c.pid)); c.unref();'`;
+
+  it.each([
+    ["stays in its group", false],
+    ["left its group", true],
+  ])("counts an exited command as interrupted, and signals nothing, when what it started %s", async (_where, detached) => {
+    const { ended } = await run(leave(detached));
     const { child } = (runner as unknown as { active: Map<string, { child: ChildProcess }> }).active.get("ws-0000dddd")!;
-    await vi.waitFor(() => expect(child.exitCode).toBe(0));
-    const pid = Number(await fs.readFile(pidFile, "utf8"));
-    expect(runner.isRunning("ws-0000dddd")).toBe(true);
+    await vi.waitFor(() => expect(child.exitCode).toBe(0), { timeout: 4000 });
+    const pid = Number(await fs.readFile(path.join(dir, "agent.pid"), "utf8"));
+    const kill = vi.spyOn(process, "kill");
     try {
       expect(runner.interrupt("ws-0000dddd")).toBe(false);
       expect(await runner.afterUndelivered("ws-0000dddd")).toBe("exited");
-      expect(await ended).toBe("interrupted");
-      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/));
+      runner.interrupt("ws-0000dddd", true);
+      runner.killAll();
+      expect(kill).not.toHaveBeenCalled();
+      expect(runner.isRunning("ws-0000dddd")).toBe(true);
     } finally {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Ended, as it should be.
-      }
+      process.kill(pid, "SIGKILL");
     }
+    expect(await ended).toBe("interrupted");
   });
 
   it.each([

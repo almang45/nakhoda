@@ -184,6 +184,13 @@ const TRANSCRIPT_SNAPSHOT_MS = 120_000;
 // A closed workspace's Claude gets this long to stop before its session counts as open elsewhere.
 const CLOSE_SETTLE_MS = 10_000;
 const STOP_REFUSED = "Stop refused, still running";
+const LEFT_RUNNING = "Command ended, but a process it started still runs";
+
+/** `reason` says what still runs and keeps the chat busy when not everything stopped. */
+export interface InterruptResult {
+  stopped: boolean;
+  reason?: string;
+}
 
 function tmuxSessionNameFor(workspaceId: string): string {
   return `jd-${workspaceId.slice(-6)}`;
@@ -3100,12 +3107,11 @@ export class NakhodaHarness {
     return ws;
   }
 
-  /** False when its process runs on. */
-  async interruptWorkspace(idOrName: string): Promise<boolean> {
+  async interruptWorkspace(idOrName: string): Promise<InterruptResult> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Before interrupting: the interrupt's own status events must not flush queued child notes.
-    this.hierarchy.holdNotesAfterInterrupt(ws.id);
+    const held = this.hierarchy.holdNotesAfterInterrupt(ws.id);
     let chatStopped = false;
     if (ws.backend === "tmux" && ws.externalRef) {
       await this.tmux.interrupt(ws.externalRef);
@@ -3114,11 +3120,14 @@ export class NakhodaHarness {
       if (!chatStopped && this.chat.isRunning(ws.id)) {
         const outcome = await this.chat.afterUndelivered(ws.id);
         // The turn reported its own result.
-        if (outcome === "ended") return true;
-        chatStopped = outcome === "exited";
-        if (this.stopped || this.findWorkspace(ws.id) !== ws) return chatStopped;
-        if (outcome === "refused") this.stopRefused(ws);
-        if (!chatStopped) return false;
+        if (outcome === "ended") return { stopped: true };
+        const reason = outcome === "exited" ? LEFT_RUNNING : STOP_REFUSED;
+        if (!this.stopped && this.findWorkspace(ws.id) === ws) {
+          if (outcome !== "interrupted") this.stillRuns(ws, reason);
+          if (outcome === "exited") this.failJob(ws, INTERRUPTED);
+          if (outcome === "refused" && held) this.hierarchy.releaseNotes(ws.id);
+        }
+        return { stopped: false, reason };
       }
     }
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
@@ -3128,16 +3137,16 @@ export class NakhodaHarness {
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
-    return true;
+    return { stopped: true };
   }
 
-  /** Tells the user, once per turn, that its process runs on (a `sudo` command). */
-  private stopRefused(ws: Workspace): void {
-    const told = ws.activity === STOP_REFUSED;
-    this.agentStatus.runtimeTransition(ws, { status: "working", activity: STOP_REFUSED }, "stop refused");
+  /** Tells the user, once per turn, what still runs after a Stop. */
+  private stillRuns(ws: Workspace, reason: string): void {
+    const told = ws.activity === reason;
+    this.agentStatus.runtimeTransition(ws, { status: reason === STOP_REFUSED ? "working" : "idle", activity: reason }, "stop not complete");
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
-    if (!told) this.notify(`${workspaceLabel(ws)} could not be stopped`, "Its process refused the signal and still runs; the chat is busy until it ends.", "warning", ws.id);
+    if (!told) this.notify(`${workspaceLabel(ws)} is still busy`, `${reason}. The chat is busy until it ends.`, "warning", ws.id);
   }
 
   /**
@@ -4069,7 +4078,7 @@ export class NakhodaHarness {
       throw new ValidationError(`${ws.name} is working; interrupt it first or pass force to roll back anyway`);
     }
     // An agent writing files mid-restore would interleave with checkout-index.
-    if (busy && !(await this.interruptWorkspace(ws.id))) {
+    if (busy && (await this.interruptWorkspace(ws.id)).reason === STOP_REFUSED) {
       throw new ValidationError(`${ws.name} could not be stopped and is still running; nothing was rolled back`);
     }
     const result = await restoreCheckpoint(ws.cwd, ws.id, checkpointId);

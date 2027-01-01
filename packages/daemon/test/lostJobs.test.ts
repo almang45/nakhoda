@@ -350,7 +350,7 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
 
   it("does not count a job the user interrupts while the poll finds its session gone", async () => {
     const { job, ws } = await start();
-    let interrupt: Promise<boolean> | undefined;
+    let interrupt: Promise<unknown> | undefined;
     vi.mocked(harness.tmux.sessionGone).mockImplementation(async () => {
       interrupt ??= harness.interruptWorkspace(ws.id);
       while (ws.activity !== "Interrupted") await Promise.resolve();

@@ -16,7 +16,7 @@ afterEach(() => {
 it.each([
   ["stopped", { ok: true, stopped: true }, false],
   ["answered by an older daemon", { ok: true }, false],
-  ["refused", { ok: true, stopped: false }, true],
+  ["refused", { ok: true, stopped: false, reason: "Stop refused, still running" }, true],
 ])("says what became of an interrupt that was %s", async (_name, value, refused) => {
   reply.value = value;
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -25,7 +25,7 @@ it.each([
   process.argv = ["node", "nakhoda", "interrupt", "kid"];
   await import("../src/index.js");
   await vi.waitFor(() => expect(log.mock.calls.length + error.mock.calls.length).toBeGreaterThan(0));
-  expect(error.mock.calls).toEqual(refused ? [["kid could not be stopped and is still running"]] : []);
+  expect(error.mock.calls).toEqual(refused ? [["kid: Stop refused, still running"]] : []);
   expect(exit.mock.calls).toEqual(refused ? [[1]] : []);
   if (!refused) expect(log).toHaveBeenCalledWith("Interrupted kid");
 });

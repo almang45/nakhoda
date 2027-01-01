@@ -344,10 +344,10 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "interrupt") {
-    const { stopped } = (await callSocket("interrupt", { target: argv[1] })) as { stopped?: boolean };
+    const { stopped, reason } = (await callSocket("interrupt", { target: argv[1] })) as { stopped?: boolean; reason?: string };
     // An older daemon does not say.
     if (stopped === false) {
-      console.error(`${argv[1]} could not be stopped and is still running`);
+      console.error(`${argv[1]}: ${reason}`);
       process.exit(1);
     }
     console.log(`Interrupted ${argv[1]}`);

@@ -762,11 +762,18 @@ export class AgentHierarchy {
   /**
    * Called before the user (or an agent) interrupts a workspace. Rule: notes for it are held until a
    * new turn starts by other means (status enters "working"); they then go out when that turn ends.
+   * True when this call set the hold.
    */
-  holdNotesAfterInterrupt(parentId: string): void {
-    if (this.heldAfterInterrupt.has(parentId)) return;
+  holdNotesAfterInterrupt(parentId: string): boolean {
+    if (this.heldAfterInterrupt.has(parentId)) return false;
     this.heldAfterInterrupt.add(parentId);
     logEvent("debug", "hierarchy", "parent_notes_held", { parentId, reason: "interrupted" });
+    return true;
+  }
+
+  /** The interrupt that `holdNotesAfterInterrupt` was called for failed: the turn goes on. */
+  releaseNotes(parentId: string): void {
+    if (this.heldAfterInterrupt.delete(parentId)) this.flushParent(parentId);
   }
 
   /** Tries every queue again, for parents that were refused until a setting changed. */

@@ -192,7 +192,7 @@ export class ChatRunner {
    * After an `interrupt` that was not delivered: what became of the turn. EPERM also means an exited process that is
    * not reaped yet, whose end arrives within moments; only a turn that outlasts that time did not stop.
    * - `ended`: it ended by itself.
-   * - `exited`: its process did, but one it started holds the output open. That one is told to end, as an interrupt.
+   * - `exited`: its process did, and it counts as interrupted, but one it started holds the output open and runs on.
    * - `interrupted`: an earlier signal was delivered.
    * - `refused`: its process runs on.
    */
@@ -200,17 +200,11 @@ export class ChatRunner {
     const turn = this.active.get(workspaceId);
     const until = Date.now() + REFUSAL_SETTLE_MS;
     while (turn && this.active.get(workspaceId) === turn && Date.now() < until) await delay(20, undefined, { ref: false });
-    // Once the turn has closed, its group id may belong to someone else.
     if (!turn || this.active.get(workspaceId) !== turn) return "ended";
     const { child } = turn;
-    if (child.pid === undefined || (child.exitCode === null && child.signalCode === null)) return turn.interrupted ? "interrupted" : "refused";
+    if (child.exitCode === null && child.signalCode === null) return turn.interrupted ? "interrupted" : "refused";
+    // No signal to what is left: without its leader the group may be empty, and its id someone else's.
     turn.interrupted = true;
-    try {
-      // Not SIGINT: background jobs of sh ignore it.
-      process.kill(-child.pid, "SIGTERM");
-    } catch (err) {
-      logEvent("warn", "chat", "signal_failed", { workspaceId, error: errorMessage(err) });
-    }
     return "exited";
   }
 
