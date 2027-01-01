@@ -657,6 +657,8 @@ Claude reports the running total of a session, so Nakhoda keeps the last total p
 - A total lower than the last one is a new start, or an older total that Claude restored after its process was killed: the
   turn costs the new total or that estimate, whichever is lower, or is `unknown` when the model has no price. A restored
   older total that is still higher than the last one cannot be told apart, so that turn is counted too low.
+- `/clear` starts a new session, whose first turn counts in full.
+- A turn that has to be estimated but failed before any model answered is `unknown`: its real cost is not known.
 - What a turn without a result or a suggestion cost is counted with the session's next turn, and in that turn's job round.
 - Totals of the 500 last used sessions are kept in `state.json`.
 - Needs Claude Code 2.1.277 or newer. Older versions start each resumed turn at 0, so a turn that costs more than the one

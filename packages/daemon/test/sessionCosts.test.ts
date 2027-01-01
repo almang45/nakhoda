@@ -74,6 +74,22 @@ describe("TurnCosts", () => {
     expect(costs).toEqual([{ sessionId: S, totalUsd: 1 }, { sessionId: "other", totalUsd: 1.25 }]);
   });
 
+  it("starts at 0 on the new id of a /clear, also for a later result of the same process", () => {
+    const costs = [{ sessionId: S, totalUsd: 2 }];
+    const turn = new TurnCosts(costs, S);
+    expect(["cleared", "cleared"].map((s, i) => turn.turnCost([0, 0.5][i], s, noEstimate))).toEqual([0, 0.5]);
+    expect(costs).toEqual([{ sessionId: S, totalUsd: 2 }, { sessionId: "cleared", totalUsd: 0.5 }]);
+  });
+
+  it.each([[undefined], [S]])("keeps the total of an id this process already reported when it crashes (resumed: %s)", (resumed) => {
+    const costs = resumed ? [{ sessionId: resumed, totalUsd: 1 }] : [];
+    const turn = new TurnCosts(costs, resumed);
+    turn.sessionSeen("other");
+    turn.turnCost(1.5, "other", noEstimate);
+    expect(turn.turnCost(0, "other", noEstimate)).toBe(0);
+    expect(costs.at(-1)).toEqual({ sessionId: "other", totalUsd: 1.5 });
+  });
+
   it("keeps the last used sessions only, and drops damaged entries on load", () => {
     const costs: SessionCost[] = [];
     for (let i = 0; i < MAX_SESSION_COSTS; i++) new TurnCosts(costs, undefined).turnCost(1, `s${i}`, noEstimate);
@@ -223,6 +239,17 @@ describe("the cost of chat turns", () => {
     const estimate = estimateCostUsd("claude-opus-5-5", { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 2000, cacheWriteTokens: 300 })!;
     expect(ws().usage.costUsd).toBeCloseTo(10.5 + estimate, 10);
     expect((await used()).costUsd).toBeCloseTo(10.5 + estimate, 10);
+  });
+
+  it.each([["claude-opus-5-5"], ["some-model"]])("counts the first turn after /clear in full, on %s", async (model) => {
+    addChat();
+    const modelUsage = { [model]: {} };
+    const cleared = "77daff52-58fa-4ac8-aaea-00000000eeee";
+    await turn(result(2, { modelUsage }));
+    await turn(result(0, { session_id: cleared, usage: {}, modelUsage: {} }));
+    await turn(result(0.5, { session_id: cleared, modelUsage }));
+    expect(ws().usage.costUsd).toBe(2.5);
+    expect(await used()).toMatchObject({ turns: 3, costUsd: 2.5, unpricedTurns: 0 });
   });
 
   it("marks that turn as unknown when its model has no price", async () => {

@@ -41,13 +41,23 @@ export class TurnCosts {
 
   /** A new session starts at 0, so a turn that ends without a result is counted with the next one. */
   sessionSeen(sessionId: string): void {
-    if (this.resumed === undefined && !this.costs.some((c) => c.sessionId === sessionId)) storeSessionCost(this.costs, sessionId, 0);
+    if (this.resumed === undefined && !this.isStored(sessionId)) storeSessionCost(this.costs, sessionId, 0);
+  }
+
+  private isStored(sessionId: string): boolean {
+    return this.costs.some((c) => c.sessionId === sessionId);
   }
 
   /** `estimate` prices the turn when the totals do not tell how much of the new one is older; null when it has no price either. */
   turnCost(reported: unknown, sessionId: string | undefined, estimate: () => number | null): number | null {
     const before = this.total;
     const now = Number(reported);
+    // A new id with nothing spent: /clear started a new session. A stored id that reports 0 has crashed.
+    if (reported === 0 && sessionId !== undefined && sessionId !== this.resumed && !this.isStored(sessionId)) {
+      this.total = 0;
+      storeSessionCost(this.costs, sessionId, 0);
+      return 0;
+    }
     // A crashed session may report 0: no new start, or the next turn would be charged for the whole session.
     if (!(now > 0)) return before === undefined ? estimate() : 0;
     this.total = now;
