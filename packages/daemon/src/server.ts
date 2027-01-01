@@ -1398,7 +1398,7 @@ async function handleSocketCommand(
     case "kill": {
       const target = String(args.target || "");
       harness.assertCloseConfirmed(target, parseOptionalBool(args.force, "force"));
-      return harness.removeWorkspace(target);
+      return harness.removeWorkspace(target, undefined, typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined);
     }
     case "closed.list":
       return harness.store.getState().closed;

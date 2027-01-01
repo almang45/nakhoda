@@ -222,7 +222,7 @@ describe("agent hierarchy", () => {
       job.status = "done";
       kid.jobId = job.id;
       setStatus(kid, "working");
-      setStatus(kid, "done");
+      setStatus(kid, "error");
       await settle();
       expect(sentTo(boss)).toHaveLength(1);
 
@@ -230,7 +230,7 @@ describe("agent hierarchy", () => {
       // The note made the parent busy; a busy parent would only queue the next one and hide a leak.
       setStatus(boss, "idle");
       setStatus(kid, "working");
-      setStatus(kid, "done");
+      setStatus(kid, "error");
       await settle();
       await harness.removeWorkspace(kid.id);
       await settle();

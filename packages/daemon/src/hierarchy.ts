@@ -15,7 +15,8 @@ import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
 import { EngineSpaceError } from "./engineSpaces.js";
 import { adapterFor } from "./engines/index.js";
-import { AgentExitedError } from "./runtime/paneLifecycle.js";
+import { AgentExitedError, PaneRefusedError } from "./runtime/paneLifecycle.js";
+import { TmuxDeliveryUnknownError } from "./runtime/tmux.js";
 import { errorMessage, logEvent } from "./log.js";
 
 export const DEFAULT_MAX_CHILDREN = 10;
@@ -71,6 +72,9 @@ export class ParentGoneError extends HierarchyError {}
 function tmuxCannotTakeNotes(ws: Workspace): boolean {
   return ws.backend === "tmux" && ws.status !== "done" && ws.status !== "idle";
 }
+
+/** tmux was cut off, so it may have run the paste or its Enter. */
+const mayHaveArrived = (err: unknown): boolean => err instanceof TmuxDeliveryUnknownError || (err as { killed?: boolean }).killed === true;
 
 /** The waiting client went away; nobody is left to receive the result. */
 export class WaitAbortedError extends Error {
@@ -216,28 +220,40 @@ const ADOPTED_LEAD_NOTE =
 
 const CHILD_NOTE = "You are a child agent: send progress and results to your parent with `nakhoda report <message>`.";
 
-function parentNote(ws: Pick<Workspace, "adopted">, lead: boolean): string {
+const JOB_NOTE =
+  "You are a child agent on a job: the final reply of a job round goes to your parent by itself, so do not also report it. " +
+  "Use `nakhoda report <message>` for a question or a blocker, at once, and to answer a message that starts with `[from <name>]`.";
+
+/** Who the child is to its parent. "job": it runs one whose result the daemon sends. */
+export type ChildRole = "lead" | "job" | undefined;
+
+function parentNote(ws: Pick<Workspace, "adopted">, role: ChildRole): string {
+  if (role === "job") return JOB_NOTE;
   if (!ws.adopted) return CHILD_NOTE;
-  return lead ? ADOPTED_LEAD_NOTE : ADOPTED_NOTE;
+  return role === "lead" ? ADOPTED_LEAD_NOTE : ADOPTED_NOTE;
 }
 
 /** Leads the next message to a terminal session that started before it had a parent. */
-export const parentPointer = (ws: Pick<Workspace, "adopted">, lead: boolean): string => `[nakhoda] ${parentNote(ws, lead)}`;
+export const parentPointer = (ws: Pick<Workspace, "adopted">, role: ChildRole): string => `[nakhoda] ${parentNote(ws, role)}`;
 
 /** Short note appended to every agent's system prompt so agents know the tree commands exist. */
-export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, lead: boolean, limitedAs?: "crew" | "assistant"): string {
+export function hierarchyPromptNote(ws: Pick<Workspace, "parentId" | "adopted">, role: ChildRole, limitedAs?: "crew" | "assistant"): string {
   if (limitedAs) {
     const contact = limitedAs === "assistant" ? "the pinned Orchestrator" : "your parent, or who gave you your job";
     const limits = `You start no agents or jobs, and message only ${contact}. Nakhoda refuses the rest and names the right contact.`;
-    return ws.parentId ? `${limits} ${parentNote(ws, lead)}` : limits;
+    return ws.parentId ? `${limits} ${parentNote(ws, role)}` : limits;
   }
   const base =
     "Sub-agents: `nakhoda new` run here creates a child of this workspace (killed with it unless --outlive-parent). " +
     "Children's blocked/done/error/exit arrive as `[from <child>]` notes; `nakhoda wait --children any|all [--timeout SEC]` blocks until they finish. " +
+    "A child on a job sends no done for it: its result arrives as \"Job ready for review\" or \"Job failed\". " +
     "A Lead's done arrives only after it was busy and refused a message of yours. So do not wait for it, also when your role says otherwise: try to send.";
   if (!ws.parentId) return base;
-  return `${base} ${parentNote(ws, lead)}`;
+  return `${base} ${parentNote(ws, role)}`;
 }
+
+/** Where the last round of a workspace's job stands. "ending": its turn is over and the result is being read. */
+export type JobRoundState = "open" | "ending" | "over";
 
 interface Heir {
   to: Workspace;
@@ -249,12 +265,18 @@ export interface HierarchyHost {
   isArchived(ws: Workspace): boolean;
   /** It leads a request and ends a turn each time it hands out work, so its "done" says nothing to its parent. */
   isLead(ws: Workspace): boolean;
+  /** Undefined without a job. */
+  jobRound(ws: Workspace): JobRoundState | undefined;
   /** Its request is closed and nothing runs there, so it takes no place in its parent's child limit. */
   isFinished(ws: Workspace): boolean;
   workspaces(): Workspace[];
   findWorkspace(idOrName: string): Workspace | undefined;
   /** Regular send path; rejects with ChatBusyError while the parent is mid-turn. */
   deliver(parentId: string, text: string, fromName: string | undefined, notes: ChildNote[]): Promise<void>;
+  /** Shows a note in the parent's chat without a turn; its agent gets it with its next message. */
+  record(parent: Workspace, text: string, notes: ChildNote[]): void;
+  /** These did not arrive, or nobody knows. They are not typed again, so the user has to look. */
+  undelivered(parentId: string, notes: Array<{ fromName: string; card: NoteCard }>): void;
   agentGone(ws: Workspace): Promise<boolean>;
   /** Who gets the job results that `gone` can no longer take, and the sentence that says so. */
   heirOf(gone: Workspace): Promise<Heir | undefined>;
@@ -301,7 +323,7 @@ function childNotes(queue: QueuedNote[]): ChildNote[] {
   });
 }
 
-/** A turn of an adopted child that its parent started with a message; every other turn there is the user's. */
+/** A turn that its parent started with a message, of an adopted child or of one whose job round is over: no result follows it. */
 interface ParentTurn {
   child: Workspace;
   parentId: string;
@@ -353,7 +375,11 @@ export class AgentHierarchy {
 
   /** Record current statuses so state loaded from disk is not mistaken for fresh transitions. */
   baseline(): void {
-    for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, knownStatus(ws));
+    for (const ws of this.host.workspaces()) {
+      this.lastStatus.set(ws.id, knownStatus(ws));
+      // Who started a turn that still runs is not saved: rather one note too many than a parent that waits forever.
+      if (ws.parentId && !ws.adopted && mayBeInTurn(ws) && this.roundIsOver(ws)) this.parentTurns.set(ws.id, { child: ws, parentId: ws.parentId, replied: false });
+    }
   }
 
   stop(): void {
@@ -502,7 +528,7 @@ export class AgentHierarchy {
 
   /** `sender` (a workspace id) sends `child` a message. Returns the undo for one that did not get there. */
   noteSender(child: Workspace, sender: string | undefined, replied = false): () => void {
-    if (!child.adopted || !child.parentId || sender !== child.parentId) return () => undefined;
+    if (!child.parentId || sender !== child.parentId || !(child.adopted || this.roundIsOver(child))) return () => undefined;
     const before = this.parentTurns.get(child.id);
     // Another message into the same turn: one end, one note.
     if (before?.parentId === sender && !before.settling) return () => undefined;
@@ -514,6 +540,10 @@ export class AgentHierarchy {
       this.unsettle(turn);
       this.endParentTurn(turn, "stopped");
     };
+  }
+
+  private roundIsOver(ws: Workspace): boolean {
+    return this.host.jobRound(ws) === "over";
   }
 
   /** `child` moved from the parent `from` to the workspace that takes its place, and so does the turn that `from` started. */
@@ -531,6 +561,11 @@ export class AgentHierarchy {
   }
 
   private followParentTurn(ws: Workspace, turn: ParentTurn): void {
+    // A job round took over: its result is what the parent waits for now.
+    if (this.host.jobRound(ws) && !this.roundIsOver(ws)) {
+      this.unsettle(turn);
+      return this.endParentTurn(turn, "stopped");
+    }
     if (mayBeInTurn(ws)) return this.unsettle(turn);
     if (ws.status !== "done") return this.endParentTurn(turn, ws.status === "error" ? "error" : "stopped");
     if (ws.backend === "chat") return this.endParentTurn(turn, "done");
@@ -551,7 +586,7 @@ export class AgentHierarchy {
     this.parentTurns.delete(child.id);
     turn.ended = settling ? "done" : outcome;
     // Released, or under another parent since: nobody there asked for this turn.
-    if (turn.ended !== "done" || turn.replied || !child.adopted || this.host.isLead(child) || child.parentId !== turn.parentId) return;
+    if (turn.ended !== "done" || turn.replied || this.host.isLead(child) || child.parentId !== turn.parentId) return;
     this.sendAutomaticNote(child, "done", (settling?.detail ?? child.activity).slice(0, MAX_NOTE_DETAIL_CHARS));
   }
 
@@ -583,8 +618,17 @@ export class AgentHierarchy {
     // Blocked again by the same prompt, say after a tool that ran beside it.
     if (this.pendingNotes.get(ws.id)?.status === status) return;
     this.cancelPendingNote(ws.id);
+    this.scheduleNote(ws, status);
+  }
+
+  private scheduleNote(ws: Workspace, status: NotableStatus): void {
     const timer = setTimeout(() => this.firePendingNote(ws.id, status), this.debounceMs);
     this.pendingNotes.set(ws.id, { ws, status, detail: ws.activity.slice(0, MAX_NOTE_DETAIL_CHARS), timer });
+  }
+
+  /** Its parent gets the result or failure of a job round, which says what a note on the end of that turn would. */
+  roundReported(id: string): void {
+    this.cancelPendingNote(id);
   }
 
   /** Drops it, but sends a Lead's blocked or error at once. */
@@ -602,6 +646,10 @@ export class AgentHierarchy {
     if (ws && status !== "done" && this.host.isLead(ws)) return this.cancelPendingNote(id);
     this.pendingNotes.delete(id);
     if (!ws || knownStatus(ws) !== status || this.lastNotified.get(id) === status) return;
+    const round = this.host.jobRound(ws);
+    // Reading the result can take longer than the debounce; it decides whether a note is still due.
+    if (round === "ending" && status !== "blocked") return this.scheduleNote(ws, status);
+    if (round === "over" && status === "done") return;
     if (this.host.isLead(ws)) {
       // Its parent closes or has closed: kept for when that is reopened. Another one did not ask.
       if (!ws.parentId || this.refusedParent.get(id) !== ws.parentId || this.dying.has(ws.parentId)) return;
@@ -616,14 +664,15 @@ export class AgentHierarchy {
     this.endParentTurn(this.parentTurns.get(id), "exited");
   }
 
-  noteExited(ws: Workspace, reason: string): void {
+  /** `quiet`: the parent knows already, or its job's failure tells it. */
+  noteExited(ws: Workspace, reason: string, quiet = false): void {
     this.cancelPendingNote(ws.id);
     this.parentTurnExited(ws.id);
     this.refusedParent.delete(ws.id);
-    this.sendAutomaticNote(ws, "exited", reason);
+    this.sendAutomaticNote(ws, "exited", reason, quiet);
   }
 
-  private sendAutomaticNote(child: Workspace, kind: NotableStatus | "exited", detail: string): void {
+  private sendAutomaticNote(child: Workspace, kind: NotableStatus | "exited", detail: string, quiet = false): void {
     const parentId = child.parentId;
     if (!parentId || child.notifyParent === false || this.dying.has(parentId) || this.host.isArchived(child)) return;
     const parent = this.byId(parentId);
@@ -636,7 +685,9 @@ export class AgentHierarchy {
     const head = `status: ${kind}${words ? " · " : ""}`;
     // "report": clients up to 0.3.12 fail on a kind they do not know.
     const card: NoteCard = { kind: kind === "unknown" ? "report" : kind, workspaceId: child.id, head: kind === "unknown" ? 0 : head.length };
-    this.deliverTo(parentId, { text: head + words, fromName: child.name, card }).then(
+    const note: QueuedNote = { text: head + words, fromName: child.name, card };
+    if (quiet) return this.host.record(parent, senderPrefix(note.fromName) + note.text, childNotes([note]));
+    this.deliverTo(parentId, note).then(
       (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
         logEvent("warn", "hierarchy", "parent_note_failed", { childId: child.id, parentId, error: errorMessage(err) })
@@ -667,6 +718,8 @@ export class AgentHierarchy {
       if (receiver === parentId && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
         // Nothing else may send what waited behind this one.
         this.flushParent(parentId);
+        // A job result may still go to someone above, and the user sees that their own words were refused.
+        if (!isJobResult(note) && !note.fromUser && !(err instanceof AgentExitedError)) this.host.undelivered(parentId, [note]);
         throw err;
       }
       // In front: what was queued meanwhile came after it.
@@ -830,28 +883,34 @@ export class AgentHierarchy {
           logEvent("info", "hierarchy", "queued_notes_delivered", { parentId: parent.id, count: queue.length });
           return true;
         },
-        (err: unknown) => {
+        async (err: unknown) => {
+          // Nothing was typed there, and a later change sends the batch or passes its results on.
+          const refused = err instanceof ChatBusyError || err instanceof EngineSpaceError || err instanceof PaneRefusedError;
+          const waits = refused || (!mayHaveArrived(err) && (this.sessionLost(parent) || (await this.host.agentGone(parent))));
           // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
           const receiver = this.receiverOf(parent.id);
           if (receiver === parent.id && err instanceof AgentExitedError) {
             this.passOn(parent, queue, "agent exited");
             return false;
           }
-          // Keep the batch (ahead of anything queued meanwhile) for the next transition rather than losing it.
-          this.enqueue(receiver, queue, true);
+          // Ahead of anything queued meanwhile. Else it may have arrived, so it is not typed again.
+          const kept = waits || receiver !== parent.id;
+          if (kept) this.enqueue(receiver, queue, true);
+          else this.host.undelivered(parent.id, queue);
           if (err instanceof ChatBusyError) return false;
           logEvent("error", "hierarchy", "queued_notes_failed", {
             parentId: parent.id,
             count: queue.length,
             error: errorMessage(err),
           });
-          return false;
+          // Nothing else sends what was queued behind a dropped batch.
+          return !kept;
         }
       )
-      .then((sent) => {
+      .then((next) => {
         const receiver = this.endDelivery(parent.id);
-        // As after a single note. Not after a failure: the same batch would fail again at once.
-        if (sent || receiver !== parent.id) this.flushParent(receiver);
+        // As after a single note. Not with a batch that was kept: it would fail again at once.
+        if (next || receiver !== parent.id) this.flushParent(receiver);
       });
   }
 
@@ -866,13 +925,13 @@ export class AgentHierarchy {
   }
 
   /** The agent is gone although its pane lives on as a shell. */
-  agentExited(ws: Workspace): void {
-    this.noteExited(ws, "agent exited");
+  agentExited(ws: Workspace, quiet = false): void {
+    this.noteExited(ws, "agent exited", quiet);
     this.evaluateWaiters();
   }
 
-  /** tmux sessions can die without Nakhoda removing the workspace; treat that as the child exiting. */
-  observeTmuxLiveness(liveSessions: ReadonlySet<string>): void {
+  /** tmux sessions can die without Nakhoda removing the workspace; treat that as the child exiting. `reported`: those whose job failed with it. */
+  observeTmuxLiveness(liveSessions: ReadonlySet<string>, reported: ReadonlySet<string> = new Set()): void {
     let changed = false;
     for (const ws of this.host.workspaces()) {
       if (ws.backend !== "tmux" || !ws.externalRef) continue;
@@ -883,7 +942,7 @@ export class AgentHierarchy {
       changed = true;
       // Workspaces loaded from disk have no record yet: their first observation is a baseline, not an exit.
       // An agent that left a shell behind was already reported when it exited.
-      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended");
+      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended", reported.has(ws.id));
     }
     if (changed) this.evaluateWaiters();
   }
@@ -983,8 +1042,9 @@ export class AgentHierarchy {
   /**
    * Removes ws and, depth-first, every descendant not started with --outlive-parent; those become
    * roots when `removeOne` calls orphanChildren. Exit notes to parents removed in the same cascade are skipped.
+   * `from`: the workspace that asked for it.
    */
-  async removeTree(root: Workspace, removeOne: (ws: Workspace) => Promise<void>): Promise<void> {
+  async removeTree(root: Workspace, removeOne: (ws: Workspace) => Promise<void>, from?: string): Promise<void> {
     const doomed = closingTree(root, this.host.workspaces());
     for (const ws of doomed) this.dying.add(ws.id);
     this.evaluateWaiters();
@@ -993,12 +1053,14 @@ export class AgentHierarchy {
     try {
       for (const ws of doomed) {
         try {
+          const { parentId } = ws;
+          const hadRound = this.host.jobRound(ws) !== "over";
           await removeOne(ws);
           if (ws.id !== root.id) {
             logEvent("info", "hierarchy", "child_removed_with_parent", { workspaceId: ws.id, rootId: root.id });
           }
           // The caller may have left it open.
-          if (!this.byId(ws.id)) this.noteExited(ws, "killed");
+          if (!this.byId(ws.id)) this.noteExited(ws, "killed", parentId === from || (hadRound && this.roundIsOver(ws)));
         } catch (err) {
           failures.push(`${ws.name}: ${errorMessage(err)}`);
           logEvent("error", "hierarchy", "cascade_remove_failed", { workspaceId: ws.id, error: errorMessage(err) });

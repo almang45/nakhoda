@@ -21,10 +21,10 @@ export function toolGroupKey(items: Array<ChatMessage | ChatMessage[]>, i: numbe
   return `after:${id ?? ""}`;
 }
 
-/** The place of what the turn wrote last. Commands are answered during a turn too, but are not part of it. */
+/** The place of what the turn wrote last. Commands are answered and status lines appear during a turn too, but are not part of it. */
 export function lastOfTurn(items: Array<ChatMessage | ChatMessage[]>): number {
   let i = items.length - 1;
-  for (let m = items[i]; m && !Array.isArray(m) && m.commandAnswer; m = items[i]) i -= 2;
+  for (let m = items[i]; m && !Array.isArray(m) && (m.commandAnswer || m.quiet); m = items[i]) i -= m.quiet ? 1 : 2;
   return i;
 }
 
