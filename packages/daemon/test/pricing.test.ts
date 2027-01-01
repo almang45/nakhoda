@@ -28,6 +28,12 @@ describe("model pricing", () => {
     expect(estimateCostUsd("claude-opus-5-5", tokens({ cacheReadTokens: m }))).toBeCloseTo(0.2);
   });
 
+  it.each([["claude-opus-5-6", 4, 0.2, 5, 20], ["claude-sonnet-5-6", 2, 0.1, 2.5, 10]])("prices %s at its published rates", (model, input, read, write, output) => {
+    const m = 1_000_000;
+    const costs = [tokens({ inputTokens: m }), tokens({ cacheReadTokens: m }), tokens({ cacheWriteTokens: m }), tokens({ outputTokens: m })].map((t) => estimateCostUsd(model, t));
+    expect(costs).toEqual([input, read, write, output]);
+  });
+
   it("prices Fable 5.1 cache reads at its published 0.025x rate", () => {
     expect(estimateCostUsd("claude-fable-5-1", tokens({ cacheReadTokens: 1_000_000 }))).toBeCloseTo(0.25);
     expect(estimateCostUsd("claude-fable-5", tokens({ cacheReadTokens: 1_000_000 }))).toBeCloseTo(0.25);

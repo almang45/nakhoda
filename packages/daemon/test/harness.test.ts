@@ -941,7 +941,8 @@ describe("NakhodaHarness", () => {
       cb.onInterrupted("late");
       expect(eventsOf("workspace_updated")).toEqual([]);
       expect(save).not.toHaveBeenCalled();
-      expect(saveNow).not.toHaveBeenCalled();
+      // Only for the running total of its session, which may be reopened.
+      expect(saveNow).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => expect(append).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: ws.id })));
     });
 

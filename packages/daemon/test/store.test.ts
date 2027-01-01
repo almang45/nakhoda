@@ -120,6 +120,7 @@ describe("DataStore", () => {
       watches: [],
       requests: [{ id: "req-1" }],
       closed: [],
+      sessionCosts: [],
       errorsTracked: true,
     });
   });
