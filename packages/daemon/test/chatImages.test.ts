@@ -20,6 +20,11 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
+// Reopening asks the installed claude, which CI does not have.
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountSessions: async () => ({ interactive: [], agents: [], running: new Set<string>() }),
+}));
 
 const { ChatRunner, chatImagesRefusal } = await vi.importActual<typeof import("../src/runtime/chatRunner.js")>("../src/runtime/chatRunner.js");
 const { ChatImages, MAX_UNSENT_BYTES, UNSENT_IMAGE_MS, UNUSED_IMAGE_MS, imageInfo } = await import("../src/chatImages.js");
