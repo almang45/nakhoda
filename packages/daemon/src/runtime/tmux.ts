@@ -17,7 +17,7 @@ const MIN_TMUX_VERSION: readonly [number, number] = [3, 2];
 /** tmux is missing or too old; the message is safe to show the user as-is. */
 export class TmuxUnsupportedError extends Error {}
 
-/** The paste or its Enter failed: the text may or may not have arrived, so it must not be typed again. Any other error comes before the paste. */
+/** The paste was cut off or its Enter failed: the text may or may not have arrived, so it must not be typed again. With any other error nothing was typed. */
 export class TmuxDeliveryUnknownError extends Error {}
 
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
@@ -414,9 +414,10 @@ export class TmuxBackend {
     try {
       if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
     } catch (err) {
-      // Not in the message: that holds the text itself.
-      if (err instanceof AgentPaneError || (err as { stderr?: string }).stderr?.includes("command too long")) throw err;
-      throw new TmuxDeliveryUnknownError(`tmux paste failed, delivery unknown: ${errorMessage(err)}`, { cause: err });
+      // tmux that was cut off may have run the paste; one that failed by itself, or never started, has not.
+      const { killed, signal } = err as { killed?: boolean; signal?: string | null };
+      if (!killed && !signal) throw err;
+      throw new TmuxDeliveryUnknownError(`tmux paste cut off, delivery unknown: ${errorMessage(err)}`, { cause: err });
     }
     if (!pressEnter) return true;
     // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.

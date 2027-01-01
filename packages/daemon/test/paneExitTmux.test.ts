@@ -142,6 +142,46 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     await vi.waitFor(async () => expect(await fs.readFile(got, "utf8")).toBe(`${largest}\r`), { timeout: 5000 });
   });
 
+  it("keeps a batch for a pane that closed just before the paste, and passes its job result on once the session is gone", async () => {
+    const top = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "top", cwd: rt.dir });
+    const boss = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss", cwd: rt.dir, parent: top.id });
+    await ready(boss);
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: rt.dir, parent: boss.id });
+    const sync = () => (rt.harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
+    await sync();
+    boss.status = "working";
+    await rt.harness.hierarchy.report(kid.id, "the result", boss.id, { kind: "review", jobId: "job-1", jobTitle: "T", head: 0 });
+    const lookup = vi.spyOn(rt.harness.tmux, "agentTarget").mockResolvedValue("%9999");
+    await expect(rt.harness.tmux.sendText(boss.externalRef!, "x", true)).rejects.toThrow("can't find pane");
+    boss.status = "done";
+    lookup.mockClear();
+    rt.harness.hierarchy.flushQueued();
+    expect(rt.harness.hierarchy.waitingNotes(boss.id)).toBe(0);
+    await vi.waitFor(() => expect(rt.harness.hierarchy.waitingNotes(boss.id)).toBe(1), { timeout: 5000 });
+    lookup.mockRestore();
+    tmux("kill-session", "-t", boss.externalRef!);
+    // By a later poll: the first one still tries the lost session. The exit of boss takes the first turn of top.
+    await vi.waitFor(
+      async () => {
+        await sync();
+        expect(rt.harness.hierarchy.waitingNotes(top.id)).toBe(1);
+      },
+      { timeout: 5000 }
+    );
+    expect(rt.harness.hierarchy.waitingNotes(boss.id)).toBe(0);
+    const { cb } = rt.turnsOf(top).at(-1)!;
+    cb.onUpdateWorkspace({ status: "done", activity: "Done" });
+    cb.onComplete("ok");
+    await vi.waitFor(
+      () => {
+        // The mock frees the turn after the status that would send the queue; the real runner does it before.
+        rt.harness.hierarchy.flushQueued();
+        expect(rt.turnsOf(top).at(-1)!.prompt).toContain("the result");
+      },
+      { timeout: 5000 }
+    );
+  });
+
   it("still refuses messages once the pane's own agent has exited", async () => {
     const ws = await agent();
     expect(await rt.harness.explainWorkspace(ws.id)).not.toHaveProperty("refusesMessages");

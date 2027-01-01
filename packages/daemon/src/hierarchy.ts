@@ -315,9 +315,11 @@ const joined = (notes: QueuedNote[]): string => notes.map((n) => senderPrefix(n.
 const MAX_NOTES_BYTES = MAX_TMUX_TEXT_BYTES - 1024;
 const fits = (notes: QueuedNote[]): boolean => tmuxBytes(joined(notes)) <= MAX_NOTES_BYTES;
 
+const tooLong = (parent: Workspace | undefined, note: QueuedNote): boolean => parent?.backend === "tmux" && !fits([note]);
+
 /** `note` as `parent` gets it: one that is too long for a terminal even on its own ends in a pointer to all of it. */
 function fitted(parent: Workspace | undefined, note: QueuedNote): QueuedNote {
-  if (parent?.backend !== "tmux" || fits([note])) return note;
+  if (!tooLong(parent, note)) return note;
   const mark = `… [cut for the terminal; ${isJobResult(note) ? "full text: the Requests page" : `ask ${note.fromName} for the rest`}]`;
   let room = MAX_NOTES_BYTES - tmuxBytes(senderPrefix(note.fromName) + mark);
   let end = 0;
@@ -724,6 +726,9 @@ export class AgentHierarchy {
     const parent = this.byId(parentId);
     const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
     const held = this.heldAfterInterrupt.has(parentId);
+    if (note.fromUser && tooLong(parent, note)) {
+      throw new ValidationError("Your message is too long for the terminal of this agent (about 14 KB); shorten it, or put it in a file and name that");
+    }
     const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
     if (tmuxBusy || waits || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
@@ -751,8 +756,10 @@ export class AgentHierarchy {
         // Nothing else may send what waited behind this one.
         this.flushParent(parentId);
         // A job result may still go to someone above, and the user sees that their own words were refused.
-        if (doubtful && !isJobResult(note) && !note.fromUser) this.host.undelivered(parentId, [note]);
-        throw err;
+        if (!doubtful || isJobResult(note) || note.fromUser) throw err;
+        this.host.undelivered(parentId, [note]);
+        const told = this.byId(parentId) ? ", and the user was told" : "";
+        throw new TmuxDeliveryUnknownError(`${errorMessage(err)}. It may have arrived${told}: do not send it again`, { cause: err });
       }
       // In front: what was queued meanwhile came after it.
       this.enqueue(receiver, [note], true);
@@ -849,12 +856,18 @@ export class AgentHierarchy {
     }
   }
 
-  private enqueue(parentId: string, notes: QueuedNote[], front = false): void {
+  private enqueue(parentId: string, added: QueuedNote[], front = false): void {
+    const parent = this.byId(parentId);
     // Closed while they were in flight: nothing would ever send or drop them.
-    if (!this.byId(parentId)) {
-      logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped: notes.length, reason: "removed" });
+    if (!parent) {
+      logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped: added.length, reason: "removed" });
       return;
     }
+    // The user's own words are never cut, and a terminal that took over from a chat cannot take all of them.
+    const refused = added.filter((n) => n.fromUser && tooLong(parent, n));
+    if (refused.length > 0) this.host.undelivered(parentId, refused);
+    const notes = added.filter((n) => !refused.includes(n));
+    if (notes.length === 0) return;
     const queue = this.outbox.get(parentId) ?? [];
     if (front) queue.unshift(...notes);
     else queue.push(...notes);
@@ -989,7 +1002,8 @@ export class AgentHierarchy {
       changed = true;
       // Workspaces loaded from disk have no record yet: their first observation is a baseline, not an exit.
       // An agent that left a shell behind was already reported when it exited.
-      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended", reported.has(ws.id));
+      // A round that still runs: every poll looks again, and its job fails once tmux confirms the loss.
+      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended", reported.has(ws.id) || this.roundRuns(ws));
     }
     if (changed) this.evaluateWaiters();
   }

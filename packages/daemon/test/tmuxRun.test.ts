@@ -180,7 +180,13 @@ describe("TmuxBackend.sendText guards", () => {
     // execFile puts the whole command in its message, and so the text.
     execFile.mockImplementationOnce(failWith(Object.assign(new Error("Command failed: tmux send-keys command too long"), { killed: true, stderr: "" })));
     await expect(backend().sendText("s1", "command too long", true)).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
-    execFile.mockImplementationOnce(failWith(Object.assign(new Error("failed"), { stderr: "command too long\n" })));
+    execFile.mockImplementationOnce(failWith(Object.assign(new Error("cut off"), { killed: false, signal: "SIGKILL" })));
+    await expect(backend().sendText("s1", "one line", true)).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
+    for (const stderr of ["command too long\n", "can't find pane: %1\n"]) {
+      execFile.mockImplementationOnce(failWith(Object.assign(new Error("failed"), { killed: false, code: 1, signal: null, stderr })));
+      await expect(backend().sendText("s1", "one line", true)).rejects.not.toBeInstanceOf(TmuxDeliveryUnknownError);
+    }
+    execFile.mockImplementationOnce(failWith(Object.assign(new Error("spawn tmux EAGAIN"), { code: "EAGAIN" })));
     await expect(backend().sendText("s1", "one line", true)).rejects.not.toBeInstanceOf(TmuxDeliveryUnknownError);
     const b = backend();
     vi.spyOn(b, "agentTarget").mockRejectedValue(Object.assign(new Error("timed out"), { killed: true }));

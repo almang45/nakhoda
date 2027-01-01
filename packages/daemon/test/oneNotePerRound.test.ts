@@ -244,6 +244,43 @@ describe("the end of a job round in a terminal", () => {
     expect(quiet()).toHaveLength(1);
   });
 
+  it("is told once as a failure when tmux confirms only later that its session ended", async () => {
+    const { job } = await addJob();
+    const sync = () => (rt.harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
+    rt.harness.hierarchy.markSessionStarted(job.workspaceId!);
+    vi.mocked(rt.harness.tmux.listSessions).mockResolvedValue([{ name: boss.externalRef!, currentCommand: "claude", activity: 1 }] as never);
+    await sync();
+    await settle();
+    expect([job.status, turns()]).toEqual(["in_progress", []]);
+    vi.mocked(rt.harness.tmux.sessionGone).mockImplementation(async (name) => name !== boss.externalRef);
+    await sync();
+    await settle();
+    expect(job.status).toBe("failed");
+    expect(turns()).toEqual(containing("Job failed: T"));
+  });
+
+  it("never cuts the user's own words: refuses what is too long for a terminal, and does not type it when one takes over", async () => {
+    const long = "it's too long ".repeat(1100);
+    const card = { kind: "report" as const, decision: true as const, head: 0 };
+    const tell = (to: Workspace, text: string) => rt.harness.hierarchy.tell(to.id, text, "user", card, true);
+    for (const status of ["done", "working"] as const) {
+      setStatus(boss, status);
+      await expect(tell(boss, long)).rejects.toThrow(/too long for the terminal.*shorten it/);
+      expect(rt.harness.hierarchy.waitingNotes(boss.id)).toBe(0);
+    }
+    const toasts: string[] = [];
+    rt.harness.subscribe((e: ServerEvent) => {
+      if (e.type === "toast") toasts.push(e.toast.body);
+    });
+    const before = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "before", cwd: rt.dir });
+    await rt.harness.sendMessage(before.id, "plan");
+    for (const text of [long, "short"]) expect(await tell(before, text)).toBe(true);
+    rt.harness.hierarchy.moveNotes(before.id, boss.id);
+    await settle();
+    expect(turns()).toEqual(["[from user] short"]);
+    expect(toasts).toContain("It is your message about a request. Nakhoda does not send it again.");
+  });
+
   it("does not add a quiet line to a message that tmux takes only without it", async () => {
     const kid = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: rt.dir, parent: boss.id });
     await rt.harness.removeWorkspace(kid.id, undefined, boss.id);
@@ -426,6 +463,17 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
     expect([waiting().length, missed().length]).toEqual([2, 1]);
   });
 
+  it("logs a message whose receiver closed during the delivery", async () => {
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: kidOn, name: "kid", cwd: rt.dir, parent: boss.id, outliveParent: true });
+    vi.mocked(rt.harness.tmux.sendText).mockImplementationOnce(async () => {
+      await rt.harness.removeWorkspace(boss.id);
+      throw new TmuxDeliveryUnknownError("delivery unknown");
+    });
+    await expect(rt.harness.hierarchy.report(kid.id, "x")).rejects.toThrow("delivery unknown");
+    expect(vi.mocked(process.stderr.write).mock.calls.map(([line]) => String(line)).find((l) => l.includes("undelivered_to_closed"))).toContain(kid.id);
+    expect(missed()).toEqual([]);
+  });
+
   it("does not take the next message for the answer to a dialog", async () => {
     const kid = await rt.harness.createWorkspace({ engine: "claude", backend: kidOn, name: "kid", cwd: rt.dir, parent: boss.id });
     await rt.harness.removeWorkspace(kid.id, undefined, boss.id);
@@ -440,7 +488,7 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
     for (const send of ["note", "report"]) {
       vi.mocked(rt.harness.tmux.sendText).mockRejectedValueOnce(new TmuxDeliveryUnknownError("delivery unknown"));
       if (send === "note") setStatus(kid, "blocked", "permission");
-      else await expect(rt.harness.hierarchy.report(kid.id, "which branch?")).rejects.toThrow("delivery unknown");
+      else await expect(rt.harness.hierarchy.report(kid.id, "which branch?")).rejects.toThrow(/delivery unknown.*may have arrived.*do not send it again/);
       await settle();
     }
     expect(turns()).toHaveLength(2);

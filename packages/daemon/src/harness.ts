@@ -3124,13 +3124,20 @@ export class NakhodaHarness {
   /** The user is told once where to find it. Unless it `waits`, nothing is typed again: the message may have arrived. */
   private undelivered(parentId: string, notes: Array<{ fromName: string; card: NoteCard }>, waits = false): void {
     const parent = this.findWorkspace(parentId);
-    if (!parent || this.stopped) return;
+    if (!parent) {
+      const ids = (key: "jobId" | "workspaceId") => notes.flatMap(({ card }) => card[key] ?? []);
+      logEvent("warn", "harness", "undelivered_to_closed", { parentId, jobIds: ids("jobId"), childIds: ids("workspaceId") });
+      return;
+    }
+    if (this.stopped) return;
     parent.needsAttention = true;
     this.touch(parent);
     const { jobTitle, workspaceId } = notes[0].card;
-    const what = notes.slice(0, 3).map(({ fromName, card }) =>
-      card.jobTitle ? `the result of the job "${card.jobTitle}" (see Requests)` : `a ${card.kind === "report" ? "question or report" : `"${card.kind}" note`} from ${fromName}`
-    );
+    const what = notes.slice(0, 3).map(({ fromName, card }) => {
+      if (card.jobTitle) return `the result of the job "${card.jobTitle}" (see Requests)`;
+      if (card.decision) return "your message about a request";
+      return `a ${card.kind === "report" ? "question or report" : `"${card.kind}" note`} from ${fromName}`;
+    });
     if (notes.length > 3) what.push(counted(notes.length - 3, "more message"));
     this.notify(
       `${workspaceLabel(parent)} ${waits ? "has a message waiting" : "may have missed a message"}`,
