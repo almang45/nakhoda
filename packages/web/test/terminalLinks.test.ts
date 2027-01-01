@@ -60,6 +60,16 @@ describe("terminal links", () => {
     expect(open).not.toHaveBeenCalled();
   });
 
+  it("keeps the address out of the log when its host reads as a replacement pattern", async () => {
+    asDesktop();
+    const url = "http://a$&b.example/obj?sig=secret";
+    invoke.mockRejectedValue(`Launcher "/usr/bin/open" "${url}" failed`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    terminalLinkActivator(true)(click({ metaKey: true }), url);
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    expect(String(warn.mock.calls[0][0])).not.toContain("secret");
+  });
+
   it("logs only the origin when opening fails, never the token-bearing query", async () => {
     asDesktop();
     invoke.mockRejectedValue(`Launcher "/usr/bin/open" "https://bucket.example/obj?X-Amz-Signature=secret" failed with ExitStatus(256)`);

@@ -6,7 +6,7 @@ import { renderMarkdown } from "../src/markdown";
 describe("renderMarkdown", () => {
   it("leaves normal markdown as marked wrote it", () => {
     const source = [
-      "# Title\n\n## Sub\n\nSome **bold**, *em*, ~~del~~, `code` and [a link](https://example.com/a?b=1 \"tip\").",
+      "# Title\n\n## Sub\n\nSome **bold**, *em*, ~~del~~, `code` and [a link](https://example.com/a?b=1 \"https://example.com/a?b=1\").",
       "3. three\n4. four\n   - nested",
       "| a | b |\n|:--|--:|\n| 1 | 2 |",
       "> quote\n\n---",
@@ -30,11 +30,24 @@ describe("renderMarkdown", () => {
   });
 
   it("shows a remote image as a link, or as text where a link cannot go", () => {
-    expect(renderMarkdown("![Chart](https://example.com/c.png)")).toBe('<p><a href="https://example.com/c.png">Chart</a></p>\n');
-    expect(renderMarkdown("![](https://example.com/c.png)")).toBe('<p><a href="https://example.com/c.png">https://example.com/c.png</a></p>\n');
-    expect(renderMarkdown("[![Build](https://example.com/b.svg)](https://example.com/ci)")).toBe('<p><a href="https://example.com/ci">Build</a></p>\n');
+    expect(renderMarkdown("![Chart](https://example.com/c.png)")).toBe('<p><a href="https://example.com/c.png" title="https://example.com/c.png">Chart</a></p>\n');
+    expect(renderMarkdown("![](https://example.com/c.png)")).toBe('<p><a href="https://example.com/c.png" title="https://example.com/c.png">https://example.com/c.png</a></p>\n');
+    expect(renderMarkdown("[![Build](https://example.com/b.svg)](https://example.com/ci)")).toBe('<p><a href="https://example.com/ci" title="https://example.com/ci">Build</a></p>\n');
     expect(renderMarkdown("![Local](docs/c.png) ![Other](//example.com/c.png)")).toBe("<p>Local Other</p>\n");
     expect(renderMarkdown('<img src="https://example.com/c.png" alt="<b>x</b>">')).toContain(">&lt;b&gt;x&lt;/b&gt;</a>");
+  });
+
+  it("gives a link its real target as tooltip, whatever title the text or an element in the link has", () => {
+    const el = document.createElement("div");
+    const good = "https://good.example/";
+    el.innerHTML = renderMarkdown(
+      `[a](https://evil.example/x "${good}") [b](src/a.ts "${good}") <a href="HTTPS://Evil.example/\ny" title="${good}"><b title="${good}">c <i title="${good}">d</i></b></a>`
+    );
+    expect([...el.querySelectorAll("[title]")].map((e) => [e.nodeName, e.getAttribute("title")])).toEqual([
+      ["A", "https://evil.example/x"],
+      ["A", "src/a.ts"],
+      ["A", "https://evil.example/y"],
+    ]);
   });
 
   it("keeps an embedded image, without other sources", () => {

@@ -34,7 +34,7 @@ export function openFromClick(uri: string, component: string): void {
   openExternal(uri).catch((err: unknown) => {
     const { origin } = new URL(uri);
     // The system opener's own error repeats the whole address.
-    const error = String(err).replace(/https?:\/\/[^\s"]+/g, origin);
+    const error = String(err).replace(/https?:\/\/[^\s"]+/g, () => origin);
     console.warn(JSON.stringify({ component, event: "open_link_failed", origin, error }));
   });
 }

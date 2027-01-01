@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import type { Workspace } from "@nakhoda/shared";
@@ -171,7 +171,7 @@ describe("desktop chat links and the system browser", () => {
     fireEvent.click(screen.getByText("thread"));
     await opened(SLACK);
     expect(FakeWebview.all.map((v) => v.options.url)).toEqual([DOCS]);
-    expect(screen.getByTitle(DOCS)).toBeTruthy();
+    expect(within(panel()!).getByTitle(DOCS)).toBeTruthy();
   });
 
   it.each([
