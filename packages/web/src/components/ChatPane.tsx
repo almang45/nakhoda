@@ -19,6 +19,9 @@ import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
 import { engineLabel } from "./EngineSelect";
 import { useAgentLinks } from "../agentLinks";
+import { isLinkClick, isSlackLink, openFromClick } from "../terminalLinks";
+import { isMacPlatform } from "../terminalSearch";
+import { isDesktop } from "../updater";
 import { ApprovalPrompt } from "./ApprovalPrompt";
 import { CommandButtons, useCommandList } from "./CommandList";
 import { DayLine, MessageTime } from "./MessageTime";
@@ -202,7 +205,8 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
   // Its name is its title, which can be long enough to push the hints out of the box.
   const shortName = orchestrator ? "The Orchestrator" : workspace.name;
 
-  useAgentLinks(transcriptRef, (href) => {
+  useAgentLinks(transcriptRef, (href, e) => {
+    if (isDesktop() && (isSlackLink(href) || isLinkClick(e, isMacPlatform(navigator.userAgent)))) return openFromClick(href, "chat");
     const view = sideViewFor(href);
     if (view) setSide(view);
   });

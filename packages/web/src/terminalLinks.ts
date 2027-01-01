@@ -29,14 +29,29 @@ export async function openExternal(uri: string): Promise<void> {
   window.open(href, "_blank", "noopener,noreferrer");
 }
 
+/** openExternal for a click: a failure is logged by origin only, since query strings often carry tokens. */
+export function openFromClick(uri: string, component: string): void {
+  openExternal(uri).catch((err: unknown) => {
+    const { origin } = new URL(uri);
+    // The system opener's own error repeats the whole address.
+    const error = String(err).replace(/https?:\/\/[^\s"]+/g, origin);
+    console.warn(JSON.stringify({ component, event: "open_link_failed", origin, error }));
+  });
+}
+
+/** Slack refuses the side panel's browser ("not supported"), so its links go to the system browser. */
+export function isSlackLink(href: string): boolean {
+  const url = openableUrl(href);
+  if (!url) return false;
+  const { protocol, hostname } = new URL(url);
+  return protocol === "https:" && (hostname === "slack.com" || hostname.endsWith(".slack.com"));
+}
+
 /** xterm link callback for both OSC 8 hyperlinks and plain URLs. */
 export function terminalLinkActivator(isMac: boolean) {
   return (event: MouseEvent, uri: string): void => {
     if (!isLinkClick(event, isMac)) return;
-    openExternal(uri).catch((err: unknown) =>
-      // Origin only: query strings in terminal URLs often carry tokens.
-      console.warn(JSON.stringify({ component: "terminal", event: "open_link_failed", origin: new URL(uri).origin, error: String(err) }))
-    );
+    openFromClick(uri, "terminal");
   };
 }
 
