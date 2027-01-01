@@ -328,10 +328,10 @@ describe("project brief in the agent context", () => {
       expect(sent()[3]).toMatch(/ plain$/);
     });
 
-    it.each([{ status: "blocked" }, { needsAttention: true }] as const)("answers a dialog without the pointer (%o), and sends it with the next message", async (waiting) => {
+    it("answers a dialog without the pointer, and sends it with the next message", async () => {
       const tmuxWs = await launch();
       await Promise.all(builds());
-      Object.assign(harness.findWorkspace(tmuxWs.id)!, waiting);
+      Object.assign(harness.findWorkspace(tmuxWs.id)!, { status: "blocked", needsAttention: true });
       await harness.sendMessage(tmuxWs.id, "3");
       Object.assign(harness.findWorkspace(tmuxWs.id)!, { status: "working", needsAttention: false });
       await harness.sendMessage(tmuxWs.id, "next");

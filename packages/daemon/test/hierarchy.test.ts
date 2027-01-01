@@ -222,7 +222,7 @@ describe("agent hierarchy", () => {
       job.status = "done";
       kid.jobId = job.id;
       setStatus(kid, "working");
-      setStatus(kid, "done");
+      setStatus(kid, "error");
       await settle();
       expect(sentTo(boss)).toHaveLength(1);
 
@@ -230,7 +230,7 @@ describe("agent hierarchy", () => {
       // The note made the parent busy; a busy parent would only queue the next one and hide a leak.
       setStatus(boss, "idle");
       setStatus(kid, "working");
-      setStatus(kid, "done");
+      setStatus(kid, "error");
       await settle();
       await harness.removeWorkspace(kid.id);
       await settle();
@@ -597,16 +597,17 @@ describe("agent hierarchy", () => {
         if (how === "fails") throw new Error("no");
         return send(...args);
       });
-      const first = harness.hierarchy.report(child.id, "one").catch((err: Error) => err.message);
+      const first = harness.hierarchy.report(child.id, "one");
       expect(await harness.hierarchy.report(child.id, "two")).toMatchObject({ queued: true });
       release();
-      expect(await first).toEqual(how === "fails" ? "no" : { parentId: parent.id, queued: false });
+      expect(await first).toEqual({ parentId: parent.id, queued: how === "fails" });
       if (how === "arrives") {
         chat().turns.at(-1)?.cb.onComplete("ok");
         setStatus(parent, "done");
-      }
+      } else await harness.hierarchy.report(child.id, "three");
       const got = () => parent.messages.filter((m) => m.role === "user").map((m) => m.content);
-      await vi.waitFor(() => expect(got()).toEqual([...(how === "arrives" ? ["[from kid] one"] : []), "[from kid] two"]));
+      const expected = how === "arrives" ? ["[from kid] one", "[from kid] two"] : ["[from kid] one\n[from kid] two\n[from kid] three"];
+      await vi.waitFor(() => expect(got()).toEqual(expected));
     });
 
     it("delivers straight away to an idle tmux parent", async () => {

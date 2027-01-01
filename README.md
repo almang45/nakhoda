@@ -192,6 +192,7 @@ nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew m
 - Every code block an agent writes has a **Copy** button for its exact text, also on plain http.
 - Every chat shows the local time of its messages and a line between days; the full date is in the tooltip.
 - Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
+- A status that needs no action (see [Agent trees](#agent-trees)) is one small line in the parent's chat and starts no turn. Claude gets it together with its next message.
 
 ### Requests and job rounds
 
@@ -306,8 +307,27 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   to a chat parent that is mid-turn are queued and delivered together when its turn ends. After a parent is
   interrupted, its notes are held until a new turn is started by other means (e.g. you send it a message) and go
   out when that turn ends, so a note never restarts what you just stopped. `--no-notify` silences these automatic
-  notes; `nakhoda report` is always delivered. A `shell` parent never receives notes (they would run as commands):
+  notes, not `nakhoda report`. A `shell` parent never receives notes (they would run as commands):
   automatic notes are skipped and `nakhoda report` to it fails; `wait --children` still works.
+- A child on a **job** sends no `done` note for a job round: "Job ready for review" or "Job failed" is the one message about it, and
+  starts one turn of the parent. The daemon sends the child's final reply with it, so the child is told to use `nakhoda report` only for
+  questions, for blockers and to answer a message of its parent. `done` is still noted when nothing proves that the round ended, and for a
+  turn that the parent started there with `nakhoda send` after the round. When another agent asked for the round, that one gets the result
+  and the child's own parent hears nothing of its end.
+- An `exited` note starts no turn when the parent closed the child itself with `nakhoda kill`, or when the exit failed the child's job, which
+  is told as "Job failed". The line is stored with the parent's messages and goes along with the next message that Nakhoda sends it, but not
+  with one that starts with `/`, `!` or `#`, answers a prompt in a terminal, or would get too long for tmux.
+- A message to a parent that fails while it is typed is not sent again, as it may have arrived; a child that reported it is told so. The parent is marked as needing attention and
+  you get one notification that names the job, or the child and the kind of note. A job's result stays on the Requests page.
+- A note or report that failed before anything was typed (for example because the parent's pane cannot be read or was just closed) is queued, and so is a batch
+  from the queue. There is no timer: it goes out when the parent's status changes, at the latest at its next turn end, or together with the next
+  note for it, also when the parent is idle. Unless the parent was just busy, you are told once that it waits. A job result that is not queued yet goes
+  to the next agent up if the pane refuses it; after any other failure it stays on the Requests page and you are told.
+- tmux takes about 15 KB at once. Queued messages above that go to a terminal parent in parts, one per turn end, and a single message that is
+  too long is cut and ends in a pointer to the full text (the Requests page), or for a report in "ask <child> for the rest", as its text is not stored.
+  Your own feedback to a request is never cut: when it is too long for the terminal of its Orchestrator, it is refused. If a terminal takes over
+  from a chat while such feedback still waits, it is dropped and you are told.
+- The queue is kept in memory only: a `nakhoda report` that still waits for a busy parent is lost when the daemon stops. Job results stay with their job.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,
   so its `done` is not noted, also when you moved it under its parent. Reports, blocked, error and exit are, and `done`
   still shows in the UI, in `nakhoda list` and to `wait --children`. While it works or is blocked it refuses

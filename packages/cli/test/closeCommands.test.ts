@@ -4,7 +4,7 @@ import { runClosed, runKill, runReopen } from "../src/closeCommands.js";
 function run(argv: string[], reply: unknown = { ok: true }) {
   const call = vi.fn(async (_cmd: string, _args?: Record<string, unknown>) => reply);
   const io = { log: vi.fn(), error: vi.fn() };
-  return { call, io, done: runKill(argv, call, io) };
+  return { call, io, done: runKill(argv, "ws-boss", call, io) };
 }
 
 describe("nakhoda kill", () => {
@@ -15,7 +15,7 @@ describe("nakhoda kill", () => {
   ])("%j passes force: %s", async (argv, force) => {
     const { call, io, done } = run(argv, { ok: true, warning: "Kept worktree" });
     await done;
-    expect(call).toHaveBeenCalledWith("kill", { target: "lead", force });
+    expect(call).toHaveBeenCalledWith("kill", { target: "lead", force, fromWorkspace: "ws-boss" });
     expect(io.log).toHaveBeenCalledWith("Removed lead");
     expect(io.error).toHaveBeenCalledWith("warning: Kept worktree");
   });
