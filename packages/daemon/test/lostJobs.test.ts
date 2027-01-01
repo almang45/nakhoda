@@ -254,6 +254,7 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
     it("keeps the job running when the interrupt comes before its turn has started", async () => {
       const { job, ws } = await start();
       vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
+      vi.mocked(harness.chat.isRunning).mockReturnValueOnce(false);
       await harness.interruptWorkspace(ws.id);
       expect(job.status).toBe("in_progress");
       turns().at(-1)!.cb.onComplete("built");
@@ -349,7 +350,7 @@ describe.each(["tmux", "chat"] as const)("a %s job whose session died with the d
 
   it("does not count a job the user interrupts while the poll finds its session gone", async () => {
     const { job, ws } = await start();
-    let interrupt: Promise<void> | undefined;
+    let interrupt: Promise<boolean> | undefined;
     vi.mocked(harness.tmux.sessionGone).mockImplementation(async () => {
       interrupt ??= harness.interruptWorkspace(ws.id);
       while (ws.activity !== "Interrupted") await Promise.resolve();

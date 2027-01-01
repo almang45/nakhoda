@@ -651,6 +651,9 @@ it, the child runs on, its row shows `remote: off` and the daemon logs `remote_c
 
 `Enter` sends; `Shift+Enter` and `Option/Alt+Enter` add a new line.
 
+**Stop** cannot end a command that runs as another user, such as `sudo`. The chat then shows "Stop refused, still
+running" and stays busy until the command ends; `nakhoda interrupt` exits with 1.
+
 `chatSuggestions` (default off, Settings page or `PATCH /api/settings {"chatSuggestions":true}`) shows Claude's guess at
 your next prompt in the empty message box after a turn. `Tab`, `Right arrow` or the **Use** button puts it in the box; it
 is never sent by itself. Only messages sent from the Web UI ask for one, not jobs, schedules or notes. It is not stored.
@@ -727,7 +730,7 @@ behaviour (permission tools refused).
   export NAKHODA_SSH_AUTH_SOCK="$HOME/.1password/agent.sock"
   ```
 - **Rollback** (`nakhoda rollback <target> <n> [--force]`, or the UI with a confirmation dialog) refuses while
-  the agent is working unless forced (then it interrupts the agent first), saves the current state as a
+  the agent is working unless forced (then it interrupts the agent first, and refuses if that fails), saves the current state as a
   `pre-rollback` checkpoint, deletes files added since checkpoint `n` and restores its files. HEAD and the
   branch stay where they are; undo by rolling back to the pre-rollback checkpoint. Files of checkpoint `n`
   that are ignored now but exist on disk are force-included in the pre-rollback checkpoint before they are

@@ -830,6 +830,62 @@ describe("NakhodaHarness", () => {
       if (backend === "chat") expect(harness.chat.interrupt).toHaveBeenCalledWith(ws.id);
     });
 
+    it("keeps a chat working, with its job, when its process refuses to stop", async () => {
+      const job = await harness.addJob({ title: "Build", instructions: "Do it", crewId: "crew-concierge", cwd: dir });
+      await vi.waitFor(() => expect(job.workspaceId).toBeDefined());
+      const ws = harness.findWorkspace(job.workspaceId!)!;
+      await vi.waitFor(() => expect(harness.chat.isRunning(ws.id)).toBe(true));
+      const { cb } = lastTurn();
+      vi.mocked(harness.chat.interrupt).mockReturnValue(false);
+      events.length = 0;
+
+      expect(await harness.interruptWorkspace(ws.id)).toBe(false);
+      expect(await harness.interruptWorkspace(ws.id)).toBe(false);
+      expect(ws).toMatchObject({ status: "working", activity: "Stop refused, still running" });
+      expect(job.status).toBe("in_progress");
+      expect(eventsOf("toast").map((e) => e.toast)).toEqual([expect.objectContaining({ level: "warning", workspaceId: ws.id, title: expect.stringMatching(/could not be stopped$/) })]);
+      await expect(harness.sendMessage(ws.id, "next")).rejects.toBeInstanceOf(ChatBusyError);
+
+      cb.onComplete("built");
+      expect(job).toMatchObject({ status: "review", resultSummary: "built" });
+    });
+
+    it("leaves the result alone of a turn that ended by itself just before Stop", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat" });
+      await harness.sendMessage(ws.id, "go");
+      const { cb } = lastTurn();
+      vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
+      vi.mocked(harness.chat.outlastsSignal).mockImplementationOnce(async () => {
+        cb.onUpdateWorkspace({ status: "done", activity: "Ready" });
+        cb.onComplete("ok");
+        return false;
+      });
+      events.length = 0;
+      expect(await harness.interruptWorkspace(ws.id)).toBe(true);
+      expect(ws).toMatchObject({ status: "done", activity: "Ready" });
+      expect(eventsOf("toast").map((e) => e.toast.title)).toEqual([expect.stringMatching(/finished$/)]);
+    });
+
+    it("does not bring a closed workspace back when its turn ends later, but logs the usage", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+      await harness.sendMessage(ws.id, "go");
+      const { cb } = lastTurn();
+      await harness.removeWorkspace(ws.id);
+      events.length = 0;
+      const append = vi.spyOn((harness as unknown as { usage: { append(rec: unknown): Promise<void> } }).usage, "append");
+      const save = vi.spyOn(harness.store, "scheduleSave");
+      const saveNow = vi.spyOn(harness.store, "saveNow");
+      cb.onMessage({ id: "m", role: "assistant", content: "late", timestamp: 0 });
+      cb.onUsage?.({ inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0 });
+      cb.onUpdateWorkspace({ sessionId: "s-late" });
+      cb.onUpdateWorkspace({ status: "idle", activity: "Interrupted" });
+      cb.onInterrupted("late");
+      expect(eventsOf("workspace_updated")).toEqual([]);
+      expect(save).not.toHaveBeenCalled();
+      expect(saveNow).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(append).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: ws.id })));
+    });
+
     it("interruptWorkspace rejects unknown workspaces", async () => {
       await expect(harness.interruptWorkspace("nope")).rejects.toThrow("Workspace not found");
     });
@@ -843,7 +899,7 @@ describe("NakhodaHarness", () => {
       expect(harness.findWorkspace(ws.id)).toBeUndefined();
       expect(eventsOf("workspace_removed")).toEqual([{ type: "workspace_removed", id: ws.id }]);
       if (backend === "tmux") expect(harness.tmux.killSession).toHaveBeenCalledWith(ws.externalRef);
-      if (backend === "chat") expect(harness.chat.interrupt).toHaveBeenCalledWith(ws.id);
+      if (backend === "chat") expect(harness.chat.interrupt).toHaveBeenCalledWith(ws.id, true);
     });
 
     it("removeWorkspace ignores unknown workspaces", async () => {

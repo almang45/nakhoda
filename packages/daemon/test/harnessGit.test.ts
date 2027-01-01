@@ -178,6 +178,11 @@ describe("NakhodaHarness git worktrees & checkpoints", { timeout: 30_000 }, () =
     await expect(harness.rollbackWorkspace(ws.id, cp.id)).rejects.toThrow(/is working/);
     expect(await fs.readFile(path.join(ws.cwd, "file.txt"), "utf8")).toBe("broken\n");
 
+    // Its process refused the signal: it may still write files.
+    vi.mocked(chat().interrupt).mockReturnValueOnce(false);
+    await expect(harness.rollbackWorkspace(ws.id, cp.id, { force: true })).rejects.toThrow(/could not be stopped/);
+    expect(await fs.readFile(path.join(ws.cwd, "file.txt"), "utf8")).toBe("broken\n");
+
     const res = await harness.rollbackWorkspace(ws.id, cp.id, { force: true });
     expect(chat().interrupt).toHaveBeenCalledWith(ws.id);
     expect(await fs.readFile(path.join(ws.cwd, "file.txt"), "utf8")).toBe("v1\n");

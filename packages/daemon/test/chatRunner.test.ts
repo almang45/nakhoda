@@ -195,32 +195,73 @@ describe("ChatRunner turns ended by a signal", () => {
     expect(patches.at(-1)).toMatchObject({ status: "idle", activity: "Interrupted" });
   });
 
-  it("stays busy until the process ends when its signal is refused", async () => {
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const { ended, patches } = await run("exec sleep 30");
+  /** EPERM for the process group and, below child.kill(), for the process, so Node itself emits the "error" event. */
+  const refuseSignals = () => {
     const { child } = (runner as unknown as { active: Map<string, { child: ChildProcess }> }).active.get("ws-0000dddd")!;
     const kill = vi.spyOn(process, "kill").mockImplementation(() => {
       throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
     });
-    // Below child.kill(), so Node itself turns the refusal into the "error" event.
     const handle = (child as unknown as { _handle: { kill(signal: number): number } })._handle;
     const handleKill = vi.spyOn(handle, "kill").mockReturnValue(-os.constants.errno.EPERM);
+    return () => {
+      kill.mockRestore();
+      handleKill.mockRestore();
+      return child;
+    };
+  };
+  const waitFor = (file: string) => `while [ ! -e ${path.join(dir, file)} ]; do sleep 0.02; done; echo finished`;
+
+  it("stays busy when its signal is refused, and reports the real result", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { ended, patches } = await run(waitFor("go"));
+    const allow = refuseSignals();
     try {
-      expect(runner.interrupt("ws-0000dddd")).toBe(true);
-      expect(handleKill).toHaveBeenCalledTimes(1);
-      expect(runner.isRunning("ws-0000dddd")).toBe(true);
+      expect(runner.interrupt("ws-0000dddd")).toBe(false);
+      expect(await runner.outlastsSignal("ws-0000dddd")).toBe(true);
       await expect(start().ended).rejects.toBeInstanceOf(ChatBusyError);
       expect(patches.map((p) => p.status)).toEqual(["working"]);
       const logged = stderr.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("signal_failed"));
       expect(logged).toHaveLength(1);
       expect(JSON.parse(logged[0])).toMatchObject({ workspaceId: "ws-0000dddd", error: "kill EPERM" });
     } finally {
-      kill.mockRestore();
-      handleKill.mockRestore();
-      child.kill("SIGKILL");
+      allow();
+      await fs.writeFile(path.join(dir, "go"), "");
+    }
+    expect(await ended).toBe("complete");
+    expect(runner.isRunning("ws-0000dddd")).toBe(false);
+  });
+
+  it("does not take EPERM from a process that is just exiting for a refusal", async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { ended } = await run(waitFor("go"));
+    const allow = refuseSignals();
+    try {
+      expect(runner.interrupt("ws-0000dddd")).toBe(false);
+      const outlasts = runner.outlastsSignal("ws-0000dddd");
+      await fs.writeFile(path.join(dir, "go"), "");
+      expect(await outlasts).toBe(false);
+    } finally {
+      allow();
+    }
+    expect(await ended).toBe("complete");
+  });
+
+  it.each([
+    ["an earlier signal was delivered", () => runner.interrupt("ws-0000dddd"), () => runner.interrupt("ws-0000dddd")],
+    ["its workspace is closing", () => undefined, () => runner.interrupt("ws-0000dddd", true)],
+  ])("counts as interrupted after a refused signal when %s", async (_why, before, stop) => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { ended } = await run(`trap "" INT; touch ${path.join(dir, "ready")}; ${waitFor("go")}`);
+    await vi.waitFor(() => fs.access(path.join(dir, "ready")));
+    before();
+    const allow = refuseSignals();
+    try {
+      expect(stop()).toBe(false);
+    } finally {
+      allow();
+      await fs.writeFile(path.join(dir, "go"), "");
     }
     expect(await ended).toBe("interrupted");
-    expect(runner.isRunning("ws-0000dddd")).toBe(false);
   });
 
   it("reports a command that cannot start and frees the chat", async () => {

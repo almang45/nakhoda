@@ -49,6 +49,7 @@ export class MockChatRunner {
 
   isRunning = vi.fn((workspaceId: string): boolean => this.active.has(workspaceId));
   interrupt = vi.fn((workspaceId: string): boolean => this.active.has(workspaceId));
+  outlastsSignal = vi.fn(async (workspaceId: string): Promise<boolean> => this.isRunning(workspaceId));
   hasProcess = vi.fn((workspaceId: string): boolean => this.isRunning(workspaceId));
   endLingering = vi.fn(async (_workspaceId: string): Promise<void> => undefined);
   killAll = vi.fn((): void => undefined);
