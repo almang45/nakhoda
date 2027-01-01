@@ -890,6 +890,25 @@ describe("NakhodaHarness", () => {
       expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
     });
 
+    it("leaves the job to its start when the workspace is closed during the start checkpoint", async () => {
+      let checkpointed = (): void => undefined;
+      const checkpoint = vi.spyOn(harness as unknown as { startCheckpoint(): Promise<void> }, "startCheckpoint");
+      checkpoint.mockReturnValueOnce(new Promise<void>((resolve) => (checkpointed = resolve)));
+      const member = await harness.hireCrew({ name: "Dev", role: "dev", engine: "claude", defaultCwd: dir });
+      const added = harness.addJob({ title: "Build", instructions: "x", crewId: member.id }).catch((err: unknown) => err);
+      await vi.waitFor(() => expect(checkpoint).toHaveBeenCalled());
+      const job = harness.store.getState().jobs[0];
+
+      await harness.removeWorkspace(job.workspaceId!);
+      expect(job.status).toBe("in_progress");
+      expect(eventsOf("toast").filter((e) => e.toast.title.startsWith("Job failed"))).toEqual([]);
+
+      checkpointed();
+      await added;
+      expect(job).toMatchObject({ status: "failed", resultSummary: expect.stringMatching(/was closed|not found/) });
+      expect(harness.chat.runTurn).not.toHaveBeenCalled();
+    });
+
     it("leaves the result alone of a turn that ended by itself just before Stop", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "chat" });
       await harness.sendMessage(ws.id, "go");

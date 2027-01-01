@@ -3358,9 +3358,10 @@ export class NakhodaHarness {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
     } else {
+      const running = this.chat.isRunning(ws.id);
       const delivered = this.chat.interrupt(ws.id, true);
       // Now, while the request is being settled, or when its process runs on; it may end much later.
-      if (settled || !delivered) this.failJob(ws, INTERRUPTED);
+      if (settled || (running && !delivered)) this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
