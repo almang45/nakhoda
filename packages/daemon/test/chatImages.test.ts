@@ -296,6 +296,13 @@ describe("chat images", () => {
     await isSent(id);
   });
 
+  it("writes no state when it only looks for unused images, as that could come after the stop", async () => {
+    await harness().store.flush();
+    const flush = vi.spyOn(harness().store, "flush");
+    await prune();
+    expect(flush).not.toHaveBeenCalled();
+  });
+
   it("says that a new chat may be needed when a turn fails in a chat with images", async () => {
     const ws = await open();
     await send(ws.id, "hi", undefined);

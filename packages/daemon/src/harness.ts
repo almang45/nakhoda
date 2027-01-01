@@ -3539,8 +3539,6 @@ export class NakhodaHarness {
       // Before and after the files: a chat that is closed or reopened meanwhile is in one of the three.
       const before = open();
       const saved = await this.transcripts.idsInChats();
-      // The state on disk must not name what is deleted.
-      await this.store.flush();
       const removed = await this.chatImages.prune((id) => saved.has(id) || before.includes(id) || open().includes(id));
       if (removed > 0) logEvent("info", "harness", "chat_images_pruned", { removed });
     } catch (err) {
