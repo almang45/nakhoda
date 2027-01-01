@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type AgentEngine,
   type NotificationToast,
   type StatusExplanation,
   type StatusSource,
@@ -56,6 +57,25 @@ export const HOOK_STALE_MS = 5 * 60 * 1000;
 const OPEN_MENU = /\besc to (?:cancel|exit|close|go back)\b|\benter to (?:confirm|select|submit)\b/i;
 /** They are the last thing on the screen; further up it is text that quotes them. */
 const MENU_HINT_LINES = 3;
+const showsMenu = (screen: string): boolean => OPEN_MENU.test(screenTail(screen, MENU_HINT_LINES).join("\n"));
+
+/** The input box is the last prompt on the screen, up to the line below it. */
+const INPUT_PROMPT = /^[\s│┃]*[>❯](?=\s|$)/;
+const INPUT_END = /^\s*[─━╰└]/;
+
+/** Whether `text` and nothing else stands in the agent's input, with no turn, dialog or menu open. An Enter submits just that then. */
+export function standsInInput(engine: AgentEngine, screen: string, text: string): boolean {
+  const { status } = evaluateScreenRules(engine, screen, "");
+  if (status === "working" || status === "blocked" || showsMenu(screen)) return false;
+  const lines = screen.split("\n");
+  const from = lines.findLastIndex((line) => INPUT_PROMPT.test(line));
+  if (from < 0) return false;
+  const end = lines.findIndex((line, i) => i > from && INPUT_END.test(line));
+  const input = lines.slice(from, end < 0 ? undefined : end).join("\n").replace(INPUT_PROMPT, "");
+  // The box wraps and indents the text.
+  const bare = (s: string): string => s.replace(/[\s│┃]+/g, "");
+  return bare(input) === bare(text);
+}
 // A listing taken this soon after another source set the status may still show what was before it.
 const LISTING_SETTLE_MS = 2000;
 /** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
@@ -499,7 +519,7 @@ export class AgentStatusService {
     const screen = await capture(live.name);
     const { status } = evaluateScreenRules(ws.engine, screen, live.currentCommand);
     if (status === "working") return "busy";
-    if (ws.claudeBg || OPEN_MENU.test(screenTail(screen, MENU_HINT_LINES).join("\n"))) return "unsure";
+    if (ws.claudeBg || showsMenu(screen)) return "unsure";
     if (!isClaudeEngine(ws.engine)) return status === "done" ? "yes" : "unsure";
     // An old error stays on the screen while Claude waits at its prompt; a turn whose Stop was lost is judged by `pollScreens`.
     if ((status !== "done" && status !== "error") || ws.status === "working" || ws.status === "blocked") return "unsure";

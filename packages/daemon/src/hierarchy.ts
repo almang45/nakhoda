@@ -62,10 +62,11 @@ export class ParentGoneError extends HierarchyError {}
 
 /**
  * A tmux agent has no ChatBusy signal: text typed while it works is pasted into its input box and never
- * submitted, and while it is blocked the note's Enter could answer a permission prompt.
+ * submitted, and while it is blocked the note's Enter could answer a permission prompt. A blocked chat refuses
+ * until it is answered, and a status event tells when.
  */
-function tmuxCannotTakeNotes(ws: Workspace): boolean {
-  return ws.backend === "tmux" && ws.status !== "done" && ws.status !== "idle";
+function cannotTakeNotes(ws: Workspace): boolean {
+  return ws.status === "blocked" || (ws.backend === "tmux" && ws.status !== "done" && ws.status !== "idle");
 }
 
 /** The waiting client went away; nobody is left to receive the result. */
@@ -284,6 +285,8 @@ export interface HierarchyHost {
   heirOf(gone: Workspace): Promise<Heir | undefined>;
   /** Persist and broadcast a workspace whose tree fields changed. */
   touch(ws: Workspace): void;
+  /** The result of this job is still open, and its request is not being settled. */
+  resultStands(jobId: string): boolean;
   saveQueues(queues: SavedQueue[]): void;
 }
 
@@ -404,10 +407,12 @@ export class AgentHierarchy {
   private readonly flushing = new Map<string, QueuedNote[]>();
   /** Job results that look for an heir, each with the parent of the one they were for. */
   private readonly passing = new Set<SavedQueue>();
-  /** Receivers from before a restart that are not known to take text yet: every terminal this daemon did not start, and each chat with a queue. */
+  /** Receivers from before a restart that are not known to take text yet: every terminal this daemon did not start, and each chat with a queue or a lost job. */
   private readonly unready = new Set<string>();
   /** A failed delivery. Its batch stays in the outbox and goes out as it was: its text may still stand in the terminal. No timer: due. */
   private readonly retries = new Map<string, { batch: QueuedNote[]; tries: number; timer?: NodeJS.Timeout }>();
+  /** One more look at each receiver that refused as busy. */
+  private readonly busyTimers = new Map<string, NodeJS.Timeout>();
   private stopped = false;
   /** Who gets a delivery that fails, once another workspace took over from its receiver. */
   private readonly takenOver = new Map<string, string>();
@@ -435,7 +440,8 @@ export class AgentHierarchy {
   /** Fills the queues an earlier daemon left. Each waits for `markReady`: what its receiver does now is not known yet. */
   restoreQueues(queues: SavedQueue[]): void {
     // Also one without a queue: whatever comes for it now must not answer a dialog that opened meanwhile.
-    for (const ws of this.host.workspaces()) if (ws.backend === "tmux" && !this.liveness.has(ws.id)) this.unready.add(ws.id);
+    // Nor may it start a turn in a chat that lost its own job, which would hide that.
+    for (const ws of this.host.workspaces()) if (ws.backend === "tmux" ? !this.liveness.has(ws.id) : lostItsJob(ws)) this.unready.add(ws.id);
     for (const { to, notes, held } of queues) {
       if (notes.length === 0) continue;
       this.enqueue(to, notes);
@@ -467,6 +473,7 @@ export class AgentHierarchy {
     for (const { timer } of this.pendingNotes.values()) clearTimeout(timer);
     this.pendingNotes.clear();
     for (const { timer } of this.retries.values()) clearTimeout(timer);
+    for (const timer of this.busyTimers.values()) clearTimeout(timer);
     for (const { settling } of this.parentTurns.values()) clearTimeout(settling?.timer);
     for (const waiter of [...this.waiters]) waiter.finish(new Error("Nakhoda daemon is stopping"));
   }
@@ -811,10 +818,10 @@ export class AgentHierarchy {
   private async deliverTo(parentId: string, note: QueuedNote): Promise<boolean> {
     // Keep order: once anything is queued (or held) for this parent, later notes wait behind it.
     const parent = this.byId(parentId);
-    const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
+    const busy = parent !== undefined && cannotTakeNotes(parent);
     const held = this.heldAfterInterrupt.has(parentId);
     const waits = this.unready.has(parentId) || (note.fromUser && held ? false : held || this.outbox.has(parentId));
-    if (tmuxBusy || waits || this.flushing.has(parentId)) {
+    if (busy || waits || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
       return true;
     }
@@ -865,7 +872,12 @@ export class AgentHierarchy {
     if (this.stopped || err instanceof EngineSpaceError) return;
     if (err instanceof ChatBusyError) {
       // The end of that turn sends it, with all that is queued by then. Or it ended just now, and nothing more tells of it.
-      setTimeout(() => this.stopped || this.flushParent(id), RETRY_MS).unref();
+      if (this.busyTimers.has(id)) return;
+      const timer = setTimeout(() => {
+        this.busyTimers.delete(id);
+        this.flushParent(id);
+      }, RETRY_MS);
+      this.busyTimers.set(id, timer.unref());
       return;
     }
     logEvent("error", "hierarchy", "queued_notes_failed", { parentId: id, count: batch.length, error: errorMessage(err) });
@@ -936,7 +948,14 @@ export class AgentHierarchy {
       });
   }
 
-  private passTo(gone: Workspace, { to, why }: Heir, results: QueuedNote[]): void {
+  private passTo(gone: Workspace, { to, why }: Heir, queued: QueuedNote[]): void {
+    // Asked here, after every await: one in flight can outlast the decision on it.
+    const results = queued.filter(({ card: { jobId } }) => jobId === undefined || this.host.resultStands(jobId));
+    if (results.length < queued.length) {
+      logEvent("info", "hierarchy", "parent_notes_dropped", { parentId: gone.id, dropped: queued.length - results.length, reason: "settled" });
+      this.saveQueues();
+    }
+    if (results.length === 0) return;
     this.enqueue(to.id, results.map((n) => ({ ...n, text: passedOn(n.text, n.card.head, why) })));
     logEvent("info", "hierarchy", "job_results_passed_on", { parentId: gone.id, to: to.id, count: results.length });
     this.flushParent(to.id);
@@ -1049,7 +1068,7 @@ export class AgentHierarchy {
       return;
     }
     const ready = held ? waiting?.filter((n) => n.fromUser) : waiting;
-    if (!waiting || !ready?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
+    if (!waiting || !ready?.length || parent.status === "working" || cannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     const retry = this.retries.get(parent.id);
     if (retry?.timer) {
       // A new turn, or its end, shows that the terminal lives.
@@ -1279,6 +1298,8 @@ export class AgentHierarchy {
     this.liveness.delete(id);
     this.unready.delete(id);
     this.endRetry(id);
+    clearTimeout(this.busyTimers.get(id));
+    this.busyTimers.delete(id);
     this.heldAfterInterrupt.delete(id);
     // Not one in flight: that delivery still has to find out who took over.
     if (!this.flushing.has(id)) this.takenOver.delete(id);

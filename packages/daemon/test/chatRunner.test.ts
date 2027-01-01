@@ -177,6 +177,8 @@ describe("ChatRunner turns ended by a signal", () => {
 
   it("reports arguments that the system refuses as an error, and takes the next turn", async () => {
     const { ended, patches } = await run("exit 0", "x".repeat(8 * 1024 * 1024));
+    // Not during the call: the caller notes only after it whose turn this is.
+    expect(patches).toEqual([expect.objectContaining({ status: "working" })]);
     expect(await ended).toMatch(/^Could not spawn .*E2BIG/);
     expect(patches.at(-1)).toMatchObject({ status: "error", activity: expect.stringMatching(/^Failed to start/), needsAttention: true });
     expect(runner.isRunning("ws-0000dddd")).toBe(false);

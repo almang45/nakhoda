@@ -95,7 +95,7 @@ import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { promptRecorded, readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
 import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
-import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
+import { AgentStatusService, isResumableSessionId, standsInInput, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { isBusy, listAccountSessions, parseBackgroundId, stopBackgroundSession, type AccountSessions } from "./claudeBackground.js";
@@ -367,9 +367,6 @@ function fitsMessage(to: Workspace, text: string): boolean {
   return !promptIsArgument(to.engine) || Buffer.byteLength(text) <= MAX_ARGUMENT_NOTES_BYTES;
 }
 
-/** How long Claude has to record a prompt after its Enter. */
-const PROMPT_RECORD_MS = 5000;
-
 /** A note as it is typed into the terminal of `ws`, whose messages keep all of it. */
 function typedNote(ws: Workspace, text: string): string {
   if (fitsTerminal(text)) return text;
@@ -624,6 +621,7 @@ export class NakhodaHarness {
         const to = await this.resultReceiver(this.parentOf(gone));
         return to && { to, why: this.unreached(gone) };
       },
+      resultStands: (jobId) => this.resultStands(this.store.getState().jobs.find((j) => j.id === jobId)),
       touch: (ws) => this.touch(ws),
       saveQueues: (queues) => {
         this.store.getState().queuedNotes = queues;
@@ -689,8 +687,10 @@ export class NakhodaHarness {
   private readonly stops = new Map<string, number>();
   /** Receivers whose waiting queue the user was told about. */
   private readonly waitingShown = new Set<string>();
-  /** The last note to a terminal, when its delivery failed. `submitted`: it was typed, and only its Enter is in doubt. */
-  private readonly failedNotes = new Map<string, { text: string; at: number; submitted: boolean }>();
+  /** The last note to a terminal, when its delivery timed out, so that it may have arrived. `shown`: the user knows. */
+  private readonly failedNotes = new Map<string, { text: string; at: number; shown?: true }>();
+  /** Job rounds that the user settled with their request: nobody further up gets their result. */
+  private readonly settledRounds = new WeakSet<object>();
   private restoredAt = 0;
   private mapMcp: MapMcp | null = null;
   private mapLib: Promise<MapLib | null> | null = null;
@@ -3104,6 +3104,10 @@ export class NakhodaHarness {
     let receiver = (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws));
     while (receiver) {
       const { id } = receiver;
+      if (receiver !== first && !this.resultStands(job)) {
+        logEvent("info", "harness", "job_result_settled", { jobId: job.id, workspaceId: ws?.id });
+        return;
+      }
       const message = first && first !== receiver && this.isLead(first) ? passedOn(text, card.head, this.unreached(first)) : text;
       try {
         // A job lost while it was being launched has no workspace to report from, and one closed meanwhile is gone.
@@ -3119,6 +3123,13 @@ export class NakhodaHarness {
       }
     }
     logEvent("warn", "harness", "job_result_without_receiver", { jobId: job.id, workspaceId: ws?.id, parentId: job.parentId ?? ws?.parentId });
+  }
+
+  /** Still news to someone further up: no newer round runs, and the user has not decided on it. */
+  private resultStands(job: CrewJob | undefined): boolean {
+    if (!job || (job.status !== "review" && job.status !== "failed") || this.settler.isSettling(job)) return false;
+    const round = job.rounds?.at(-1);
+    return !round || !this.settledRounds.has(round);
   }
 
   private parentOf(ws: Workspace): Workspace | undefined {
@@ -3475,6 +3486,10 @@ export class NakhodaHarness {
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
     // Before the tree changes: what a Lead still waits for goes to whoever it reports to, except for a request that is being settled.
     const settledJobs = new Set(settled && state.jobs.filter((j) => j.requestId === settled.requestId).map((j) => j.id));
+    for (const j of state.jobs) {
+      const round = settledJobs.has(j.id) && j.status !== "in_progress" ? j.rounds?.at(-1) : undefined;
+      if (round) this.settledRounds.add(round);
+    }
     this.hierarchy.passOnClosing(ws, settledJobs);
     if (ws.parentId && this.isLead(ws)) {
       // A job in review or failed can get another round.
@@ -4293,33 +4308,41 @@ export class NakhodaHarness {
   }
 
   /**
-   * Types a note. After a failure its text may still stand at the prompt: the next try, unless `noteArrivedLate`, presses
-   * Enter alone first, and types it again only when the transcript does not show it then.
+   * Types a note. After a try that timed out its text may still stand at the prompt, or a turn has it: then only Enter
+   * follows, and only when the screen shows that text in the input. In doubt nothing is typed, and the user is told once.
    */
   private async typeNote(ws: Workspace, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
-    const mark = ws.statusSource;
-    const stops = this.stops.get(ws.id);
     const failed = this.failedNotes.get(ws.id);
-    const arrived = (since: number): Promise<boolean> => promptRecorded(ws.transcriptPath, text, since);
-    if (failed?.text === text && (ws.transcriptPath || failed.submitted)) {
-      if ((await this.tmux.sendText(sessionName, "", true)) === false) return this.noteTyped(ws, false);
-      // Without a transcript nothing tells more. After a Stop see `dropEnter`.
-      if (!ws.transcriptPath || this.stops.get(ws.id) !== stops) return this.noteTyped(ws);
-      for (const end = Date.now() + PROMPT_RECORD_MS; Date.now() < end; ) {
-        if (await arrived(failed.at)) return this.noteTyped(ws);
-        await new Promise((resolve) => setTimeout(resolve, 250));
+    if (failed?.text === text) {
+      if (!standsInInput(ws.engine, await this.tmux.captureScreen(sessionName, 0), text)) {
+        this.showDoubt(ws, failed);
+        throw new Error("It is not known whether the last try arrived, so nothing was typed");
       }
-      // Something else started a turn there, or the daemon stops: kept for later.
-      if (this.stopped || ws.statusSource !== mark || this.stops.get(ws.id) !== stops) throw new ChatBusyError(ws.id);
+      return this.noteTyped(ws, await this.tmux.sendText(sessionName, "", true));
     }
-    const at = failed?.text === text ? failed.at : Date.now();
+    const at = Date.now();
     try {
       return this.noteTyped(ws, await this.sendToSession(ws.id, sessionName, text, answersDialog));
     } catch (err) {
-      if (await arrived(at)) return this.noteTyped(ws);
-      this.failedNotes.set(ws.id, { text, at, submitted: err instanceof TmuxDeliveryUnknownError });
+      // tmux may have run what was killed. After any other failure the text is not there.
+      if (err instanceof TmuxDeliveryUnknownError || (err as { killed?: boolean }).killed) {
+        if (await promptRecorded(ws.transcriptPath, text, at)) return this.noteTyped(ws);
+        this.failedNotes.set(ws.id, { text, at });
+      }
       throw err;
     }
+  }
+
+  private showDoubt(ws: Workspace, failed: { shown?: true }): void {
+    if (failed.shown) return;
+    failed.shown = true;
+    this.notify(
+      `${workspaceLabel(ws)}: a message is waiting`,
+      "Nakhoda cannot tell whether the last message arrived. Look at its terminal: press Enter if the message stands there, else restart the terminal.",
+      "warning",
+      ws.id,
+      true
+    );
   }
 
   /** The last try to send `text` failed, but Claude has it. */

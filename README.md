@@ -327,9 +327,13 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   argument (`agy`, or `NAKHODA_CHAT_RUNTIME=legacy`) 64 KB, so a longer queue goes out in parts, one per turn. A single longer note is shortened
   for a terminal: `nakhoda read <parent>` shows all of it.
 - A delivery that fails is tried again after 3 seconds, then after twice as long each time, up to 5 minutes, or when the parent's next turn ends.
-  When a terminal may still hold the text, Nakhoda first presses Enter alone and types it again only when Claude's transcript does not show it.
-  Only a parent whose agent or workspace is gone gets nothing more: a job result then goes to the next one above it, and other notes are dropped.
-- A chat whose own job was lost gets what is queued for it after that job is started again. After a crash one can arrive twice. At most 50 wait per parent: the
+  A chat that refused it because its turn still runs gets it when that turn ends, with one more look every 3 seconds; a blocked chat when it is
+  answered. When the try timed out in a terminal, the text may have arrived. It then counts as sent if Claude's transcript shows it. Nakhoda presses
+  Enter alone only when the screen shows exactly that text in the input and no dialog or menu. Otherwise it types nothing, the message and those
+  behind it stay queued, and you get a notification: press Enter if the text stands there, else restart the terminal.
+  Only a parent whose agent or workspace is gone gets nothing more: a job result then goes to the next one above it, unless the job got a new
+  round or you settled its request meanwhile, and other notes are dropped.
+- A chat whose own job was lost when the daemon stopped gets what is queued for it, also what comes later, after that job is started again. After a crash one can arrive twice. At most 50 wait per parent: the
   oldest status notes are dropped first, then the oldest reports, never a job result. A daemon of 0.3.14 or older drops them all. A job's
   result also stays with the job, on the Requests page and in `nakhoda request show <id> --json`.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,

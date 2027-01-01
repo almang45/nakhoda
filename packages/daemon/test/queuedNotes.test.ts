@@ -364,6 +364,24 @@ describe("notes that did not arrive before the daemon stopped", () => {
     expect(await savedTexts()).toContain("one");
   });
 
+  it("do not wake a chat that lost its own job when they come only after the restart", async () => {
+    const boss = await open("boss", "chat");
+    const kid = await open("kid", "chat", boss);
+    await harness.store.flush();
+    await crash((s) => {
+      for (const w of s.workspaces as Workspace[]) if (w.id === boss.id) Object.assign(w, { status: "error", statusSource: { kind: "runtime", detail: "job lost", at: Date.now() } });
+    });
+    await harness.hierarchy.report(kid.id, "late");
+    await poll();
+    expect(got(byName("boss"))).toEqual([]);
+    expect(byName("boss").status).toBe("error");
+    await until(async () => expect(await savedTexts()).toEqual(["late"]));
+    // The user dealt with it.
+    harness.agentStatus.runtimeTransition(byName("boss"), { status: "idle", activity: "Ready" }, "restarted");
+    await poll();
+    await until(() => expect(got(byName("boss"))).toEqual(["[from kid] late"]));
+  });
+
   it("go to the parent above while a result looks for an heir", async () => {
     const top = await open("top", "chat");
     const boss = await open("boss", "chat", top);
@@ -531,26 +549,32 @@ describe("notes that did not arrive before the daemon stopped", () => {
       expect(history(boss)).toEqual([expect.stringContaining("all good")]);
     }, 10_000);
 
-    it.each([
-      ["that it was submitted at once", true],
-      ["it after another Enter", false],
-    ])("are not typed twice when only Enter failed and the transcript shows %s", async (_name, submitted) => {
+    /** Claude's screen with `input` in its box. */
+    const box = (input: string) => `● Done.\n\n${"─".repeat(40)}\n❯\u00a0${input}\n${"─".repeat(40)}\n  ? for shortcuts`;
+    const killed = () => Object.assign(new Error("Command failed"), { killed: true });
+    const inDoubt = async (err: Error = new TmuxDeliveryUnknownError("timed out")) => {
+      const both = await idleBoss();
+      failOnce(err);
+      expect(await harness.hierarchy.report(both.kid.id, "one")).toMatchObject({ queued: true });
+      return both;
+    };
+    /** The next try has looked at the screen and left the note in the queue. */
+    const tried = async (boss: Workspace) => {
+      const looks = vi.mocked(harness.tmux.captureScreen).mock.calls.length;
+      nextTurn(boss);
+      await until(() => expect(vi.mocked(harness.tmux.captureScreen).mock.calls.length).toBeGreaterThan(looks));
+      await until(() => expect(harness.hierarchy.waitingNotes(boss.id)).toBe(1));
+    };
+
+    it("are not typed twice when only Enter failed and the transcript shows that it was submitted at once", async () => {
       const { boss, kid } = await idleBoss();
       await fs.writeFile(transcript(), entry("user", "[from kid] one"));
       boss.transcriptPath = transcript();
       await new Promise((resolve) => setTimeout(resolve, 5));
-      failOnce(new TmuxDeliveryUnknownError("timed out"), submitted);
-      expect(await harness.hierarchy.report(kid.id, "one")).toMatchObject({ queued: !submitted });
-      if (!submitted) {
-        await harness.hierarchy.report(kid.id, "two");
-        vi.mocked(harness.tmux.sendText).mockImplementationOnce(async () => {
-          await record("[from kid]  one ");
-          return true;
-        });
-        nextTurn(boss);
-        await until(async () => expect(await savedTexts()).toEqual(["two"]));
-      } else await settled(boss);
-      expect(got(boss)).toEqual(submitted ? ["[from kid] one"] : ["[from kid] one", ""]);
+      failOnce(new TmuxDeliveryUnknownError("timed out"), true);
+      expect(await harness.hierarchy.report(kid.id, "one")).toMatchObject({ queued: false });
+      await settled(boss);
+      expect(got(boss)).toEqual(["[from kid] one"]);
       expect(history(boss)).toEqual(["[from kid] one"]);
     });
 
@@ -567,25 +591,96 @@ describe("notes that did not arrive before the daemon stopped", () => {
       expect(boss.status).toBe("done");
     });
 
-    it("are typed again when neither the transcript nor another Enter shows them", async () => {
+    it.each([
+      ["Enter", new TmuxDeliveryUnknownError("timed out")],
+      ["the paste", killed()],
+    ])("get only an Enter when %s timed out and the input shows them, wrapped", async (_name, err) => {
+      const { boss } = await inDoubt(err);
+      screen = box("[from kid]\n  one");
+      nextTurn(boss);
+      await settled(boss);
+      expect(got(boss)).toEqual(["[from kid] one", ""]);
+      expect(history(boss)).toEqual(["[from kid] one"]);
+    });
+
+    it.each([
+      ["the user's own text", box("my draft")],
+      ["the user's text before them", box("my draft [from kid] one")],
+      ["the user's text after them", box("[from kid] one and more")],
+      ["them only further up, as a message", `❯ [from kid] one\n${box("")}`],
+      ["a menu over them", `${box("[from kid] one")}\nEnter to confirm · Esc to exit`],
+      ["a dialog over them", `Do you want to proceed?\n${box("[from kid] one")}`],
+      ["no input", "one"],
+    ])("stay queued with nothing typed while the screen shows %s, and the user is told once", async (_name, shown) => {
+      const { boss } = await inDoubt();
+      const toasts: string[] = [];
+      harness.subscribe((e) => {
+        if (e.type === "toast") toasts.push(e.toast.title);
+      });
+      screen = shown;
+      await tried(boss);
+      await tried(boss);
+      expect(got(boss)).toEqual(["[from kid] one"]);
+      expect(await savedTexts()).toEqual(["one"]);
+      expect(toasts.filter((t) => t.endsWith("waiting"))).toEqual(["boss: a message is waiting"]);
+      screen = box("[from kid] one");
+      nextTurn(boss);
+      await settled(boss);
+      expect(got(boss)).toEqual(["[from kid] one", ""]);
+    });
+
+    it("are typed again, without an Enter of their own before, after a failure that left nothing there", async () => {
       const { boss, kid } = await idleBoss();
       await fs.writeFile(transcript(), "");
       boss.transcriptPath = transcript();
       failOnce(new Error("no server"));
       await harness.hierarchy.report(kid.id, "one");
+      screen = box("my draft");
       nextTurn(boss);
-      await vi.waitFor(() => expect(got(boss)).toEqual(["[from kid] one", "", "[from kid] one"]), { timeout: 7000 });
       await settled(boss);
-      expect(history(boss)).toEqual(["[from kid] one"]);
-    }, 10_000);
+      expect(got(boss)).toEqual(["[from kid] one", "[from kid] one"]);
+    });
 
-    it("get only another Enter without a transcript when just the Enter is in doubt", async () => {
-      const { boss, kid } = await idleBoss();
-      failOnce(new TmuxDeliveryUnknownError("timed out"));
-      await harness.hierarchy.report(kid.id, "one");
-      nextTurn(boss);
-      await settled(boss);
-      expect(got(boss)).toEqual(["[from kid] one", ""]);
+    it("wait for a blocked chat without a try, and go out when it is answered", async () => {
+      const boss = await open("boss", "chat");
+      const kid = await open("kid", "chat", boss);
+      await harness.sendMessage(boss.id, "work");
+      setStatus(boss, "blocked");
+      const send = vi.spyOn(harness, "sendMessage");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        for (const text of ["one", "two", "three"]) await harness.hierarchy.report(kid.id, text);
+        await vi.advanceTimersByTimeAsync(30_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(send).not.toHaveBeenCalled();
+      setStatus(boss, "working");
+      (harness.chat as unknown as MockChatRunner).turns[0].cb.onComplete("ok");
+      setStatus(boss, "done");
+      await until(() => expect(got(boss).slice(1)).toEqual(["[from kid] one\n[from kid] two\n[from kid] three"]));
+    });
+
+    it("are tried once every 3 seconds while a chat refuses them as busy, however many events it has", async () => {
+      const boss = await open("boss", "chat");
+      const kid = await open("kid", "chat", boss);
+      await harness.sendMessage(boss.id, "work");
+      // Its process has not ended yet.
+      boss.status = "done";
+      const send = vi.spyOn(harness, "sendMessage").mockRejectedValue(new ChatBusyError(boss.id));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await harness.hierarchy.report(kid.id, "one");
+        for (let i = 0; i < 4; i++) {
+          harness.emit({ type: "workspace_updated", workspace: boss });
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        send.mockClear();
+        await vi.advanceTimersByTimeAsync(9500);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(send).toHaveBeenCalledTimes(3);
     });
 
     it("go out by themselves when the parent was refused as busy just as its turn ended", async () => {
@@ -607,7 +702,16 @@ describe("notes that did not arrive before the daemon stopped", () => {
       await until(() => expect(got(byName("boss"))).toEqual(["[from kid] one"]));
     });
 
-    it.each(["direct", "queued"])("go to the heir when the parent closes meanwhile, if they are a job result: %s", async (how) => {
+    it.each([
+      ["direct", "open"],
+      ["queued", "open"],
+      ["direct", "being settled"],
+      ["queued", "being settled"],
+      ["direct", "settled"],
+      ["queued", "settled"],
+      ["direct", "in a new round"],
+      ["queued", "in a new round"],
+    ])("go to the heir when the parent closes meanwhile, if they are a job result that is still open: %s, %s", async (how, decided) => {
       const top = await open("top", "chat");
       const boss = await open("boss", "chat", top);
       const job = await harness.addJob({ title: "T", instructions: "x", crewId: "crew-concierge", cwd: dir, parent: boss.id });
@@ -625,9 +729,17 @@ describe("notes that did not arrive before the daemon stopped", () => {
         setStatus(boss, "done");
       }
       await until(() => expect(fail).toBeDefined());
-      await harness.removeWorkspace(boss.id, undefined, top.id);
+      const stored = state().jobs.find((j) => j.id === job.id)!;
+      stored.requestId = "req-1";
+      if (decided === "being settled") (harness.settler as unknown as { settling: Set<string> }).settling.add("req-1");
+      if (decided === "in a new round") stored.status = "in_progress";
+      const settlement = { requestId: "req-1", stop: [boss.id], stopped: [], releases: [] };
+      await harness.removeWorkspace(boss.id, decided === "settled" ? settlement : undefined, top.id);
       fail();
-      await until(() => expect(got(top)).toEqual([expect.stringContaining("all good")]));
+      if (decided === "open") return until(() => expect(got(top)).toEqual([expect.stringContaining("all good")]));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(got(top)).toEqual([]);
+      expect(harness.hierarchy.waitingNotes(top.id)).toBe(0);
     });
   });
 

@@ -94,8 +94,12 @@ export class RequestSettler {
     return this.claimed.has(workspaceId);
   }
 
+  isSettling(job: CrewJob): boolean {
+    return job.requestId !== undefined && this.settling.has(job.requestId);
+  }
+
   assertStartable(job: CrewJob): void {
-    if (job.requestId !== undefined && this.settling.has(job.requestId)) {
+    if (this.isSettling(job)) {
       throw new ValidationError(`Request ${job.requestId} is being closed; job ${job.id} cannot start now`);
     }
   }

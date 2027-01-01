@@ -273,7 +273,9 @@ export class ChatRunner {
       });
     } catch (err) {
       // Arguments that are too long (E2BIG) throw here; a missing program emits "error".
-      return failStart(err);
+      // Later, as that one does: the caller first has to note whose turn this is.
+      setImmediate(failStart, err);
+      return;
     }
     const turn: ActiveTurn = { child, interrupted: false };
     this.active.set(workspace.id, turn);
