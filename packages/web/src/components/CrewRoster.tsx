@@ -401,7 +401,7 @@ export function CrewRoster({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <fieldset
             disabled={saving !== null}
-            className="w-full min-w-0 max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs"
+            className="max-h-full w-full min-w-0 max-w-md overflow-y-auto rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-slate-100">

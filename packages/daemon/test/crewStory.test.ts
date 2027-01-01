@@ -99,6 +99,8 @@ describe("crew story", { timeout: 30_000 }, () => {
   it("never reaches an agent", async () => {
     await patch(STORY);
     const { harness } = server;
+    // Its background build adds and removes files while the data dir is read below.
+    harness.store.getState().settings.projectMap = false;
     const request = (await api<WorkRequest>("POST", "/api/requests", { title: "A" })).body;
     const job = (await api<CrewJob>("POST", "/api/jobs", { title: "Build", instructions: "Do it", crewId: crewId(), cwd: tmp, request: request.id })).body;
     const onTmux = await harness.createWorkspace({ crewId: crewId(), engine: "claude", backend: "tmux", cwd: tmp });
