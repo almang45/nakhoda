@@ -398,188 +398,191 @@ export function CrewRoster({
 
       {/* Hire Modal */}
       {showHire && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <fieldset
-            disabled={saving !== null}
-            className="max-h-full w-full min-w-0 max-w-md overflow-y-auto rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-100">
-                {editing ? `Edit ${editing.name}` : "Hire Crew Member"}
-              </h2>
-              <button onClick={dismissHire} className="text-slate-400" aria-label="Close">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <input
-              value={hireName}
-              onChange={(e) => setHireName(e.target.value)}
-              placeholder="Name (e.g. Budi, Sari, Forge)"
-              className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
-            />
-            <div className="flex items-center gap-3">
-              {editing && <CrewAvatar member={picture === null ? { ...editing, avatar: undefined } : editing} size={48} />}
-              <label className="min-w-0 flex-1 text-slate-400">
-                Picture (PNG, JPEG or WebP, up to 4 MiB)
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => setPicture(e.target.files?.[0])}
-                  className="mt-1 block w-full text-slate-300"
-                />
-              </label>
-              {editing?.avatar && picture === undefined && (
-                <button type="button" onClick={() => setPicture(null)} className="shrink-0 text-rose-300 hover:text-rose-200">
-                  Remove picture
-                </button>
-              )}
-            </div>
-            <select
-              value={hireTemplate}
-              onChange={(e) => {
-                setHireTemplate(e.target.value);
-                const t = templates.find((x) => x.slug === e.target.value);
-                // Shell templates are for workspaces; crew job text must never run as a script.
-                if (t && t.engine !== "shell") setFormEngine(t.engine);
-              }}
-              className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70">
+          {/* The overlay scrolls, not the form: that would cut off the folder suggestions. */}
+          <div className="flex min-h-full items-center justify-center p-4">
+            <fieldset
+              disabled={saving !== null}
+              className="w-full min-w-0 max-w-md rounded-xl border border-slate-700 bg-[#111622] p-5 space-y-3 text-xs"
             >
-              <option value="">No role template</option>
-              {hireTemplate && !templates.some((t) => t.slug === hireTemplate) && (
-                <option value={hireTemplate}>Missing template: {hireTemplate}</option>
-              )}
-              {templates.map((t) => (
-                <option key={t.slug} value={t.slug}>
-                  From template: {t.name}
-                </option>
-              ))}
-            </select>
-            <textarea
-              value={hireRole}
-              onChange={(e) => setHireRole(e.target.value)}
-              placeholder={
-                hireTemplate
-                  ? "Role (optional; defaults to the template's description)"
-                  : "Role & specialty (e.g. Careful backend & security reviewer)"
-              }
-              rows={3}
-              className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
-            />
-            {editing && (
-              <label className="block text-slate-400">
-                Background story (for people only, never sent to agents; up to {MAX_STORY_CHARS} characters)
-                <textarea
-                  value={editStory}
-                  onChange={(e) => setEditStory(e.target.value)}
-                  maxLength={MAX_STORY_CHARS}
-                  rows={3}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
-                />
-              </label>
-            )}
-            <EngineSelect
-              defaultAccount={defaultAccount}
-              value={formEngine}
-              onChange={setFormEngine}
-              accounts={accounts}
-              blocked={blockedHere}
-              allowBlocked
-              ariaLabel="Engine"
-              className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
-            />
-            {editing && (
-              <div className="space-y-2">
-                <p className="text-xs text-slate-400">
-                  Engines in order of preference; a profile over its quota cap is skipped.
-                </p>
-                {editEngines.slice(1).map((e, i) => (
-                  <div key={`fallback-${i}`} className="flex gap-2">
-                    <EngineSelect
-                      defaultAccount={defaultAccount}
-                      value={e}
-                      onChange={(next) => setEngineAt(i + 1, next)}
-                      accounts={accounts}
-                      blocked={blockedHere}
-                      allowBlocked
-                      ariaLabel={`Fallback engine ${i + 1}`}
-                      className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
-                    />
-                    <button
-                      type="button"
-                      aria-label={`Remove fallback engine ${i + 1}`}
-                      onClick={() => setEditEngines((l) => l.filter((_, j) => j !== i + 1))}
-                      className="rounded-lg border border-slate-700 px-3 text-slate-300 hover:bg-slate-800"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  disabled={nextUnusedEngine(editEngines, accounts) === null}
-                  onClick={() => {
-                    const next = nextUnusedEngine(editEngines, accounts);
-                    if (next) setEditEngines((l) => [...l, next]);
-                  }}
-                  className="text-xs text-indigo-300 hover:text-indigo-200 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  + Add fallback engine
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-100">
+                  {editing ? `Edit ${editing.name}` : "Hire Crew Member"}
+                </h2>
+                <button onClick={dismissHire} className="text-slate-400" aria-label="Close">
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            )}
-            <WorkdirInput value={hireCwd} onChange={setHireCwd} placeholder="Default workspace folder (optional)" />
-            {editing && (
-              <details className="space-y-2" open={Boolean(editEnv || editAllowed || editDisallowed)}>
-                <summary className="cursor-pointer text-xs text-slate-400">Launch settings (env, Claude tool rules)</summary>
-                <textarea
-                  value={editEnv}
-                  onChange={(e) => setEditEnv(e.target.value)}
-                  aria-label="Environment variables"
-                  placeholder="Environment, one KEY=value per line"
-                  rows={2}
-                  className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
-                />
-                <textarea
-                  value={editAllowed}
-                  onChange={(e) => setEditAllowed(e.target.value)}
-                  aria-label="Allowed tools"
-                  placeholder="--allowedTools, one rule per line"
-                  rows={2}
-                  className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
-                />
-                <textarea
-                  value={editDisallowed}
-                  onChange={(e) => setEditDisallowed(e.target.value)}
-                  aria-label="Disallowed tools"
-                  placeholder="--disallowedTools, one rule per line"
-                  rows={2}
-                  className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
-                />
-              </details>
-            )}
-            {crewError && (
-              <div role="alert" className="flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                <span>{crewError}</span>
-                <button onClick={() => setCrewError(null)} className="text-rose-300" title="Dismiss">
-                  <X className="h-3.5 w-3.5" />
-                </button>
+              <input
+                value={hireName}
+                onChange={(e) => setHireName(e.target.value)}
+                placeholder="Name (e.g. Budi, Sari, Forge)"
+                className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+              />
+              <div className="flex items-center gap-3">
+                {editing && <CrewAvatar member={picture === null ? { ...editing, avatar: undefined } : editing} size={48} />}
+                <label className="min-w-0 flex-1 text-slate-400">
+                  Picture (PNG, JPEG or WebP, up to 4 MiB)
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    onChange={(e) => setPicture(e.target.files?.[0])}
+                    className="mt-1 block w-full text-slate-300"
+                  />
+                </label>
+                {editing?.avatar && picture === undefined && (
+                  <button type="button" onClick={() => setPicture(null)} className="shrink-0 text-rose-300 hover:text-rose-200">
+                    Remove picture
+                  </button>
+                )}
               </div>
-            )}
-            <button
-              onClick={() => void run("save", handleHire)}
-              className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {saving === "save" ? "Saving…" : editing ? "Save Changes" : "Hire Crew Member"}
-            </button>
-            {editing && (
-              <button
-                onClick={() => (confirmRemove ? void run("remove", handleRemove) : setConfirmRemove(true))}
-                className="w-full rounded-lg border border-rose-500/40 py-2 font-semibold text-rose-300 hover:bg-rose-500/20"
+              <select
+                value={hireTemplate}
+                onChange={(e) => {
+                  setHireTemplate(e.target.value);
+                  const t = templates.find((x) => x.slug === e.target.value);
+                  // Shell templates are for workspaces; crew job text must never run as a script.
+                  if (t && t.engine !== "shell") setFormEngine(t.engine);
+                }}
+                className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
               >
-                {confirmRemove ? `Click again to remove ${editing.name} (memory file is kept)` : "Remove Crew Member"}
+                <option value="">No role template</option>
+                {hireTemplate && !templates.some((t) => t.slug === hireTemplate) && (
+                  <option value={hireTemplate}>Missing template: {hireTemplate}</option>
+                )}
+                {templates.map((t) => (
+                  <option key={t.slug} value={t.slug}>
+                    From template: {t.name}
+                  </option>
+                ))}
+              </select>
+              <textarea
+                value={hireRole}
+                onChange={(e) => setHireRole(e.target.value)}
+                placeholder={
+                  hireTemplate
+                    ? "Role (optional; defaults to the template's description)"
+                    : "Role & specialty (e.g. Careful backend & security reviewer)"
+                }
+                rows={3}
+                className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+              />
+              {editing && (
+                <label className="block text-slate-400">
+                  Background story (for people only, never sent to agents; up to {MAX_STORY_CHARS} characters)
+                  <textarea
+                    value={editStory}
+                    onChange={(e) => setEditStory(e.target.value)}
+                    maxLength={MAX_STORY_CHARS}
+                    rows={3}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+                  />
+                </label>
+              )}
+              <EngineSelect
+                defaultAccount={defaultAccount}
+                value={formEngine}
+                onChange={setFormEngine}
+                accounts={accounts}
+                blocked={blockedHere}
+                allowBlocked
+                ariaLabel="Engine"
+                className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+              />
+              {editing && (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-400">
+                    Engines in order of preference; a profile over its quota cap is skipped.
+                  </p>
+                  {editEngines.slice(1).map((e, i) => (
+                    <div key={`fallback-${i}`} className="flex gap-2">
+                      <EngineSelect
+                        defaultAccount={defaultAccount}
+                        value={e}
+                        onChange={(next) => setEngineAt(i + 1, next)}
+                        accounts={accounts}
+                        blocked={blockedHere}
+                        allowBlocked
+                        ariaLabel={`Fallback engine ${i + 1}`}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove fallback engine ${i + 1}`}
+                        onClick={() => setEditEngines((l) => l.filter((_, j) => j !== i + 1))}
+                        className="rounded-lg border border-slate-700 px-3 text-slate-300 hover:bg-slate-800"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={nextUnusedEngine(editEngines, accounts) === null}
+                    onClick={() => {
+                      const next = nextUnusedEngine(editEngines, accounts);
+                      if (next) setEditEngines((l) => [...l, next]);
+                    }}
+                    className="text-xs text-indigo-300 hover:text-indigo-200 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    + Add fallback engine
+                  </button>
+                </div>
+              )}
+              <WorkdirInput value={hireCwd} onChange={setHireCwd} placeholder="Default workspace folder (optional)" />
+              {editing && (
+                <details className="space-y-2" open={Boolean(editEnv || editAllowed || editDisallowed)}>
+                  <summary className="cursor-pointer text-xs text-slate-400">Launch settings (env, Claude tool rules)</summary>
+                  <textarea
+                    value={editEnv}
+                    onChange={(e) => setEditEnv(e.target.value)}
+                    aria-label="Environment variables"
+                    placeholder="Environment, one KEY=value per line"
+                    rows={2}
+                    className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
+                  />
+                  <textarea
+                    value={editAllowed}
+                    onChange={(e) => setEditAllowed(e.target.value)}
+                    aria-label="Allowed tools"
+                    placeholder="--allowedTools, one rule per line"
+                    rows={2}
+                    className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
+                  />
+                  <textarea
+                    value={editDisallowed}
+                    onChange={(e) => setEditDisallowed(e.target.value)}
+                    aria-label="Disallowed tools"
+                    placeholder="--disallowedTools, one rule per line"
+                    rows={2}
+                    className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 font-mono text-xs text-slate-100"
+                  />
+                </details>
+              )}
+              {crewError && (
+                <div role="alert" className="flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                  <span>{crewError}</span>
+                  <button onClick={() => setCrewError(null)} className="text-rose-300" title="Dismiss">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+              <button
+                onClick={() => void run("save", handleHire)}
+                className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {saving === "save" ? "Saving…" : editing ? "Save Changes" : "Hire Crew Member"}
               </button>
-            )}
-          </fieldset>
+              {editing && (
+                <button
+                  onClick={() => (confirmRemove ? void run("remove", handleRemove) : setConfirmRemove(true))}
+                  className="w-full rounded-lg border border-rose-500/40 py-2 font-semibold text-rose-300 hover:bg-rose-500/20"
+                >
+                  {confirmRemove ? `Click again to remove ${editing.name} (memory file is kept)` : "Remove Crew Member"}
+                </button>
+              )}
+            </fieldset>
+          </div>
         </div>
       )}
 
