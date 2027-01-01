@@ -38,8 +38,12 @@ describe("TurnCosts", () => {
     expect(turns.reduce<number>((a, b) => a + b!, 0)).toBeCloseTo(0.00863, 10);
   });
 
-  it("takes a lower total as a new start", () => {
-    expect(spend([{ sessionId: S, totalUsd: 2 }], [0.5, 0.5, 0.75])).toEqual([0.5, 0, 0.25]);
+  it.each([
+    ["a new start", 2, 0.5, 0.75, 0.5],
+    ["an older total that was restored", 10.5, 10.1, 0.125, 0.125],
+    ["a model without a price", 10.5, 10.1, null, null],
+  ])("charges a lower total at most the estimate, and goes on from it: %s", (_case, stored, total, estimate, cost) => {
+    expect(spend([{ sessionId: S, totalUsd: stored }], [total, total, total + 0.25], () => estimate)).toEqual([cost, 0, expect.closeTo(0.25, 10)]);
   });
 
   it("estimates one turn of a resumed session without a total, and knows the next", () => {
@@ -202,6 +206,20 @@ describe("the cost of chat turns", () => {
     expect(ws().usage.costUsd).toBeCloseTo(estimate + 0.5, 10);
   });
 
+  it("does not charge the session again after the process of a suggestion was killed", async () => {
+    addChat();
+    harness.store.getState().settings.chatSuggestions = true;
+    await turn(result(10));
+    await says(result(10.5), "hang");
+    await harness.sendMessage(id, "hi", { wait: true, attended: true });
+    expect(harness.chat.hasProcess(id)).toBe(true);
+    // Claude had saved 10 only; ending that process is what this message does first.
+    await turn(result(10.1));
+    const estimate = estimateCostUsd("claude-opus-5-5", { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 2000, cacheWriteTokens: 300 })!;
+    expect(ws().usage.costUsd).toBeCloseTo(10.5 + estimate, 10);
+    expect((await used()).costUsd).toBeCloseTo(10.5 + estimate, 10);
+  });
+
   it("marks that turn as unknown when its model has no price", async () => {
     addChat({ sessionId: S });
     await turn(result(9, { modelUsage: { "some-model": {} } }));
@@ -223,6 +241,13 @@ describe("the cost of chat turns", () => {
     await turn(result(1));
     const spent = { usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 3 }, at: Date.now(), interrupted: false, ended: true };
     (harness as unknown as { addTmuxUsage(w: Workspace, t: object, since: number): void }).addTmuxUsage(ws(), spent, ws().createdAt);
+    expect(harness.store.getState().sessionCosts).toEqual([]);
+  });
+
+  it("does not charge a chat for what the user's own Claude spent before the workspace took it over", async () => {
+    addChat();
+    await turn(result(1));
+    (harness as unknown as { adoptSession(w: Workspace, s: string, hand: object): void }).adoptSession(ws(), S, { id: S, account: "default" });
     expect(harness.store.getState().sessionCosts).toEqual([]);
   });
 

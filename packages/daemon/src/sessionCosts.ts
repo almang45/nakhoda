@@ -15,7 +15,7 @@ export function normalizeSessionCosts(raw: unknown): SessionCost[] {
     .slice(-MAX_SESSION_COSTS);
 }
 
-/** Also for a session that spends outside a chat: its next chat turn must not be charged for that. */
+/** Also for a session that spent outside a chat: its next chat turn must not be charged for that. */
 export function forgetSessionCost(costs: SessionCost[], sessionId: string | undefined): void {
   const at = costs.findIndex((c) => c.sessionId === sessionId);
   if (at >= 0) costs.splice(at, 1);
@@ -44,7 +44,7 @@ export class TurnCosts {
     if (this.resumed === undefined && !this.costs.some((c) => c.sessionId === sessionId)) storeSessionCost(this.costs, sessionId, 0);
   }
 
-  /** `estimate` prices the turn when nothing tells how much of the total is older; null when it has no price either. */
+  /** `estimate` prices the turn when the totals do not tell how much of the new one is older; null when it has no price either. */
   turnCost(reported: unknown, sessionId: string | undefined, estimate: () => number | null): number | null {
     const before = this.total;
     const now = Number(reported);
@@ -52,7 +52,9 @@ export class TurnCosts {
     if (!(now > 0)) return before === undefined ? estimate() : 0;
     this.total = now;
     if (sessionId !== undefined) storeSessionCost(this.costs, sessionId, now);
-    if (before === undefined) return estimate();
-    return now < before ? now : now - before;
+    if (before !== undefined && now >= before) return now - before;
+    const estimated = estimate();
+    // Lower: a new start, or an older total that Claude restored because the last process was killed before it saved.
+    return before === undefined || estimated === null ? estimated : Math.min(now, estimated);
   }
 }

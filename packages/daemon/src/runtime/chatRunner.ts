@@ -476,6 +476,8 @@ export class ChatRunner {
           cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
         };
         const model = primaryModel(evt.modelUsage);
+        // shortcut: the long-prompt tier (Haiku 5.5) is picked by the turn's summed prompt, not per request, so a turn of many
+        // calls is estimated too high; upgrade when assistant events carry each call's final output tokens.
         // modelUsage covers the whole session, so the model of this turn's own calls goes first.
         const cost = costs.turnCost(evt.total_cost_usd, sessionId ?? workspace.sessionId, () => estimateCostUsd(lastModel ?? model, tokens));
         if (typeof evt.result === "string" && evt.result && !emittedAssistant) {

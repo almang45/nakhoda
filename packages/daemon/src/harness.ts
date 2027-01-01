@@ -2634,8 +2634,8 @@ export class NakhodaHarness {
         },
         {
           onUsage: (u) => {
-            // The session's new total, also when the workspace is closed by now.
-            this.store.scheduleSave();
+            // The session's new total, also of a closed workspace; lost in a crash, the next turn would count this one again.
+            this.store.saveNow();
             this.trackUsage(this.recordTurnUsage(ws, u, mapFlags));
           },
           onSuggestion: (text) => this.emit({ type: "prompt_suggestion", workspaceId: ws.id, text }),
@@ -3345,6 +3345,7 @@ export class NakhodaHarness {
       ws.account = hand.account;
       // The turns the user ran by hand are not this workspace's.
       ws.usageAt = Date.now();
+      forgetSessionCost(this.store.getState().sessionCosts, sessionId);
     }
     // One that only its account keeps from being resumed here can be allowed again.
     if (hand || !this.handRefusal(ws)) ws.handSession = undefined;

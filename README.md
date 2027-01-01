@@ -651,9 +651,12 @@ it, the child runs on, its row shows `remote: off` and the daemon logs `remote_c
 
 Claude reports the running total of a session, so Nakhoda keeps the last total per session and counts only the increase.
 
-- A total lower than the last one counts as a new start: the turn costs the whole new total.
-- A session resumed without a known total (used in a terminal, or last used before this rule): that one turn is estimated
-  from its tokens, without sub-agents, or `unknown` when its model has no price. The next turns count the increase.
+- A session resumed without a known total (used in a terminal that Nakhoda runs, or last used before this rule): that one
+  turn is estimated from its tokens, without sub-agents, or `unknown` when its model has no price. The next turns count the
+  increase. What the session spent outside Nakhoda since its last known total is counted with its next chat turn.
+- A total lower than the last one is a new start, or an older total that Claude restored after its process was killed: the
+  turn costs the new total or that estimate, whichever is lower, or is `unknown` when the model has no price. A restored
+  older total that is still higher than the last one cannot be told apart, so that turn is counted too low.
 - What a turn without a result or a suggestion cost is counted with the session's next turn, and in that turn's job round.
 - Totals of the 500 last used sessions are kept in `state.json`.
 - Needs Claude Code 2.1.277 or newer. Older versions start each resumed turn at 0, so a turn that costs more than the one
