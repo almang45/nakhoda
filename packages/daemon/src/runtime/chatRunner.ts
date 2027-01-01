@@ -2,10 +2,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
-import type { AgentEngine, ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
+import { estimateCostUsd, type AgentEngine, type ChatMessage, type ChatPermissionMode, type TokenCounts, type UsageRecord, type Workspace } from "@nakhoda/shared";
 import type { ChatImage } from "../chatImages.js";
 import { adapterFor } from "../engines/index.js";
 import { errorMessage, logEvent } from "../log.js";
+import { TurnCosts, type SessionCost } from "../sessionCosts.js";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
@@ -57,8 +58,8 @@ export interface ChatTurnCallbacks {
   /** Nakhoda stopped the turn (interrupt, removal, shutdown); partialText may be empty. Any other signal is an error. */
   onInterrupted: (partialText: string) => void;
   onError: (err: string) => void;
-  /** The turn's `result` event: tokens and cost as Claude reported them, model from `modelUsage`. */
-  onUsage?: (usage: TurnUsage) => void;
+  /** The turn's `result` event: tokens as Claude reported them, the cost of this turn alone, model from `modelUsage`. */
+  onUsage?: (usage: ChatTurnUsage) => void;
   /** With `suggest`: a guess at the next prompt. Comes after onComplete, or not at all. */
   onSuggestion?: (text: string) => void;
 }
@@ -69,6 +70,9 @@ export interface TurnUsage extends TokenCounts {
   /** Prompt size of the turn's last main-chain API call; absent when no assistant event carried usage. */
   contextTokens?: number;
 }
+
+/** As in the usage log, a null cost is unknown. */
+export type ChatTurnUsage = Omit<TurnUsage, "costUsd"> & Pick<UsageRecord, "costUsd">;
 
 /** The model that cost the most in a turn's `modelUsage` (subagents may run on a cheaper one). */
 export function primaryModel(modelUsage: unknown): string | undefined {
@@ -267,6 +271,8 @@ export class ChatRunner {
       suggest?: boolean;
       /** Sent with the prompt; only where chatImagesRefusal has no objection. */
       images?: ChatImage[];
+      /** Last reported total per Claude session; updated in place. */
+      sessionCosts?: SessionCost[];
     },
     cb: ChatTurnCallbacks
   ): void {
@@ -375,6 +381,8 @@ export class ChatRunner {
     const assistantMsgId = crypto.randomUUID();
     let emittedAssistant = false;
     let contextTokens: number | undefined;
+    let lastModel: string | undefined;
+    const costs = new TurnCosts(opts.sessionCosts ?? [], workspace.sessionId);
 
     const appendPlainLine = (line: string): void => {
       fullReply += (fullReply ? "\n" : "") + line;
@@ -419,16 +427,20 @@ export class ChatRunner {
         return;
       }
       if (evt.subtype === "background_tasks_changed") backgroundTasks = Array.isArray(evt.tasks) && evt.tasks.length > 0;
-      if (evt.session_id && typeof evt.session_id === "string") {
-        cb.onUpdateWorkspace({ sessionId: evt.session_id });
+      const sessionId = evt.session_id && typeof evt.session_id === "string" ? evt.session_id : undefined;
+      if (sessionId) {
+        costs.sessionSeen(sessionId);
+        cb.onUpdateWorkspace({ sessionId });
       }
 
       if (evt.type === "assistant" && evt.message && typeof evt.message === "object") {
-        const message = evt.message as { content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
+        const message = evt.message as { model?: unknown; content?: Array<Record<string, unknown>>; usage?: Record<string, unknown> };
         // The result event sums every call; one call's prompt is the context a next turn would re-read. Subagent calls carry parent_tool_use_id.
         if (message.usage && !evt.parent_tool_use_id) {
           const u = message.usage;
           contextTokens = Number(u.input_tokens ?? 0) + Number(u.cache_read_input_tokens ?? 0) + Number(u.cache_creation_input_tokens ?? 0);
+          // "<synthetic>" is Claude Code's own text, such as an API error.
+          if (typeof message.model === "string" && message.model !== "<synthetic>") lastModel = message.model;
         }
         for (const block of message.content ?? []) {
           if (block.type === "text" && typeof block.text === "string") {
@@ -456,8 +468,16 @@ export class ChatRunner {
       } else if (evt.type === "result") {
         // One prompt per process: closing stdin lets Claude exit once the turn is over.
         if (permissionHandler) child.stdin?.end();
-        const cost = Number(evt.total_cost_usd ?? 0);
         const usage = (evt.usage ?? {}) as Record<string, number>;
+        const tokens: TokenCounts = {
+          inputTokens: Number(usage.input_tokens ?? 0),
+          outputTokens: Number(usage.output_tokens ?? 0),
+          cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
+          cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
+        };
+        const model = primaryModel(evt.modelUsage);
+        // modelUsage covers the whole session, so the model of this turn's own calls goes first.
+        const cost = costs.turnCost(evt.total_cost_usd, sessionId ?? workspace.sessionId, () => estimateCostUsd(lastModel ?? model, tokens));
         if (typeof evt.result === "string" && evt.result && !emittedAssistant) {
           fullReply = evt.result;
           emittedAssistant = true;
@@ -466,35 +486,17 @@ export class ChatRunner {
             role: "assistant",
             content: fullReply,
             timestamp: Date.now(),
-            usage: {
-              inputTokens: Number(usage.input_tokens ?? 0),
-              outputTokens: Number(usage.output_tokens ?? 0),
-              cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
-              cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
-              costUsd: cost,
-            },
+            usage: { ...tokens, costUsd: cost ?? 0 },
           });
         }
-        cb.onUsage?.({
-          model: primaryModel(evt.modelUsage),
-          inputTokens: Number(usage.input_tokens ?? 0),
-          outputTokens: Number(usage.output_tokens ?? 0),
-          cacheReadTokens: Number(usage.cache_read_input_tokens ?? 0),
-          cacheWriteTokens: Number(usage.cache_creation_input_tokens ?? 0),
-          costUsd: cost,
-          ...(contextTokens === undefined ? {} : { contextTokens }),
-        });
+        cb.onUsage?.({ model, ...tokens, costUsd: cost, ...(contextTokens === undefined ? {} : { contextTokens }) });
         cb.onUpdateWorkspace({
           usage: {
-            inputTokens: workspace.usage.inputTokens + Number(usage.input_tokens ?? 0),
-            outputTokens: workspace.usage.outputTokens + Number(usage.output_tokens ?? 0),
-            cacheReadTokens:
-              (workspace.usage.cacheReadTokens ?? 0) +
-              Number(usage.cache_read_input_tokens ?? 0),
-            cacheWriteTokens:
-              (workspace.usage.cacheWriteTokens ?? 0) +
-              Number(usage.cache_creation_input_tokens ?? 0),
-            costUsd: workspace.usage.costUsd + cost,
+            inputTokens: workspace.usage.inputTokens + tokens.inputTokens,
+            outputTokens: workspace.usage.outputTokens + tokens.outputTokens,
+            cacheReadTokens: (workspace.usage.cacheReadTokens ?? 0) + tokens.cacheReadTokens,
+            cacheWriteTokens: (workspace.usage.cacheWriteTokens ?? 0) + tokens.cacheWriteTokens,
+            costUsd: workspace.usage.costUsd + (cost ?? 0),
           },
         });
         // The process stays seconds longer for the suggestion; the turn must not. A background task still brings

@@ -75,7 +75,7 @@ import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner, chatImagesRefusal, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
@@ -99,6 +99,7 @@ import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
 import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
+import { forgetSessionCost } from "./sessionCosts.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
@@ -2628,10 +2629,15 @@ export class NakhodaHarness {
           permissionMode: ws.permissionMode,
           suggest: opts?.attended === true && this.store.getState().settings.chatSuggestions === true && adapterFor(ws.engine).promptSuggestions,
           images,
+          sessionCosts: this.store.getState().sessionCosts,
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
-          onUsage: (u) => this.trackUsage(this.recordTurnUsage(ws, u, mapFlags)),
+          onUsage: (u) => {
+            // The session's new total, also when the workspace is closed by now.
+            this.store.scheduleSave();
+            this.trackUsage(this.recordTurnUsage(ws, u, mapFlags));
+          },
           onSuggestion: (text) => this.emit({ type: "prompt_suggestion", workspaceId: ws.id, text }),
           onMessage: (msg) => {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
@@ -2773,7 +2779,7 @@ export class NakhodaHarness {
     await this.usage.append(rec);
   }
 
-  private async recordTurnUsage(ws: Workspace, u: TurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
+  private async recordTurnUsage(ws: Workspace, u: ChatTurnUsage, map: { mapTools: boolean; mapBrief: boolean }): Promise<void> {
     // The turn's time and place in the log: git may answer a later turn first, so neither may depend on its await.
     const ts = Date.now();
     // Started outside the queue, so slow lookups run side by side and hold up later turns for one time limit at most.
@@ -2992,6 +2998,7 @@ export class NakhodaHarness {
     if (!turn || turn.at <= since || (ws.usageAt ?? ws.createdAt) !== since) return;
     const { usage: u, at } = turn;
     ws.usageAt = at;
+    forgetSessionCost(this.store.getState().sessionCosts, ws.sessionId);
     ws.usage = {
       inputTokens: ws.usage.inputTokens + u.inputTokens,
       outputTokens: ws.usage.outputTokens + u.outputTokens,

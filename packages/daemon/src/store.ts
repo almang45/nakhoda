@@ -12,6 +12,7 @@ import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { normalizeClosed, normalizeClosedOrchestrators, type ClosedOrchestrator } from "./closedWorkspaces.js";
 import { migrateRequests, requestsMigrated } from "./requests.js";
+import { normalizeSessionCosts, type SessionCost } from "./sessionCosts.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
 import type {
   ClosedWorkspace,
@@ -41,6 +42,8 @@ export interface PersistedState {
   closed: ClosedWorkspace[];
   /** Orchestrators that were closed, newest first, with the children that stayed open: the next one started from a crew card takes over. */
   closedOrchestrators?: ClosedOrchestrator[];
+  /** Least recently used first. */
+  sessionCosts: SessionCost[];
   /** Set once errors carry `errorSeenAt`; false for a state from a version that never cleared them. */
   errorsTracked: boolean;
 }
@@ -79,6 +82,7 @@ export class DataStore {
     watches: [],
     requests: [],
     closed: [],
+    sessionCosts: [],
     errorsTracked: true,
   };
   private token = "";
@@ -223,6 +227,7 @@ export class DataStore {
       requests: Array.isArray(state.requests) ? state.requests : [],
       closed: normalizeClosed(state.closed),
       closedOrchestrators: normalizeClosedOrchestrators(state.closedOrchestrators),
+      sessionCosts: normalizeSessionCosts(state.sessionCosts),
       errorsTracked: state.errorsTracked === true,
     };
   }

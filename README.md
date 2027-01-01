@@ -634,7 +634,7 @@ A job that is still on tmux ends like a chat one: `Stop` moves it to review with
 the parent; an API error, an interrupt from Nakhoda, a closed session or an exited agent fails it. Tokens come from
 Claude's own transcript and match the chat path. Differences between tmux and chat:
 
-- Cost is estimated from the price table (chat stores the cost Claude reports).
+- Cost is estimated from the price table (chat uses the cost Claude reports, see [Chat cost](#chat-cost)).
 - A permission prompt waits in the terminal and marks the child `blocked`, instead of being denied at once.
 - `nakhoda send --wait` returns no reply for a tmux child; use `nakhoda wait --children`.
 - Claude asks once whether to trust a new folder, and the job stays `blocked` until someone answers.
@@ -646,6 +646,18 @@ agent with `--remote-control`, so the Claude desktop, mobile and web apps list t
 Workspaces without a parent, chat children and other engines never get it. While connected, Anthropic stores the session's
 transcript; switch it off if that is not allowed for your code. Remote Control is per account: when Claude does not connect
 it, the child runs on, its row shows `remote: off` and the daemon logs `remote_control_off`.
+
+### Chat cost
+
+Claude reports the running total of a session, so Nakhoda keeps the last total per session and counts only the increase.
+
+- A total lower than the last one counts as a new start: the turn costs the whole new total.
+- A session resumed without a known total (used in a terminal, or last used before this rule): that one turn is estimated
+  from its tokens, without sub-agents, or `unknown` when its model has no price. The next turns count the increase.
+- What a turn without a result or a suggestion cost is counted with the session's next turn, and in that turn's job round.
+- Totals of the 500 last used sessions are kept in `state.json`.
+- Needs Claude Code 2.1.277 or newer. Older versions start each resumed turn at 0, so a turn that costs more than the one
+  before it is counted too low.
 
 ### Chat input
 
