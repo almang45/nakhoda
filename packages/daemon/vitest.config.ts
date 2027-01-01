@@ -3,6 +3,9 @@ import { defineConfig } from "vitest/config";
 
 // Cron math is local-time based; pin the zone so results don't depend on the runner's locale.
 process.env.TZ = "UTC";
+// Run inside a tmux pane, a test (or a process it starts) must not find that pane and change it.
+delete process.env.TMUX;
+delete process.env.TMUX_PANE;
 
 const mapSrc = fileURLToPath(new URL("../map/src/index.ts", import.meta.url));
 const sharedSrc = (file: string): string =>

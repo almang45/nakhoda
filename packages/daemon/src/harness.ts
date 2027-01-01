@@ -35,6 +35,7 @@ import {
   type RuntimeBackend,
   type ScheduleNotifyOn,
   type ScheduledPrompt,
+  type StatusExplanation,
   type RollbackResult,
   type ServerEvent,
   type Space,
@@ -69,10 +70,10 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
-import { TmuxBackend, type TmuxSessionInfo } from "./runtime/tmux.js";
+import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
-import { applyPaneTitles, foregroundProgram } from "./runtime/paneTitle.js";
+import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
   buildAgentEnv,
@@ -99,7 +100,7 @@ import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd 
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { isBusy, listAccountSessions, parseBackgroundId, stopBackgroundSession, type AccountSessions } from "./claudeBackground.js";
-import { readProcesses, sessionInPane, type Proc } from "./handStarted.js";
+import { paneChild, readCommand, readProcesses, sessionInPane, type Proc } from "./handStarted.js";
 import { describeSessions, findClaudeSessions, hasConversation, storedSessions, type StoredSession } from "./claudeSessions.js";
 import { HerdrClient, HerdrUnavailableError, herdrWorkspaceName, isShellAgent, parseHerdrAddress } from "./herdr.js";
 import { assertDirectory, assertWorkdirsExist, claudeConfigDir, dropLostOrchestrator, findClaudeTranscript, hasClaudeTranscript, normalizeWorkdir, otherConfigDir, parseSettingsPatch, resolveDefaultEngine } from "./settings.js";
@@ -534,6 +535,7 @@ export class NakhodaHarness {
       logEvent("warn", "harness", "context_file_not_grantable", { dir: this.contextFiles.dir });
     }
     this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
+    this.tmux.agentStillRuns = (sessionName, mark) => this.agentStillRuns(sessionName, mark);
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
       async (sched) => {
@@ -4025,10 +4027,11 @@ export class NakhodaHarness {
     return this.agentStatus.handleHook(args, signal);
   }
 
-  explainWorkspace(idOrName: string): ReturnType<AgentStatusService["explain"]> {
+  async explainWorkspace(idOrName: string): Promise<StatusExplanation> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
-    return this.agentStatus.explain(ws);
+    const refusesMessages = await this.refusesMessages(ws);
+    return { ...this.agentStatus.explain(ws), ...(refusesMessages ? { refusesMessages } : {}) };
   }
 
   markRead(id: string): void {
@@ -4963,12 +4966,19 @@ export class NakhodaHarness {
     // A follow-up means nothing to a session that was just started or cleared: the job's own is resumed elsewhere.
     const unused = ws?.sessionUnused === true;
     if (ws && !leaveSession && !unused && !(await this.agentGone(ws))) {
-      if (!(await this.sendRound(job, ws, round))) throw new ValidationError(`The round was interrupted before it started; job ${job.id} is unchanged`);
-      if (above.parent) {
-        job.parentId = above.parent.id;
-        this.adopt(ws, above.parent);
+      const sent = await this.sendRound(job, ws, round).catch(async (err: unknown) => {
+        if (err instanceof AgentExitedError && (await this.agentGone(ws))) return "exited";
+        throw err;
+      });
+      if (!sent) throw new ValidationError(`The round was interrupted before it started; job ${job.id} is unchanged`);
+      // Only the send showed that the agent has exited: its session is resumed below.
+      if (sent !== "exited") {
+        if (above.parent) {
+          job.parentId = above.parent.id;
+          this.adopt(ws, above.parent);
+        }
+        return;
       }
-      return;
     }
     // Leaving a session must not cut off a turn the user started in it.
     const refuseBusy = (): void => {
@@ -5050,6 +5060,70 @@ export class NakhodaHarness {
   private async overCap(engine: AgentEngine, { defaultClaudeAccount }: Pick<NakhodaSettings, "defaultClaudeAccount">): Promise<boolean> {
     const guard = await this.ops.readAccountGuard(defaultClaudeAccount ?? null);
     return !firstUnderCap([engine], guard);
+  }
+
+  /**
+   * Whether something else than the agent's exit marked the pane; undefined when that cannot be told. Changes nothing.
+   * The wrapper marks with the pane's own pid. The 1 of older versions is false only when the agent is seen to run.
+   */
+  private async isFalseExit(ws: Workspace, { panePid, value }: ExitMark): Promise<boolean | undefined> {
+    // Nothing ever exits to a shell there: it is one.
+    if (!adapterFor(ws.engine).agent) return true;
+    if (value === String(panePid) || ws.agentExited) return false;
+    const child = paneChild(panePid, (await this.processes()) ?? new Map<number, Proc>());
+    if (!child) return undefined;
+    try {
+      const command = await readCommand(child.pid);
+      if (isInteractiveShell(command)) return false;
+      // Read last: an agent that has exited since the process list was read has left its marker.
+      if (this.paneMarkers.read(ws.id)) return false;
+      return (child.early && !endsWithUserShell(command)) || undefined;
+    } catch (err) {
+      logEvent("warn", "harness", "pane_command_unread", { workspaceId: ws.id, error: errorMessage(err) });
+      return undefined;
+    }
+  }
+
+  /** For a pane marked as exited. When its agent has, but the marker file was lost, writes it again, so a job goes on in a resumed session. */
+  private async agentStillRuns(sessionName: string, mark: ExitMark): Promise<boolean> {
+    const ws = this.store.getState().workspaces.find((w) => w.externalRef === sessionName);
+    const isFalse = ws && (await this.isFalseExit(ws, mark));
+    if (ws && isFalse === false) {
+      try {
+        await this.restoreMarker(ws, sessionName, mark.panePid);
+      } catch (err) {
+        // The send is refused as exited all the same; callers act on that error.
+        logEvent("error", "harness", "exit_marker_restore_failed", { workspaceId: ws.id, error: errorMessage(err) });
+      }
+    }
+    return isFalse === true;
+  }
+
+  private async restoreMarker(ws: Workspace, sessionName: string, panePid: number): Promise<void> {
+    // Same lock as a relaunch, whose new agent must not get the marker of the one before it.
+    await serialized(`terminal:${ws.id}`, async () => {
+      if (this.isClosed(ws) || this.paneMarkers.read(ws.id) || (await this.tmux.exitMark(sessionName)).panePid !== panePid) return;
+      logEvent("warn", "harness", "exit_marker_restored", { workspaceId: ws.id });
+      await this.paneMarkers.reset(ws.id, "shell");
+    });
+  }
+
+  /** Why messages to this workspace are refused now; undefined when they are not. Changes nothing. */
+  private async refusesMessages(ws: Workspace): Promise<string | undefined> {
+    if (ws.backend !== "tmux" || !ws.externalRef) return undefined;
+    if (await this.tmux.sessionGone(ws.externalRef)) return "its terminal session has ended; resume or restart it";
+    try {
+      const marked = adapterFor(ws.engine).agent && this.paneMarkers.read(ws.id);
+      const mark = await this.tmux.exitMark(ws.externalRef);
+      if (!marked && !mark.value) return undefined;
+      const isFalse = marked ? false : await this.isFalseExit(ws, mark);
+      // The next message clears the mark and gets through.
+      if (isFalse) return undefined;
+      if (isFalse === false) return "its agent has exited and its terminal is a plain shell; resume or restart the agent";
+    } catch (err) {
+      logEvent("warn", "harness", "message_check_failed", { workspaceId: ws.id, error: errorMessage(err) });
+    }
+    return "could not check whether its agent still runs";
   }
 
   private async agentGone(ws: Workspace): Promise<boolean> {

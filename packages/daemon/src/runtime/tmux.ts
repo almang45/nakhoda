@@ -58,6 +58,12 @@ export interface TmuxSessionInfo {
   title?: string;
 }
 
+/** The process of a pane and the value of its AGENT_EXITED_OPTION, "" when unset. */
+export interface ExitMark {
+  panePid: number;
+  value: string;
+}
+
 /** Masks every `KEY=value` of `env` in `text` (the form execFile puts in "Command failed: …"), keys kept. */
 export function redactEnvValues(text: string, env: Record<string, string> | undefined): string {
   let out = text;
@@ -218,8 +224,42 @@ export class TmuxBackend {
 
   private readonly sendChains = new Map<string, Promise<void>>();
 
-  /** Runs `command` in the pane unless its agent has exited, in one tmux step; false when refused. */
+  /** Set by the harness: whether the agent of a pane marked as exited still runs, so something else set the mark. */
+  agentStillRuns?: (sessionName: string, mark: ExitMark) => Promise<boolean>;
+
+  async exitMark(sessionName: string): Promise<ExitMark> {
+    const out = await this.run(["display-message", "-p", "-t", sessionName, `#{pane_pid} #{${AGENT_EXITED_OPTION}}`]);
+    const [panePid, value = ""] = out.trim().split(" ");
+    return { panePid: Number(panePid), value };
+  }
+
+  /** Runs `command` in the pane unless its agent has exited; false when refused. */
   private async guardedSend(sessionName: string, command: string): Promise<boolean> {
+    if (await this.sendUnlessExited(sessionName, command)) return true;
+    return (await this.clearFalseExit(sessionName)) && this.sendUnlessExited(sessionName, command);
+  }
+
+  /** Call inside the session's send chain: between the clear and the second check nothing else may type. */
+  private async clearFalseExit(sessionName: string): Promise<boolean> {
+    if (!this.agentStillRuns) return false;
+    const mark = await this.exitMark(sessionName);
+    if (!(await this.agentStillRuns(sessionName, mark))) return false;
+    // Only the mark and the pane that were judged: the session may have been relaunched, or its agent have exited, since.
+    const target = tmuxQuote(sessionName);
+    const samePane = `#{==:#{pane_pid},${mark.panePid}}`;
+    const sameMark = `#{&&:${samePane},#{==:#{${AGENT_EXITED_OPTION}},${mark.value}}}`;
+    await this.run(["if-shell", "-F", "-t", sessionName, sameMark, `set-option -p -u -t ${target} ${AGENT_EXITED_OPTION}`]);
+    // An agent that exits from here on sets the option again; one that exited just before the clear lost its mark to it.
+    if (!(await this.agentStillRuns(sessionName, mark))) {
+      await this.run(["if-shell", "-F", "-t", sessionName, samePane, `set-option -p -oq -t ${target} ${AGENT_EXITED_OPTION} 1`]);
+      return false;
+    }
+    logEvent("warn", "tmux", "false_exit_mark_cleared", { session: sessionName });
+    return true;
+  }
+
+  /** Check and command are one tmux step. */
+  private async sendUnlessExited(sessionName: string, command: string): Promise<boolean> {
     const out = await this.run([
       "if-shell",
       "-F",

@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 import type { Workspace } from "@nakhoda/shared";
 
 const MAX_TITLE_CHARS = 120;
@@ -6,6 +7,22 @@ const MAX_TITLE_CHARS = 120;
 const PLACEHOLDER_TITLES = new Set(["claude code", "claude"]);
 // A raw shell sitting at its prompt: its workspace keeps its own name.
 const SHELLS = new Set(["bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh", "nu", "login"]);
+
+/** Whether the command's last argument is the user's shell: a $SHELL that is a script runs like that, but an agent may be given the path too. */
+export function endsWithUserShell(command: string): boolean {
+  const shell = process.env.SHELL;
+  return Boolean(shell) && command.trim().endsWith(` ${shell}`);
+}
+
+/** Whether a command line is a shell that reads what is typed, not one that runs a script other than $SHELL. */
+export function isInteractiveShell(command: string): boolean {
+  const line = command.trim();
+  if (line === process.env.SHELL) return true;
+  const script = ` ${process.env.SHELL}`;
+  const [program, ...args] = (line.endsWith(script) ? line.slice(0, -script.length) : line).split(/\s+/);
+  const name = path.basename(program).replace(/^-/, "");
+  return (SHELLS.has(name) || name === path.basename(process.env.SHELL ?? "")) && args.every((arg) => arg.startsWith("-"));
+}
 
 /** The foreground command as people know it: Claude Code sets its process title to its version ("2.1.348"). */
 export function foregroundProgram(command: string): string {

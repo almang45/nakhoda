@@ -512,7 +512,10 @@ as `refresh-client -C`. Closing the tab or stopping the daemon only detaches the
 
 **When the agent exits**, its pane drops to your shell in the same folder, and the pane offers **Resume** (Claude) and
 **New session**, which replace that shell. Until then the agent counts as exited and prompts to it (`nakhoda send`,
-jobs, schedules, notes) are refused, because the shell would run them as commands. A `claude` you start by hand in
+jobs, schedules, notes) are refused, because the shell would run them as commands; the sidebar row says *no messages*
+and `nakhoda explain` says why. If the pane's tmux mark says that the agent exited but the file Nakhoda
+keeps about it does not, a message is sent only when the agent is seen to run in that pane (`explain` only looks and
+changes nothing); when that cannot be checked, the message is refused and `explain` says so. A `claude` you start by hand in
 that shell, or in a raw shell workspace, shows its real status (see [Agent status](#agent-status-hooks-and-screen-rules))
 but still receives no prompts: they would reach the shell the moment it exits. Its session is saved once it has a
 conversation, follows `/clear`, and is what **Resume** continues after you left it or the terminal was killed; resuming
@@ -610,7 +613,7 @@ A workspace is `working`, `blocked` (needs you), `done`, `idle` or `error`. Wher
 Moving into `blocked` or `done` raises one notification per transition (in-app toast, plus a native
 notification through the Notification API / Tauri when the window is not focused).
 `nakhoda explain <target>` and `GET /api/workspaces/:id/explain` show the status, the hook event or
-screen rule that set it, and when.
+screen rule that set it, and when, and why messages to it are refused, if they are.
 
 ### Child agents: chat or tmux
 

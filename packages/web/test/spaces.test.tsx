@@ -37,6 +37,17 @@ const ws = (id: string, over: Partial<Workspace> = {}): Workspace =>
 beforeEach(() => vi.clearAllMocks());
 afterEach(cleanup);
 
+describe("WorkspaceList messages", () => {
+  it("marks a workspace whose agent has exited as taking no messages, also while Claude runs there by hand", () => {
+    const rows = [ws("live"), ws("gone", { agentExited: true, byHand: {}, activity: "Working" })];
+    const props = { spaces: [], grouped: false, collapsed: new Set<string>(), expandedTrees: new Set<string>(), selectedId: null, secondaryId: null };
+    const on = { onToggleSection: vi.fn(), onToggleTree: vi.fn(), onSelect: vi.fn(), onMove: vi.fn(), onOrchestrator: vi.fn(), onAdopt: vi.fn() };
+    const { container } = render(<WorkspaceList rows={flattenWorkspaceTree(rows)} {...props} {...on} />);
+    expect(container.querySelector('[data-workspace-id="gone"]')?.textContent).toContain("no messages");
+    expect(container.querySelector('[data-workspace-id="live"]')?.textContent).not.toContain("no messages");
+  });
+});
+
 describe("SpaceBar", () => {
   const list = [ws("a", { spaceId: "sp-1", status: "blocked" }), ws("b", { spaceId: "sp-2" }), ws("c")];
 

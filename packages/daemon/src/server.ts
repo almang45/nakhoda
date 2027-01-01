@@ -510,7 +510,7 @@ export async function startServer(options: {
           return;
         }
         if (action === "explain" && req.method === "GET") {
-          sendJson(res, 200, harness.explainWorkspace(id));
+          sendJson(res, 200, await harness.explainWorkspace(id));
           return;
         }
         if (action === "permission-mode" && req.method === "POST") {
