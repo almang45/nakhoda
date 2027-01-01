@@ -665,16 +665,20 @@ is never sent by itself. Only messages sent from the Web UI ask for one, not job
 Paste images into the message box, or pick them with the image button: PNG, JPEG, WebP or GIF (only the first frame of an
 animation is used), at most 4 per message. Claude gets them as image blocks before the text.
 
-- Limits: 3.5 MB and 3000 px a side per image, so that a full message stays under the 20 MB request limit of Amazon
-  Bedrock and under the size the API asks for when a conversation holds more than 20 images. The Web UI makes a larger
-  image smaller first; the daemon refuses one.
+- Limits: 3.5 MB and 3000 px a side per image. One message with four of them fits the 20 MB request limit of Amazon
+  Bedrock, but the images of a chat go with every later turn, so a long chat with many can still reach it. The Web UI
+  first tries to make a larger image smaller (PNG, then JPEG, then JPEG at half the size); the daemon refuses one.
+- The daemon decodes each upload (an animation's first frame) and refuses a damaged image. It cannot tell every damage:
+  a lossy WebP or a JPEG with wrong pixels inside still decodes. When a turn fails in a chat with images, the chat says
+  that a new one may be needed, since an image that Claude refuses fails every later turn too.
 - Only Claude chats take images. Elsewhere (`agy`, `shell`, `NAKHODA_CHAT_RUNTIME=legacy`) the button is off and says why.
   Images go with messages from the Web UI or `POST /api/workspaces/<id>/send` only: `nakhoda send`, notes, schedules and
   jobs are text. Transcripts and search show `[images: N]`.
 - REST: `POST /api/chat-images` with the raw image as the body answers `{"id": …}`; send that in
   `{"text": …, "images": ["<id>"]}`. `GET /api/chat-images/<id>` returns the image.
 - Stored in `<data dir>/chat-images/` under generated names (`0600`); file names are not sent to the daemon. An image is
-  deleted once neither an open chat nor a saved transcript names it, and one that was never sent after about an hour.
+  deleted a week after it is first found that neither an open chat nor a saved one names it, and one that was never
+  sent after about an hour. At most 100 MB of unsent uploads are kept; then `POST` answers `507`.
   Claude's own session file keeps its copy.
 
 ### Permission approvals
