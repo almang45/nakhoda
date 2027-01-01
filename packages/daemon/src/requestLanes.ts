@@ -9,6 +9,7 @@ import {
   type WorkRequest,
   type Workspace,
 } from "@nakhoda/shared";
+import { mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { acceptsNotes } from "./hierarchy.js";
 import { andonLamp } from "./ops/andon.js";
 import { groupJobs, isOpenRequest, requestIdOf, totalUsage, type RequestGroup } from "./requests.js";
@@ -94,7 +95,7 @@ export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
   }
   const asked = new Set(needs.map((n) => n.request?.id));
   // A turn that waits for an answer is not over either.
-  const atWork = state.workspaces.filter((w) => w.status === "working" || w.status === "blocked");
+  const atWork = state.workspaces.filter(mayBeInTurn);
   const working = new Set(atWork.map((w) => requestOf(w)?.id));
   const workingIds = new Set(atWork.map((w) => w.id));
   for (const { request, jobs } of groups.values()) {

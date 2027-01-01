@@ -74,7 +74,7 @@ import {
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
-import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
+import { AgentExitedError, AgentPaneError, PaneMarkers, PaneRefusedError, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
@@ -98,7 +98,7 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
-import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
+import { JOB_LOST, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { forgetSessionCost } from "./sessionCosts.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
@@ -570,6 +570,11 @@ export class NakhodaHarness {
     }
     this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
     this.tmux.agentStillRuns = (sessionName, mark) => this.agentStillRuns(sessionName, mark);
+    this.tmux.runs = (sessionName) => {
+      const ws = this.store.getState().workspaces.find((w) => w.externalRef === sessionName);
+      if (!ws || adapterFor(ws.engine).agent || ws.herdr || ws.claudeBg) return "agent";
+      return ws.byHand ? "claude by hand" : "shell";
+    };
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
       async (sched) => {
@@ -758,10 +763,11 @@ export class NakhodaHarness {
 
   /** Follows panes whose agent exited into a shell, and closes workspaces whose shell was exited. */
   private async syncPaneExits(sessions: TmuxSessionInfo[]): Promise<void> {
-    const live = new Set(sessions.map((s) => s.name));
+    const live = new Map(sessions.map((s) => [s.name, s]));
     for (const ws of [...this.store.getState().workspaces]) {
       if (ws.backend !== "tmux" || !ws.externalRef) continue;
       try {
+        if (live.get(ws.externalRef)?.noAgentPane === "gone") await this.markPaneGone(ws, ws.externalRef);
         const phase = this.paneMarkers.read(ws.id);
         if (!phase) continue;
         if (adapterFor(ws.engine).agent && !ws.agentExited) await this.markAgentExited(ws);
@@ -778,9 +784,12 @@ export class NakhodaHarness {
     for (const ws of this.store.getState().workspaces) {
       if (!ws.externalRef || !(ws.byHand || isUsersShell(ws))) continue;
       const live = byName.get(ws.externalRef);
+      // Several Claudes, so which one it is cannot be told; one runs all the same. Of an agent's pane it says nothing.
+      const several = live?.noAgentPane === "unknown" && !adapterFor(ws.engine).agent;
+      if (live?.noAgentPane === "unknown" && (ws.byHand || !several)) continue;
       // An empty session list alone may be a tmux timeout.
       if (!live && (!ws.byHand || !(await this.tmux.sessionGone(ws.externalRef)))) continue;
-      const runs = live !== undefined && isUsersShell(ws) && foregroundProgram(live.currentCommand) === "claude";
+      const runs = live !== undefined && isUsersShell(ws) && (several || foregroundProgram(live.currentCommand) === "claude");
       if (runs === Boolean(ws.byHand)) continue;
       if (runs) {
         ws.byHand = {};
@@ -959,7 +968,7 @@ export class NakhodaHarness {
   /** A turn end is settled from memory, so one that landed just before the old daemon stopped is settled here. */
   private settleEndedTmuxJobs(): void {
     for (const ws of this.store.getState().workspaces) {
-      if (ws.backend !== "tmux" || !this.runningJob(ws) || ws.status === "working" || ws.status === "blocked") continue;
+      if (ws.backend !== "tmux" || !this.runningJob(ws) || mayBeInTurn(ws)) continue;
       const status = ws.status === "error" ? "error" : "done";
       this.tmuxTurnEnded(ws, { status, fromHook: ws.status === "done" && ws.statusSource?.kind === "hook" });
     }
@@ -1340,7 +1349,7 @@ export class NakhodaHarness {
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
           // Hook and listing activity ("Using Bash…") and a blocked or error reason are more useful than the foreground command.
-          const told = w.statusSource?.kind === "hook" || w.statusSource?.kind === "listing" || w.status === "blocked" || w.status === "error";
+          const told = live.noAgentPane || w.statusSource?.kind === "hook" || w.statusSource?.kind === "listing" || w.status === "blocked" || w.status === "error";
           if (w.activity !== nextActivity && !told) {
             w.activity = nextActivity;
             touched.add(w);
@@ -1847,7 +1856,7 @@ export class NakhodaHarness {
   async resumeInfo(idOrName: string): Promise<ResumeInfo> {
     const ws = this.requireWorkspace(idOrName);
     if (ws.backend !== "tmux") throw new ValidationError("Chat workspaces have no terminal to resume");
-    if (ws.externalRef && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef))) return { live: true, resumable: false };
+    if (ws.externalRef && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef)) && !(await this.paneGone(ws.externalRef))) return { live: true, resumable: false };
     const target = await this.resumeTarget(ws);
     if ("id" in target) return { live: false, resumable: true, ...(target.unchecked ? { unchecked: true } : {}), ...(target.reason ? { reason: target.reason } : {}) };
     return { live: false, resumable: false, reason: target.reason, ...(await this.sessionCandidates(ws)) };
@@ -2517,6 +2526,7 @@ export class NakhodaHarness {
     const changedFile = changed ? await this.contextFiles.write(ws.id, context) : undefined;
     const systemPrompt = frozen?.prompt ?? context;
     if (ws.backend === "chat") await this.chat.endLingering(ws.id);
+    if (ws.backend === "tmux" && ws.externalRef) await this.assertAgentPane(ws, ws.externalRef);
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     this.assertNotBusy(ws, sender);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
@@ -2581,7 +2591,7 @@ export class NakhodaHarness {
         sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
       } catch (err) {
         restore();
-        throw err;
+        throw await this.paneRefusal(ws, ws.externalRef, err);
       }
       if (sent === false) {
         restore();
@@ -3068,7 +3078,7 @@ export class NakhodaHarness {
       } catch (err) {
         logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: id, error: errorMessage(err) });
         // Any other failure may have come after it got the result, and its parent must not act on it as well.
-        if (!(err instanceof AgentExitedError || (await this.agentGone(receiver)))) return;
+        if (!(err instanceof AgentExitedError || err instanceof PaneRefusedError || (await this.agentGone(receiver)))) return;
         receiver = await this.resultReceiver(this.parentOf(receiver), ws);
       }
     }
@@ -3170,7 +3180,13 @@ export class NakhodaHarness {
     const held = this.hierarchy.holdNotesAfterInterrupt(ws.id);
     let chatStopped = false;
     if (ws.backend === "tmux" && ws.externalRef) {
-      await this.tmux.interrupt(ws.externalRef);
+      try {
+        await this.tmux.interrupt(ws.externalRef);
+      } catch (err) {
+        // After any other error, such as a timeout, the key may have got there.
+        if (held && err instanceof AgentPaneError) this.hierarchy.releaseNotes(ws.id);
+        throw err;
+      }
     } else {
       chatStopped = this.chat.interrupt(ws.id);
       if (!chatStopped && this.chat.isRunning(ws.id)) {
@@ -3231,7 +3247,10 @@ export class NakhodaHarness {
       const found = recorded ? {} : await this.sessionCandidates(ws);
       if (recorded || found.candidates || found.reason) return { sessionName, created: false, ended: true };
     }
-    const replacesShell = alive && Boolean(phase) && adapterFor(ws.engine).agent && (launch === "agent" || launch === "resume");
+    const gone = alive && (await this.paneGone(sessionName));
+    // An attach has no wrapper that would say so, and showing the pane that is left would hide the choice to attach again.
+    if (gone && launch === "auto" && (ws.herdr || ws.claudeBg)) return { sessionName, created: false, ended: true };
+    const replacesShell = alive && (gone || (Boolean(phase) && adapterFor(ws.engine).agent)) && (launch === "agent" || launch === "resume");
     let created = false;
     if (!alive || replacesShell) {
       const claim = claimed ?? (await this.claimLaunch(ws, launch, picked, unchecked));
@@ -3325,7 +3344,7 @@ export class NakhodaHarness {
     // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
     if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
-    } else if (lostItsJob(ws)) {
+    } else if (lostItsJob(ws) || agentPaneClosed(ws)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "terminal relaunched");
     }
     if (sessionId && (ws.claudeBg || hand || ws.handSession || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId, hand);
@@ -3361,7 +3380,7 @@ export class NakhodaHarness {
     if (confirmed || !ws || this.findWorkspace(idOrName) !== ws) return;
     const { workspaces, requests } = this.store.getState();
     const closing = closingTree(ws, workspaces).filter((w) => w !== ws);
-    const running = closing.filter((w) => w.status === "working" || w.status === "blocked").length;
+    const running = closing.filter(mayBeInTurn).length;
     // Those below a closing child lose their parent as well.
     const staying = workspaces.filter((w) => w.outliveParent && w.parentId && (w.parentId === ws.id || closing.some((c) => c.id === w.parentId))).length;
     const open = openRequestsOf(ws, requests);
@@ -3403,7 +3422,7 @@ export class NakhodaHarness {
 
   /** Its turn runs or waits for an answer, its process has not ended yet, or its job has not: a terminal can read idle in the middle of a turn. */
   private isRunning(ws: Workspace): boolean {
-    return ws.status === "working" || ws.status === "blocked" || this.chat.isRunning(ws.id) || this.runningJob(ws) !== undefined;
+    return mayBeInTurn(ws) || this.chat.isRunning(ws.id) || this.runningJob(ws) !== undefined;
   }
 
   private async closeWorkspace(ws: Workspace, settled?: SettledClose): Promise<string | undefined> {
@@ -4161,13 +4180,21 @@ export class NakhodaHarness {
   /** Restore a checkpoint: refuses while the agent works unless forced; always interrupts and snapshots first. */
   async rollbackWorkspace(idOrName: string, checkpointId: number, opts: { force?: boolean } = {}): Promise<RollbackResult> {
     const ws = this.requireWorkspace(idOrName);
-    const busy = ws.status === "working" || this.chat.isRunning(ws.id);
+    const busy = ws.status === "working" || lostItsPane(ws) || this.chat.isRunning(ws.id);
     if (busy && !opts.force) {
       throw new ValidationError(`${ws.name} is working; interrupt it first or pass force to roll back anyway`);
     }
     // An agent writing files mid-restore would interleave with checkout-index.
-    if (busy && (await this.interruptWorkspace(ws.id)).reason === STOP_REFUSED) {
-      throw new ValidationError(`${ws.name} could not be stopped and is still running; nothing was rolled back`);
+    if (busy) {
+      try {
+        if ((await this.interruptWorkspace(ws.id)).reason === STOP_REFUSED) {
+          throw new ValidationError(`${ws.name} could not be stopped and is still running; nothing was rolled back`);
+        }
+      } catch (err) {
+        // Forced, and nothing can stop an agent whose pane is not known.
+        if (!(err instanceof AgentPaneError)) throw err;
+        logEvent("warn", "harness", "rollback_without_interrupt", { workspaceId: ws.id, error: errorMessage(err) });
+      }
     }
     const result = await restoreCheckpoint(ws.cwd, ws.id, checkpointId);
     this.appendMessage(ws, {
@@ -5157,7 +5184,7 @@ export class NakhodaHarness {
     }
     // Leaving a session must not cut off a turn the user started in it.
     const refuseBusy = (): void => {
-      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : mayBeInTurn(ws))) throw new ChatBusyError(ws.id);
     };
     if (job.workspaceId) await this.chat.endLingering(job.workspaceId);
     // Before the count, so a refused start counts nothing, and after it, as a turn can start meanwhile.
@@ -5282,6 +5309,44 @@ export class NakhodaHarness {
     });
   }
 
+  /**
+   * The agent's pane was closed, which kills its wrapper before that writes the marker file: writes it here, so the agent
+   * counts as exited and can be resumed. Not for a raw shell, nor for an attach, whose agent runs on elsewhere.
+   * True when the marker is there.
+   */
+  private async markPaneGone(ws: Workspace, sessionName: string): Promise<boolean> {
+    if (!adapterFor(ws.engine).agent || ws.herdr || ws.claudeBg) return false;
+    // Same lock as a relaunch, whose new agent must not get the marker of the one before it.
+    await serialized(`terminal:${ws.id}`, async () => {
+      if (this.isClosed(ws) || this.paneMarkers.read(ws.id)) return;
+      if (!(await this.paneGone(sessionName))) return;
+      logEvent("warn", "harness", "agent_pane_closed", { workspaceId: ws.id });
+      await this.paneMarkers.reset(ws.id, "shell");
+    });
+    return this.paneMarkers.read(ws.id) !== null;
+  }
+
+  private async paneGone(sessionName: string): Promise<boolean> {
+    return (await this.tmux.listSessions()).some((s) => s.name === sessionName && s.noAgentPane === "gone");
+  }
+
+  /** What to tell the sender of a message that failed with `err`. */
+  private async paneRefusal(ws: Workspace, sessionName: string, err: unknown): Promise<unknown> {
+    if (!(err instanceof AgentPaneError)) return err;
+    if (await this.markPaneGone(ws, sessionName)) return new AgentExitedError(workspaceLabel(ws), err.reason === "gone" ? "agent's pane was closed" : undefined);
+    return new PaneRefusedError(`Message to ${workspaceLabel(ws)} refused: ${err.message}`);
+  }
+
+  private async assertAgentPane(ws: Workspace, sessionName: string): Promise<void> {
+    try {
+      await this.tmux.agentTarget(sessionName);
+    } catch (err) {
+      if (err instanceof AgentPaneError) throw await this.paneRefusal(ws, sessionName, err);
+      // Anything else, a session that ended for one, is for the marker check and the send itself to report.
+      logEvent("debug", "harness", "agent_pane_unchecked", { workspaceId: ws.id, error: errorMessage(err) });
+    }
+  }
+
   /** Why messages to this workspace are refused now; undefined when they are not. Changes nothing. */
   private async refusesMessages(ws: Workspace): Promise<string | undefined> {
     if (ws.backend !== "tmux" || !ws.externalRef) return undefined;
@@ -5295,6 +5360,7 @@ export class NakhodaHarness {
       if (isFalse) return undefined;
       if (isFalse === false) return "its agent has exited and its terminal is a plain shell; resume or restart the agent";
     } catch (err) {
+      if (err instanceof AgentPaneError) return err.message;
       logEvent("warn", "harness", "message_check_failed", { workspaceId: ws.id, error: errorMessage(err) });
     }
     return "could not check whether its agent still runs";

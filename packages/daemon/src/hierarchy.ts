@@ -10,7 +10,7 @@ import type {
   Workspace,
   WorkspaceStatus,
 } from "@nakhoda/shared";
-import { lostItsJob } from "./agentStatus/statusMapping.js";
+import { lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
 import { EngineSpaceError } from "./engineSpaces.js";
@@ -29,8 +29,11 @@ export const MAX_REPORT_CHARS = 16 * 1024;
 const MAX_NOTE_DETAIL_CHARS = 120;
 const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
-type NotableStatus = Extract<WorkspaceStatus, "blocked" | "done" | "error">;
-const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked", "done", "error"]);
+/** "unknown": its pane cannot be read, so it may work on. */
+type KnownStatus = WorkspaceStatus | "unknown";
+type NotableStatus = Extract<KnownStatus, "blocked" | "done" | "error" | "unknown">;
+const NOTABLE: ReadonlySet<KnownStatus> = new Set<KnownStatus>(["blocked", "done", "error", "unknown"]);
+const UNKNOWN_DETAIL = "its pane cannot be read, it may still be working";
 
 /** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
 export function acceptsNotes(parent: Workspace): boolean {
@@ -47,7 +50,12 @@ function finishedTurn(ws: Workspace): boolean {
   return ws.status === "done" && ws.statusSource?.kind !== "screen" && ws.statusSource?.kind !== "listing";
 }
 
-function isNotable(status: WorkspaceStatus): status is NotableStatus {
+/** What its parent goes by. */
+function knownStatus(ws: Workspace): KnownStatus {
+  return lostItsPane(ws) ? "unknown" : ws.status;
+}
+
+function isNotable(status: KnownStatus): status is NotableStatus {
   return NOTABLE.has(status);
 }
 
@@ -318,7 +326,7 @@ interface Waiter {
  * status itself; it reacts to the harness's workspace_updated/workspace_removed events.
  */
 export class AgentHierarchy {
-  private readonly lastStatus = new Map<string, WorkspaceStatus>();
+  private readonly lastStatus = new Map<string, KnownStatus>();
   private readonly lastNotified = new Map<string, NotableStatus>();
   private readonly pendingNotes = new Map<string, { ws: Workspace; status: NotableStatus; detail: string; timer: NodeJS.Timeout }>();
   /** Lead -> the parent whose message it refused, which is told of its next "done". In memory only. */
@@ -345,7 +353,7 @@ export class AgentHierarchy {
 
   /** Record current statuses so state loaded from disk is not mistaken for fresh transitions. */
   baseline(): void {
-    for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, ws.status);
+    for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, knownStatus(ws));
   }
 
   stop(): void {
@@ -482,7 +490,8 @@ export class AgentHierarchy {
    * turn that has ended already: a chat gets the note now, a terminal none, as its Claude may not take text yet.
    */
   moveRefused(child: Workspace, from: string): void {
-    const { id, parentId, status } = child;
+    const { id, parentId } = child;
+    const status = knownStatus(child);
     if (this.refusedParent.get(id) !== from || !parentId) return;
     this.refusedParent.set(id, parentId);
     if (status !== "error" && !finishedTurn(child)) return;
@@ -522,7 +531,7 @@ export class AgentHierarchy {
   }
 
   private followParentTurn(ws: Workspace, turn: ParentTurn): void {
-    if (ws.status === "working" || ws.status === "blocked") return this.unsettle(turn);
+    if (mayBeInTurn(ws)) return this.unsettle(turn);
     if (ws.status !== "done") return this.endParentTurn(turn, ws.status === "error" ? "error" : "stopped");
     if (ws.backend === "chat") return this.endParentTurn(turn, "done");
     if (turn.settling) return;
@@ -548,8 +557,9 @@ export class AgentHierarchy {
 
   private observeStatus(ws: Workspace): void {
     const prev = this.lastStatus.get(ws.id);
-    this.lastStatus.set(ws.id, ws.status);
-    const changed = this.unannounced.delete(ws.id) || prev !== ws.status;
+    const status = knownStatus(ws);
+    this.lastStatus.set(ws.id, status);
+    const changed = this.unannounced.delete(ws.id) || prev !== status;
     // Let go or moved elsewhere. A parent that closed can be reopened, and then gets it back.
     const promised = this.refusedParent.get(ws.id);
     if (promised && promised !== ws.parentId && !this.dying.has(promised) && this.byId(promised)) this.refusedParent.delete(ws.id);
@@ -560,7 +570,6 @@ export class AgentHierarchy {
     const lead = this.host.isLead(ws);
     // Of any other child a later "done" says that it is over; of a Lead none may come, so its blocked or error stays due.
     if (!lead || this.pendingNotes.get(ws.id)?.status === "done") this.cancelPendingNote(ws.id);
-    const { status } = ws;
     // Leaving a notable state re-arms the note for the next time the child gets there. A Lead leaves one also for "done".
     if (lead || !isNotable(status)) this.lastNotified.delete(ws.id);
     if (!isNotable(status)) return;
@@ -592,7 +601,7 @@ export class AgentHierarchy {
     // Whatever its status is by now: a paste or an interrupt under way changes it before it is announced.
     if (ws && status !== "done" && this.host.isLead(ws)) return this.cancelPendingNote(id);
     this.pendingNotes.delete(id);
-    if (ws?.status !== status || this.lastNotified.get(id) === status) return;
+    if (!ws || knownStatus(ws) !== status || this.lastNotified.get(id) === status) return;
     if (this.host.isLead(ws)) {
       // Its parent closes or has closed: kept for when that is reopened. Another one did not ask.
       if (!ws.parentId || this.refusedParent.get(id) !== ws.parentId || this.dying.has(ws.parentId)) return;
@@ -623,8 +632,11 @@ export class AgentHierarchy {
       logEvent("debug", "hierarchy", "parent_note_skipped", { childId: child.id, parentId, reason: "shell parent" });
       return;
     }
-    const head = `status: ${kind}${detail ? " · " : ""}`;
-    this.deliverTo(parentId, { text: head + detail, fromName: child.name, card: { kind, workspaceId: child.id, head: head.length } }).then(
+    const words = kind === "unknown" ? UNKNOWN_DETAIL : detail;
+    const head = `status: ${kind}${words ? " · " : ""}`;
+    // "report": clients up to 0.3.12 fail on a kind they do not know.
+    const card: NoteCard = { kind: kind === "unknown" ? "report" : kind, workspaceId: child.id, head: kind === "unknown" ? 0 : head.length };
+    this.deliverTo(parentId, { text: head + words, fromName: child.name, card }).then(
       (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
         logEvent("warn", "hierarchy", "parent_note_failed", { childId: child.id, parentId, error: errorMessage(err) })
@@ -788,9 +800,9 @@ export class AgentHierarchy {
   }
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
-  private flushOutbox(parent: Workspace, prevStatus?: WorkspaceStatus): void {
-    // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
-    if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working") {
+  private flushOutbox(parent: Workspace, prevStatus?: KnownStatus): void {
+    // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes and a pane that was found again must not.
+    if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working" && prevStatus !== "unknown") {
       this.heldAfterInterrupt.delete(parent.id);
       logEvent("debug", "hierarchy", "parent_notes_released", { parentId: parent.id });
     }
@@ -934,9 +946,11 @@ export class AgentHierarchy {
     if (turn?.ended) return turn.ended;
     const ws = this.byId(id);
     if (!ws || ws.agentExited || this.liveness.get(id) === false) return "exited";
+    const status = knownStatus(ws);
+    // Its end may never be seen, so nobody waits for it, also not for a turn.
+    if (status === "unknown") return status;
     if (turn) return null;
-    if (ws.status === "done" || ws.status === "error") return ws.status;
-    return null;
+    return status === "done" || status === "error" ? status : null;
   }
 
   private isSatisfied(waiter: Waiter): boolean {

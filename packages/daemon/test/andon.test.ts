@@ -30,6 +30,12 @@ describe("andon count", () => {
     expect(counted([w])).toEqual(["w"]);
   });
 
+  it("counts an agent whose pane cannot be read also once it was opened, unlike one whose pane was closed", () => {
+    const lost = (detail: string) => failed({ errorSeenAt: 150, statusSource: { kind: "runtime", detail, at: 100 } });
+    expect(counted([lost("no agent pane, was working")])).toEqual(["w"]);
+    expect(counted([lost("agent pane closed, was working")])).toEqual([]);
+  });
+
   it("gives the bridge files the same set", async () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-andon-"));
     vi.spyOn(os, "homedir").mockReturnValue(home);

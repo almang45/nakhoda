@@ -44,14 +44,15 @@ export function capTranscript(text: string, maxBytes = TRANSCRIPT_MAX_BYTES): st
 }
 
 /** tmux scrollback ends in a screenful of blank lines; they carry nothing searchable. */
-export function cleanScrollback(raw: string): string {
+export function cleanScrollback(raw: string, maxBytes = TRANSCRIPT_MAX_BYTES): string {
   return capTranscript(
     stripAnsi(raw)
       .split("\n")
       .map((l) => l.trimEnd())
       .join("\n")
       .replace(/\n{3,}/g, "\n\n")
-      .trim()
+      .trim(),
+    maxBytes
   );
 }
 

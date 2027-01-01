@@ -1,4 +1,5 @@
 import type { Workspace, WorkspaceStatus } from "@nakhoda/shared";
+import type { NoAgentPane } from "../runtime/paneLifecycle.js";
 import type { HookEvent } from "./hookPayload.js";
 
 export interface StatusChange {
@@ -14,6 +15,28 @@ export const JOB_LOST = "job lost";
 /** Its error stays until it is dealt with, although nothing runs there any more. */
 export function lostItsJob(ws: Workspace): boolean {
   return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail === JOB_LOST;
+}
+
+/** Status source of a workspace whose agent's pane is unknown, followed by the status it had before. */
+export const NO_AGENT_PANE = "no agent pane, was ";
+
+/** The same for a pane that was closed: that error is final, until the terminal is started again. */
+const AGENT_PANE_CLOSED = "agent pane closed, was ";
+
+export const noPaneSource = (pane: NoAgentPane, was: WorkspaceStatus): string => `${pane === "unknown" ? NO_AGENT_PANE : AGENT_PANE_CLOSED}${was}`;
+
+export function agentPaneClosed(ws: Workspace): boolean {
+  return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail.startsWith(AGENT_PANE_CLOSED);
+}
+
+/** Its "error" only says that its pane cannot be read, not that a turn failed or ended. */
+export function lostItsPane(ws: Workspace): boolean {
+  return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail.startsWith(NO_AGENT_PANE);
+}
+
+/** In a turn, also one that waits for an answer or cannot be seen. */
+export function mayBeInTurn(ws: Workspace): boolean {
+  return ws.status === "working" || ws.status === "blocked" || lostItsPane(ws);
 }
 
 // Notification types that mean Claude is waiting on the human, not on itself.

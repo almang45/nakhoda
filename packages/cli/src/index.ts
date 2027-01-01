@@ -52,7 +52,8 @@ Usage:
                             \`send\` (not from a Lead), and \`wait --children\` waits only for such a turn
   nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
   nakhoda wait --children any|all [--timeout SEC] [target]
-                            block until any/all children are done, errored or exited (exit 124 on timeout)
+                            block until any/all children are done, errored or exited (exit 124 on timeout);
+                            one whose pane cannot be read ends it too, as "unknown" (exit 0), and may still work
   nakhoda watch (--cmd "<command>" | --pr <url>) [--until <text>] [--every 5m] [--target WS]
                             the daemon runs the check (no shell) and wakes this chat only on a change or when the
                             output contains the --until text; no-change checks cost no tokens. Only read-only gh

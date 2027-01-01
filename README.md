@@ -287,7 +287,7 @@ nakhoda new --name tests --engine claude "Run the test suite"   # inside a works
 nakhoda new --parent lead --no-notify --outlive-parent ...       # explicit parent, no auto notes, survives the parent
 nakhoda new --crew <id> --request <id> "<brief>"                 # that crew member, without a job
 nakhoda report "Tests pass on main"                              # child -> parent, delivered as "[from tests] ..."
-nakhoda wait --children all --timeout 600                        # exit 124 on timeout, summary on stdout
+nakhoda wait --children all --timeout 600                        # exit 124 on timeout, 0 also with an `unknown` child; summary on stdout
 ```
 
 - `nakhoda new` inside a workspace (`NAKHODA_WORKSPACE` set) creates a child of it; `--parent <target>` picks one
@@ -365,8 +365,9 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   shows the session.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited (a workspace you moved there: only
-  while it runs a turn that the parent started). It is a daemon-side waiter
-  woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.
+  while it runs a turn that the parent started). One whose pane cannot be read counts as `unknown`: it may still work, and
+  the exit code is 0 all the same, so read the summary. It is a daemon-side waiter woken by status events, removed when
+  the CLI disconnects. It fails if the parent is killed while waiting.
   `--timeout` must be a finite positive number of seconds.
 - Killing a workspace kills its descendants depth-first; children started with `--outlive-parent` are re-parented
   to the root (`parentId: null`) and logged as `orphan_reparented`. [Reopening](#reopening-closed-workspaces) the parent takes them back.
@@ -541,6 +542,26 @@ choice to you (**Resume anyway**). A workspace attached to a background agent of
 and then runs the session itself (a workspace attached before this version can do so while Claude still lists the agent).
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.
+
+**In a split terminal** messages, Stop, `nakhoda read`, transcripts and the status belong to the pane the agent was
+started in, whichever pane is active; what you type in the browser goes to the active one. When the agent's pane is
+closed, the agent counts as exited, and messages are refused even if another pane is left; a Herdr or background-agent
+attach then offers **Reattach** when its terminal is opened again, which closes the panes that are left. When Nakhoda
+cannot tell which pane is the agent's (the session already had a split or a second tmux window when this version first
+started, or something else was started in that pane with `respawn-pane`), messages and Stop are refused, `nakhoda explain`
+says so, and the transcript holds all panes, with an equal share each. Claude with hooks then keeps its status, and after
+5 minutes without a hook its text says that the pane cannot be read; for other engines *working* or *blocked* is shown as
+an error (not for several Claudes in a raw shell) until the pane is found again, and the status lamp stays red, also once
+you opened the workspace. That error does not count as the end of a turn: it ends no job or scheduled run. The parent gets
+one note that its child may still be working, and `nakhoda wait` reports it as `unknown` instead of waiting on. `nakhoda
+rollback --force` then goes on without stopping the agent, which may still write files. All this ends when only the
+agent's pane is left; otherwise close the workspace and reopen it. For a Herdr attach whose pane was closed while it was
+*working* or *blocked* the error is final.
+
+**A raw shell workspace** has no agent pane. Messages, Stop, `nakhoda read` and the status go to the pane where you
+started Claude by hand; with Claude in several panes, messages and Stop are refused and the status stays as it was.
+Without one they go to the first pane, and once that is closed, to the active one. Right after that Claude has ended,
+messages are refused for a few seconds, so that a prompt does not run as a command.
 
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.
