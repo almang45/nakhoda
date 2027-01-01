@@ -139,7 +139,7 @@ import {
   type RunOutcome,
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
-import { ChatImages, UNSENT_IMAGE_MS, type ChatImage } from "./chatImages.js";
+import { ChatImages, ImageGoneError, UNSENT_IMAGE_MS, type ChatImage } from "./chatImages.js";
 import { CrewAvatars, avatarVersion, encodeAvatar } from "./crewAvatar.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
 import { RequestService, capText, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
@@ -2687,7 +2687,7 @@ export class NakhodaHarness {
     return Promise.all(
       ids.map(async (id, i) => {
         const image = await this.chatImages.read(id);
-        if (!image) throw new ValidationError(`Image ${i + 1} is not stored (any more); add it again`);
+        if (!image) throw new ImageGoneError(`Image ${i + 1} is not stored (any more); add it again`);
         return image;
       })
     );
@@ -3413,7 +3413,7 @@ export class NakhodaHarness {
     this.emit({ type: "workspace_removed", id: ws.id });
     if (record) this.emitClosed();
     // With a record they stay as long as the saved chat.
-    else if (ws.messages.some((m) => m.images)) void this.pruneImages();
+    else await this.deleteImages(ws.messages.flatMap((m) => m.images ?? []));
 
     if (!settled) return this.releaseClosed(ws, record);
     // Now: its cut turn may end before the releases, and nobody would keep what it still said.
@@ -3532,14 +3532,27 @@ export class NakhodaHarness {
     await this.pruneImages();
   }
 
-  /** Deletes the images that no open or saved chat has shown for a week, and uploads that were never sent. */
-  private async pruneImages(): Promise<void> {
+  /** For a chat whose history is gone; an image that another chat names stays. */
+  private async deleteImages(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    try {
+      // The state on disk must not name what is deleted.
+      await this.store.flush();
+    } catch (err) {
+      logEvent("warn", "harness", "chat_images_not_deleted", { error: errorMessage(err) });
+      return;
+    }
+    await this.pruneImages(ids);
+  }
+
+  /** Deletes the images that no open or saved chat has shown for a week, `deleted` ones at once, and uploads that were never sent. */
+  private async pruneImages(deleted: string[] = []): Promise<void> {
     try {
       const open = (): string[] => this.store.getState().workspaces.flatMap((w) => w.messages.flatMap((m) => m.images ?? []));
       // Before and after the files: a chat that is closed or reopened meanwhile is in one of the three.
       const before = open();
       const saved = await this.transcripts.idsInChats();
-      const removed = await this.chatImages.prune((id) => saved.has(id) || before.includes(id) || open().includes(id));
+      const removed = await this.chatImages.prune((id) => saved.has(id) || before.includes(id) || open().includes(id), deleted);
       if (removed > 0) logEvent("info", "harness", "chat_images_pruned", { removed });
     } catch (err) {
       logEvent("warn", "harness", "chat_images_prune_failed", { error: errorMessage(err) });

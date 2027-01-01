@@ -201,7 +201,10 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
       // Give the message back so a refused send (e.g. turn still running) is not lost, before what was added meanwhile.
       if (typed) {
         setInput((now) => [text, now].filter((part) => part.trim()).join("\n"));
-        setImages((now) => [...attached, ...now]);
+        // The next try uploads them again.
+        const gone = (err as { code?: string }).code === "image_gone";
+        const back = gone ? attached.map((a) => ({ ...a, uploaded: undefined })) : attached;
+        setImages((now) => [...back, ...now]);
       }
       setSendError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -550,8 +553,8 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
               }}
               onPaste={(e) => {
                 const files = pastedImages(e.clipboardData);
+                if (files.length === 0 || (noImages && e.clipboardData.getData("text/plain"))) return;
                 const text = pastedText(e.clipboardData);
-                if (files.length === 0 || (noImages && text)) return;
                 e.preventDefault();
                 if (text) insertText(e.currentTarget, text);
                 void addImages(files);

@@ -191,6 +191,18 @@ describe("images in the message box", () => {
     expect(api.uploadChatImage).toHaveBeenCalledTimes(4);
   });
 
+  it("uploads an image again once the daemon no longer has it", async () => {
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(Object.assign(new Error("Image 1 is not stored"), { code: "image_gone" }));
+    render(<ChatPane workspace={chat()} />);
+    await paste([png()]);
+    for (let i = 0; i < 2; i++) {
+      fireEvent.click(sendButton());
+      await settle();
+    }
+    expect(api.uploadChatImage).toHaveBeenCalledTimes(2);
+    expect(thumbnails()).toEqual([]);
+  });
+
   it("takes the text and the image of a paste that has both", async () => {
     render(<ChatPane workspace={chat()} />);
     fireEvent.change(box(), { target: { value: "see: " } });
@@ -205,6 +217,7 @@ describe("images in the message box", () => {
 
   it("leaves a paste with text to the browser where the engine takes no images", async () => {
     render(<ChatPane workspace={chat()} noImages="No images here" />);
+    expect(await paste([png("a.png")], { "text/plain": "a.png" })).toBe(false);
     expect(await paste([png()], { "text/plain": "the caption" })).toBe(false);
     expect(screen.queryByRole("alert")).toBeNull();
   });

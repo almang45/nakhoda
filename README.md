@@ -677,8 +677,9 @@ animation is used), at most 4 per message. Claude gets them as image blocks befo
 - REST: `POST /api/chat-images` with the raw image as the body answers `{"id": …}`; send that in
   `{"text": …, "images": ["<id>"]}`. `GET /api/chat-images/<id>` returns the image.
 - Stored in `<data dir>/chat-images/` under generated names (`0600`); file names are not sent to the daemon. An image is
-  deleted a week after it is first found that neither an open chat nor a saved one names it, and one that was never
-  sent after about an hour. At most 100 MB of unsent uploads are kept; then `POST` answers `507`.
+  deleted at once when its chat is closed and cannot be reopened, else a week after it is first found that neither an
+  open chat nor a saved one names it. The text transcript stays for search. An upload that was
+  never sent goes after about an hour. At most 100 MB of unsent uploads are kept; then `POST` answers `507`.
   Claude's own session file keeps its copy.
 
 ### Permission approvals

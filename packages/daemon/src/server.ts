@@ -44,7 +44,7 @@ import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { KeymapInvalidError } from "./keymap.js";
 import { isPathString } from "./safeFs.js";
-import { CHAT_IMAGE_ID, CHAT_IMAGE_TOO_LARGE, UnsentImagesError } from "./chatImages.js";
+import { CHAT_IMAGE_ID, CHAT_IMAGE_TOO_LARGE, ImageGoneError, UnsentImagesError } from "./chatImages.js";
 import { MAX_AVATAR_BYTES, avatarVersion } from "./crewAvatar.js";
 import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
@@ -644,8 +644,7 @@ export async function startServer(options: {
       if (chatImageMatch && req.method === "GET") {
         const image = await harness.chatImages.read(decodeURIComponent(chatImageMatch[1]));
         if (!image) throw new HttpError(404, "Image not found");
-        // An id never gets other bytes.
-        res.writeHead(200, { "Content-Type": image.mediaType, "Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" });
+        res.writeHead(200, { "Content-Type": image.mediaType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         res.end(image.bytes);
         return;
       }
@@ -1035,6 +1034,10 @@ export async function startServer(options: {
       }
       if (err instanceof OrchestratorReplaceError) {
         sendJson(res, 409, { error: err.impact, code: "orchestrator_replace" });
+        return;
+      }
+      if (err instanceof ImageGoneError) {
+        sendJson(res, 400, { error: err.message, code: "image_gone" });
         return;
       }
       if (err instanceof HttpError || err instanceof ValidationError) {

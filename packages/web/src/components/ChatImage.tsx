@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { api } from "../api";
 
-/** An image of a sent message, read once it is near what `scroller` shows. Its height is fixed, so the transcript does not move then. */
+/** An image of a sent message, read once it is near what `scroller` shows. Its box has a fixed size, so the transcript does not move then. */
 export function ChatImage({ id, label, scroller }: Readonly<{ id: string; label: string; scroller: RefObject<HTMLElement | null> }>) {
   const place = useRef<HTMLSpanElement | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -31,9 +31,9 @@ export function ChatImage({ id, label, scroller }: Readonly<{ id: string; label:
     };
   }, [id, scroller]);
 
-  if (url && !failed) return <img src={url} alt={label} onError={() => setFailed(true)} className="h-40 max-w-full rounded object-contain" />;
+  if (url && !failed) return <img src={url} alt={label} onError={() => setFailed(true)} className="h-40 w-64 max-w-full rounded object-contain" />;
   return (
-    <span ref={place} role="img" aria-label={failed ? `${label}, could not be loaded` : label} className="flex h-40 w-40 items-center justify-center rounded bg-black/20 p-2 text-center text-xs">
+    <span ref={place} role="img" aria-label={failed ? `${label}, could not be loaded` : label} className="flex h-40 w-64 max-w-full items-center justify-center rounded bg-black/20 p-2 text-center text-xs">
       {failed ? "Image could not be loaded" : "Loading…"}
     </span>
   );

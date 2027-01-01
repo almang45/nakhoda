@@ -27,11 +27,33 @@ interface ImageInfo extends Size {
   mediaType: string;
 }
 
+/** A message names an image that is not there; the client can upload it again. */
+export class ImageGoneError extends ValidationError {}
+
 /** Too many uploads wait to be sent. */
 export class UnsentImagesError extends Error {}
 
 /** Set until a message with the image is recorded. */
 const UNSENT = ".unsent";
+
+/** Screen size of a GIF. As with WebP below, no frame may be larger: 154 bytes took 600 MB. */
+function gifSize(bytes: Buffer): Size | null {
+  const screen = { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+  const colours = (flags: number): number => (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0);
+  let frames = 0;
+  let at = 13 + colours(bytes[10]);
+  for (;;) {
+    if (bytes[at] === 0x2c && at + 10 <= bytes.length) {
+      if (bytes.readUInt16LE(at + 5) > screen.width || bytes.readUInt16LE(at + 7) > screen.height) return null;
+      frames++;
+      at += 11 + colours(bytes[at + 9]);
+    } else if (bytes[at] === 0x21) at += 2;
+    // The end, or nothing a decoder goes on from.
+    else return frames > 0 ? screen : null;
+    while (bytes[at]) at += bytes[at] + 1;
+    at++;
+  }
+}
 
 /** Canvas size of an animated WebP. A frame is decoded at its own size, 90 bytes into 2 GB, so none may be larger than the canvas. */
 function animatedWebpSize(bytes: Buffer): Size | null {
@@ -56,7 +78,10 @@ function animatedWebpSize(bytes: Buffer): Size | null {
 export function imageInfo(bytes: Buffer): ImageInfo | null {
   if (bytes.length < 30) return null;
   const head = bytes.toString("latin1", 0, 16);
-  if (/^GIF8[79]a/.test(head)) return { mediaType: "image/gif", width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+  if (/^GIF8[79]a/.test(head)) {
+    const screen = gifSize(bytes);
+    return screen && { mediaType: "image/gif", ...screen };
+  }
   const isWebp = /^RIFF.{4}WEBP/s.test(head);
   // The codec fills in what is cut off.
   if (isWebp && bytes.readUInt32LE(4) + 8 > bytes.length) return null;
@@ -141,8 +166,8 @@ export class ChatImages {
     await fs.utimes(file, 0, 0);
   }
 
-  /** Returns how many it deleted. */
-  prune(inUse: (id: string) => boolean): Promise<number> {
+  /** Returns how many it deleted. Those in `deleted` do not wait a week: their chat is known to be gone. */
+  prune(inUse: (id: string) => boolean, deleted: string[] = []): Promise<number> {
     return serialized(this.dir, async () => {
       let removed = 0;
       for (const entry of await this.entries()) {
@@ -153,6 +178,9 @@ export class ChatImages {
         const id = entry.replace(UNSENT, "");
         if (CHAT_IMAGE_ID.test(id) && inUse(id)) {
           if (!sent || stat.mtimeMs !== 0) await this.keepSent(id);
+        } else if (deleted.includes(id)) {
+          await fs.rm(file, { force: true });
+          removed++;
         } else if (sent && stat.mtimeMs === 0) {
           const now = new Date();
           await fs.utimes(file, now, now);

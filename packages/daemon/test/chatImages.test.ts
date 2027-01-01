@@ -78,6 +78,16 @@ describe("imageInfo", () => {
     for (const text of ["", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>", "%PDF-1.7".padEnd(64)]) expect(imageInfo(Buffer.from(text))).toBeNull();
   });
 
+  it("refuses a GIF with any frame larger than its screen, and one without a frame", () => {
+    for (const frame of [0, 1]) {
+      const huge = gif(2);
+      const at = frame === 0 ? huge.indexOf(0x2c) : huge.lastIndexOf(Buffer.from("2c00000000", "hex"));
+      huge.writeUInt16LE(11000, at + 5);
+      expect(imageInfo(huge)).toBeNull();
+    }
+    expect(imageInfo(Buffer.concat([gif().subarray(0, 19), Buffer.from([0x3b]), Buffer.alloc(30)]))).toBeNull();
+  });
+
   it("refuses a WebP that is cut off, and an animation with a frame larger than its canvas", () => {
     // The codec fills the first up, and needs 2 GB for the second.
     expect(imageInfo(webp().subarray(0, 50))).toBeNull();
@@ -139,7 +149,7 @@ describe("chat images", () => {
     expect((await fs.stat(folder())).mode & 0o777).toBe(0o700);
     const got = await call(`/api/chat-images/${id}`);
     expect([got.status, got.headers.get("content-type"), got.headers.get("x-content-type-options")]).toEqual([200, "image/gif", "nosniff"]);
-    expect(got.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+    expect(got.headers.get("cache-control")).toBe("no-store");
     expect(Buffer.from(await got.arrayBuffer())).toEqual(gif());
     expect((await post(png(), "wrong")).status).toBe(401);
     expect((await call(`/api/chat-images/${id}`, {}, "wrong")).status).toBe(401);
@@ -217,7 +227,8 @@ describe("chat images", () => {
     const ws = await open();
     const id = await upload();
     expect(await refusal(await send(ws.id, "hi", Array(MAX_CHAT_IMAGES + 1).fill(id)))).toEqual([400, `A message takes at most ${MAX_CHAT_IMAGES} images`]);
-    expect(await refusal(await send(ws.id, "hi", [id, SESSION]))).toEqual([400, "Image 2 is not stored (any more); add it again"]);
+    const gone = await send(ws.id, "hi", [id, SESSION]);
+    expect([gone.status, await gone.json()]).toEqual([400, { error: "Image 2 is not stored (any more); add it again", code: "image_gone" }]);
     expect([ws.messages, chat().turns]).toEqual([[], []]);
   });
 
@@ -260,7 +271,7 @@ describe("chat images", () => {
     expect(await files()).toEqual([`${fresh}.unsent`]);
   });
 
-  it("keeps sent images over a restart, and deletes them a week after their chat is gone", async () => {
+  it("keeps sent images over a restart, and deletes them a week after nothing names them", async () => {
     const ws = await open();
     const id = await upload();
     await send(ws.id, "", [id]);
@@ -269,13 +280,27 @@ describe("chat images", () => {
     await boot();
     expect(harness().findWorkspace(ws.id)?.messages[0].images).toEqual([id]);
     expect((await call(`/api/chat-images/${id}`)).status).toBe(200);
-    await harness().removeWorkspace(ws.id);
-    await vi.waitFor(async () => expect((await fs.stat(path.join(folder(), id))).mtimeMs).toBeGreaterThan(0));
+    harness().findWorkspace(ws.id)!.messages = [];
+    await prune();
+    expect((await fs.stat(path.join(folder(), id))).mtimeMs).toBeGreaterThan(0);
     await prune();
     expect(await files()).toEqual([id]);
     await age(id, UNUSED_IMAGE_MS);
     await prune();
     expect(await files()).toEqual([]);
+  });
+
+  it("deletes the images of a chat that cannot be reopened as it closes, but not what another names or when the state was not saved", async () => {
+    const [first, second] = [await open(), await open()];
+    const [own, shared] = [await upload(), await upload()];
+    await send(first.id, "look", [own, shared]);
+    await send(second.id, "look", [shared]);
+    await isSent(own);
+    await harness().removeWorkspace(first.id);
+    expect(await files()).toEqual([shared]);
+    vi.spyOn(harness().store, "flush").mockRejectedValueOnce(new Error("disk full"));
+    await harness().removeWorkspace(second.id);
+    expect(await files()).toEqual([shared]);
   });
 
   it("keeps the images of all chats when it starts without a state, however old they are", async () => {
