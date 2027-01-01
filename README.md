@@ -653,7 +653,7 @@ Claude reports the running total of a session, so Nakhoda keeps the last total p
 
 - A session resumed without a known total (used in a terminal that Nakhoda runs, or last used before this rule): that one
   turn is estimated from its tokens, without sub-agents, or `unknown` when its model has no price. The next turns count the
-  increase. What the session spent outside Nakhoda since its last known total is counted with its next chat turn.
+  increase. What the session spent outside Nakhoda since its last known total may be counted with its next chat turn.
 - A total lower than the last one is a new start, or an older total that Claude restored after its process was killed: the
   turn costs the new total or that estimate, whichever is lower, or is `unknown` when the model has no price. A restored
   older total that is still higher than the last one cannot be told apart, so that turn is counted too low.

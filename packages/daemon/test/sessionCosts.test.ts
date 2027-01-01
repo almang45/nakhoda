@@ -130,7 +130,12 @@ describe("the cost of chat turns", () => {
     await says(...lines);
     await harness.sendMessage(id, "hi", { wait: true });
   };
-  const used = async () => (await harness.usageReport({ from: 0, to: Date.now() + 1000 })).used;
+  const report = async () => {
+    // Each line waits for a git lookup before it is written.
+    await Promise.allSettled((harness as unknown as { usageWrites: Set<Promise<void>> }).usageWrites);
+    return harness.usageReport({ from: 0, to: Date.now() + 1000 });
+  };
+  const used = async () => (await report()).used;
   const messageCosts = () => ws().messages.flatMap((m) => (m.usage ? [m.usage.costUsd] : []));
   const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
@@ -160,9 +165,9 @@ describe("the cost of chat turns", () => {
     expect(ws().usage.costUsd).toBeCloseTo(0.00863, 10);
     expect(sum(messageCosts())).toBeCloseTo(0.00863, 10);
     expect(messageCosts()).toHaveLength(5);
-    const report = await used();
-    expect(report.costUsd).toBeCloseTo(0.00863, 10);
-    expect(report).toMatchObject({ turns: 5, inputTokens: 5000, outputTokens: 500, cacheReadTokens: 10_000, cacheWriteTokens: 1500 });
+    const total = await used();
+    expect(total.costUsd).toBeCloseTo(0.00863, 10);
+    expect(total).toMatchObject({ turns: 5, inputTokens: 5000, outputTokens: 500, cacheReadTokens: 10_000, cacheWriteTokens: 1500 });
     expect(ws().usage).toMatchObject({ inputTokens: 5000, outputTokens: 500, cacheReadTokens: 10_000, cacheWriteTokens: 1500 });
   });
 
@@ -263,7 +268,7 @@ describe("the cost of chat turns", () => {
     await vi.waitFor(() => expect(job.status).toBe("review"));
     expect(job.rounds?.map((r) => r.usage?.costUsd)).toEqual([1, 0.25]);
     expect(job.usage.costUsd).toBe(1.25);
-    expect((await harness.usageReport({ from: 0, to: Date.now() + 1000 })).byJob[job.id].costUsd).toBe(1.25);
+    expect((await report()).byJob[job.id].costUsd).toBe(1.25);
   });
 
   it("loads an older state as it is", async () => {
