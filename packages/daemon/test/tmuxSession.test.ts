@@ -45,3 +45,18 @@ describe("TmuxBackend.sessionGone", () => {
     expect(await backend.sessionGone("jd-1")).toBe(false);
   });
 });
+
+describe("TmuxBackend.listSessions", () => {
+  const row = (id: string, recorded: string) => [id, "42", recorded, "", "1", "1", "1", "0", "1", "jd-1", "claude", "title"].join("\t");
+  it.each([
+    ["closed", [row("%2", "%1")], "gone"],
+    ["in a line that cannot be read", [row("%2", "%1"), "%1\tbroken"], "unknown"],
+    ["recorded as something that is no pane id", [row("%2", "1")], "unknown"],
+    ["there", [row("%1", "%1")], undefined],
+  ])("tells of an agent's pane that is %s", async (_what, rows, noAgentPane) => {
+    const backend = new TmuxBackend();
+    vi.spyOn(backend as unknown as { run: (args: string[]) => Promise<string> }, "run").mockResolvedValue(`${rows.join("\n")}\n`);
+    const [session] = await backend.listSessions();
+    expect(session.noAgentPane).toBe(noAgentPane);
+  });
+});

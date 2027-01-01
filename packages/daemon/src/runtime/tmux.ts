@@ -49,15 +49,11 @@ export interface TmuxSessionInfo {
   name: string;
   windows: number;
   attached: boolean;
-  /** 0 while `agentPane` is missing: there is no screen to judge. */
   activity: number;
-  /** This and everything below is read from the agent's pane, whichever pane is active. */
-  cwd: string;
+  /** This and everything below is read from the agent's pane, whichever pane is active; empty with `noAgentPane`. */
   currentCommand: string;
-  /** tmux id (%N) of the pane the agent was started in; undefined when it is closed or cannot be told from the others. */
-  agentPane?: string;
-  /** That pane was closed, and its agent with it. */
-  agentPaneGone?: boolean;
+  /** "gone": that pane was closed, and its agent with it; "unknown": it cannot be told from the others. */
+  noAgentPane?: "gone" | "unknown";
   /** Process of the agent's pane; what the user started in it descends from this one. */
   panePid?: number;
   /** Title the program set with an OSC 0/2 escape; tmux defaults it to the host name. */
@@ -70,60 +66,72 @@ export interface ExitMark {
   value: string;
 }
 
-interface PaneRow extends Omit<TmuxSessionInfo, "panePid">, ExitMark {
+interface PaneRow extends ExitMark {
   id: string;
   /** Value of its session's AGENT_PANE_OPTION, "" for a session of an older version. */
   recorded: string;
-  /** Started by Nakhoda (createSession runs every command through env), not by a split. */
+  /** Runs what Nakhoda started (createSession runs every command through env), not a split's or a respawned shell. */
   launched: boolean;
+  active: boolean;
+  name: string;
+  windows: number;
+  attached: boolean;
+  activity: number;
+  currentCommand: string;
+  title: string;
 }
 
+// Free text goes last: a tab in it can then shift nothing that decides which pane is the agent's.
 const PANE_FORMAT = [
-  "session_name",
-  "session_windows",
-  "session_attached",
-  "session_activity",
-  "pane_current_path",
-  "pane_current_command",
-  "pane_pid",
   "pane_id",
+  "pane_pid",
   AGENT_PANE_OPTION,
   AGENT_EXITED_OPTION,
   "m:env *,#{pane_start_command}",
+  "&&:#{pane_active},#{window_active}",
+  "session_windows",
+  "session_attached",
+  "session_activity",
+  "session_name",
+  "pane_current_command",
   "pane_title",
 ]
   .map((name) => `#{${name}}`)
   .join("\t");
 
-function parsePaneRow(line: string): PaneRow {
-  // The title goes last and may itself hold tabs.
-  const [name, windows, attached, activity, cwd, currentCommand, panePid, id, recorded, value, launched, ...title] = line.split("\t");
+const PANE_ID = /^%\d+$/;
+
+/** Undefined for a line that is no pane, as after a newline in some free text. */
+function parsePaneRow(line: string): PaneRow | undefined {
+  const [id, panePid, recorded, value, launched, active, windows, attached, activity, name, currentCommand, ...title] = line.split("\t");
+  if (!PANE_ID.test(id) || !/^\d+$/.test(panePid) || !name) return undefined;
   return {
-    name,
-    windows: Number(windows) || 1,
-    attached: attached === "1",
-    activity: (Number(activity) || 0) * 1000,
-    cwd: cwd || "",
-    currentCommand: currentCommand || "",
-    panePid: Number(panePid),
-    title: title.join("\t"),
     id,
+    panePid: Number(panePid),
     recorded,
     value,
     launched: launched === "1",
+    active: active === "1",
+    windows: Number(windows) || 1,
+    attached: attached === "1",
+    activity: (Number(activity) || 0) * 1000,
+    name,
+    currentCommand: currentCommand || "",
+    title: title.join("\t"),
   };
 }
 
-/** The agent's pane among the panes of its session; `all` are those of every session. */
-function findAgentPane(panes: PaneRow[], all: PaneRow[]): PaneRow | AgentPaneError {
-  const { recorded } = panes[0];
-  if (recorded) return panes.find((p) => p.id === recorded) ?? new AgentPaneError(!all.some((p) => p.id === recorded));
-  // A session of an older version. The pane left after a split can be the user's shell, so being the only one is not enough.
-  return panes.length === 1 && panes[0].launched ? panes[0] : new AgentPaneError(false);
-}
-
-/** The session is part of the target: pane ids start over with a new tmux server. */
+/**
+ * tmux target of a pane. send-keys and capture-pane fail when the pane is not in that session, but if-shell, set-option
+ * and display-message then go on with another pane, so what they run must name the target or check the pane itself.
+ */
 const paneTarget = (sessionName: string, paneId: string): string => `=${sessionName}:.${paneId}`;
+
+interface PaneList {
+  panes: PaneRow[];
+  /** False when a line could not be read, so a pane missing from `panes` may still be there. */
+  complete: boolean;
+}
 
 /** Masks every `KEY=value` of `env` in `text` (the form execFile puts in "Command failed: …"), keys kept. */
 export function redactEnvValues(text: string, env: Record<string, string> | undefined): string {
@@ -278,20 +286,34 @@ export class TmuxBackend {
       throw err;
     }
     // -o: never over the id of a session relaunched meanwhile.
-    if (!pane.recorded) await this.run(["set-option", "-o", "-q", "-t", sessionName, AGENT_PANE_OPTION, pane.id]);
+    if (!pane.recorded && pane.launched) await this.run(["set-option", "-o", "-q", "-t", sessionName, AGENT_PANE_OPTION, pane.id]);
   }
 
-  private async listPanes(): Promise<PaneRow[]> {
-    return (await this.run(["list-panes", "-a", "-F", PANE_FORMAT])).split("\n").filter(Boolean).map(parsePaneRow);
+  private async listPanes(): Promise<PaneList> {
+    const rows = (await this.run(["list-panes", "-a", "-F", PANE_FORMAT])).split("\n").filter(Boolean).map(parsePaneRow);
+    const panes = rows.filter((row) => row !== undefined);
+    return { panes, complete: panes.length === rows.length };
+  }
+
+  /** Set by the harness: false for a session that runs no agent, only the user's shell. */
+  runsAgent?: (sessionName: string) => boolean;
+
+  /** The one answer to which pane is meant by a session: the agent's, or without an agent the active one if its own is not there. */
+  private findPane(sessionName: string, { panes: all, complete }: PaneList): PaneRow | "gone" | "unknown" {
+    const panes = all.filter((p) => p.name === sessionName);
+    if (panes.length === 0) throw new Error(`can't find session: ${sessionName}`);
+    const { recorded } = panes[0];
+    // A session of an older version has none recorded. Its only pane can be the user's shell, so being the only one is not enough.
+    const own = recorded ? panes.find((p) => p.id === recorded) : panes.length === 1 ? panes[0] : undefined;
+    if (own?.launched) return own;
+    if (this.runsAgent?.(sessionName) === false) return panes.find((p) => p.active) ?? "unknown";
+    return complete && PANE_ID.test(recorded) && !all.some((p) => p.id === recorded) ? "gone" : "unknown";
   }
 
   /** Throws AgentPaneError when the agent's pane is closed or unknown. */
   private async agentPane(sessionName: string): Promise<PaneRow> {
-    const all = await this.listPanes();
-    const panes = all.filter((p) => p.name === sessionName);
-    if (panes.length === 0) throw new Error(`can't find session: ${sessionName}`);
-    const pane = findAgentPane(panes, all);
-    if (pane instanceof AgentPaneError) throw pane;
+    const pane = this.findPane(sessionName, await this.listPanes());
+    if (typeof pane === "string") throw new AgentPaneError(pane === "gone");
     return pane;
   }
 
@@ -451,10 +473,18 @@ export class TmuxBackend {
     ]);
   }
 
-  /** Whole scrollback with wrapped lines joined (-J), for transcript snapshots. */
+  /** Whole scrollback with wrapped lines joined (-J), for transcript snapshots; of every pane when the agent's is unknown. */
   async captureHistory(sessionName: string): Promise<string> {
-    // 20000 history lines of wide output can exceed the default buffer.
-    return this.run(["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", await this.agentTarget(sessionName)], 32 * 1024 * 1024);
+    const list = await this.listPanes();
+    const pane = this.findPane(sessionName, list);
+    if (pane === "gone") throw new AgentPaneError(true);
+    const panes = pane === "unknown" ? list.panes.filter((p) => p.name === sessionName) : [pane];
+    const texts: string[] = [];
+    for (const { id } of panes) {
+      // 20000 history lines of wide output can exceed the default buffer.
+      texts.push(await this.run(["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", paneTarget(sessionName, id)], 32 * 1024 * 1024));
+    }
+    return texts.join("\n");
   }
 
   async killSession(sessionName: string): Promise<void> {
@@ -464,16 +494,11 @@ export class TmuxBackend {
 
   async listSessions(): Promise<TmuxSessionInfo[]> {
     try {
-      const all = await this.listPanes();
-      return [...new Set(all.map((p) => p.name))].map((session): TmuxSessionInfo => {
-        const panes = all.filter((p) => p.name === session);
-        const pane = findAgentPane(panes, all);
-        const { name, windows, attached } = panes[0];
-        if (pane instanceof AgentPaneError) {
-          return { name, windows, attached, activity: 0, cwd: "", currentCommand: "", agentPaneGone: pane.gone };
-        }
-        const { activity, cwd, currentCommand, panePid, title, id } = pane;
-        return { name, windows, attached, activity, cwd, currentCommand, panePid: panePid || undefined, title, agentPane: id };
+      const list = await this.listPanes();
+      return [...new Map(list.panes.map((p) => [p.name, p])).values()].map(({ name, windows, attached, activity }): TmuxSessionInfo => {
+        const pane = this.findPane(name, list);
+        if (typeof pane === "string") return { name, windows, attached, activity, currentCommand: "", noAgentPane: pane };
+        return { name, windows, attached, activity, currentCommand: pane.currentCommand, panePid: pane.panePid || undefined, title: pane.title };
       });
     } catch {
       return [];

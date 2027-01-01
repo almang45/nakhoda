@@ -316,7 +316,7 @@ describe("AgentStatusService", () => {
       ws.engine = "shell";
       ws.status = "working";
       const now = Date.now();
-      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - SCREEN_QUIET_MS, cwd: "", currentCommand: "zsh" }];
+      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - SCREEN_QUIET_MS, currentCommand: "zsh" }];
       capture.mockResolvedValue("~ $");
 
       await service.pollScreens(workspaces, sessions, capture, now);
@@ -330,7 +330,7 @@ describe("AgentStatusService", () => {
       const now = Date.now();
       const poll = (activity: number, screen: string) => {
         capture.mockResolvedValue(screen);
-        const session = { name: "jd-00aaaa", windows: 1, attached: false, activity, cwd: "", currentCommand: "2.1.348" };
+        const session = { name: "jd-00aaaa", windows: 1, attached: false, activity, currentCommand: "2.1.348" };
         return service.pollScreens(workspaces, [session], capture, now);
       };
       // Sitting at its prompt is not work, although it holds the terminal.
@@ -352,7 +352,7 @@ describe("AgentStatusService", () => {
       const clock = vi.spyOn(Date, "now").mockReturnValue(start);
       const poll = (now: number) => {
         clock.mockReturnValue(now);
-        const session = { name: "jd-00aaaa", windows: 1, attached: true, activity: now - SCREEN_QUIET_MS, cwd: "", currentCommand: "agy" };
+        const session = { name: "jd-00aaaa", windows: 1, attached: true, activity: now - SCREEN_QUIET_MS, currentCommand: "agy" };
         return service.pollScreens(workspaces, [session], capture, now);
       };
       capture.mockResolvedValue("API Error: overloaded");
@@ -379,12 +379,37 @@ describe("AgentStatusService", () => {
       clock.mockRestore();
     });
 
+    it.each(["gone", "unknown"] as const)("says once that it cannot tell when the agent's pane is %s, until it is found", async (noAgentPane) => {
+      ws.engine = "agy";
+      ws.status = "working";
+      const now = Date.now();
+      const session = { name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, currentCommand: "agy" };
+      const poll = (missing?: "gone" | "unknown") => service.pollScreens(workspaces, [{ ...session, noAgentPane: missing }], capture, now);
+      await poll(noAgentPane);
+      await poll(noAgentPane);
+      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining("cannot tell which pane") as string });
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(capture).not.toHaveBeenCalled();
+      capture.mockResolvedValue("All done");
+      await poll();
+      expect(ws.status).toBe("idle");
+    });
+
+    it("believes hooks while the agent's pane is unknown, as long as they come", async () => {
+      await hook("UserPromptSubmit");
+      const session = { name: "jd-00aaaa", windows: 1, attached: false, activity: Date.now(), currentCommand: "", noAgentPane: "unknown" as const };
+      await service.pollScreens(workspaces, [session], capture);
+      expect(ws.status).toBe("working");
+      await service.pollScreens(workspaces, [session], capture, Date.now() + HOOK_STALE_MS);
+      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining("cannot tell which pane") as string });
+    });
+
     it("waits for output to go quiet", async () => {
       ws.engine = "agy";
       const now = Date.now();
       await service.pollScreens(
         workspaces,
-        [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 100, cwd: "", currentCommand: "agy" }],
+        [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 100, currentCommand: "agy" }],
         capture,
         now
       );
@@ -394,7 +419,7 @@ describe("AgentStatusService", () => {
     it("marks a finished agent turn done but never turns a fresh pane done", async () => {
       ws.engine = "agy";
       const now = Date.now();
-      const session = (activity: number) => [{ name: "jd-00aaaa", windows: 1, attached: false, activity, cwd: "", currentCommand: "agy" }];
+      const session = (activity: number) => [{ name: "jd-00aaaa", windows: 1, attached: false, activity, currentCommand: "agy" }];
       capture.mockResolvedValue("All done");
       await service.pollScreens(workspaces, session(now - 3000), capture, now);
       expect(ws.status).toBe("idle");
@@ -414,7 +439,7 @@ describe("AgentStatusService", () => {
       capture.mockResolvedValue("~ $");
       await service.pollScreens(
         workspaces,
-        [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, cwd: "", currentCommand: "zsh" }],
+        [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, currentCommand: "zsh" }],
         capture,
         now
       );
@@ -424,7 +449,7 @@ describe("AgentStatusService", () => {
     it("re-judges a hook pane only after a long quiet spell while working", async () => {
       await hook("PreToolUse", { tool_name: "Bash" });
       const session = (activity: number) => [
-        { name: "jd-00aaaa", windows: 1, attached: false, activity, cwd: "", currentCommand: "claude" },
+        { name: "jd-00aaaa", windows: 1, attached: false, activity, currentCommand: "claude" },
       ];
       capture.mockClear();
       capture.mockResolvedValue("All done");
@@ -453,7 +478,7 @@ describe("AgentStatusService", () => {
     it("keeps the hook source when a stale pane's screen agrees, and waits on web approvals", async () => {
       await hook("PreToolUse", { tool_name: "Bash" });
       const t0 = Date.now();
-      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: t0, cwd: "", currentCommand: "claude" }];
+      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: t0, currentCommand: "claude" }];
       capture.mockClear();
       capture.mockResolvedValue("✻ Thinking… (esc to interrupt)");
       await service.pollScreens(workspaces, sessions, capture, t0 + HOOK_STALE_MS);
@@ -475,7 +500,7 @@ describe("AgentStatusService", () => {
       expect(ws).toMatchObject({ status: "working", activity: "Waiting for background agents" });
       const t0 = Date.now();
       capture.mockClear();
-      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: t0, cwd: "", currentCommand: "claude" }];
+      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: t0, currentCommand: "claude" }];
       await service.pollScreens(workspaces, sessions, capture, t0 + 2 * HOOK_STALE_MS);
       expect(capture).not.toHaveBeenCalled();
       expect(ws.status).toBe("working");
@@ -492,7 +517,7 @@ describe("AgentStatusService", () => {
 
     it("skips Claude panes once hooks report, and survives capture failures", async () => {
       const now = Date.now();
-      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, cwd: "", currentCommand: "claude" }];
+      const sessions = [{ name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, currentCommand: "claude" }];
       capture.mockRejectedValueOnce(new Error("tmux gone"));
       await service.pollScreens(workspaces, sessions, capture, now);
       expect(publish).not.toHaveBeenCalled();

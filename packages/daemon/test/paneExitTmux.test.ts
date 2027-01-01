@@ -374,7 +374,7 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       expect(history).toContain("ready");
       expect(history).not.toContain("sh42");
       const [live] = await rt.harness.tmux.listSessions();
-      expect(live).toMatchObject({ name: ws.externalRef, agentPane: own, panePid: Number(tmux("display-message", "-p", "-t", own, "#{pane_pid}")) });
+      expect(live).toMatchObject({ name: ws.externalRef, panePid: Number(tmux("display-message", "-p", "-t", own, "#{pane_pid}")) });
     });
 
     it("refuses a message when the agent has exited, also without its marker file", async () => {
@@ -467,6 +467,85 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       expect(await new TmuxBackend().sendText(ws.externalRef!, "touch pwned")).toBe(true);
       await vi.waitFor(() => expect(shown(own)).toContain("agent got: touch pwned"));
       await nothingIn(other);
+    });
+
+    it("treats a raw shell whose first pane was closed as the shell in its active pane", async () => {
+      const ws = await rt.harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: rt.dir });
+      await shellReads(ws);
+      const { own, other } = await split(ws);
+      tmux("kill-pane", "-t", own);
+      await rt.harness.sendMessage(ws.id, "echo got$((1+1))");
+      await vi.waitFor(() => expect(shown(other)).toContain("got2"));
+      expect((await rt.harness.readWorkspace(ws.id, { screen: true })).screen).toContain("got2");
+      expect(await rt.harness.explainWorkspace(ws.id)).not.toHaveProperty("refusesMessages");
+      tmux("send-keys", "-t", other, "sleep 60", "Enter");
+      await vi.waitFor(async () => expect((await rt.harness.tmux.listSessions())[0].currentCommand).toBe("sleep"));
+      await rt.harness.interruptWorkspace(ws.id);
+      await vi.waitFor(async () => expect((await rt.harness.tmux.listSessions())[0].currentCommand).not.toBe("sleep"));
+    });
+
+    it("does not take an agent in a folder with a tab in its name for exited", async () => {
+      const cwd = path.join(rt.dir, "a\tb");
+      await fs.mkdir(cwd);
+      const ws = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", cwd });
+      await ready(ws);
+      await poll();
+      expect(ws.agentExited).toBeUndefined();
+      await expect(fs.access(markerOf(ws))).rejects.toThrow();
+      await rt.harness.sendMessage(ws.id, "hello");
+      await vi.waitFor(() => expect(screen(ws)).toContain("agent got: hello"));
+    });
+
+    it("attaches a Herdr terminal again whose pane was closed", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      ws.herdr = { address: "t1" };
+      const { herdr } = rt.harness as unknown as { herdr: { attachCommand(address: string): Promise<string[]> } };
+      vi.spyOn(herdr, "attachCommand").mockResolvedValue(["/bin/sh", "-c", "echo attached; exec cat"]);
+      expect(await rt.harness.resumeInfo(ws.id)).toMatchObject({ live: true });
+      tmux("kill-pane", "-t", own);
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/reattach/);
+      expect(await rt.harness.resumeInfo(ws.id)).toMatchObject({ live: false });
+      // Looking at it offers the choice and leaves the user's pane alone.
+      expect(await rt.harness.ensureTerminalSession(ws)).toMatchObject({ created: false, ended: true });
+      expect(shown(other)).toContain("sh42");
+      expect(await rt.harness.ensureTerminalSession(ws, "agent")).toMatchObject({ created: true });
+      await vi.waitFor(() => expect(screen(ws)).toContain("attached"));
+      await rt.harness.sendMessage(ws.id, "hello");
+      await vi.waitFor(() => expect(screen(ws)).toContain("hello"));
+    });
+
+    it("gives a job's result to the next one up when the pane of its parent's agent is unknown", async () => {
+      const boss = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: rt.dir });
+      const parent = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", name: "mid", cwd: rt.dir, parent: boss.id });
+      await ready(parent);
+      const job = await rt.harness.addJob({ title: "Build", instructions: "Do it", crewId: "crew-concierge", parent: parent.id, cwd: rt.dir });
+      await ready(wsOf(job));
+      await split(parent);
+      forgetPane(parent);
+      await rt.finish(wsOf(job), "built it");
+      await vi.waitFor(() => expect(rt.turnsOf(boss).at(-1)?.prompt).toContain("built it"), { timeout: 5000 });
+    });
+
+    it("keeps the history of every pane when the agent's is unknown", async () => {
+      const ws = await agent();
+      await split(ws);
+      forgetPane(ws);
+      const history = await rt.harness.tmux.captureHistory(ws.externalRef!);
+      expect(history).toContain("ready");
+      expect(history).toContain("sh42");
+    });
+
+    it("types nothing into a shell that replaced the agent in its pane", async () => {
+      const ws = await agent();
+      const own = paneOf(ws);
+      tmux("respawn-pane", "-k", "-t", own, "/bin/sh");
+      await shellReads(ws);
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/cannot tell which pane/);
+      await nothingIn(own);
+      await poll();
+      // Not "closed": the pane is there.
+      expect(ws.agentExited).toBeUndefined();
     });
   });
 });

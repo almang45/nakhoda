@@ -77,7 +77,7 @@ describe("agent hierarchy", () => {
   const settle = async (): Promise<void> => {
     await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS);
   };
-  const session = (name: string) => ({ name, windows: 1, attached: false, activity: 0, cwd: "/", currentCommand: "" });
+  const session = (name: string) => ({ name, windows: 1, attached: false, activity: 0, currentCommand: "" });
 
   const newHarness = async (): Promise<Harness> => {
     const h = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });

@@ -73,7 +73,7 @@ import {
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
-import { AgentExitedError, AgentPaneError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
+import { AgentExitedError, AgentPaneError, PaneMarkers, PaneRefusedError, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
@@ -556,6 +556,10 @@ export class NakhodaHarness {
     }
     this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
     this.tmux.agentStillRuns = (sessionName, mark) => this.agentStillRuns(sessionName, mark);
+    this.tmux.runsAgent = (sessionName) => {
+      const ws = this.store.getState().workspaces.find((w) => w.externalRef === sessionName);
+      return !ws || adapterFor(ws.engine).agent || Boolean(ws.herdr ?? ws.claudeBg);
+    };
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
       async (sched) => {
@@ -747,7 +751,7 @@ export class NakhodaHarness {
     for (const ws of [...this.store.getState().workspaces]) {
       if (ws.backend !== "tmux" || !ws.externalRef) continue;
       try {
-        if (live.get(ws.externalRef)?.agentPaneGone) await this.markPaneGone(ws, ws.externalRef);
+        if (live.get(ws.externalRef)?.noAgentPane === "gone") await this.markPaneGone(ws, ws.externalRef);
         const phase = this.paneMarkers.read(ws.id);
         if (!phase) continue;
         if (adapterFor(ws.engine).agent && !ws.agentExited) await this.markAgentExited(ws);
@@ -1825,7 +1829,7 @@ export class NakhodaHarness {
   async resumeInfo(idOrName: string): Promise<ResumeInfo> {
     const ws = this.requireWorkspace(idOrName);
     if (ws.backend !== "tmux") throw new ValidationError("Chat workspaces have no terminal to resume");
-    if (ws.externalRef && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef))) return { live: true, resumable: false };
+    if (ws.externalRef && !this.paneMarkers.read(ws.id) && (await this.tmux.hasSession(ws.externalRef)) && !(await this.paneGone(ws.externalRef))) return { live: true, resumable: false };
     const target = await this.resumeTarget(ws);
     if ("id" in target) return { live: false, resumable: true, ...(target.unchecked ? { unchecked: true } : {}), ...(target.reason ? { reason: target.reason } : {}) };
     return { live: false, resumable: false, reason: target.reason, ...(await this.sessionCandidates(ws)) };
@@ -3003,7 +3007,7 @@ export class NakhodaHarness {
       } catch (err) {
         logEvent("warn", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, parentId: id, error: errorMessage(err) });
         // Any other failure may have come after it got the result, and its parent must not act on it as well.
-        if (!(err instanceof AgentExitedError || (await this.agentGone(receiver)))) return;
+        if (!(err instanceof AgentExitedError || err instanceof PaneRefusedError || (await this.agentGone(receiver)))) return;
         receiver = await this.resultReceiver(this.parentOf(receiver), ws);
       }
     }
@@ -3144,7 +3148,10 @@ export class NakhodaHarness {
       const found = recorded ? {} : await this.sessionCandidates(ws);
       if (recorded || found.candidates || found.reason) return { sessionName, created: false, ended: true };
     }
-    const replacesShell = alive && Boolean(phase) && adapterFor(ws.engine).agent && (launch === "agent" || launch === "resume");
+    const gone = alive && (await this.paneGone(sessionName));
+    // An attach has no wrapper that would say so, and showing the pane that is left would hide the choice to attach again.
+    if (gone && launch === "auto" && (ws.herdr || ws.claudeBg)) return { sessionName, created: false, ended: true };
+    const replacesShell = alive && (gone || (Boolean(phase) && adapterFor(ws.engine).agent)) && (launch === "agent" || launch === "resume");
     let created = false;
     if (!alive || replacesShell) {
       const claim = claimed ?? (await this.claimLaunch(ws, launch, picked, unchecked));
@@ -5171,19 +5178,22 @@ export class NakhodaHarness {
     // Same lock as a relaunch, whose new agent must not get the marker of the one before it.
     await serialized(`terminal:${ws.id}`, async () => {
       if (this.isClosed(ws) || this.paneMarkers.read(ws.id)) return;
-      const session = (await this.tmux.listSessions()).find((s) => s.name === sessionName);
-      if (!session?.agentPaneGone) return;
+      if (!(await this.paneGone(sessionName))) return;
       logEvent("warn", "harness", "agent_pane_closed", { workspaceId: ws.id });
       await this.paneMarkers.reset(ws.id, "shell");
     });
     return this.paneMarkers.read(ws.id) !== null;
   }
 
+  private async paneGone(sessionName: string): Promise<boolean> {
+    return (await this.tmux.listSessions()).some((s) => s.name === sessionName && s.noAgentPane === "gone");
+  }
+
   /** What to tell the sender of a message that failed with `err`. */
   private async paneRefusal(ws: Workspace, sessionName: string, err: unknown): Promise<unknown> {
     if (!(err instanceof AgentPaneError)) return err;
     if (await this.markPaneGone(ws, sessionName)) return new AgentExitedError(workspaceLabel(ws), err.gone ? "agent's pane was closed" : undefined);
-    return new ValidationError(`Message to ${workspaceLabel(ws)} refused: ${err.message}`);
+    return new PaneRefusedError(`Message to ${workspaceLabel(ws)} refused: ${err.message}`);
   }
 
   private async assertAgentPane(ws: Workspace, sessionName: string): Promise<void> {

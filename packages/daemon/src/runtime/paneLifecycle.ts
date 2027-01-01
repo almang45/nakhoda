@@ -28,12 +28,15 @@ export class AgentPaneError extends ValidationError {
   constructor(readonly gone: boolean) {
     super(
       gone
-        ? "the pane its agent ran in was closed; resume or restart the agent"
-        : "cannot tell which pane its agent runs in; leave only that one open in its session"
+        ? "the pane its agent ran in was closed; resume, restart or reattach the agent"
+        : "cannot tell which pane its agent runs in; leave only that one open in its session, or close the workspace and reopen it"
     );
     this.name = "AgentPaneError";
   }
 }
+
+/** A message that was not typed, as no pane is surely its agent's. */
+export class PaneRefusedError extends ValidationError {}
 
 /**
  * $1 marker file, $2 shell, rest: the agent command (none for a raw shell).

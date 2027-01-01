@@ -52,6 +52,8 @@ export const SCREEN_QUIET_MS = 2000;
 export const HOOK_STALE_MS = 5 * 60 * 1000;
 // A listing taken this soon after another source set the status may still show what was before it.
 const LISTING_SETTLE_MS = 2000;
+/** Status source of a workspace whose agent's pane is closed or unknown, so that its screen cannot be read. */
+const NO_AGENT_PANE = "no agent pane";
 /** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
 const QUIET_GUESS = "claude:quiet";
 /** `state` values of `claude agents --json`. */
@@ -425,6 +427,7 @@ export class AgentStatusService {
       // Claude's own listing knows better, as long as it answers.
       if (ws.statusSource?.kind === "listing" && ws.statusSource.state !== "unknown") continue;
       const live = byName.get(ws.externalRef);
+      if (live && this.judgePane(ws, live, now)) continue;
       if (!live || live.activity <= 0) continue;
       // Claude Code started by hand in a raw shell has no hooks, so its screen is judged like a Claude workspace's.
       const claudeInShell = (ws.engine === "shell" || ws.byHand !== undefined) && foregroundProgram(live.currentCommand) === "claude";
@@ -474,6 +477,27 @@ export class AgentStatusService {
         at: status === "error" && ws.status === "error" && !retried ? (ws.statusSource?.at ?? now) : now,
       });
     }
+  }
+
+  /**
+   * True when there is no screen to judge. "working" would then stay for good, so it becomes an error, unless hooks still
+   * tell. Not a turn end: the agent may run on, and its next hook settles a job.
+   */
+  private judgePane(ws: Workspace, live: TmuxSessionInfo, now: number): boolean {
+    const busy = ws.status === "working" || ws.status === "blocked";
+    if (live.noAgentPane) {
+      if (this.usesHooks(ws) ? this.isHookStale(ws, 0, now) : busy) {
+        this.runtimeTransition(ws, { status: "error", activity: "Status unknown: cannot tell which pane its agent runs in" }, NO_AGENT_PANE);
+        this.deps.publish(ws);
+      }
+      return true;
+    }
+    if (ws.statusSource?.kind === "runtime" && ws.statusSource.detail === NO_AGENT_PANE) {
+      this.screenJudgedAt.delete(ws.id);
+      this.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "agent pane found");
+      this.deps.publish(ws);
+    }
+    return false;
   }
 
   /** No hook and no pane output for HOOK_STALE_MS while working/blocked, with no web approval in flight. */
