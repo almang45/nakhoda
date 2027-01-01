@@ -311,6 +311,28 @@ describe("agent hierarchy", () => {
       await expect(harness.hierarchy.report("ghost", "hi")).rejects.toThrow(/not found/);
     });
 
+    it.each([false, true])("does not take a child whose pane cannot be read for one that failed (adopted: %s)", async (adopted) => {
+      if (adopted) {
+        child.adopted = true;
+        harness.hierarchy.noteSender(child, parent.id);
+      }
+      setStatus(child, "working");
+      const wait = harness.hierarchy.waitChildren(parent.id, "all");
+      const ended = vi.fn();
+      void wait.then(ended);
+      child.statusSource = { kind: "runtime", detail: "no agent pane, was working", at: 1 };
+      setStatus(child, "error");
+      await settle();
+      expect(sentTo(parent)).toEqual([]);
+      expect(ended).not.toHaveBeenCalled();
+      // An error of its own still counts.
+      child.statusSource = { kind: "screen", rule: "agy:error", at: 2 };
+      setStatus(child, "error", "Error: overloaded");
+      await settle();
+      await expect(wait).resolves.toMatchObject({ children: [{ outcome: "error" }] });
+      expect(sentTo(parent)).toHaveLength(1);
+    });
+
     it("does not note what the user does in the terminal of a child whose agent exited", async () => {
       child.agentExited = true;
       setStatus(child, "working");

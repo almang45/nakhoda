@@ -545,12 +545,18 @@ their old behaviour until they are relaunched.
 started in, whichever pane is active; what you type in the browser goes to the active one. When the agent's pane is
 closed, the agent counts as exited, and messages are refused even if another pane is left; a Herdr or background-agent
 attach then offers **Reattach** when its terminal is opened again, which closes the panes that are left. When Nakhoda
-cannot tell which pane is the agent's (the session already had a split or a second tmux window before the upgrade to this
-version, or something else was started in that pane with `respawn-pane`), messages and Stop are refused, `nakhoda explain`
+cannot tell which pane is the agent's (the session already had a split or a second tmux window when this version first
+started, or something else was started in that pane with `respawn-pane`), messages and Stop are refused, `nakhoda explain`
 says so, and the transcript holds all panes, with an equal share each. Claude with hooks then keeps its status, and after
-5 minutes without a hook its text says that the pane cannot be read; for other engines *working* or *blocked* becomes an
-error until the pane is found again. That ends when only the agent's pane is left; otherwise close the workspace and
-reopen it. A raw shell workspace has no agent: once its first pane is closed, the active pane takes its place.
+5 minutes without a hook its text says that the pane cannot be read; for other engines *working* or *blocked* is shown as
+an error, which asks for your attention, until the pane is found again. That error does not count as the end of a turn: it
+ends no job, scheduled run or `nakhoda wait`, and the parent gets no note. That ends when only the agent's pane is left;
+otherwise close the workspace and reopen it.
+
+**A raw shell workspace** has no agent pane. Messages, Stop, `nakhoda read` and the status go to the pane where you
+started Claude by hand; with Claude in several panes, messages and Stop are refused. Without one they go to the first
+pane, and once that is closed, to the active one. Right after that Claude has ended, messages are refused for a few
+seconds, so that a prompt does not run as a command.
 
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.

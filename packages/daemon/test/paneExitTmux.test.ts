@@ -485,6 +485,94 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       await vi.waitFor(async () => expect((await rt.harness.tmux.listSessions())[0].currentCommand).not.toBe("sleep"));
     });
 
+    describe("in a raw shell with a Claude started by hand", () => {
+      /** A copy of bash named claude, as tmux shows the name of the program. */
+      const startClaude = async (pane: string) => {
+        const dir = path.join(rt.dir, "by-hand");
+        await fs.mkdir(dir, { recursive: true });
+        const bin = path.join(dir, "claude");
+        if (!(await fs.readdir(dir)).includes("claude")) {
+          await fs.copyFile("/bin/bash", bin);
+          // macOS kills a copy of its own binary unless it is signed anew.
+          if (process.platform === "darwin") execFileSync("codesign", ["-f", "-s", "-", bin], { stdio: "ignore" });
+        }
+        await fs.writeFile(path.join(dir, "loop"), FAKE_CLAUDE);
+        tmux("send-keys", "-t", pane, `${bin} ${dir}/loop`, "Enter");
+        await vi.waitFor(() => expect(tmux("display-message", "-p", "-t", pane, "#{pane_current_command}")).toBe("claude"), { timeout: 5000 });
+      };
+      const shells = async () => {
+        const ws = await rt.harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: rt.dir });
+        await shellReads(ws);
+        return { ws, ...(await split(ws)) };
+      };
+
+      it("sends, reads and stops in the pane that Claude runs in, not the first one", async () => {
+        const { ws, own, other } = await shells();
+        await startClaude(other);
+        tmux("select-pane", "-t", own);
+        await rt.harness.sendMessage(ws.id, "touch pwned");
+        await vi.waitFor(() => expect(shown(other)).toContain("agent got: touch pwned"));
+        await nothingIn(own);
+        expect((await rt.harness.readWorkspace(ws.id, { screen: true })).screen).toContain("agent got");
+        await poll();
+        expect(ws.byHand).toBeDefined();
+        await rt.harness.interruptWorkspace(ws.id);
+        await vi.waitFor(() => expect(tmux("display-message", "-p", "-t", other, "#{pane_current_command}")).not.toBe("claude"), { timeout: 5000 });
+      });
+
+      it("refuses a message when several run there", async () => {
+        const { ws, own, other } = await shells();
+        await startClaude(own);
+        await poll();
+        await startClaude(other);
+        await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/cannot tell which pane/);
+        await poll();
+        expect(ws.byHand).toBeDefined();
+      });
+
+      it("types nothing into a shell once that Claude's pane was closed, until the status says so", async () => {
+        const { ws, own, other } = await shells();
+        await startClaude(other);
+        await poll();
+        expect(ws.byHand).toBeDefined();
+        tmux("kill-pane", "-t", other);
+        await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/has just ended/);
+        await nothingIn(own);
+        // Not an exited agent: a relaunch must not replace the user's session.
+        expect(await rt.harness.resumeInfo(ws.id)).toMatchObject({ live: true });
+        await poll();
+        expect(ws.byHand).toBeUndefined();
+        await rt.harness.sendMessage(ws.id, "echo got$((1+1))");
+        await vi.waitFor(() => expect(shown(own)).toContain("got2"));
+      });
+    });
+
+    it("keeps the notes for an agent flowing when its Stop is refused", async () => {
+      const ws = await agent();
+      const child = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, parent: ws.id });
+      await split(ws);
+      const pane = tmux("show-options", "-qv", "-t", ws.externalRef!, AGENT_PANE_OPTION);
+      forgetPane(ws);
+      await expect(rt.harness.interruptWorkspace(ws.id)).rejects.toBeInstanceOf(AgentPaneError);
+      tmux("set-option", "-t", ws.externalRef!, AGENT_PANE_OPTION, pane);
+      ws.status = "idle";
+      await expect(rt.harness.hierarchy.report(child.id, "done here")).resolves.toMatchObject({ queued: false });
+      await vi.waitFor(() => expect(shown(pane)).toContain("done here"));
+    });
+
+    it("reaches the agent of a session from before the upgrade that is split with tmux itself", async () => {
+      const ws = await agent();
+      forgetPane(ws);
+      const own = paneOf(ws);
+      await poll();
+      tmux("split-window", "-t", ws.externalRef!, "/bin/sh");
+      await shellReads(ws);
+      const other = paneOf(ws);
+      await rt.harness.sendMessage(ws.id, "touch pwned");
+      await vi.waitFor(() => expect(shown(own)).toContain("agent got: touch pwned"));
+      await nothingIn(other);
+    });
+
     it("does not take an agent in a folder with a tab in its name for exited", async () => {
       const cwd = path.join(rt.dir, "a\tb");
       await fs.mkdir(cwd);

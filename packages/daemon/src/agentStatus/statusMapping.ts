@@ -16,6 +16,19 @@ export function lostItsJob(ws: Workspace): boolean {
   return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail === JOB_LOST;
 }
 
+/** Status source of a workspace whose agent's pane is closed or unknown, followed by the status it had before. */
+export const NO_AGENT_PANE = "no agent pane, was ";
+
+/** Its "error" only says that its pane cannot be read, not that a turn failed or ended. */
+export function lostItsPane(ws: Workspace): boolean {
+  return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail.startsWith(NO_AGENT_PANE);
+}
+
+/** In a turn, also one that waits for an answer or cannot be seen. */
+export function mayBeInTurn(ws: Workspace): boolean {
+  return ws.status === "working" || ws.status === "blocked" || lostItsPane(ws);
+}
+
 // Notification types that mean Claude is waiting on the human, not on itself.
 const BLOCKING_NOTIFICATIONS: ReadonlySet<string> = new Set(["permission_prompt", "elicitation_dialog"]);
 

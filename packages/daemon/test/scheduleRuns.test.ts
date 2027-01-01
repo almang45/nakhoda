@@ -74,6 +74,17 @@ describe("ScheduleRunTracker", () => {
     expect(finished).toEqual([["s1", { status: "error", text: "line2\nline3" }]]);
   });
 
+  it("waits on while the agent's pane cannot be read", async () => {
+    const w = ws({ status: "error", statusSource: { kind: "runtime", detail: "no agent pane, was working", at: 1 } });
+    workspaces.set("ws-1", w);
+    tracker.begin("s1", "ws-1").dispatched();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(finished).toEqual([]);
+    Object.assign(w, { status: "done", statusSource: undefined });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(finished).toMatchObject([["s1", { status: "ok" }]]);
+  });
+
   it("times out tmux runs with the screen tail", async () => {
     workspaces.set("ws-1", ws({}));
     tracker.begin("s1", "ws-1").dispatched();

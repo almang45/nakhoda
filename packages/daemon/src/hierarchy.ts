@@ -10,7 +10,7 @@ import type {
   Workspace,
   WorkspaceStatus,
 } from "@nakhoda/shared";
-import { lostItsJob } from "./agentStatus/statusMapping.js";
+import { lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
 import { ValidationError } from "./runtime/engines.js";
 import { EngineSpaceError } from "./engineSpaces.js";
@@ -45,6 +45,11 @@ export function messageCommand(lead: Workspace, job: CrewJob | undefined): strin
 /** Not when only the screen or a listing says so: that is also how a turn that was stopped with Esc looks. */
 function finishedTurn(ws: Workspace): boolean {
   return ws.status === "done" && ws.statusSource?.kind !== "screen" && ws.statusSource?.kind !== "listing";
+}
+
+/** What its parent goes by: an agent whose pane cannot be read may work on. */
+function knownStatus(ws: Workspace): WorkspaceStatus {
+  return lostItsPane(ws) ? "working" : ws.status;
 }
 
 function isNotable(status: WorkspaceStatus): status is NotableStatus {
@@ -345,7 +350,7 @@ export class AgentHierarchy {
 
   /** Record current statuses so state loaded from disk is not mistaken for fresh transitions. */
   baseline(): void {
-    for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, ws.status);
+    for (const ws of this.host.workspaces()) this.lastStatus.set(ws.id, knownStatus(ws));
   }
 
   stop(): void {
@@ -482,7 +487,8 @@ export class AgentHierarchy {
    * turn that has ended already: a chat gets the note now, a terminal none, as its Claude may not take text yet.
    */
   moveRefused(child: Workspace, from: string): void {
-    const { id, parentId, status } = child;
+    const { id, parentId } = child;
+    const status = knownStatus(child);
     if (this.refusedParent.get(id) !== from || !parentId) return;
     this.refusedParent.set(id, parentId);
     if (status !== "error" && !finishedTurn(child)) return;
@@ -522,7 +528,7 @@ export class AgentHierarchy {
   }
 
   private followParentTurn(ws: Workspace, turn: ParentTurn): void {
-    if (ws.status === "working" || ws.status === "blocked") return this.unsettle(turn);
+    if (mayBeInTurn(ws)) return this.unsettle(turn);
     if (ws.status !== "done") return this.endParentTurn(turn, ws.status === "error" ? "error" : "stopped");
     if (ws.backend === "chat") return this.endParentTurn(turn, "done");
     if (turn.settling) return;
@@ -548,8 +554,9 @@ export class AgentHierarchy {
 
   private observeStatus(ws: Workspace): void {
     const prev = this.lastStatus.get(ws.id);
-    this.lastStatus.set(ws.id, ws.status);
-    const changed = this.unannounced.delete(ws.id) || prev !== ws.status;
+    const status = knownStatus(ws);
+    this.lastStatus.set(ws.id, status);
+    const changed = this.unannounced.delete(ws.id) || prev !== status;
     // Let go or moved elsewhere. A parent that closed can be reopened, and then gets it back.
     const promised = this.refusedParent.get(ws.id);
     if (promised && promised !== ws.parentId && !this.dying.has(promised) && this.byId(promised)) this.refusedParent.delete(ws.id);
@@ -560,7 +567,6 @@ export class AgentHierarchy {
     const lead = this.host.isLead(ws);
     // Of any other child a later "done" says that it is over; of a Lead none may come, so its blocked or error stays due.
     if (!lead || this.pendingNotes.get(ws.id)?.status === "done") this.cancelPendingNote(ws.id);
-    const { status } = ws;
     // Leaving a notable state re-arms the note for the next time the child gets there. A Lead leaves one also for "done".
     if (lead || !isNotable(status)) this.lastNotified.delete(ws.id);
     if (!isNotable(status)) return;
@@ -762,11 +768,18 @@ export class AgentHierarchy {
   /**
    * Called before the user (or an agent) interrupts a workspace. Rule: notes for it are held until a
    * new turn starts by other means (status enters "working"); they then go out when that turn ends.
+   * True when this call set the hold.
    */
-  holdNotesAfterInterrupt(parentId: string): void {
-    if (this.heldAfterInterrupt.has(parentId)) return;
+  holdNotesAfterInterrupt(parentId: string): boolean {
+    if (this.heldAfterInterrupt.has(parentId)) return false;
     this.heldAfterInterrupt.add(parentId);
     logEvent("debug", "hierarchy", "parent_notes_held", { parentId, reason: "interrupted" });
+    return true;
+  }
+
+  /** The interrupt that `holdNotesAfterInterrupt` was called for failed: the turn goes on. */
+  releaseNotes(parentId: string): void {
+    if (this.heldAfterInterrupt.delete(parentId)) this.flushParent(parentId);
   }
 
   /** Tries every queue again, for parents that were refused until a setting changed. */
@@ -928,8 +941,8 @@ export class AgentHierarchy {
     const ws = this.byId(id);
     if (!ws || ws.agentExited || this.liveness.get(id) === false) return "exited";
     if (turn) return null;
-    if (ws.status === "done" || ws.status === "error") return ws.status;
-    return null;
+    const status = knownStatus(ws);
+    return status === "done" || status === "error" ? status : null;
   }
 
   private isSatisfied(waiter: Waiter): boolean {

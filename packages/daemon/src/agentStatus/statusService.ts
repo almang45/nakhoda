@@ -18,7 +18,7 @@ import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
 import { isResumableSessionId } from "./sessionId.js";
-import { lostItsJob, mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { NO_AGENT_PANE, lostItsJob, lostItsPane, mapHookEvent, type StatusChange } from "./statusMapping.js";
 import { readFlushedTurn } from "./turnTranscript.js";
 
 export { isResumableSessionId } from "./sessionId.js";
@@ -52,11 +52,10 @@ export const SCREEN_QUIET_MS = 2000;
 export const HOOK_STALE_MS = 5 * 60 * 1000;
 // A listing taken this soon after another source set the status may still show what was before it.
 const LISTING_SETTLE_MS = 2000;
-/** Status source of a workspace whose agent's pane is closed or unknown, followed by the status it had before. */
-const NO_AGENT_PANE = "no agent pane, was ";
 const NO_PANE_ACTIVITY = "Agent's pane not readable";
 const NO_PANE_REASON = {
   gone: "the pane its agent ran in was closed",
+  ended: "the Claude started in it by hand has ended",
   unknown: "cannot tell which pane its agent runs in",
 } as const;
 const FOUND_ACTIVITY = { working: "Working", blocked: "Needs you: answer in the terminal" } as const;
@@ -411,7 +410,8 @@ export class AgentStatusService {
 
   private markUnknown(ws: Workspace): void {
     const from = ws.statusSource;
-    if (from?.kind === "listing" && from.state === "unknown") return;
+    // Its source remembers what it was before.
+    if ((from?.kind === "listing" && from.state === "unknown") || lostItsPane(ws)) return;
     const activity = ws.status === "idle" ? "Status unknown" : `Status unknown (last known: ${ws.status})`;
     this.transition(ws, { status: ws.status, activity }, { kind: "listing", state: "unknown", at: from?.at ?? Date.now() });
   }
@@ -550,11 +550,6 @@ export class AgentStatusService {
   stop(): void {
     this.approvals.cancelAll();
   }
-}
-
-/** Its "error" only says that its pane cannot be read, not that a turn ended. */
-export function lostItsPane(ws: Workspace): boolean {
-  return ws.statusSource?.kind === "runtime" && ws.statusSource.detail.startsWith(NO_AGENT_PANE);
 }
 
 function sourceName(source: StatusSource): string {

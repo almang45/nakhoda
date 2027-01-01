@@ -14,6 +14,18 @@ export const AGENT_EXITED_OPTION = "@nakhoda_agent_exited";
 /** tmux session option with the id of the pane the agent was started in: after a split another pane can be the active one. */
 export const AGENT_PANE_OPTION = "@nakhoda_agent_pane";
 
+/**
+ * "gone": the agent's pane was closed, and its agent with it; "ended": the Claude the user started in a raw shell is not
+ * there any more; "unknown": the pane cannot be told from the others.
+ */
+export type NoAgentPane = "gone" | "ended" | "unknown";
+
+const NO_PANE_MESSAGE: Record<NoAgentPane, string> = {
+  gone: "the pane its agent ran in was closed; resume, restart or reattach the agent",
+  ended: "the Claude started in it by hand has just ended; send it again in a few seconds if it is meant for the shell",
+  unknown: "cannot tell which pane its agent runs in; leave only that one open in its session, or close the workspace and reopen it",
+};
+
 /** Text sent to this pane would run as shell commands, so agent prompts are refused. */
 export class AgentExitedError extends ValidationError {
   constructor(name: string, why = "agent has exited and its terminal is a plain shell") {
@@ -24,13 +36,8 @@ export class AgentExitedError extends ValidationError {
 
 /** The session is there, but not (or not surely) the pane of its agent; another pane is never used instead. */
 export class AgentPaneError extends ValidationError {
-  /** `gone`: the pane was closed, and its agent with it; false when it cannot be told from the other panes. */
-  constructor(readonly gone: boolean) {
-    super(
-      gone
-        ? "the pane its agent ran in was closed; resume, restart or reattach the agent"
-        : "cannot tell which pane its agent runs in; leave only that one open in its session, or close the workspace and reopen it"
-    );
+  constructor(readonly reason: NoAgentPane) {
+    super(NO_PANE_MESSAGE[reason]);
     this.name = "AgentPaneError";
   }
 }

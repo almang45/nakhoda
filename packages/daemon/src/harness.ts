@@ -97,8 +97,8 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
-import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
-import { AgentStatusService, isResumableSessionId, lostItsPane, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
+import { JOB_LOST, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { isBusy, listAccountSessions, parseBackgroundId, stopBackgroundSession, type AccountSessions } from "./claudeBackground.js";
@@ -556,9 +556,10 @@ export class NakhodaHarness {
     }
     this.paneMarkers = new PaneMarkers(path.join(this.store.dataDir, "panes"));
     this.tmux.agentStillRuns = (sessionName, mark) => this.agentStillRuns(sessionName, mark);
-    this.tmux.runsAgent = (sessionName) => {
+    this.tmux.runs = (sessionName) => {
       const ws = this.store.getState().workspaces.find((w) => w.externalRef === sessionName);
-      return !ws || adapterFor(ws.engine).agent || Boolean(ws.herdr ?? ws.claudeBg);
+      if (!ws || adapterFor(ws.engine).agent || ws.herdr || ws.claudeBg) return "agent";
+      return ws.byHand ? "claude by hand" : "shell";
     };
     this.scheduler = new PromptScheduler(
       () => this.store.getState().schedules,
@@ -769,6 +770,8 @@ export class NakhodaHarness {
       if (!ws.externalRef || !(ws.byHand || isUsersShell(ws))) continue;
       const live = byName.get(ws.externalRef);
       // An empty session list alone may be a tmux timeout.
+      // Several Claudes, so which one it is cannot be told; one runs all the same.
+      if (live?.noAgentPane === "unknown") continue;
       if (!live && (!ws.byHand || !(await this.tmux.sessionGone(ws.externalRef)))) continue;
       const runs = live !== undefined && isUsersShell(ws) && foregroundProgram(live.currentCommand) === "claude";
       if (runs === Boolean(ws.byHand)) continue;
@@ -949,7 +952,7 @@ export class NakhodaHarness {
   /** A turn end is settled from memory, so one that landed just before the old daemon stopped is settled here. */
   private settleEndedTmuxJobs(): void {
     for (const ws of this.store.getState().workspaces) {
-      if (ws.backend !== "tmux" || !this.runningJob(ws) || ws.status === "working" || ws.status === "blocked" || lostItsPane(ws)) continue;
+      if (ws.backend !== "tmux" || !this.runningJob(ws) || mayBeInTurn(ws)) continue;
       const status = ws.status === "error" ? "error" : "done";
       this.tmuxTurnEnded(ws, { status, fromHook: ws.status === "done" && ws.statusSource?.kind === "hook" });
     }
@@ -3106,10 +3109,15 @@ export class NakhodaHarness {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Before interrupting: the interrupt's own status events must not flush queued child notes.
-    this.hierarchy.holdNotesAfterInterrupt(ws.id);
+    const held = this.hierarchy.holdNotesAfterInterrupt(ws.id);
     let chatStopped = false;
     if (ws.backend === "tmux" && ws.externalRef) {
-      await this.tmux.interrupt(ws.externalRef);
+      try {
+        await this.tmux.interrupt(ws.externalRef);
+      } catch (err) {
+        if (held) this.hierarchy.releaseNotes(ws.id);
+        throw err;
+      }
     } else {
       chatStopped = this.chat.interrupt(ws.id);
     }
@@ -3280,7 +3288,7 @@ export class NakhodaHarness {
     if (confirmed || !ws || this.findWorkspace(idOrName) !== ws) return;
     const { workspaces, requests } = this.store.getState();
     const closing = closingTree(ws, workspaces).filter((w) => w !== ws);
-    const running = closing.filter((w) => w.status === "working" || w.status === "blocked").length;
+    const running = closing.filter(mayBeInTurn).length;
     // Those below a closing child lose their parent as well.
     const staying = workspaces.filter((w) => w.outliveParent && w.parentId && (w.parentId === ws.id || closing.some((c) => c.id === w.parentId))).length;
     const open = openRequestsOf(ws, requests);
@@ -3322,7 +3330,7 @@ export class NakhodaHarness {
 
   /** Its turn runs or waits for an answer, its process has not ended yet, or its job has not: a terminal can read idle in the middle of a turn. */
   private isRunning(ws: Workspace): boolean {
-    return ws.status === "working" || ws.status === "blocked" || this.chat.isRunning(ws.id) || this.runningJob(ws) !== undefined;
+    return mayBeInTurn(ws) || this.chat.isRunning(ws.id) || this.runningJob(ws) !== undefined;
   }
 
   private async closeWorkspace(ws: Workspace, settled?: SettledClose): Promise<string | undefined> {
@@ -4049,7 +4057,7 @@ export class NakhodaHarness {
   /** Restore a checkpoint: refuses while the agent works unless forced; always interrupts and snapshots first. */
   async rollbackWorkspace(idOrName: string, checkpointId: number, opts: { force?: boolean } = {}): Promise<RollbackResult> {
     const ws = this.requireWorkspace(idOrName);
-    const busy = ws.status === "working" || this.chat.isRunning(ws.id);
+    const busy = ws.status === "working" || lostItsPane(ws) || this.chat.isRunning(ws.id);
     if (busy && !opts.force) {
       throw new ValidationError(`${ws.name} is working; interrupt it first or pass force to roll back anyway`);
     }
@@ -5043,7 +5051,7 @@ export class NakhodaHarness {
     }
     // Leaving a session must not cut off a turn the user started in it.
     const refuseBusy = (): void => {
-      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : ws.status === "working" || ws.status === "blocked")) throw new ChatBusyError(ws.id);
+      if (ws && leaveSession && (ws.backend === "chat" ? this.chat.isRunning(ws.id) : mayBeInTurn(ws))) throw new ChatBusyError(ws.id);
     };
     if (job.workspaceId) await this.chat.endLingering(job.workspaceId);
     // Before the count, so a refused start counts nothing, and after it, as a turn can start meanwhile.
@@ -5192,7 +5200,7 @@ export class NakhodaHarness {
   /** What to tell the sender of a message that failed with `err`. */
   private async paneRefusal(ws: Workspace, sessionName: string, err: unknown): Promise<unknown> {
     if (!(err instanceof AgentPaneError)) return err;
-    if (await this.markPaneGone(ws, sessionName)) return new AgentExitedError(workspaceLabel(ws), err.gone ? "agent's pane was closed" : undefined);
+    if (await this.markPaneGone(ws, sessionName)) return new AgentExitedError(workspaceLabel(ws), err.reason === "gone" ? "agent's pane was closed" : undefined);
     return new PaneRefusedError(`Message to ${workspaceLabel(ws)} refused: ${err.message}`);
   }
 

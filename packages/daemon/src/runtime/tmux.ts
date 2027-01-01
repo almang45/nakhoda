@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
-import { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentPaneError } from "./paneLifecycle.js";
+import { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentPaneError, type NoAgentPane } from "./paneLifecycle.js";
+import { foregroundProgram } from "./paneTitle.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
 import { errorMessage, logEvent } from "../log.js";
 import { TRANSCRIPT_MAX_BYTES, cleanScrollback } from "../transcripts.js";
@@ -53,8 +54,7 @@ export interface TmuxSessionInfo {
   activity: number;
   /** This and everything below is read from the agent's pane, whichever pane is active; empty with `noAgentPane`. */
   currentCommand: string;
-  /** "gone": that pane was closed, and its agent with it; "unknown": it cannot be told from the others. */
-  noAgentPane?: "gone" | "unknown";
+  noAgentPane?: NoAgentPane;
   /** Process of the agent's pane; what the user started in it descends from this one. */
   panePid?: number;
   /** Title the program set with an OSC 0/2 escape; tmux defaults it to the host name. */
@@ -133,6 +133,9 @@ interface PaneList {
   /** False when a line could not be read, so a pane missing from `panes` may still be there. */
   complete: boolean;
 }
+
+/** -o: never over the id of a session relaunched meanwhile. */
+const recordPaneArgs = ({ id }: PaneRow): string[] => ["set-option", "-o", "-q", "-t", id, AGENT_PANE_OPTION, id];
 
 /** Masks every `KEY=value` of `env` in `text` (the form execFile puts in "Command failed: …"), keys kept. */
 export function redactEnvValues(text: string, env: Record<string, string> | undefined): string {
@@ -286,8 +289,7 @@ export class TmuxBackend {
       if (err instanceof AgentPaneError) return;
       throw err;
     }
-    // -o: never over the id of a session relaunched meanwhile.
-    if (!pane.recorded && pane.launched) await this.run(["set-option", "-o", "-q", "-t", sessionName, AGENT_PANE_OPTION, pane.id]);
+    if (!pane.recorded && pane.launched) await this.run(recordPaneArgs(pane));
   }
 
   private async listPanes(): Promise<PaneList> {
@@ -296,25 +298,34 @@ export class TmuxBackend {
     return { panes, complete: panes.length === rows.length };
   }
 
-  /** Set by the harness: false for a session that runs no agent, only the user's shell. */
-  runsAgent?: (sessionName: string) => boolean;
+  /** Set by the harness: what a session was last seen to run. A raw shell can run a Claude the user started, in any pane. */
+  runs?: (sessionName: string) => "agent" | "shell" | "claude by hand";
 
-  /** The one answer to which pane is meant by a session: the agent's, or without an agent the active one if its own is not there. */
-  private findPane(sessionName: string, { panes: all, complete }: PaneList): PaneRow | "gone" | "unknown" {
+  /**
+   * The one answer to which pane is meant by a session: the agent's. In a raw shell it is the one Claude runs in, else its
+   * own, else the active one; none when its Claude has just ended, as a message would be meant for that.
+   */
+  private findPane(sessionName: string, { panes: all, complete }: PaneList): PaneRow | NoAgentPane {
     const panes = all.filter((p) => p.name === sessionName);
     if (panes.length === 0) throw new Error(`can't find session: ${sessionName}`);
+    const runs = this.runs?.(sessionName) ?? "agent";
+    if (runs !== "agent") {
+      const claudes = panes.filter((p) => foregroundProgram(p.currentCommand) === "claude");
+      if (claudes.length > 0) return claudes.length === 1 ? claudes[0] : "unknown";
+      if (runs === "claude by hand") return "ended";
+    }
     const { recorded } = panes[0];
     // A session of an older version has none recorded. Its only pane can be the user's shell, so being the only one is not enough.
     const own = recorded ? panes.find((p) => p.id === recorded) : panes.length === 1 ? panes[0] : undefined;
     if (own?.launched) return own;
-    if (this.runsAgent?.(sessionName) === false) return panes.find((p) => p.active) ?? "unknown";
+    if (runs === "shell") return panes.find((p) => p.active) ?? "unknown";
     return complete && PANE_ID.test(recorded) && !all.some((p) => p.id === recorded) ? "gone" : "unknown";
   }
 
   /** Throws AgentPaneError when the agent's pane is closed or unknown. */
   private async agentPane(sessionName: string): Promise<PaneRow> {
     const pane = this.findPane(sessionName, await this.listPanes());
-    if (typeof pane === "string") throw new AgentPaneError(pane === "gone");
+    if (typeof pane === "string") throw new AgentPaneError(pane);
     return pane;
   }
 
@@ -478,8 +489,8 @@ export class TmuxBackend {
   async captureHistory(sessionName: string): Promise<string> {
     const list = await this.listPanes();
     const pane = this.findPane(sessionName, list);
-    if (pane === "gone") throw new AgentPaneError(true);
-    const panes = pane === "unknown" ? list.panes.filter((p) => p.name === sessionName) : [pane];
+    if (pane === "gone") throw new AgentPaneError(pane);
+    const panes = typeof pane === "string" ? list.panes.filter((p) => p.name === sessionName) : [pane];
     const texts: string[] = [];
     for (const { id } of panes) {
       // 20000 history lines of wide output can exceed the default buffer.
@@ -499,6 +510,7 @@ export class TmuxBackend {
   async listSessions(): Promise<TmuxSessionInfo[]> {
     try {
       const list = await this.listPanes();
+      await this.recordOldSessions(list);
       return [...new Map(list.panes.map((p) => [p.name, p])).values()].map(({ name, windows, attached, activity }): TmuxSessionInfo => {
         const pane = this.findPane(name, list);
         if (typeof pane === "string") return { name, windows, attached, activity, currentCommand: "", noAgentPane: pane };
@@ -506,6 +518,14 @@ export class TmuxBackend {
       });
     } catch {
       return [];
+    }
+  }
+
+  /** Sessions of an older version, before the user splits them with tmux itself. The only pane, and only if Nakhoda started it. */
+  private async recordOldSessions({ panes }: PaneList): Promise<void> {
+    for (const pane of panes) {
+      if (pane.recorded || !pane.launched || panes.some((p) => p !== pane && p.name === pane.name)) continue;
+      await this.runBestEffort(recordPaneArgs(pane));
     }
   }
 
