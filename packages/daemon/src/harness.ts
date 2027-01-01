@@ -601,9 +601,7 @@ export class NakhodaHarness {
       },
       isLead: (ws) => this.leadsRequest(ws),
       jobRound: (ws) => {
-        const job = this.jobOf(ws);
-        const asker = job && this.roundAsker(ws, job);
-        if (!job || (asker && asker.id !== ws.parentId)) return undefined;
+        if (!this.jobOf(ws)) return undefined;
         if (!this.runningJob(ws)) return "over";
         return this.turnEnds.has(ws.id) ? "ending" : "open";
       },
@@ -3081,21 +3079,16 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
-    if (ws) this.hierarchy.roundReported(ws);
+    if (ws) this.hierarchy.roundReported(ws.id);
     this.sendJobResult(ws, job, { kind, jobId: job.id, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
       logEvent("error", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, error: errorMessage(err) })
     );
   }
 
-  /** Who asked for the last round, when that is open. */
-  private roundAsker(ws: Workspace | undefined, job: CrewJob): Workspace | undefined {
-    return job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
-  }
-
   /** Who should get a job's result, and who can. */
   private async resultReceivers(ws: Workspace | undefined, job: CrewJob): Promise<{ first?: Workspace; receiver?: Workspace }> {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
-    const asker = this.roundAsker(ws, job);
+    const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
     const parent = ws && this.parentOf(ws);
     return { first: asker ?? parent, receiver: (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws)) };
   }
@@ -3129,16 +3122,19 @@ export class NakhodaHarness {
   }
 
   /** The user is told once where to find it. Unless it `waits`, nothing is typed again: the message may have arrived. */
-  private undelivered(parentId: string, [first, ...more]: Array<{ fromName: string; card: NoteCard }>, waits = false): void {
+  private undelivered(parentId: string, notes: Array<{ fromName: string; card: NoteCard }>, waits = false): void {
     const parent = this.findWorkspace(parentId);
     if (!parent || this.stopped) return;
     parent.needsAttention = true;
     this.touch(parent);
-    const { jobTitle, workspaceId } = first.card;
-    const what = jobTitle ? `the result of the job "${jobTitle}" (see Requests)` : `a message from ${first.fromName}`;
+    const { jobTitle, workspaceId } = notes[0].card;
+    const what = notes.slice(0, 3).map(({ fromName, card }) =>
+      card.jobTitle ? `the result of the job "${card.jobTitle}" (see Requests)` : `a ${card.kind === "report" ? "question or report" : `"${card.kind}" note`} from ${fromName}`
+    );
+    if (notes.length > 3) what.push(counted(notes.length - 3, "more message"));
     this.notify(
       `${workspaceLabel(parent)} ${waits ? "has a message waiting" : "may have missed a message"}`,
-      `It is ${what}${more.length > 0 ? `, and ${counted(more.length, "more message")}` : ""}. ${waits ? "Nakhoda could not deliver it yet and tries again later." : "Nakhoda does not send it again."}`,
+      `It is ${what.join(", and ")}. ${waits ? "Nakhoda could not deliver it yet and tries again later." : "Nakhoda does not send it again."}`,
       "warning",
       jobTitle ? parent.id : (workspaceId ?? parent.id),
       true

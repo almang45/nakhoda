@@ -414,7 +414,8 @@ export class TmuxBackend {
     try {
       if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
     } catch (err) {
-      if (err instanceof AgentPaneError || errorMessage(err).includes("command too long")) throw err;
+      // Not in the message: that holds the text itself.
+      if (err instanceof AgentPaneError || (err as { stderr?: string }).stderr?.includes("command too long")) throw err;
       throw new TmuxDeliveryUnknownError(`tmux paste failed, delivery unknown: ${errorMessage(err)}`, { cause: err });
     }
     if (!pressEnter) return true;

@@ -177,9 +177,10 @@ describe("TmuxBackend.sendText guards", () => {
   });
 
   it("reports delivery as unknown only for a paste that may have run", async () => {
-    execFile.mockImplementationOnce(timedOut);
-    await expect(backend().sendText("s1", "one line", true)).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
-    execFile.mockImplementationOnce(failWith(new Error("command too long")));
+    // execFile puts the whole command in its message, and so the text.
+    execFile.mockImplementationOnce(failWith(Object.assign(new Error("Command failed: tmux send-keys command too long"), { killed: true, stderr: "" })));
+    await expect(backend().sendText("s1", "command too long", true)).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
+    execFile.mockImplementationOnce(failWith(Object.assign(new Error("failed"), { stderr: "command too long\n" })));
     await expect(backend().sendText("s1", "one line", true)).rejects.not.toBeInstanceOf(TmuxDeliveryUnknownError);
     const b = backend();
     vi.spyOn(b, "agentTarget").mockRejectedValue(Object.assign(new Error("timed out"), { killed: true }));

@@ -262,7 +262,7 @@ export interface HierarchyHost {
   isArchived(ws: Workspace): boolean;
   /** It leads a request and ends a turn each time it hands out work, so its "done" says nothing to its parent. */
   isLead(ws: Workspace): boolean;
-  /** Undefined without a job, and when its result goes to another workspace than its parent. */
+  /** Undefined without a job. */
   jobRound(ws: Workspace): JobRoundState | undefined;
   /** Its request is closed and nothing runs there, so it takes no place in its parent's child limit. */
   isFinished(ws: Workspace): boolean;
@@ -318,9 +318,7 @@ const fits = (notes: QueuedNote[]): boolean => tmuxBytes(joined(notes)) <= MAX_N
 /** `note` as `parent` gets it: one that is too long for a terminal even on its own ends in a pointer to all of it. */
 function fitted(parent: Workspace | undefined, note: QueuedNote): QueuedNote {
   if (parent?.backend !== "tmux" || fits([note])) return note;
-  const { workspaceId } = note.card;
-  const where = isJobResult(note) ? "the Requests page" : workspaceId ? `nakhoda read ${workspaceId}` : "ask the user";
-  const mark = `… [cut for the terminal; full text: ${where}]`;
+  const mark = `… [cut for the terminal; ${isJobResult(note) ? "full text: the Requests page" : `ask ${note.fromName} for the rest`}]`;
   let room = MAX_NOTES_BYTES - tmuxBytes(senderPrefix(note.fromName) + mark);
   let end = 0;
   for (const char of note.text) {
@@ -653,8 +651,8 @@ export class AgentHierarchy {
   }
 
   /** Its parent gets the result or failure of a job round, which says what a note on the end of that turn would. */
-  roundReported(ws: Workspace): void {
-    if (this.host.jobRound(ws)) this.cancelPendingNote(ws.id);
+  roundReported(id: string): void {
+    this.cancelPendingNote(id);
   }
 
   /** Drops it, but sends a Lead's blocked or error at once. */
@@ -729,6 +727,8 @@ export class AgentHierarchy {
     const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
     if (tmuxBusy || waits || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
+      // An idle parent whose last batch failed has no turn end that would send it. Not a busy one: its turn may end during the try.
+      if (this.stuck.has(parentId)) this.flushParent(parentId);
       return true;
     }
     this.flushing.add(parentId);
@@ -740,13 +740,18 @@ export class AgentHierarchy {
       this.flushParent(parentId);
       return false;
     } catch (err) {
+      const refused = err instanceof ChatBusyError || err instanceof EngineSpaceError;
+      const doubtful = err instanceof TmuxDeliveryUnknownError;
+      const lost = doubtful || err instanceof AgentExitedError || isJobResult(note) || note.fromUser || !this.byId(parentId);
+      // While it still counts as being sent to: telling the user announces a change, which would send the queue.
+      if (!lost && this.receiverOf(parentId) === parentId && !(err instanceof ChatBusyError)) this.tellStuck(parentId, [note]);
       const receiver = this.endDelivery(parentId);
       // Refused for its space: moving it there, or a changed limit, sends the queue. Whoever took over gets it whatever failed.
-      if (receiver === parentId && !(err instanceof ChatBusyError || err instanceof EngineSpaceError)) {
+      if (receiver === parentId && lost && !refused) {
         // Nothing else may send what waited behind this one.
         this.flushParent(parentId);
         // A job result may still go to someone above, and the user sees that their own words were refused.
-        if (!isJobResult(note) && !note.fromUser && !(err instanceof AgentExitedError)) this.host.undelivered(parentId, [note]);
+        if (doubtful && !isJobResult(note) && !note.fromUser) this.host.undelivered(parentId, [note]);
         throw err;
       }
       // In front: what was queued meanwhile came after it.
@@ -754,6 +759,13 @@ export class AgentHierarchy {
       if (receiver !== parentId) this.flushParent(receiver);
       return true;
     }
+  }
+
+  /** `notes` were not typed and stay queued. */
+  private tellStuck(id: string, notes: QueuedNote[]): void {
+    if (this.stuck.has(id)) return;
+    this.stuck.add(id);
+    this.host.undelivered(id, notes, true);
   }
 
   private endDelivery(id: string): string {
@@ -778,12 +790,14 @@ export class AgentHierarchy {
     const queue = this.outbox.get(from);
     if (!queue) return;
     this.outbox.delete(from);
+    this.stuck.delete(from);
     this.enqueue(to, queue);
     this.flushParent(to);
   }
 
   /** `gone` takes no more notes: the job results among them go to its heir. Anything else was only for itself. */
   private passOn(gone: Workspace, notes: QueuedNote[], reason: string): void {
+    this.stuck.delete(gone.id);
     const results = notes.filter(isJobResult);
     const drop = (dropped: number, why: string): void => {
       if (dropped > 0) logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId: gone.id, dropped, reason: why });
@@ -830,6 +844,7 @@ export class AgentHierarchy {
       const rest = queue.filter((n) => !isJobResult(n));
       if (rest.length > 0) this.outbox.set(id, rest);
       else this.outbox.delete(id);
+      this.stuck.delete(id);
       this.passTo(ws, heir, results);
     }
   }
@@ -926,8 +941,9 @@ export class AgentHierarchy {
           const kept = !(err instanceof TmuxDeliveryUnknownError) || receiver !== parent.id;
           if (kept) this.enqueue(receiver, batch, true);
           if (err instanceof ChatBusyError) return false;
-          if (receiver === parent.id && !(kept && this.stuck.has(parent.id))) this.host.undelivered(parent.id, batch, kept);
-          if (kept && receiver === parent.id) this.stuck.add(parent.id);
+          if (kept && receiver === parent.id) this.tellStuck(parent.id, batch);
+          else this.stuck.delete(parent.id);
+          if (!kept) this.host.undelivered(parent.id, batch);
           logEvent("error", "hierarchy", "queued_notes_failed", {
             parentId: parent.id,
             count: batch.length,
@@ -973,7 +989,7 @@ export class AgentHierarchy {
       changed = true;
       // Workspaces loaded from disk have no record yet: their first observation is a baseline, not an exit.
       // An agent that left a shell behind was already reported when it exited.
-      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended", reported.has(ws.id) && this.roundIsOver(ws));
+      if (prev === true && !alive && !ws.agentExited) this.noteExited(ws, "session ended", reported.has(ws.id));
     }
     if (changed) this.evaluateWaiters();
   }

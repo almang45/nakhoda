@@ -259,24 +259,18 @@ describe("the end of a job round in a terminal", () => {
     expect(turns()).toEqual([[...lines.slice(0, 20), "a"].join("\n"), [...lines.slice(20), "b"].join("\n")]);
   });
 
-  it("is noted for the child's own parent when its result goes to another workspace", async () => {
-    const other = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "other", cwd: rt.dir });
+  it("starts one turn of its own parent when the agent that asked for the round cannot take the result", async () => {
+    const other = await rt.harness.createWorkspace({ engine: "claude", backend: "tmux", name: "other", cwd: rt.dir });
     const { job, kid } = await addJob();
     job.parentId = other.id;
+    other.agentExited = true;
     await finish(job, kid);
     await settle();
-    expect(rt.turnsOf(other).map((t) => t.prompt)).toEqual(containing("Job ready for review: T"));
-    expect(turns()).toEqual(containing("status: done"));
-  });
-
-  it("wakes the child's own parent for an exit whose failure goes to another workspace", async () => {
-    const other = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "other", cwd: rt.dir });
-    const { job, kid } = await addJob();
-    job.parentId = other.id;
-    await (rt.harness as unknown as { markAgentExited(ws: Workspace): Promise<void> }).markAgentExited(kid);
+    // A later turn that the user starts there is no news for the parent either.
+    await rt.harness.sendMessage(kid.id, "thanks");
+    await rt.finish(kid, "welcome");
     await settle();
-    expect(rt.turnsOf(other).map((t) => t.prompt)).toEqual(containing("Job failed: T"));
-    expect(turns()).toEqual(containing("status: exited · agent exited"));
+    expect(turns()).toEqual(containing("Job ready for review: T"));
   });
 
   it("sends a batch that is too long for tmux in parts, complete and in order", async () => {
@@ -302,7 +296,7 @@ describe("the end of a job round in a terminal", () => {
     const long = "it's 🚢\n".repeat(1900);
     const card = { kind: "review" as const, jobId: "job-1", jobTitle: "T", head: 0 };
     for (const [send, pointer] of [
-      [() => rt.harness.hierarchy.report(kid.id, long), `nakhoda read ${kid.id}]`],
+      [() => rt.harness.hierarchy.report(kid.id, long), "ask kid for the rest]"],
       [() => rt.harness.hierarchy.report(kid.id, long, boss.id, card), "the Requests page]"],
     ] as const) {
       if (how === "from the queue") setStatus(boss, "working");
@@ -363,7 +357,7 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
     await settle();
     expect(turns()).toHaveLength(2);
     expect(turns()[1]).toMatch(/behind$/);
-    expect(missed()).toMatchObject([{ body: expect.stringContaining("and 1 more message") as string, workspaceId: kid.id }]);
+    expect(missed()).toMatchObject([{ body: expect.stringMatching(/a question or report from .*, and the result of the job "T"/) as string, workspaceId: kid.id }]);
   });
 
   it.each(untyped)("with %s keeps a queued batch, as nothing was typed, and says so once until one arrives", async (_how, error) => {
@@ -378,8 +372,58 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
       expect(turns()).toEqual(containing(text, text, text));
       expect(boss.messages.filter((m) => m.content.includes(text))).toHaveLength(1);
       expect(missed()).toEqual([]);
-      expect(waiting()).toMatchObject([{ body: expect.stringContaining("a message from") as string, workspaceId: kid.id }]);
+      expect(waiting()).toMatchObject([{ body: expect.stringContaining("a question or report from") as string, workspaceId: kid.id }]);
     }
+  });
+
+  it.each(untyped)("with %s queues a single note or report, tells its kind once, and sends it with the next one", async (_how, error) => {
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: kidOn, name: "kid", cwd: rt.dir, parent: boss.id });
+    const sendText = vi.mocked(rt.harness.tmux.sendText);
+    const report = (text: string) => rt.harness.hierarchy.report(kid.id, text);
+    for (const kind of ["question or report", '"blocked" note']) {
+      toasts.length = 0;
+      sendText.mockClear();
+      let running = 0;
+      const failing = async (): Promise<never> => {
+        expect(++running).toBe(1);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        running--;
+        throw error();
+      };
+      sendText.mockImplementationOnce(failing).mockImplementationOnce(failing);
+      if (kind === "question or report") {
+        const first = report("first");
+        await vi.advanceTimersByTimeAsync(5);
+        await expect(first).resolves.toMatchObject({ queued: true });
+      } else {
+        setStatus(kid, "blocked", "first");
+        await vi.advanceTimersByTimeAsync(NOTE_DEBOUNCE_MS + 5);
+      }
+      // No timer and no loop: one try for each note.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(turns()).toHaveLength(1);
+      await report("second");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(turns()).toHaveLength(2);
+      await report("third");
+      await delivered();
+      expect(turns()).toHaveLength(3);
+      expect(turns()[2]).toMatch(/first\n.*second\n.*third$/);
+      expect(missed()).toEqual([]);
+      expect(waiting()).toMatchObject([{ body: expect.stringContaining(`a ${kind} from kid`) as string, workspaceId: kid.id }]);
+      await settle();
+    }
+  });
+
+  it("tells of a waiting batch again after the last one was dropped", async () => {
+    const { kid } = await addJob();
+    const sendText = vi.mocked(rt.harness.tmux.sendText);
+    for (const error of [untyped[0][1](), doubtful[0][1](), untyped[0][1]()]) {
+      sendText.mockRejectedValueOnce(error);
+      await rt.harness.hierarchy.report(kid.id, "x");
+      await delivered();
+    }
+    expect([waiting().length, missed().length]).toEqual([2, 1]);
   });
 
   it("does not take the next message for the answer to a dialog", async () => {
@@ -400,6 +444,6 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
       await settle();
     }
     expect(turns()).toHaveLength(2);
-    expect(missed()).toMatchObject([1, 2].map(() => ({ body: expect.stringContaining("a message from kid") as string, workspaceId: kid.id })));
+    expect(missed()).toMatchObject(['a "blocked" note', "a question or report"].map((what) => ({ body: expect.stringContaining(`${what} from kid`) as string, workspaceId: kid.id })));
   });
 });
