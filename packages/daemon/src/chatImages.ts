@@ -1,14 +1,19 @@
 import crypto from "node:crypto";
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_SIDE } from "@nakhoda/shared";
-import { imageSize } from "./crewAvatar.js";
+import { imageSize, isReadable, webpSize, type Size } from "./crewAvatar.js";
+import { serialized } from "./git/repoLock.js";
 import { errorCode, errorMessage, logEvent } from "./log.js";
 import { ValidationError } from "./runtime/engines.js";
 import { readRegularBytes, writeFileAtomic } from "./safeFs.js";
 
-/** An upload that no message names after this long was never sent. */
+/** An upload that was not sent after this long is deleted. */
 export const UNSENT_IMAGE_MS = 60 * 60 * 1000;
+/** How long an image stays once no chat is found to name it: a start with a lost or damaged state names none. */
+export const UNUSED_IMAGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAX_UNSENT_BYTES = 100_000_000;
 export const CHAT_IMAGE_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 export const CHAT_IMAGE_TOO_LARGE = `An image must be at most ${MAX_CHAT_IMAGE_BYTES / 1_000_000} MB`;
 
@@ -18,10 +23,33 @@ export interface ChatImage {
   bytes: Buffer;
 }
 
-interface ImageInfo {
+interface ImageInfo extends Size {
   mediaType: string;
-  width: number;
-  height: number;
+}
+
+/** Too many uploads wait to be sent. */
+export class UnsentImagesError extends Error {}
+
+/** Set until a message with the image is recorded. */
+const UNSENT = ".unsent";
+
+/** Canvas size of an animated WebP. A frame is decoded at its own size, 90 bytes into 2 GB, so none may be larger than the canvas. */
+function animatedWebpSize(bytes: Buffer): Size | null {
+  const canvas = { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+  let frames = 0;
+  for (let at = 12; at + 8 <= bytes.length; ) {
+    const length = bytes.readUInt32LE(at + 4);
+    const type = bytes.toString("latin1", at, at + 4);
+    if (type === "VP8 " || type === "VP8L") return null;
+    if (type === "ANMF") {
+      // Its position, size and duration come before the frame.
+      const frame = webpSize(bytes.subarray(at + 8, at + 8 + length), 16);
+      if (!frame || frame.width > canvas.width || frame.height > canvas.height) return null;
+      frames++;
+    }
+    at += 8 + length + (length % 2);
+  }
+  return frames > 0 ? canvas : null;
 }
 
 /** Type and size from the bytes alone; null for anything but PNG, JPEG, WebP and GIF. */
@@ -29,9 +57,10 @@ export function imageInfo(bytes: Buffer): ImageInfo | null {
   if (bytes.length < 30) return null;
   const head = bytes.toString("latin1", 0, 16);
   if (/^GIF8[79]a/.test(head)) return { mediaType: "image/gif", width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
-  // The extended header holds the canvas size, also of an animation, which imageSize refuses.
-  if (/^RIFF.{4}WEBPVP8X/s.test(head)) return { mediaType: "image/webp", width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
-  const size = imageSize(bytes);
+  const isWebp = /^RIFF.{4}WEBP/s.test(head);
+  // The codec fills in what is cut off.
+  if (isWebp && bytes.readUInt32LE(4) + 8 > bytes.length) return null;
+  const size = imageSize(bytes) ?? (isWebp && head.endsWith("VP8X") ? animatedWebpSize(bytes) : null);
   if (!size) return null;
   const mediaType = bytes[0] === 0x89 ? "image/png" : bytes[0] === 0xff ? "image/jpeg" : "image/webp";
   return { mediaType, ...size };
@@ -48,48 +77,91 @@ export class ChatImages {
     if (Math.min(info.width, info.height) < 1 || Math.max(info.width, info.height) > MAX_CHAT_IMAGE_SIDE) {
       throw new ValidationError(`An image must be at most ${MAX_CHAT_IMAGE_SIDE}x${MAX_CHAT_IMAGE_SIDE} pixels`);
     }
-    const id = crypto.randomUUID();
-    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await writeFileAtomic(path.join(this.dir, id), bytes, { mode: 0o600 });
-    return id;
+    // One at a time: each decode can take 200 MB, and the next upload must see this one in the total.
+    return serialized(this.dir, async () => {
+      if ((await this.unsentBytes()) + bytes.length > MAX_UNSENT_BYTES) {
+        throw new UnsentImagesError("Too many uploaded images wait to be sent; they are deleted after about an hour, try again then");
+      }
+      if (!(await isReadable(bytes, info))) throw new ValidationError("The image is damaged, or of a kind that cannot be read");
+      const id = crypto.randomUUID();
+      await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+      await writeFileAtomic(path.join(this.dir, id + UNSENT), bytes, { mode: 0o600 });
+      return id;
+    });
+  }
+
+  private async unsentBytes(): Promise<number> {
+    let total = 0;
+    for (const entry of await this.entries()) {
+      if (!CHAT_IMAGE_ID.test(entry)) total += (await this.stat(entry))?.size ?? 0;
+    }
+    return total;
+  }
+
+  private entries(): Promise<string[]> {
+    return fs.readdir(this.dir).catch((err: unknown) => {
+      if (errorCode(err) === "ENOENT") return [];
+      throw err;
+    });
+  }
+
+  /** Null for a file that is gone meanwhile. */
+  private stat(entry: string): Promise<Stats | null> {
+    return fs.stat(path.join(this.dir, entry)).catch((err: unknown) => {
+      if (errorCode(err) === "ENOENT") return null;
+      throw err;
+    });
   }
 
   /** Null for an id that is none of ours, and for an image that is gone. */
   async read(id: string): Promise<ChatImage | null> {
     if (!CHAT_IMAGE_ID.test(id)) return null;
-    const bytes = (await readRegularBytes(path.join(this.dir, id), MAX_CHAT_IMAGE_BYTES))?.bytes;
+    const file = path.join(this.dir, id);
+    const read = async (name: string) => (await readRegularBytes(name, MAX_CHAT_IMAGE_BYTES))?.bytes;
+    // The sent name twice: it may be renamed between the first two.
+    const bytes = (await read(file)) ?? (await read(file + UNSENT)) ?? (await read(file));
     const info = bytes && imageInfo(bytes);
     return info ? { id, mediaType: info.mediaType, bytes } : null;
   }
 
-  /** An old mtime ends the time an unsent upload gets, so the image goes as soon as its chat does. */
-  async markSent(images: ChatImage[]): Promise<void> {
+  /** Once a message names them. */
+  async markSent(ids: string[]): Promise<void> {
     try {
-      await Promise.all(images.map(({ id }) => fs.utimes(path.join(this.dir, id), 0, 0)));
+      await serialized(this.dir, () => Promise.all(ids.map((id) => this.keepSent(id))));
     } catch (err) {
+      // The next prune does it.
       logEvent("warn", "chat-images", "mark_sent_failed", { error: errorMessage(err) });
     }
   }
 
-  /** Returns how many it deleted. Files not changed since `keepUntil` stay: they may belong to a damaged state that was moved aside. */
-  async prune(keep: (id: string) => boolean, keepUntil: number): Promise<number> {
-    const entries = await fs.readdir(this.dir).catch((err: unknown) => {
-      if (errorCode(err) === "ENOENT") return [];
-      throw err;
+  /** The mtime of a sent image is 0 while it is in use, and else when it was first found unused. */
+  private async keepSent(id: string): Promise<void> {
+    const file = path.join(this.dir, id);
+    if (await this.stat(id + UNSENT)) await fs.rename(file + UNSENT, file);
+    await fs.utimes(file, 0, 0);
+  }
+
+  /** Returns how many it deleted. */
+  prune(inUse: (id: string) => boolean): Promise<number> {
+    return serialized(this.dir, async () => {
+      let removed = 0;
+      for (const entry of await this.entries()) {
+        const file = path.join(this.dir, entry);
+        const stat = await this.stat(entry);
+        if (!stat) continue;
+        const sent = CHAT_IMAGE_ID.test(entry);
+        const id = entry.replace(UNSENT, "");
+        if (CHAT_IMAGE_ID.test(id) && inUse(id)) {
+          if (!sent || stat.mtimeMs !== 0) await this.keepSent(id);
+        } else if (sent && stat.mtimeMs === 0) {
+          const now = new Date();
+          await fs.utimes(file, now, now);
+        } else if (Date.now() - stat.mtimeMs > (sent ? UNUSED_IMAGE_MS : UNSENT_IMAGE_MS)) {
+          await fs.rm(file, { force: true });
+          removed++;
+        }
+      }
+      return removed;
     });
-    let removed = 0;
-    for (const entry of entries) {
-      const file = path.join(this.dir, entry);
-      const stat = await fs.stat(file).catch((err: unknown) => {
-        // Deleted by another prune, or a temp file renamed meanwhile.
-        if (errorCode(err) === "ENOENT") return null;
-        throw err;
-      });
-      // ctime, because markSent sets the mtime.
-      if (!stat || Date.now() - stat.mtimeMs < UNSENT_IMAGE_MS || stat.ctimeMs <= keepUntil || keep(entry)) continue;
-      await fs.rm(file, { force: true });
-      removed++;
-    }
-    return removed;
   }
 }

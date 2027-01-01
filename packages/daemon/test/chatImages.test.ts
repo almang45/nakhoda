@@ -1,8 +1,11 @@
 import fs from "node:fs/promises";
 import http, { type IncomingMessage } from "node:http";
+import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { crc32, deflateSync } from "node:zlib";
+import { PhotonImage, initSync } from "@silvia-odwyer/photon/photon_rs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_CHAT_IMAGES, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_SIDE, type AgentEngine, type Workspace } from "@nakhoda/shared";
 import { ENGINE_ADAPTERS } from "../src/engines/index.js";
@@ -19,40 +22,46 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { ChatRunner, chatImagesRefusal } = await vi.importActual<typeof import("../src/runtime/chatRunner.js")>("../src/runtime/chatRunner.js");
-const { UNSENT_IMAGE_MS, imageInfo } = await import("../src/chatImages.js");
+const { ChatImages, MAX_UNSENT_BYTES, UNSENT_IMAGE_MS, UNUSED_IMAGE_MS, imageInfo } = await import("../src/chatImages.js");
 const { startServer } = await import("../src/server.js");
 type MockChat = InstanceType<typeof import("./runtimeMocks.js").MockChatRunner>;
 
+initSync({ module: await fs.readFile(createRequire(import.meta.url).resolve("@silvia-odwyer/photon/photon_rs_bg.wasm")) });
+
 const SESSION = "11111111-1111-4111-8111-111111111111";
 
-/** Only headers: the daemon never decodes the pixels. */
-function png(width = 20, height = 10): Buffer {
-  const bytes = Buffer.alloc(64);
-  bytes.write("89504e470d0a1a0a0000000d49484452", "hex");
-  bytes.writeUInt32BE(width, 16);
-  bytes.writeUInt32BE(height, 20);
-  return bytes;
+function chunk(type: string, data: Buffer): Buffer {
+  const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const out = Buffer.alloc(body.length + 8);
+  out.writeUInt32BE(data.length, 0);
+  body.copy(out, 4);
+  out.writeUInt32BE(crc32(body), body.length + 4);
+  return out;
 }
-function gif(width = 20, height = 10): Buffer {
-  const bytes = Buffer.alloc(64);
-  bytes.write("GIF89a", "latin1");
-  bytes.writeUInt16LE(width, 6);
-  bytes.writeUInt16LE(height, 8);
-  return bytes;
+/** With a `data` that is no deflate stream, only the header is valid. */
+function png(width = 20, height = 10, data = deflateSync(Buffer.alloc((width + 1) * height))): Buffer {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 0, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", header), chunk("IDAT", data), chunk("IEND", Buffer.alloc(0))]);
 }
-function jpeg(): Buffer {
-  const bytes = Buffer.alloc(64);
-  bytes.write("ffd8ffc0001108000a0014", "hex");
-  return bytes;
+const brokenPng = () => png(20, 10, Buffer.alloc(40, 0x5a));
+const jpeg = () => Buffer.from(PhotonImage.new_from_byteslice(png()).get_bytes_jpeg(50));
+/** 20x10, one colour, as often as there are frames. */
+function gif(frames = 1): Buffer {
+  // LZW with a clear code before every two pixels keeps each code at 3 bits; lowest bit first.
+  const bits = "001000000".repeat(100) + "101";
+  const data = Buffer.from((bits.match(/.{1,8}/g) ?? []).map((byte) => parseInt([...byte].reverse().join(""), 2)));
+  const frame = Buffer.concat([Buffer.from("21f904000a0000002c0000000014000a000002", "hex"), Buffer.from([data.length]), data, Buffer.from([0])]);
+  return Buffer.concat([Buffer.from("47494638396114000a00800000ff00000000ff", "hex"), ...Array<Buffer>(frames).fill(frame), Buffer.from([0x3b])]);
 }
-function webp(): Buffer {
-  const bytes = Buffer.alloc(64);
-  bytes.write("RIFF____WEBPVP8X", "latin1");
-  bytes.writeUInt32LE(10, 16);
-  bytes.writeUIntLE(19, 24, 3);
-  bytes.writeUIntLE(9, 27, 3);
-  return bytes;
-}
+const webp = () => Buffer.from("UklGRkAAAABXRUJQVlA4IDQAAACwAgCdASoUAAoAP3Ggxli0q6ejsAgCkC4JQAAPZAAA/uC5f6TiCkCf/9wf0w/0w01QAAAA", "base64");
+const animatedWebp = () =>
+  Buffer.from(
+    "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAEwAACQAAQU5JTQYAAAAAAPz/AABBTk1GKAAAAAAAAAAAABMAAAkAAOgDAAJWUDhMDwAAAC8TQAIABxDlj/4HIqL/AQBBTk1GKAAAAAAAAAAAABMAAAkAAOgDAABWUDhMDwAAAC8TQAIABxDR/v4HIqL/AQA=",
+    "base64"
+  );
 
 describe("imageInfo", () => {
   it.each([
@@ -60,12 +69,21 @@ describe("imageInfo", () => {
     ["image/gif", gif()],
     ["image/jpeg", jpeg()],
     ["image/webp", webp()],
+    ["image/webp", animatedWebp()],
   ])("tells %s by its bytes", (mediaType, bytes) => {
     expect(imageInfo(bytes)).toEqual({ mediaType, width: 20, height: 10 });
   });
 
   it("knows nothing else", () => {
     for (const text of ["", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>", "%PDF-1.7".padEnd(64)]) expect(imageInfo(Buffer.from(text))).toBeNull();
+  });
+
+  it("refuses a WebP that is cut off, and an animation with a frame larger than its canvas", () => {
+    // The codec fills the first up, and needs 2 GB for the second.
+    expect(imageInfo(webp().subarray(0, 50))).toBeNull();
+    const huge = animatedWebp();
+    huge.writeUInt32LE(16382 | (16382 << 14), huge.indexOf("VP8L") + 9);
+    expect(imageInfo(huge)).toBeNull();
   });
 });
 
@@ -92,8 +110,9 @@ describe("chat images", () => {
   const open = (engine: AgentEngine = "claude") => harness().createWorkspace({ engine, backend: "chat", cwd: dir });
   const sent = (turn: number) => (chat().turns[turn].opts as { images?: ChatImage[] }).images;
   const prune = () => (harness() as unknown as { pruneImages(): Promise<void> }).pruneImages();
-  /** As if it was uploaded too long ago. */
-  const age = (id: string) => fs.utimes(path.join(folder(), id), new Date(), new Date(Date.now() - UNSENT_IMAGE_MS - 1000));
+  /** As if it was uploaded, or found unused, too long ago. */
+  const age = (file: string, ms: number) => fs.utimes(path.join(folder(), file), new Date(), new Date(Date.now() - ms - 1000));
+  const isSent = (id: string) => vi.waitFor(async () => expect((await fs.stat(path.join(folder(), id))).mtimeMs).toBe(0));
 
   beforeEach(async () => {
     logged = "";
@@ -115,11 +134,12 @@ describe("chat images", () => {
 
   it("stores an upload privately under a generated id, and serves it as what its bytes are", async () => {
     const id = await upload(gif());
-    expect(await files()).toEqual([id]);
-    expect((await fs.stat(path.join(folder(), id))).mode & 0o777).toBe(0o600);
+    expect(await files()).toEqual([`${id}.unsent`]);
+    expect((await fs.stat(path.join(folder(), `${id}.unsent`))).mode & 0o777).toBe(0o600);
     expect((await fs.stat(folder())).mode & 0o777).toBe(0o700);
     const got = await call(`/api/chat-images/${id}`);
     expect([got.status, got.headers.get("content-type"), got.headers.get("x-content-type-options")]).toEqual([200, "image/gif", "nosniff"]);
+    expect(got.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
     expect(Buffer.from(await got.arrayBuffer())).toEqual(gif());
     expect((await post(png(), "wrong")).status).toBe(401);
     expect((await call(`/api/chat-images/${id}`, {}, "wrong")).status).toBe(401);
@@ -140,8 +160,32 @@ describe("chat images", () => {
     await expect(files()).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("takes each type, animated too, and refuses one whose header is right and whose content is not", async () => {
+    for (const bytes of [png(), jpeg(), gif(), gif(2), webp(), animatedWebp()]) expect((await post(bytes)).status).toBe(201);
+    const stored = await files();
+    expect(imageInfo(brokenPng())).toEqual({ mediaType: "image/png", width: 20, height: 10 });
+    const damaged = (bytes: Buffer) => Buffer.concat([bytes.subarray(0, 30), Buffer.alloc(bytes.length - 30)]);
+    for (const bytes of [brokenPng(), damaged(jpeg()), damaged(gif())]) {
+      const [status, error] = await refusal(await post(bytes));
+      expect([status, error]).toEqual([400, expect.stringMatching(/damaged|not a PNG/)]);
+    }
+    expect(await refusal(await post(brokenPng()))).toEqual([400, "The image is damaged, or of a kind that cannot be read"]);
+    expect(await files()).toEqual(stored);
+  });
+
+  it("takes no more uploads while too many wait to be sent", async () => {
+    const ws = await open();
+    const id = await upload();
+    await fs.truncate(path.join(folder(), `${id}.unsent`), MAX_UNSENT_BYTES);
+    expect(await refusal(await post(png()))).toEqual([507, expect.stringContaining("wait to be sent")]);
+    // Sent images do not count.
+    await new ChatImages(folder()).markSent([id]);
+    expect((await post(png())).status).toBe(201);
+    expect(ws.messages).toEqual([]);
+  });
+
   it("takes an upload of exactly the limit, over the cap of JSON bodies", async () => {
-    expect((await post(Buffer.concat([png(), Buffer.alloc(MAX_CHAT_IMAGE_BYTES - 64)]))).status).toBe(201);
+    expect((await post(Buffer.concat([png(), Buffer.alloc(MAX_CHAT_IMAGE_BYTES - png().length)]))).status).toBe(201);
     expect((await call("/api/workspaces/x/send", { method: "POST", body: " ".repeat(1024 * 1024 + 1) }).then((r) => r.status, () => 413))).toBe(413);
   });
 
@@ -211,23 +255,55 @@ describe("chat images", () => {
 
   it("deletes uploads that were never sent, after an hour", async () => {
     const [fresh, old] = [await upload(), await upload()];
-    await age(old);
+    await age(`${old}.unsent`, UNSENT_IMAGE_MS);
     await prune();
-    expect(await files()).toEqual([fresh]);
+    expect(await files()).toEqual([`${fresh}.unsent`]);
   });
 
-  it("keeps sent images over a restart, and deletes them with a chat that cannot be reopened", async () => {
+  it("keeps sent images over a restart, and deletes them a week after their chat is gone", async () => {
     const ws = await open();
     const id = await upload();
     await send(ws.id, "", [id]);
-    await age(id);
+    await isSent(id);
     await server.close();
     await boot();
     expect(harness().findWorkspace(ws.id)?.messages[0].images).toEqual([id]);
     expect((await call(`/api/chat-images/${id}`)).status).toBe(200);
-    const unsent = await upload();
     await harness().removeWorkspace(ws.id);
-    await vi.waitFor(async () => expect(await files()).toEqual([unsent]));
+    await vi.waitFor(async () => expect((await fs.stat(path.join(folder(), id))).mtimeMs).toBeGreaterThan(0));
+    await prune();
+    expect(await files()).toEqual([id]);
+    await age(id, UNUSED_IMAGE_MS);
+    await prune();
+    expect(await files()).toEqual([]);
+  });
+
+  it("keeps the images of all chats when it starts without a state, however old they are", async () => {
+    const ws = await open();
+    const id = await upload();
+    await send(ws.id, "look", [id]);
+    await isSent(id);
+    await server.close();
+    const state = path.join(dir, "data", "state.json");
+    await fs.rename(state, `${state}.away`);
+    await boot();
+    await prune();
+    expect(await files()).toEqual([id]);
+    await server.close();
+    await fs.rename(`${state}.away`, state);
+    await boot();
+    // In use again: a later loss starts a new week.
+    await isSent(id);
+  });
+
+  it("says that a new chat may be needed when a turn fails in a chat with images", async () => {
+    const ws = await open();
+    await send(ws.id, "hi", undefined);
+    chat().turns[0].cb.onError("claude exited with code 1");
+    expect(ws.messages.at(-1)?.content).toBe("Error: claude exited with code 1");
+    await send(ws.id, "look", [await upload()]);
+    chat().turns[1].cb.onError("claude exited with code 1");
+    expect(ws.messages.at(-1)?.content).toContain("go on in a new chat");
   });
 
   it("keeps them with a closed chat, for its reopening, and deletes them once its history goes", async () => {
@@ -248,16 +324,9 @@ describe("chat images", () => {
     await harness().removeWorkspace(back.id);
     harness().store.getState().closed = [];
     await (harness() as unknown as { pruneChats(): Promise<void> }).pruneChats();
-    expect(await files()).toEqual([]);
-  });
-
-  it("keeps images that a damaged state may still name", async () => {
-    const id = await upload();
-    await age(id);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await fs.writeFile(path.join(dir, "data", "state.json.corrupt-x"), "{");
+    await age(id, UNUSED_IMAGE_MS);
     await prune();
-    expect(await files()).toEqual([id]);
+    expect(await files()).toEqual([]);
   });
 
   it("tells the web UI which engines take none", async () => {

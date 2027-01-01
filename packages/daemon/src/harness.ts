@@ -2528,7 +2528,7 @@ export class NakhodaHarness {
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
-    if (images.length > 0) void this.chatImages.markSent(images);
+    if (images.length > 0) void this.chatImages.markSent(images.map((i) => i.id));
     ws.unread = 0;
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
@@ -2654,7 +2654,8 @@ export class NakhodaHarness {
             this.appendMessage(ws, {
               id: crypto.randomUUID(),
               role: "system",
-              content: `Error: ${err}`,
+              // The images go with every later turn of the session, so one that Claude refuses fails them all.
+              content: `Error: ${err}${ws.messages.some((m) => m.images) ? "\n\nThis chat holds images. If its next messages fail too, Claude may be refusing one of them: go on in a new chat." : ""}`,
               timestamp: Date.now(),
             });
             this.notify(`${workspaceLabel(ws)} error`, err.slice(0, 140), "error", ws.id);
@@ -3531,7 +3532,7 @@ export class NakhodaHarness {
     await this.pruneImages();
   }
 
-  /** Deletes the images that no open or saved chat shows any more, and uploads that were never sent. */
+  /** Deletes the images that no open or saved chat has shown for a week, and uploads that were never sent. */
   private async pruneImages(): Promise<void> {
     try {
       const open = (): string[] => this.store.getState().workspaces.flatMap((w) => w.messages.flatMap((m) => m.images ?? []));
@@ -3540,7 +3541,7 @@ export class NakhodaHarness {
       const saved = await this.transcripts.idsInChats();
       // The state on disk must not name what is deleted.
       await this.store.flush();
-      const removed = await this.chatImages.prune((id) => saved.has(id) || before.includes(id) || open().includes(id), await this.store.damagedStateAt());
+      const removed = await this.chatImages.prune((id) => saved.has(id) || before.includes(id) || open().includes(id));
       if (removed > 0) logEvent("info", "harness", "chat_images_pruned", { removed });
     } catch (err) {
       logEvent("warn", "harness", "chat_images_prune_failed", { error: errorMessage(err) });
