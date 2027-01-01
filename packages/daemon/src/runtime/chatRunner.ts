@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
 import { adapterFor } from "../engines/index.js";
+import { errorMessage, logEvent } from "../log.js";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
 /**
@@ -180,9 +181,14 @@ export class ChatRunner {
 
   /** Terminate every running turn; used on daemon shutdown so agents are not orphaned. */
   killAll(): void {
-    for (const turn of [...this.active.values(), ...this.lingering.values()]) {
+    for (const [workspaceId, turn] of [...this.active, ...this.lingering]) {
       turn.interrupted = true;
-      signalTurn(turn.child, "SIGTERM");
+      try {
+        signalTurn(turn.child, "SIGTERM");
+      } catch (err) {
+        // One failure must not keep the other agents running, nor the daemon from saving its state.
+        logEvent("warn", "chat", "signal_failed", { workspaceId, error: errorMessage(err) });
+      }
     }
   }
 
