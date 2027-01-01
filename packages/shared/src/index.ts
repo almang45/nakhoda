@@ -233,10 +233,14 @@ export interface AgentPersonality {
   humor: number; // 1-5
 }
 
+export const MAX_STORY_CHARS = 1000;
+
 export interface CrewMember {
   id: string;
   name: string;
   role: string;
+  /** Background story, plain text for people only: must never reach an agent (`crewForSocket`, `agentContext.ts`). */
+  story?: string;
   avatarColor: string;
   /** Picture file in `<data dir>/avatars/`, served by GET /api/crew/:id/avatar; absent = the initial on `avatarColor`. */
   avatar?: string;

@@ -38,7 +38,7 @@ nakhoda/
 │   │       ├── scheduler.ts     # 5-field cron prompt scheduler
 │   │       ├── scheduleEdit.ts  # PATCH /api/schedules/:id validation (all fields checked before any is applied)
 │   │       ├── crewAvatar.ts    # Crew pictures: byte sniffing, size limits, re-encode to 128x128 PNG in a worker (@silvia-odwyer/photon wasm), files in <data dir>/avatars
-│   │       ├── crewEdit.ts      # PATCH /api/crew/:id validation (same all-or-nothing rule); DELETE refuses crew with open jobs or schedules
+│   │       ├── crewEdit.ts      # PATCH /api/crew/:id validation (same all-or-nothing rule); `crewForSocket` drops env values and `story` (for people only: never give it to an agent); DELETE refuses crew with open jobs or schedules
 │   │       ├── scheduleRuns.ts  # Tracks one in-flight run per schedule until it finishes (chat turn end, tmux quiet, timeout)
 │   │       ├── usage.ts         # Append-only usage/<yyyy-mm>.jsonl (one line per Claude chat turn or avoided watch check)
 │   │       ├── watch.ts         # Zero-token watches: positive allow-list of read-only gh subcommands and their exact flags (`assertReadOnlyCommand`, re-checked on resume; git is refused because repo config and .gitattributes can make it run programs), chat workspaces only; the own-workspace rule is advisory (fromWorkspace is client-sent, as for `send`; list/stop are not owner-checked); execFile of the resolved path (no shell, 30 s timeout, 256 KiB cap); shutdown aborts running checks and waits up to 3 s for wakes being delivered (`drain`) before the last state write and a stopped harness starts no turn; wake the chat on change or a literal --until substring only; kept in state.json (output hash only), resumed on start

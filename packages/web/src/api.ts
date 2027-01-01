@@ -47,6 +47,8 @@ import { UnauthorizedError, authHeaders, markAuthorized, markUnauthorized } from
 export interface CrewPatch {
   name?: string;
   role?: string;
+  /** Empty removes it. */
+  story?: string;
   engine?: AgentEngine;
   engines?: AgentEngine[];
   defaultCwd?: string;
