@@ -73,7 +73,7 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
-import { TmuxBackend, tmuxQuote, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
+import { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, AgentPaneError, PaneMarkers, PaneRefusedError, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, chatImagesRefusal, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
@@ -361,14 +361,12 @@ function shortTitle(raw: string): string {
 /** Claude Code runs these only at the start of a message, so nothing may come before them. */
 const COMMAND_LINE = /^\s*[/!#]/;
 const MAX_QUIET_NOTES = 20;
-/** tmux refuses a command over ~16 KiB. */
-const MAX_TMUX_TEXT_BYTES = 15 * 1024;
 
 const withNotes = (notes: ChatMessage[], text: string): string => [...notes.map((n) => n.content), text].join("\n");
 /** The status notes that started no turn and go along with `text`; none when they would make the message fail. */
 function untoldNotes(ws: Workspace, text: string): ChatMessage[] {
-  const notes = COMMAND_LINE.test(text) ? [] : ws.messages.filter((m) => m.quiet === "untold").slice(-MAX_QUIET_NOTES);
-  return notes.length > 0 && ws.backend === "tmux" && Buffer.byteLength(tmuxQuote(withNotes(notes, text))) > MAX_TMUX_TEXT_BYTES ? [] : notes;
+  const notes = COMMAND_LINE.test(text) ? [] : ws.messages.filter((m) => m.quiet === "untold").slice(0, MAX_QUIET_NOTES);
+  return notes.length > 0 && ws.backend === "tmux" && tmuxBytes(withNotes(notes, text)) > MAX_TMUX_TEXT_BYTES ? [] : notes;
 }
 
 const isFinished = (job: CrewJob): boolean => job.status === "done" || job.status === "failed";
@@ -603,7 +601,9 @@ export class NakhodaHarness {
       },
       isLead: (ws) => this.leadsRequest(ws),
       jobRound: (ws) => {
-        if (!this.jobOf(ws)) return undefined;
+        const job = this.jobOf(ws);
+        const asker = job && this.roundAsker(ws, job);
+        if (!job || (asker && asker.id !== ws.parentId)) return undefined;
         if (!this.runningJob(ws)) return "over";
         return this.turnEnds.has(ws.id) ? "ending" : "open";
       },
@@ -611,7 +611,7 @@ export class NakhodaHarness {
         this.appendMessage(parent, { id: crypto.randomUUID(), role: "system", content: text, notes, quiet: "untold", timestamp: Date.now() });
         this.touch(parent);
       },
-      undelivered: (parentId, notes) => this.undelivered(parentId, notes),
+      undelivered: (parentId, notes, waits) => this.undelivered(parentId, notes, waits),
       isFinished: (ws) => {
         const request = this.requests.ownerOf(ws);
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
@@ -832,8 +832,7 @@ export class NakhodaHarness {
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Agent exited" }, "agent exited to a shell");
     this.store.scheduleSave();
     this.emit({ type: "workspace_updated", workspace: ws });
-    // Its job ends with it, below, and that is told.
-    this.hierarchy.agentExited(ws, this.runningJob(ws) !== undefined);
+    this.hierarchy.agentExited(ws);
     await this.cutTmuxTurn(ws, "The agent exited before completing the job.", true);
     // The next throttled snapshot may come too late if the shell is exited right away.
     await this.saveTranscript(ws);
@@ -2598,7 +2597,8 @@ export class NakhodaHarness {
       // The preamble is delivered but not recorded, so the transcript shows what the user typed.
       // Marked working before the paste + settle await, so a second note in that window sees a busy parent.
       const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource, needsAttention: ws.needsAttention, updatedAt: ws.updatedAt };
-      const answersDialog = before.status === "blocked" || before.needsAttention;
+      // Not by needsAttention: a message that the parent missed sets that as well.
+      const answersDialog = before.status === "blocked";
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
       // Before the paste: the turn may end while it is awaited.
@@ -2616,6 +2616,8 @@ export class NakhodaHarness {
       try {
         sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
       } catch (err) {
+        // Not typed, and the queue may try again: each try would leave a copy.
+        if (opts?.notes && !(err instanceof TmuxDeliveryUnknownError)) ws.messages = ws.messages.filter((m) => m !== userMsg);
         restore();
         throw await this.paneRefusal(ws, ws.externalRef, err);
       }
@@ -3079,16 +3081,21 @@ export class NakhodaHarness {
 
   // Auto notes carry only the first 120 chars, so the full summary goes as an explicit report.
   private reportJobToParent(ws: Workspace | undefined, job: CrewJob, kind: "review" | "failed", header: string, body: string): void {
-    if (ws) this.hierarchy.roundReported(ws.id);
+    if (ws) this.hierarchy.roundReported(ws);
     this.sendJobResult(ws, job, { kind, jobId: job.id, jobTitle: job.title, head: header.length }, header + body).catch((err: unknown) =>
       logEvent("error", "harness", "job_report_failed", { jobId: job.id, workspaceId: ws?.id, error: errorMessage(err) })
     );
   }
 
+  /** Who asked for the last round, when that is open. */
+  private roundAsker(ws: Workspace | undefined, job: CrewJob): Workspace | undefined {
+    return job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
+  }
+
   /** Who should get a job's result, and who can. */
   private async resultReceivers(ws: Workspace | undefined, job: CrewJob): Promise<{ first?: Workspace; receiver?: Workspace }> {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
-    const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
+    const asker = this.roundAsker(ws, job);
     const parent = ws && this.parentOf(ws);
     return { first: asker ?? parent, receiver: (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws)) };
   }
@@ -3121,8 +3128,8 @@ export class NakhodaHarness {
     logEvent("warn", "harness", "job_result_without_receiver", { jobId: job.id, workspaceId: ws?.id, parentId: job.parentId ?? ws?.parentId });
   }
 
-  /** Nothing is typed again: the message may have arrived. The user is told once where to find it. */
-  private undelivered(parentId: string, [first, ...more]: Array<{ fromName: string; card: NoteCard }>): void {
+  /** The user is told once where to find it. Unless it `waits`, nothing is typed again: the message may have arrived. */
+  private undelivered(parentId: string, [first, ...more]: Array<{ fromName: string; card: NoteCard }>, waits = false): void {
     const parent = this.findWorkspace(parentId);
     if (!parent || this.stopped) return;
     parent.needsAttention = true;
@@ -3130,8 +3137,8 @@ export class NakhodaHarness {
     const { jobTitle, workspaceId } = first.card;
     const what = jobTitle ? `the result of the job "${jobTitle}" (see Requests)` : `a message from ${first.fromName}`;
     this.notify(
-      `${workspaceLabel(parent)} may have missed a message`,
-      `It is ${what}${more.length > 0 ? `, and ${counted(more.length, "more message")}` : ""}. Nakhoda does not send it again.`,
+      `${workspaceLabel(parent)} ${waits ? "has a message waiting" : "may have missed a message"}`,
+      `It is ${what}${more.length > 0 ? `, and ${counted(more.length, "more message")}` : ""}. ${waits ? "Nakhoda could not deliver it yet and tries again later." : "Nakhoda does not send it again."}`,
       "warning",
       jobTitle ? parent.id : (workspaceId ?? parent.id),
       true

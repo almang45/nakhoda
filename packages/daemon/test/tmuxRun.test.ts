@@ -138,7 +138,7 @@ describe("TmuxBackend.sendText guards", () => {
     vi.useRealTimers();
   });
 
-  it("retries a failed Enter once, then clears the typed text and rethrows", async () => {
+  it("retries a failed Enter once, then clears the typed text and reports delivery as unknown", async () => {
     vi.useFakeTimers();
     execFile.mockClear();
     execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail);
@@ -151,7 +151,7 @@ describe("TmuxBackend.sendText guards", () => {
     execFile.mockClear();
     execFile.mockImplementationOnce(reply("")).mockImplementationOnce(fail).mockImplementationOnce(fail);
     const failed = backend().sendText("s1", "one line", true);
-    const settled = expect(failed).rejects.toThrow("tmux failed");
+    const settled = expect(failed).rejects.toSatisfy((err) => err instanceof TmuxDeliveryUnknownError && err.message.includes("tmux failed"));
     await vi.advanceTimersByTimeAsync(500);
     await settled;
     const cmds = execFile.mock.calls.map((c) => c[1]);
@@ -174,6 +174,16 @@ describe("TmuxBackend.sendText guards", () => {
     expect(cmds.filter(isEnter)).toHaveLength(1);
     expect(cmds.some((c) => c.includes("BSpace"))).toBe(false);
     vi.useRealTimers();
+  });
+
+  it("reports delivery as unknown only for a paste that may have run", async () => {
+    execFile.mockImplementationOnce(timedOut);
+    await expect(backend().sendText("s1", "one line", true)).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
+    execFile.mockImplementationOnce(failWith(new Error("command too long")));
+    await expect(backend().sendText("s1", "one line", true)).rejects.not.toBeInstanceOf(TmuxDeliveryUnknownError);
+    const b = backend();
+    vi.spyOn(b, "agentTarget").mockRejectedValue(Object.assign(new Error("timed out"), { killed: true }));
+    await expect(b.sendText("s1", "one line", true)).rejects.not.toBeInstanceOf(TmuxDeliveryUnknownError);
   });
 
   it("does not clear when the retried Enter times out after a plain failure", async () => {

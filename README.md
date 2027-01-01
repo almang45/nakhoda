@@ -311,14 +311,17 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   automatic notes are skipped and `nakhoda report` to it fails; `wait --children` still works.
 - A child on a **job** sends no `done` note for a job round: "Job ready for review" or "Job failed" is the one message about it, and
   starts one turn of the parent. The daemon sends the child's final reply with it, so the child is told to use `nakhoda report` only for
-  questions, for blockers and to answer a message of its parent. `done` is still noted when nothing proves that the round ended, and for a
+  questions, for blockers and to answer a message of its parent. `done` is still noted when nothing proves that the round ended, when the result goes to another workspace than its parent, and for a
   turn that the parent started there with `nakhoda send` after the round.
 - An `exited` note starts no turn when the parent closed the child itself with `nakhoda kill`, or when the exit failed the child's job, which
   is told as "Job failed". The line is stored with the parent's messages and goes along with the next message that Nakhoda sends it, but not
   with one that starts with `/`, `!` or `#`, answers a prompt in a terminal, or would get too long for tmux.
 - A message to a parent that fails on the way is not sent again, as it may have arrived. The parent is marked as needing attention and
-  you get one notification that names the job or the child. A job's result stays on the Requests page. Messages that were refused before
-  anything was typed (the parent is busy, or its pane cannot be read) and wait in the queue go out later.
+  you get one notification that names the job or the child. A job's result stays on the Requests page. Only a batch from the queue that
+  failed before anything was typed (the parent is busy, or its pane cannot be read) stays queued and goes out at a later turn end; unless
+  the parent was just busy, you are told once that it waits.
+- tmux takes about 15 KB at once. Queued messages above that go to a terminal parent in parts, one per turn end, and a single message that is
+  too long is cut and ends in a pointer to the full text (the Requests page, or `nakhoda read <child>`).
 - The queue is kept in memory only: a `nakhoda report` that still waits for a busy parent is lost when the daemon stops. Job results stay with their job.
 - A **Lead** (role `lead`, its own or that of its crew member, not on a crew job) ends a turn each time it hands out work,
   so its `done` is not noted, also when you moved it under its parent. Reports, blocked, error and exit are, and `done`

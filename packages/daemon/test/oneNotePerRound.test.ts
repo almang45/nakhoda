@@ -13,7 +13,7 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
-const { TmuxDeliveryUnknownError } = await import("../src/runtime/tmux.js");
+const { MAX_TMUX_TEXT_BYTES, TmuxDeliveryUnknownError, tmuxBytes } = await import("../src/runtime/tmux.js");
 const { AgentPaneError } = await import("../src/runtime/paneLifecycle.js");
 const { NOTE_DEBOUNCE_MS } = await import("../src/hierarchy.js");
 
@@ -251,17 +251,84 @@ describe("the end of a job round in a terminal", () => {
     for (const text of [long, "b"]) await rt.harness.sendMessage(boss.id, text);
     expect(turns()).toEqual([long, "[from kid] status: exited · killed\nb"]);
   });
+
+  it("hands over the oldest quiet lines first", async () => {
+    const lines = Array.from({ length: 25 }, (_, i) => `line ${i}`);
+    boss.messages.push(...lines.map((content) => ({ id: content, role: "system" as const, content, quiet: "untold" as const, timestamp: 1 })));
+    for (const text of ["a", "b"]) await rt.harness.sendMessage(boss.id, text);
+    expect(turns()).toEqual([[...lines.slice(0, 20), "a"].join("\n"), [...lines.slice(20), "b"].join("\n")]);
+  });
+
+  it("is noted for the child's own parent when its result goes to another workspace", async () => {
+    const other = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "other", cwd: rt.dir });
+    const { job, kid } = await addJob();
+    job.parentId = other.id;
+    await finish(job, kid);
+    await settle();
+    expect(rt.turnsOf(other).map((t) => t.prompt)).toEqual(containing("Job ready for review: T"));
+    expect(turns()).toEqual(containing("status: done"));
+  });
+
+  it("wakes the child's own parent for an exit whose failure goes to another workspace", async () => {
+    const other = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "other", cwd: rt.dir });
+    const { job, kid } = await addJob();
+    job.parentId = other.id;
+    await (rt.harness as unknown as { markAgentExited(ws: Workspace): Promise<void> }).markAgentExited(kid);
+    await settle();
+    expect(rt.turnsOf(other).map((t) => t.prompt)).toEqual(containing("Job failed: T"));
+    expect(turns()).toEqual(containing("status: exited · agent exited"));
+  });
+
+  it("sends a batch that is too long for tmux in parts, complete and in order", async () => {
+    const { job, kid } = await addJob();
+    setStatus(boss, "working");
+    const reports = ["a", "b", "c", "d"].map((c) => `${c}'\n`.repeat(900));
+    for (const text of reports) await rt.harness.hierarchy.report(kid.id, text);
+    await rt.harness.hierarchy.report(kid.id, "which branch?");
+    await finish(job, kid);
+    await until(() => rt.harness.hierarchy.waitingNotes(boss.id) === 6, "queued");
+    for (let i = 0; i < 4; i++) await settle();
+    expect(turns().length).toBeGreaterThan(1);
+    expect(Math.max(...turns().map(tmuxBytes))).toBeLessThanOrEqual(MAX_TMUX_TEXT_BYTES);
+    const all = turns().join("\n");
+    const at = [...reports.map((r) => r.trim()), "which branch?", "Job ready for review: T"].map((text) => all.indexOf(text));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(all.split("which branch?")).toHaveLength(2);
+  });
+
+  it.each(["at once", "from the queue"])("cuts a report and a result that are too long for tmux, %s, and points to all of it", async (how) => {
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "kid", cwd: rt.dir, parent: boss.id });
+    const long = "it's 🚢\n".repeat(1900);
+    const card = { kind: "review" as const, jobId: "job-1", jobTitle: "T", head: 0 };
+    for (const [send, pointer] of [
+      [() => rt.harness.hierarchy.report(kid.id, long), `nakhoda read ${kid.id}]`],
+      [() => rt.harness.hierarchy.report(kid.id, long, boss.id, card), "the Requests page]"],
+    ] as const) {
+      if (how === "from the queue") setStatus(boss, "working");
+      await send();
+      await settle();
+      const text = turns().at(-1)!;
+      expect(text.startsWith("[from kid] it's 🚢\nit's")).toBe(true);
+      expect(text.endsWith(pointer)).toBe(true);
+      expect(text).not.toContain("\ufffd");
+      expect(tmuxBytes(text)).toBeLessThanOrEqual(MAX_TMUX_TEXT_BYTES);
+      expect(tmuxBytes(text)).toBeGreaterThan(14_000);
+    }
+    expect(turns()).toHaveLength(2);
+  });
 });
 
 describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on %s", (kidOn) => {
   const toasts: Array<{ title: string; body: string; workspaceId?: string }> = [];
   const missed = () => toasts.filter((t) => t.title.includes("may have missed a message"));
-  const errors: Array<[string, () => Error]> = [
-    ["an error", () => new Error("tmux: server exited unexpectedly")],
-    ["a timeout of the paste", () => Object.assign(new Error("timed out"), { killed: true })],
-    ["a timeout of its Enter", () => new TmuxDeliveryUnknownError("delivery unknown")],
+  const waiting = () => toasts.filter((t) => t.title.includes("has a message waiting"));
+  const doubtful: Array<[string, () => Error]> = [["a timeout of the paste or its Enter", () => new TmuxDeliveryUnknownError("delivery unknown")]];
+  const untyped: Array<[string, () => Error]> = [
+    ["a timeout of the pane lookup", () => Object.assign(new Error("timed out"), { killed: true })],
+    ["a context that cannot be built", () => new Error("EIO: i/o error, read")],
+    ["a refused pane", () => new AgentPaneError("unknown")],
   ];
-  const refused = (): Error => new AgentPaneError("unknown");
 
   beforeEach(async () => {
     await begin(kidOn, "tmux");
@@ -271,7 +338,7 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
     });
   });
 
-  it.each([...errors, ["a refused pane", refused] as [string, () => Error]])("with %s types no job result again, and points to it once", async (_how, error) => {
+  it.each([...doubtful, ...untyped])("with %s types no job result again, and points to it once", async (_how, error) => {
     const { job, kid } = await addJob();
     vi.mocked(rt.harness.tmux.sendText).mockRejectedValueOnce(error());
     await finish(job, kid);
@@ -283,7 +350,7 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
     expect(job).toMatchObject({ status: "review", resultSummary: "all good" });
   });
 
-  it.each(errors)("with %s types no queued batch again, points to it once, and sends what came behind it", async (_how, error) => {
+  it.each(doubtful)("with %s types no queued batch again, points to it once, and sends what came behind it", async (_how, error) => {
     const { job, kid } = await addJob();
     setStatus(boss, "working");
     await rt.harness.hierarchy.report(kid.id, "half way");
@@ -299,14 +366,29 @@ describe.each(["chat", "tmux"] as const)("a delivery that fails, from a child on
     expect(missed()).toMatchObject([{ body: expect.stringContaining("and 1 more message") as string, workspaceId: kid.id }]);
   });
 
-  it("keeps a queued batch that the pane refused, as nothing was typed", async () => {
+  it.each(untyped)("with %s keeps a queued batch, as nothing was typed, and says so once until one arrives", async (_how, error) => {
     const { kid } = await addJob();
-    setStatus(boss, "working");
-    await rt.harness.hierarchy.report(kid.id, "half way");
-    vi.mocked(rt.harness.tmux.sendText).mockRejectedValueOnce(refused());
-    await settle();
-    expect(turns()).toEqual(containing("half way", "half way"));
-    expect(missed()).toEqual([]);
+    for (const text of ["half way", "which branch?"]) {
+      toasts.length = 0;
+      setStatus(boss, "working");
+      await rt.harness.hierarchy.report(kid.id, text);
+      const sendText = vi.mocked(rt.harness.tmux.sendText).mockClear();
+      sendText.mockRejectedValueOnce(error()).mockRejectedValueOnce(error());
+      for (let i = 0; i < 2; i++) await settle();
+      expect(turns()).toEqual(containing(text, text, text));
+      expect(boss.messages.filter((m) => m.content.includes(text))).toHaveLength(1);
+      expect(missed()).toEqual([]);
+      expect(waiting()).toMatchObject([{ body: expect.stringContaining("a message from") as string, workspaceId: kid.id }]);
+    }
+  });
+
+  it("does not take the next message for the answer to a dialog", async () => {
+    const kid = await rt.harness.createWorkspace({ engine: "claude", backend: kidOn, name: "kid", cwd: rt.dir, parent: boss.id });
+    await rt.harness.removeWorkspace(kid.id, undefined, boss.id);
+    (rt.harness as unknown as { undelivered(id: string, notes: unknown[]): void }).undelivered(boss.id, [{ fromName: "kid", card: {} }]);
+    expect(boss.needsAttention).toBe(true);
+    await rt.harness.sendMessage(boss.id, "go on");
+    expect(turns()).toEqual(["[from kid] status: exited · killed\ngo on"]);
   });
 
   it("with an automatic note or a report points to the child", async () => {

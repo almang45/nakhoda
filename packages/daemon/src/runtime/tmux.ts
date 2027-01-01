@@ -17,7 +17,7 @@ const MIN_TMUX_VERSION: readonly [number, number] = [3, 2];
 /** tmux is missing or too old; the message is safe to show the user as-is. */
 export class TmuxUnsupportedError extends Error {}
 
-/** The Enter's tmux command timed out: it may or may not have submitted the note, so nothing is cleared or retried. */
+/** The paste or its Enter failed: the text may or may not have arrived, so it must not be typed again. Any other error comes before the paste. */
 export class TmuxDeliveryUnknownError extends Error {}
 
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
@@ -46,6 +46,10 @@ const GRAPHEMES = new Intl.Segmenter();
 export function tmuxQuote(text: string): string {
   return `'${text.replaceAll("'", `'"'"'`).replaceAll("\n", `'"\\n"'`)}'`;
 }
+
+/** tmux refuses a command over ~16 KiB: the text as it is quoted there, and some 300 bytes around it. */
+export const MAX_TMUX_TEXT_BYTES = 15 * 1024;
+export const tmuxBytes = (text: string): number => Buffer.byteLength(tmuxQuote(text));
 
 export interface TmuxSessionInfo {
   name: string;
@@ -407,7 +411,12 @@ export class TmuxBackend {
     const interruptsBefore = this.interrupts.get(sessionName);
     // Looked up once: the Enter must reach the pane that got the text, or none.
     const target = await this.agentTarget(sessionName);
-    if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
+    try {
+      if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
+    } catch (err) {
+      if (err instanceof AgentPaneError || errorMessage(err).includes("command too long")) throw err;
+      throw new TmuxDeliveryUnknownError(`tmux paste failed, delivery unknown: ${errorMessage(err)}`, { cause: err });
+    }
     if (!pressEnter) return true;
     // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
@@ -444,7 +453,7 @@ export class TmuxBackend {
       throw new TmuxDeliveryUnknownError(`tmux Enter timed out, delivery unknown: ${errorMessage(err)}`, { cause: err });
     }
     await this.clearTyped(sessionName, target, text);
-    throw err;
+    throw new TmuxDeliveryUnknownError(`tmux Enter failed, delivery unknown: ${errorMessage(err)}`, { cause: err });
   }
 
   /**

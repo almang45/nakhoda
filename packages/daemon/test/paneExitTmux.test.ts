@@ -28,7 +28,7 @@ const real = await vi.importActual<typeof import("../src/handStarted.js")>("../s
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentExitedError, AgentPaneError, paneCommand } = await import("../src/runtime/paneLifecycle.js");
-const { TmuxBackend } = await import("../src/runtime/tmux.js");
+const { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes } = await import("../src/runtime/tmux.js");
 
 const hasTmux = (): boolean => {
   try {
@@ -124,6 +124,22 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     execFileSync(bin, args, { env: { ...process.env, TMUX, TMUX_PANE }, stdio: "ignore" });
     expect(await fs.readFile(inner, "utf8")).toBe("closed");
     expect(tmux("show-options", "-pqv", "-t", "outer", AGENT_EXITED_OPTION)).toBe("");
+  });
+
+  it("takes a text of the largest size at once, and types nothing of one that tmux refuses", async () => {
+    const got = path.join(rt.dir, "got");
+    const session = "jd-limit";
+    await rt.harness.tmux.createSession({ sessionName: session, cwd: rt.dir, command: ["/bin/sh", "-c", 'stty raw -echo; echo ready; exec cat > "$0"', got] });
+    await vi.waitFor(() => expect(tmux("capture-pane", "-p", "-t", session)).toContain("ready"), { timeout: 5000 });
+    const line = "it's 🚢 $HOME; #{pane_id}\n";
+    const text = line.repeat(Math.floor(MAX_TMUX_TEXT_BYTES / (tmuxBytes(line) - 2)) - 1);
+    const largest = text + "x".repeat(MAX_TMUX_TEXT_BYTES - tmuxBytes(text));
+    expect(tmuxBytes(largest)).toBe(MAX_TMUX_TEXT_BYTES);
+    const refusal = await rt.harness.tmux.sendText(session, "y".repeat(17_000), true).catch((err: unknown) => err);
+    expect(String(refusal)).toContain("command too long");
+    expect(refusal).not.toBeInstanceOf(TmuxDeliveryUnknownError);
+    expect(await rt.harness.tmux.sendText(session, largest, true)).toBe(true);
+    await vi.waitFor(async () => expect(await fs.readFile(got, "utf8")).toBe(`${largest}\r`), { timeout: 5000 });
   });
 
   it("still refuses messages once the pane's own agent has exited", async () => {
