@@ -555,6 +555,15 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       });
     });
 
+    it("does not take an exited agent whose pane is unknown for a Claude started by hand", async () => {
+      const ws = await agent();
+      await split(ws);
+      forgetPane(ws);
+      ws.agentExited = true;
+      await poll();
+      expect(ws.byHand).toBeUndefined();
+    });
+
     it("keeps the notes for an agent flowing when its Stop is refused", async () => {
       const ws = await agent();
       const child = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", cwd: rt.dir, parent: ws.id });

@@ -18,7 +18,7 @@ import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
 import { isResumableSessionId } from "./sessionId.js";
-import { NO_AGENT_PANE, noPaneSource, lostItsJob, lostItsPane, mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { NO_AGENT_PANE, agentPaneClosed, noPaneSource, lostItsJob, lostItsPane, mapHookEvent, type StatusChange } from "./statusMapping.js";
 import { readFlushedTurn } from "./turnTranscript.js";
 
 export { isResumableSessionId } from "./sessionId.js";
@@ -410,8 +410,8 @@ export class AgentStatusService {
 
   private markUnknown(ws: Workspace): void {
     const from = ws.statusSource;
-    // Its source remembers what it was before.
-    if ((from?.kind === "listing" && from.state === "unknown") || lostItsPane(ws)) return;
+    // Its source remembers what it was before, or that its pane was closed.
+    if ((from?.kind === "listing" && from.state === "unknown") || lostItsPane(ws) || agentPaneClosed(ws)) return;
     const activity = ws.status === "idle" ? "Status unknown" : `Status unknown (last known: ${ws.status})`;
     this.transition(ws, { status: ws.status, activity }, { kind: "listing", state: "unknown", at: from?.at ?? Date.now() });
   }
@@ -492,6 +492,8 @@ export class AgentStatusService {
   private judgePane(ws: Workspace, live: TmuxSessionInfo, now: number): boolean {
     const hookDriven = this.usesHooks(ws);
     if (live.noAgentPane) {
+      // Several Claudes started by hand, side by side: nothing is wrong there.
+      if (live.noAgentPane === "unknown" && ws.byHand) return true;
       // Unknown until now, and closed since.
       const was = lostItsPane(ws) && live.noAgentPane !== "unknown" ? this.statusBefore(ws) : ws.status;
       const busy = was === "working" || was === "blocked";

@@ -681,6 +681,26 @@ describe("agent hierarchy", () => {
       await expect(harness.hierarchy.report(a.id, "half way")).resolves.toMatchObject({ queued: true });
     });
 
+    it("keeps holding notes when the pane is found again in the turn whose Stop timed out, until a new turn has ended", async () => {
+      const parent = await harness.createWorkspace({ engine: "agy", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      setStatus(parent, "working");
+      vi.mocked(harness.tmux.interrupt).mockRejectedValueOnce(new Error("tmux timed out"));
+      await expect(harness.interruptWorkspace(parent.id)).rejects.toThrow("timed out");
+      await harness.hierarchy.report(a.id, "half way");
+      parent.statusSource = { kind: "runtime", detail: "no agent pane, was working", at: 1 };
+      setStatus(parent, "error");
+      parent.statusSource = { kind: "runtime", detail: "agent pane found", at: 2 };
+      setStatus(parent, "working");
+      setStatus(parent, "done");
+      await settle();
+      expect(sentTo(parent)).toEqual([]);
+      setStatus(parent, "working");
+      setStatus(parent, "done");
+      await settle();
+      expect(sentTo(parent)).toEqual(["[from a] half way"]);
+    });
+
     it("holds queued notes after an interrupt until the next turn the user starts has ended", async () => {
       const parent = await harness.createWorkspace({ engine: "claude", name: "boss" });
       const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });

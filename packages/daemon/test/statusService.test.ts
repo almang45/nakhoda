@@ -412,6 +412,22 @@ describe("AgentStatusService", () => {
       expect(publish).toHaveBeenCalledTimes(1);
     });
 
+    it("keeps its status while several Claudes started by hand run side by side", async () => {
+      Object.assign(ws, { engine: "shell", status: "working", byHand: {} });
+      await service.pollScreens(workspaces, [{ name: "jd-00aaaa", windows: 1, attached: false, activity: 1, currentCommand: "", noAgentPane: "unknown" }], capture);
+      expect(ws.status).toBe("working");
+      expect(publish).not.toHaveBeenCalled();
+    });
+
+    it("still says that the pane was closed after a failed listing", async () => {
+      Object.assign(ws, { status: "working", claudeBg: { id: "x" } });
+      await service.pollScreens(workspaces, [{ name: "jd-00aaaa", windows: 1, attached: false, activity: 1, currentCommand: "", noAgentPane: "gone" }], capture);
+      service.applyListed(ws, undefined, Date.now() + 60_000);
+      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining("was closed") as string, statusSource: { kind: "runtime" } });
+      service.applyListed(ws, "working", Date.now() + 60_000);
+      expect(ws.status).toBe("working");
+    });
+
     it("is blocked again when the pane of a blocked agent without hooks is found", async () => {
       Object.assign(ws, { engine: "agy", status: "blocked" });
       const now = Date.now();

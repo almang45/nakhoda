@@ -775,9 +775,9 @@ export class NakhodaHarness {
     for (const ws of this.store.getState().workspaces) {
       if (!ws.externalRef || !(ws.byHand || isUsersShell(ws))) continue;
       const live = byName.get(ws.externalRef);
-      // Several Claudes, so which one it is cannot be told; one runs all the same.
-      const several = live?.noAgentPane === "unknown";
-      if (several && ws.byHand) continue;
+      // Several Claudes, so which one it is cannot be told; one runs all the same. Of an agent's pane it says nothing.
+      const several = live?.noAgentPane === "unknown" && !adapterFor(ws.engine).agent;
+      if (live?.noAgentPane === "unknown" && (ws.byHand || !several)) continue;
       // An empty session list alone may be a tmux timeout.
       if (!live && (!ws.byHand || !(await this.tmux.sessionGone(ws.externalRef)))) continue;
       const runs = live !== undefined && isUsersShell(ws) && (several || foregroundProgram(live.currentCommand) === "claude");

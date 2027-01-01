@@ -801,8 +801,8 @@ export class AgentHierarchy {
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
   private flushOutbox(parent: Workspace, prevStatus?: KnownStatus): void {
-    // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
-    if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working") {
+    // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes and a pane that was found again must not.
+    if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working" && prevStatus !== "unknown") {
       this.heldAfterInterrupt.delete(parent.id);
       logEvent("debug", "hierarchy", "parent_notes_released", { parentId: parent.id });
     }
