@@ -118,7 +118,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   return (await send(url, init)).json() as Promise<T>;
 }
 
-function dataUrl(blob: Blob): Promise<string> {
+export function dataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
@@ -208,10 +208,16 @@ export const api = {
       body: JSON.stringify({ checkpoint, force }),
     }),
 
-  sendMessage: (id: string, text: string) =>
+  uploadChatImage: async (image: Blob) => (await req<{ id: string }>("/api/chat-images", { method: "POST", body: image })).id,
+
+  /** As a data: URL, for the same reasons as getCrewAvatar. */
+  getChatImage: async (id: string) => dataUrl(await (await send(`/api/chat-images/${encodeURIComponent(id)}`)).blob()),
+
+  /** `images`: ids from uploadChatImage. */
+  sendMessage: (id: string, text: string, images?: string[]) =>
     req<{ workspace: Workspace }>(`/api/workspaces/${encodeURIComponent(id)}/send`, {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, images }),
     }),
 
   interruptWorkspace: (id: string) =>
