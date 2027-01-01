@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Workspace } from "@nakhoda/shared";
-import { PROMPT_WITHDRAWN, ChatRunner, type ChatTurnCallbacks, type PermissionRequestHandler } from "../src/runtime/chatRunner.js";
+import { ChatBusyError, PROMPT_WITHDRAWN, ChatRunner, type ChatTurnCallbacks, type PermissionRequestHandler } from "../src/runtime/chatRunner.js";
 
 // Stands in for `claude`: records its argv, asks one AskUserQuestion over the control protocol and
 // echoes the answer it gets back as the assistant reply. `hang` in the prompt never ends the turn.
@@ -162,6 +163,9 @@ describe("ChatRunner turns ended by a signal", () => {
     const stub = path.join(dir, "agent");
     await fs.writeFile(stub, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
     vi.stubEnv("SHELL", stub);
+    return start();
+  };
+  const start = () => {
     const patches: Array<Partial<Workspace>> = [];
     const ended = new Promise<string>((resolve) =>
       runner.runTurn({ ...workspace(), engine: "shell" }, "x", { socketPath: "/tmp/x.sock", serverUrl: "http://127.0.0.1:1" }, {
@@ -189,5 +193,40 @@ describe("ChatRunner turns ended by a signal", () => {
     stop();
     expect(await ended).toBe("interrupted");
     expect(patches.at(-1)).toMatchObject({ status: "idle", activity: "Interrupted" });
+  });
+
+  it("stays busy until the process ends when its signal is refused", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const { ended, patches } = await run("exec sleep 30");
+    const { child } = (runner as unknown as { active: Map<string, { child: ChildProcess }> }).active.get("ws-0000dddd")!;
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    });
+    // Below child.kill(), so Node itself turns the refusal into the "error" event.
+    const handle = (child as unknown as { _handle: { kill(signal: number): number } })._handle;
+    const handleKill = vi.spyOn(handle, "kill").mockReturnValue(-os.constants.errno.EPERM);
+    try {
+      expect(runner.interrupt("ws-0000dddd")).toBe(true);
+      expect(handleKill).toHaveBeenCalledTimes(1);
+      expect(runner.isRunning("ws-0000dddd")).toBe(true);
+      await expect(start().ended).rejects.toBeInstanceOf(ChatBusyError);
+      expect(patches.map((p) => p.status)).toEqual(["working"]);
+      const logged = stderr.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("signal_failed"));
+      expect(logged).toHaveLength(1);
+      expect(JSON.parse(logged[0])).toMatchObject({ workspaceId: "ws-0000dddd", error: "kill EPERM" });
+    } finally {
+      kill.mockRestore();
+      handleKill.mockRestore();
+      child.kill("SIGKILL");
+    }
+    expect(await ended).toBe("interrupted");
+    expect(runner.isRunning("ws-0000dddd")).toBe(false);
+  });
+
+  it("reports a command that cannot start and frees the chat", async () => {
+    const missing = path.join(dir, "missing");
+    vi.stubEnv("SHELL", missing);
+    expect(await start().ended).toMatch(`Could not spawn ${missing}`);
+    expect(runner.isRunning("ws-0000dddd")).toBe(false);
   });
 });

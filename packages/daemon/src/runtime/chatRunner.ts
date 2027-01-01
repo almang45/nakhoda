@@ -481,6 +481,11 @@ export class ChatRunner {
     };
 
     child.on("error", (err) => {
+      // With a pid it did start, and this is a refused signal (sudo): the turn ends with the process, through "close".
+      if (child.pid !== undefined) {
+        logEvent("warn", "chat", "signal_failed", { workspaceId: workspace.id, error: errorMessage(err) });
+        return;
+      }
       abortPrompts();
       release();
       if (settled) return;
