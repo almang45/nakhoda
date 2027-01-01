@@ -29,8 +29,11 @@ export const MAX_REPORT_CHARS = 16 * 1024;
 const MAX_NOTE_DETAIL_CHARS = 120;
 const MAX_WAIT_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
 
-type NotableStatus = Extract<WorkspaceStatus, "blocked" | "done" | "error">;
-const NOTABLE: ReadonlySet<WorkspaceStatus> = new Set<WorkspaceStatus>(["blocked", "done", "error"]);
+/** "unknown": its pane cannot be read, so it may work on. */
+type KnownStatus = WorkspaceStatus | "unknown";
+type NotableStatus = Extract<KnownStatus, "blocked" | "done" | "error" | "unknown">;
+const NOTABLE: ReadonlySet<KnownStatus> = new Set<KnownStatus>(["blocked", "done", "error", "unknown"]);
+const UNKNOWN_DETAIL = "its pane cannot be read, it may still be working";
 
 /** A shell would run a note as a command, so only parents with a running agent receive notes and reports. */
 export function acceptsNotes(parent: Workspace): boolean {
@@ -47,12 +50,12 @@ function finishedTurn(ws: Workspace): boolean {
   return ws.status === "done" && ws.statusSource?.kind !== "screen" && ws.statusSource?.kind !== "listing";
 }
 
-/** What its parent goes by: an agent whose pane cannot be read may work on. */
-function knownStatus(ws: Workspace): WorkspaceStatus {
-  return lostItsPane(ws) ? "working" : ws.status;
+/** What its parent goes by. */
+function knownStatus(ws: Workspace): KnownStatus {
+  return lostItsPane(ws) ? "unknown" : ws.status;
 }
 
-function isNotable(status: WorkspaceStatus): status is NotableStatus {
+function isNotable(status: KnownStatus): status is NotableStatus {
   return NOTABLE.has(status);
 }
 
@@ -323,7 +326,7 @@ interface Waiter {
  * status itself; it reacts to the harness's workspace_updated/workspace_removed events.
  */
 export class AgentHierarchy {
-  private readonly lastStatus = new Map<string, WorkspaceStatus>();
+  private readonly lastStatus = new Map<string, KnownStatus>();
   private readonly lastNotified = new Map<string, NotableStatus>();
   private readonly pendingNotes = new Map<string, { ws: Workspace; status: NotableStatus; detail: string; timer: NodeJS.Timeout }>();
   /** Lead -> the parent whose message it refused, which is told of its next "done". In memory only. */
@@ -598,7 +601,7 @@ export class AgentHierarchy {
     // Whatever its status is by now: a paste or an interrupt under way changes it before it is announced.
     if (ws && status !== "done" && this.host.isLead(ws)) return this.cancelPendingNote(id);
     this.pendingNotes.delete(id);
-    if (ws?.status !== status || this.lastNotified.get(id) === status) return;
+    if (!ws || knownStatus(ws) !== status || this.lastNotified.get(id) === status) return;
     if (this.host.isLead(ws)) {
       // Its parent closes or has closed: kept for when that is reopened. Another one did not ask.
       if (!ws.parentId || this.refusedParent.get(id) !== ws.parentId || this.dying.has(ws.parentId)) return;
@@ -629,8 +632,11 @@ export class AgentHierarchy {
       logEvent("debug", "hierarchy", "parent_note_skipped", { childId: child.id, parentId, reason: "shell parent" });
       return;
     }
-    const head = `status: ${kind}${detail ? " · " : ""}`;
-    this.deliverTo(parentId, { text: head + detail, fromName: child.name, card: { kind, workspaceId: child.id, head: head.length } }).then(
+    const words = kind === "unknown" ? UNKNOWN_DETAIL : detail;
+    const head = `status: ${kind}${words ? " · " : ""}`;
+    // "report": clients up to 0.3.12 fail on a kind they do not know.
+    const card: NoteCard = { kind: kind === "unknown" ? "report" : kind, workspaceId: child.id, head: kind === "unknown" ? 0 : head.length };
+    this.deliverTo(parentId, { text: head + words, fromName: child.name, card }).then(
       (queued) => logEvent("info", "hierarchy", "parent_note_sent", { childId: child.id, parentId, queued }),
       (err: unknown) =>
         logEvent("warn", "hierarchy", "parent_note_failed", { childId: child.id, parentId, error: errorMessage(err) })
@@ -794,7 +800,7 @@ export class AgentHierarchy {
   }
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. */
-  private flushOutbox(parent: Workspace, prevStatus?: WorkspaceStatus): void {
+  private flushOutbox(parent: Workspace, prevStatus?: KnownStatus): void {
     // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes must not.
     if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working") {
       this.heldAfterInterrupt.delete(parent.id);
@@ -940,8 +946,10 @@ export class AgentHierarchy {
     if (turn?.ended) return turn.ended;
     const ws = this.byId(id);
     if (!ws || ws.agentExited || this.liveness.get(id) === false) return "exited";
-    if (turn) return null;
     const status = knownStatus(ws);
+    // Its end may never be seen, so nobody waits for it, also not for a turn.
+    if (status === "unknown") return status;
+    if (turn) return null;
     return status === "done" || status === "error" ? status : null;
   }
 

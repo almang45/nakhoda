@@ -311,26 +311,42 @@ describe("agent hierarchy", () => {
       await expect(harness.hierarchy.report("ghost", "hi")).rejects.toThrow(/not found/);
     });
 
-    it.each([false, true])("does not take a child whose pane cannot be read for one that failed (adopted: %s)", async (adopted) => {
+    it.each([false, true])("says once that a child's pane cannot be read, and ends the wait for it (adopted: %s)", async (adopted) => {
       if (adopted) {
         child.adopted = true;
         harness.hierarchy.noteSender(child, parent.id);
       }
       setStatus(child, "working");
       const wait = harness.hierarchy.waitChildren(parent.id, "all");
-      const ended = vi.fn();
-      void wait.then(ended);
       child.statusSource = { kind: "runtime", detail: "no agent pane, was working", at: 1 };
       setStatus(child, "error");
       await settle();
-      expect(sentTo(parent)).toEqual([]);
-      expect(ended).not.toHaveBeenCalled();
-      // An error of its own still counts.
-      child.statusSource = { kind: "screen", rule: "agy:error", at: 2 };
-      setStatus(child, "error", "Error: overloaded");
+      await expect(wait).resolves.toMatchObject({ timedOut: false, children: [{ outcome: "unknown" }] });
+      setStatus(child, "error");
       await settle();
-      await expect(wait).resolves.toMatchObject({ children: [{ outcome: "error" }] });
-      expect(sentTo(parent)).toHaveLength(1);
+      const unknown = "[from kid] status: unknown · its pane cannot be read, it may still be working";
+      expect(sentTo(parent)).toEqual([unknown]);
+      // The note started a turn there, which ends.
+      setStatus(parent, "idle");
+      // Closed since: that one is over.
+      child.statusSource = { kind: "runtime", detail: "agent pane closed, was working", at: 2 };
+      setStatus(child, "error", "closed");
+      await settle();
+      expect(sentTo(parent)).toEqual([unknown, "[from kid] status: error · closed"]);
+      await expect(harness.hierarchy.waitChildren(parent.id, "all")).resolves.toMatchObject({ children: adopted ? [] : [{ outcome: "error" }] });
+    });
+
+    it("notes the end of a child's turn after its pane was found again", async () => {
+      setStatus(child, "working");
+      child.statusSource = { kind: "runtime", detail: "no agent pane, was working", at: 1 };
+      setStatus(child, "error");
+      await settle();
+      setStatus(parent, "idle");
+      child.statusSource = { kind: "runtime", detail: "agent pane found", at: 2 };
+      setStatus(child, "working");
+      setStatus(child, "done", "All green");
+      await settle();
+      expect(sentTo(parent)).toEqual([expect.stringContaining("status: unknown"), "[from kid] status: done · All green"]);
     });
 
     it("does not note what the user does in the terminal of a child whose agent exited", async () => {
@@ -655,6 +671,14 @@ describe("agent hierarchy", () => {
       bad.turn.cb.onError("boom");
       await vi.waitFor(() => expect(parent.messages.filter((m) => m.notes)).toHaveLength(2));
       expect(cards(parent)).toMatchObject([{ kind: "failed", jobTitle: "Bad", workspaceId: bad.job.workspaceId, text: "Error: boom" }]);
+    });
+
+    it("keeps holding notes after a Stop that timed out, as the key may have got there", async () => {
+      const parent = await harness.createWorkspace({ engine: "claude", backend: "tmux", name: "boss" });
+      const a = await harness.createWorkspace({ engine: "shell", name: "a", parent: parent.id });
+      vi.mocked(harness.tmux.interrupt).mockRejectedValueOnce(new Error("tmux timed out"));
+      await expect(harness.interruptWorkspace(parent.id)).rejects.toThrow("timed out");
+      await expect(harness.hierarchy.report(a.id, "half way")).resolves.toMatchObject({ queued: true });
     });
 
     it("holds queued notes after an interrupt until the next turn the user starts has ended", async () => {

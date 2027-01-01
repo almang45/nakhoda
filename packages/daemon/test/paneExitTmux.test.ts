@@ -530,6 +530,14 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
         expect(ws.byHand).toBeDefined();
       });
 
+      it("knows that Claude runs there when several were started before it looked", async () => {
+        const { ws, own, other } = await shells();
+        await startClaude(own);
+        await startClaude(other);
+        await poll();
+        expect(ws.byHand).toBeDefined();
+      });
+
       it("types nothing into a shell once that Claude's pane was closed, until the status says so", async () => {
         const { ws, own, other } = await shells();
         await startClaude(other);
@@ -598,8 +606,12 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       // Looking at it offers the choice and leaves the user's pane alone.
       expect(await rt.harness.ensureTerminalSession(ws)).toMatchObject({ created: false, ended: true });
       expect(shown(other)).toContain("sh42");
+      ws.status = "working";
+      await poll();
+      expect(ws).toMatchObject({ status: "error", statusSource: { detail: "agent pane closed, was working" } });
       expect(await rt.harness.ensureTerminalSession(ws, "agent")).toMatchObject({ created: true });
       await vi.waitFor(() => expect(screen(ws)).toContain("attached"));
+      expect(ws.status).toBe("idle");
       await rt.harness.sendMessage(ws.id, "hello");
       await vi.waitFor(() => expect(screen(ws)).toContain("hello"));
     });

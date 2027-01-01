@@ -364,7 +364,7 @@ nakhoda wait --children all --timeout 600                        # exit 124 on t
   shows the session.
 - `nakhoda wait --children any|all [--timeout SEC] [target]` waits on the children that exist when it starts
   (default target: the calling workspace) until any/all are `done`, `error` or exited (a workspace you moved there: only
-  while it runs a turn that the parent started). It is a daemon-side waiter
+  while it runs a turn that the parent started). One whose pane cannot be read counts as `unknown`. It is a daemon-side waiter
   woken by status events, removed when the CLI disconnects. It fails if the parent is killed while waiting.
   `--timeout` must be a finite positive number of seconds.
 - Killing a workspace kills its descendants depth-first; children started with `--outlive-parent` are re-parented
@@ -549,9 +549,11 @@ cannot tell which pane is the agent's (the session already had a split or a seco
 started, or something else was started in that pane with `respawn-pane`), messages and Stop are refused, `nakhoda explain`
 says so, and the transcript holds all panes, with an equal share each. Claude with hooks then keeps its status, and after
 5 minutes without a hook its text says that the pane cannot be read; for other engines *working* or *blocked* is shown as
-an error, which asks for your attention, until the pane is found again. That error does not count as the end of a turn: it
-ends no job, scheduled run or `nakhoda wait`, and the parent gets no note. That ends when only the agent's pane is left;
-otherwise close the workspace and reopen it.
+an error until the pane is found again, and the status lamp stays red, also once you opened the workspace. That error does
+not count as the end of a turn: it ends no job or scheduled run. The parent gets one note that its child may still be
+working, and `nakhoda wait` reports it as `unknown` instead of waiting on. `nakhoda rollback --force` then goes on without
+stopping the agent, which may still write files. All this ends when only the agent's pane is left; otherwise close the
+workspace and reopen it. For a Herdr attach whose pane was closed while it was *working* or *blocked* the error is final.
 
 **A raw shell workspace** has no agent pane. Messages, Stop, `nakhoda read` and the status go to the pane where you
 started Claude by hand; with Claude in several panes, messages and Stop are refused. Without one they go to the first

@@ -865,9 +865,10 @@ export interface StatusExplanation {
 
 /**
  * A child counts as settled once it is done, errored, or its process/workspace is gone. "stopped": the turn that the
- * parent started in an adopted child was interrupted, or the child was given to another parent.
+ * parent started in an adopted child was interrupted, or the child was given to another parent. "unknown": its pane cannot be
+ * read, so it may still work.
  */
-export type ChildOutcome = "done" | "error" | "exited" | "stopped";
+export type ChildOutcome = "done" | "error" | "exited" | "stopped" | "unknown";
 
 export type ChildWaitMode = "any" | "all";
 

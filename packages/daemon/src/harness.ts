@@ -97,7 +97,7 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
-import { JOB_LOST, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { JOB_LOST, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
@@ -769,11 +769,12 @@ export class NakhodaHarness {
     for (const ws of this.store.getState().workspaces) {
       if (!ws.externalRef || !(ws.byHand || isUsersShell(ws))) continue;
       const live = byName.get(ws.externalRef);
-      // An empty session list alone may be a tmux timeout.
       // Several Claudes, so which one it is cannot be told; one runs all the same.
-      if (live?.noAgentPane === "unknown") continue;
+      const several = live?.noAgentPane === "unknown";
+      if (several && ws.byHand) continue;
+      // An empty session list alone may be a tmux timeout.
       if (!live && (!ws.byHand || !(await this.tmux.sessionGone(ws.externalRef)))) continue;
-      const runs = live !== undefined && isUsersShell(ws) && foregroundProgram(live.currentCommand) === "claude";
+      const runs = live !== undefined && isUsersShell(ws) && (several || foregroundProgram(live.currentCommand) === "claude");
       if (runs === Boolean(ws.byHand)) continue;
       if (runs) {
         ws.byHand = {};
@@ -3115,7 +3116,8 @@ export class NakhodaHarness {
       try {
         await this.tmux.interrupt(ws.externalRef);
       } catch (err) {
-        if (held) this.hierarchy.releaseNotes(ws.id);
+        // After any other error, such as a timeout, the key may have got there.
+        if (held && err instanceof AgentPaneError) this.hierarchy.releaseNotes(ws.id);
         throw err;
       }
     } else {
@@ -3253,7 +3255,7 @@ export class NakhodaHarness {
     // The status of the attached session, listed or read from its screen, says nothing about what runs here now.
     if ((ws.claudeBg || ws.statusSource?.kind === "listing") && (asShell || sessionId)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "no longer attached");
-    } else if (lostItsJob(ws)) {
+    } else if (lostItsJob(ws) || agentPaneClosed(ws)) {
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "terminal relaunched");
     }
     if (sessionId && (ws.claudeBg || hand || ws.handSession || sessionId !== ws.sessionId)) this.adoptSession(ws, sessionId, hand);
@@ -4062,7 +4064,15 @@ export class NakhodaHarness {
       throw new ValidationError(`${ws.name} is working; interrupt it first or pass force to roll back anyway`);
     }
     // An agent writing files mid-restore would interleave with checkout-index.
-    if (busy) await this.interruptWorkspace(ws.id);
+    if (busy) {
+      try {
+        await this.interruptWorkspace(ws.id);
+      } catch (err) {
+        // Forced, and nothing can stop an agent whose pane is not known.
+        if (!(err instanceof AgentPaneError)) throw err;
+        logEvent("warn", "harness", "rollback_without_interrupt", { workspaceId: ws.id, error: errorMessage(err) });
+      }
+    }
     const result = await restoreCheckpoint(ws.cwd, ws.id, checkpointId);
     this.appendMessage(ws, {
       id: crypto.randomUUID(),

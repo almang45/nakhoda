@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
 import { ApprovalBroker, approvalKey, approvalTimeoutMs } from "../src/agentStatus/approvals.js";
+import { mayBeInTurn } from "../src/agentStatus/statusMapping.js";
 import crypto from "node:crypto";
 import {
   type AgentStatusDeps,
@@ -379,16 +380,15 @@ describe("AgentStatusService", () => {
       clock.mockRestore();
     });
 
-    it.each(["gone", "unknown"] as const)("is an error once, without hooks, when the agent's pane is %s, until it is found", async (noAgentPane) => {
+    it("is an error once, without hooks, when the agent's pane is unknown, until it is found", async () => {
       ws.engine = "agy";
       ws.status = "working";
       const now = Date.now();
       const session = { name: "jd-00aaaa", windows: 1, attached: false, activity: now - 3000, currentCommand: "agy" };
-      const poll = (missing?: "gone" | "unknown") => service.pollScreens(workspaces, [{ ...session, noAgentPane: missing }], capture, now);
-      await poll(noAgentPane);
-      await poll(noAgentPane);
-      const reason = noAgentPane === "gone" ? "was closed" : "cannot tell which pane";
-      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining(reason) as string });
+      const poll = (missing?: "unknown") => service.pollScreens(workspaces, [{ ...session, noAgentPane: missing }], capture, now);
+      await poll("unknown");
+      await poll("unknown");
+      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining("cannot tell which pane") as string });
       expect(publish).toHaveBeenCalledTimes(1);
       expect(capture).not.toHaveBeenCalled();
       // Still printing: the turn runs on.
@@ -397,6 +397,19 @@ describe("AgentStatusService", () => {
       capture.mockResolvedValue("All done");
       await poll();
       expect(ws.status).toBe("done");
+    });
+
+    it.each([false, true])("is a final error, without hooks, once the agent's pane was closed (unknown before: %s)", async (before) => {
+      Object.assign(ws, { engine: "agy", status: "blocked" });
+      const poll = (noAgentPane: "gone" | "unknown") =>
+        service.pollScreens(workspaces, [{ name: "jd-00aaaa", windows: 1, attached: false, activity: 1, currentCommand: "", noAgentPane }], capture);
+      if (before) await poll("unknown");
+      expect(mayBeInTurn(ws)).toBe(true);
+      publish.mockClear();
+      for (let i = 0; i < 2; i++) await poll("gone");
+      expect(ws).toMatchObject({ status: "error", activity: expect.stringMatching(/last known: blocked.*was closed/) as string });
+      expect(mayBeInTurn(ws)).toBe(false);
+      expect(publish).toHaveBeenCalledTimes(1);
     });
 
     it("is blocked again when the pane of a blocked agent without hooks is found", async () => {

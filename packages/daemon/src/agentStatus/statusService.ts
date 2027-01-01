@@ -18,7 +18,7 @@ import { prepareClaudeHooks } from "./claudeHooks.js";
 import { type HookEvent, parseHookRequest, summarizeToolInput } from "./hookPayload.js";
 import { evaluateScreenRules } from "./screenRules.js";
 import { isResumableSessionId } from "./sessionId.js";
-import { NO_AGENT_PANE, lostItsJob, lostItsPane, mapHookEvent, type StatusChange } from "./statusMapping.js";
+import { NO_AGENT_PANE, noPaneSource, lostItsJob, lostItsPane, mapHookEvent, type StatusChange } from "./statusMapping.js";
 import { readFlushedTurn } from "./turnTranscript.js";
 
 export { isResumableSessionId } from "./sessionId.js";
@@ -487,23 +487,25 @@ export class AgentStatusService {
 
   /**
    * True when there is no screen to judge. Hooks settle a turn without one, so only the text tells; any other engine would
-   * stay "working" for good, so that becomes an error. Not a turn end: the agent may run on.
+   * stay "working" for good, so that becomes an error. With a pane that is only unknown that is no turn end: the agent may run on.
    */
   private judgePane(ws: Workspace, live: TmuxSessionInfo, now: number): boolean {
     const hookDriven = this.usesHooks(ws);
     if (live.noAgentPane) {
-      const busy = ws.status === "working" || ws.status === "blocked";
+      // Unknown until now, and closed since.
+      const was = lostItsPane(ws) && live.noAgentPane !== "unknown" ? this.statusBefore(ws) : ws.status;
+      const busy = was === "working" || was === "blocked";
       if (!(hookDriven ? this.isHookStale(ws, 0, now) : busy)) return true;
-      const activity = `${NO_PANE_ACTIVITY} (last known: ${ws.status}): ${NO_PANE_REASON[live.noAgentPane]}`;
+      const activity = `${NO_PANE_ACTIVITY} (last known: ${was}): ${NO_PANE_REASON[live.noAgentPane]}`;
       if (ws.activity === activity) return true;
       if (hookDriven) ws.activity = activity;
-      else this.runtimeTransition(ws, { status: "error", activity }, `${NO_AGENT_PANE}${ws.status}`);
+      else this.runtimeTransition(ws, { status: "error", activity }, noPaneSource(live.noAgentPane, was));
       this.deps.publish(ws);
       return true;
     }
     if (lostItsPane(ws)) {
       // What it was before; its screen settles the rest, and with it the end of a turn.
-      const status = ws.statusSource?.detail === `${NO_AGENT_PANE}blocked` ? "blocked" : "working";
+      const status = this.statusBefore(ws);
       this.screenJudgedAt.delete(ws.id);
       this.runtimeTransition(ws, { status, activity: FOUND_ACTIVITY[status] }, "agent pane found");
       this.deps.publish(ws);
@@ -512,6 +514,11 @@ export class AgentStatusService {
       this.deps.publish(ws);
     }
     return false;
+  }
+
+  /** Of a workspace that lost its pane. */
+  private statusBefore(ws: Workspace): "working" | "blocked" {
+    return ws.statusSource?.detail === `${NO_AGENT_PANE}blocked` ? "blocked" : "working";
   }
 
   /** No hook and no pane output for HOOK_STALE_MS while working/blocked, with no web approval in flight. */
