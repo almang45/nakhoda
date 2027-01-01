@@ -736,7 +736,10 @@ describe("notes that did not arrive before the daemon stopped", () => {
       const settlement = { requestId: "req-1", stop: [boss.id], stopped: [], releases: [] };
       await harness.removeWorkspace(boss.id, decided === "settled" ? settlement : undefined, top.id);
       fail();
-      if (decided === "open") return until(() => expect(got(top)).toEqual([expect.stringContaining("all good")]));
+      if (decided === "open") {
+        await until(() => expect(got(top)).toEqual([expect.stringContaining("all good")]));
+        return;
+      }
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(got(top)).toEqual([]);
       expect(harness.hierarchy.waitingNotes(top.id)).toBe(0);
