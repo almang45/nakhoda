@@ -23,6 +23,7 @@ describe("TmuxBackend.sendText", () => {
     vi.useFakeTimers();
     const backend = new TmuxBackend();
     vi.spyOn(backend, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    vi.spyOn(backend, "agentTarget").mockResolvedValue("s1");
     execFile.mockClear();
     const done = backend.sendText("s1", "a\nb", true);
     await vi.advanceTimersByTimeAsync(500);
@@ -55,6 +56,7 @@ describe("TmuxBackend.sendText guards", () => {
   const backend = () => {
     const b = new TmuxBackend();
     vi.spyOn(b, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    vi.spyOn(b, "agentTarget").mockResolvedValue("s1");
     return b;
   };
   const reply = (stdout: string) => (_b: string, _a: string[], _o: unknown, cb: (e: null, r: { stdout: string }) => void) =>
@@ -259,6 +261,7 @@ describe("TmuxBackend.sendKeys", () => {
     execFile.mockClear();
     const b = new TmuxBackend();
     vi.spyOn(b, "ensureSupported").mockResolvedValue("/usr/bin/tmux");
+    vi.spyOn(b, "agentTarget").mockResolvedValue("s1");
     const paste = b.sendText("s1", "a\nb", true);
     const keys = b.sendKeys("s1", ["Escape"]);
     await vi.advanceTimersByTimeAsync(1000);

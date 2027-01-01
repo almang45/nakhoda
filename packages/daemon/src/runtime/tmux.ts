@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
-import { AGENT_EXITED_OPTION } from "./paneLifecycle.js";
+import { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentPaneError, type NoAgentPane } from "./paneLifecycle.js";
+import { foregroundProgram } from "./paneTitle.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
 import { errorMessage, logEvent } from "../log.js";
+import { TRANSCRIPT_MAX_BYTES, cleanScrollback } from "../transcripts.js";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_TMUX_SOCKET = "nakhoda";
@@ -50,9 +52,10 @@ export interface TmuxSessionInfo {
   windows: number;
   attached: boolean;
   activity: number;
-  cwd: string;
+  /** This and everything below is read from the agent's pane, whichever pane is active; empty with `noAgentPane`. */
   currentCommand: string;
-  /** Process of the active pane; what the user started in it descends from this one. */
+  noAgentPane?: NoAgentPane;
+  /** Process of the agent's pane; what the user started in it descends from this one. */
   panePid?: number;
   /** Title the program set with an OSC 0/2 escape; tmux defaults it to the host name. */
   title?: string;
@@ -63,6 +66,76 @@ export interface ExitMark {
   panePid: number;
   value: string;
 }
+
+interface PaneRow extends ExitMark {
+  id: string;
+  /** Value of its session's AGENT_PANE_OPTION, "" for a session of an older version. */
+  recorded: string;
+  /** Runs what Nakhoda started (createSession runs every command through env), not a split's or a respawned shell. */
+  launched: boolean;
+  active: boolean;
+  name: string;
+  windows: number;
+  attached: boolean;
+  activity: number;
+  currentCommand: string;
+  title: string;
+}
+
+// Free text goes last: a tab in it can then shift nothing that decides which pane is the agent's.
+const PANE_FORMAT = [
+  "pane_id",
+  "pane_pid",
+  AGENT_PANE_OPTION,
+  AGENT_EXITED_OPTION,
+  "m:env *,#{pane_start_command}",
+  "&&:#{pane_active},#{window_active}",
+  "session_windows",
+  "session_attached",
+  "session_activity",
+  "session_name",
+  "pane_current_command",
+  "pane_title",
+]
+  .map((name) => `#{${name}}`)
+  .join("\t");
+
+const PANE_ID = /^%\d+$/;
+
+/** Undefined for a line that is no pane, as after a newline in some free text. */
+function parsePaneRow(line: string): PaneRow | undefined {
+  const [id, panePid, recorded, value, launched, active, windows, attached, activity, name, currentCommand, ...title] = line.split("\t");
+  if (!PANE_ID.test(id) || !/^\d+$/.test(panePid) || !name) return undefined;
+  return {
+    id,
+    panePid: Number(panePid),
+    recorded,
+    value,
+    launched: launched === "1",
+    active: active === "1",
+    windows: Number(windows) || 1,
+    attached: attached === "1",
+    activity: (Number(activity) || 0) * 1000,
+    name,
+    currentCommand: currentCommand || "",
+    title: title.join("\t"),
+  };
+}
+
+/**
+ * tmux target of a pane. send-keys and capture-pane fail when the pane is not in that session, but if-shell, set-option
+ * and display-message then go on with another pane, so what they run must name the target or check the pane itself.
+ */
+const paneTarget = (sessionName: string, paneId: string): string => `=${sessionName}:.${paneId}`;
+
+interface PaneList {
+  panes: PaneRow[];
+  /** False when a line could not be read, so a pane missing from `panes` may still be there. */
+  complete: boolean;
+}
+
+/** -o: never over the id of a session relaunched meanwhile. */
+const recordPaneArgs = ({ id }: PaneRow): string[] => ["set-option", "-o", "-q", "-t", id, AGENT_PANE_OPTION, id];
 
 /** Masks every `KEY=value` of `env` in `text` (the form execFile puts in "Command failed: …"), keys kept. */
 export function redactEnvValues(text: string, env: Record<string, string> | undefined): string {
@@ -167,7 +240,7 @@ export class TmuxBackend {
     sessionEnv?: Record<string, string>;
   }): Promise<void> {
     const unset = strippedEnvVars();
-    const args = ["new-session", "-d", "-s", options.sessionName, "-c", options.cwd];
+    const args = ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", options.sessionName, "-c", options.cwd];
     for (const [key, value] of Object.entries(options.sessionEnv ?? {})) {
       args.push("-e", `${key}=${value}`);
     }
@@ -178,14 +251,17 @@ export class TmuxBackend {
     // tmux reads a trailing ";" of any argument as its command separator, e.g. in a session name ending in one.
     const command = wrapCommandEnv(options.command, { unset, set: path ? { PATH: path } : {} });
     args.push(...command.map((arg) => (arg.endsWith(";") ? `${arg.slice(0, -1)}\\;` : arg)));
+    let pane: string;
     try {
-      await this.run(args);
+      pane = (await this.run(args)).trim();
     } catch (err) {
       // execFile's "Command failed: tmux … -e KEY=value" would carry crew env values into logs and job summaries;
       // the original error is dropped on purpose, since a cause would carry them too.
       // eslint-disable-next-line preserve-caught-error
       throw new Error(redactEnvValues(errorMessage(err), options.sessionEnv));
     }
+    // Best effort: without it the pane is still found for as long as it is the only one.
+    await this.runBestEffort(["set-option", "-t", options.sessionName, AGENT_PANE_OPTION, pane]);
     // -r removes the vars for panes created later (split-window) as well.
     for (const key of unset) {
       await this.runBestEffort(["set-environment", "-t", options.sessionName, "-r", key]);
@@ -197,9 +273,65 @@ export class TmuxBackend {
   }
 
   async splitPane(sessionName: string, direction: "h" | "v", cwd?: string): Promise<void> {
+    await this.recordAgentPane(sessionName);
     const args = ["split-window", direction === "h" ? "-h" : "-v", "-t", sessionName];
     if (cwd) args.push("-c", cwd);
     await this.run(args);
+  }
+
+  /** For a session of an older version: once it is split, its agent's pane cannot be told from the new one. */
+  private async recordAgentPane(sessionName: string): Promise<void> {
+    let pane: PaneRow;
+    try {
+      pane = await this.agentPane(sessionName);
+    } catch (err) {
+      // Already too late to tell; the user may split all the same.
+      if (err instanceof AgentPaneError) return;
+      throw err;
+    }
+    if (!pane.recorded && pane.launched) await this.run(recordPaneArgs(pane));
+  }
+
+  private async listPanes(): Promise<PaneList> {
+    const rows = (await this.run(["list-panes", "-a", "-F", PANE_FORMAT])).split("\n").filter(Boolean).map(parsePaneRow);
+    const panes = rows.filter((row) => row !== undefined);
+    return { panes, complete: panes.length === rows.length };
+  }
+
+  /** Set by the harness: what a session was last seen to run. A raw shell can run a Claude the user started, in any pane. */
+  runs?: (sessionName: string) => "agent" | "shell" | "claude by hand";
+
+  /**
+   * The one answer to which pane is meant by a session: the agent's. In a raw shell it is the one Claude runs in, else its
+   * own, else the active one; none when its Claude has just ended, as a message would be meant for that.
+   */
+  private findPane(sessionName: string, { panes: all, complete }: PaneList): PaneRow | NoAgentPane {
+    const panes = all.filter((p) => p.name === sessionName);
+    if (panes.length === 0) throw new Error(`can't find session: ${sessionName}`);
+    const runs = this.runs?.(sessionName) ?? "agent";
+    if (runs !== "agent") {
+      const claudes = panes.filter((p) => foregroundProgram(p.currentCommand) === "claude");
+      if (claudes.length > 0) return claudes.length === 1 ? claudes[0] : "unknown";
+      if (runs === "claude by hand") return "ended";
+    }
+    const { recorded } = panes[0];
+    // A session of an older version has none recorded. Its only pane can be the user's shell, so being the only one is not enough.
+    const own = recorded ? panes.find((p) => p.id === recorded) : panes.length === 1 ? panes[0] : undefined;
+    if (own?.launched) return own;
+    if (runs === "shell") return panes.find((p) => p.active) ?? "unknown";
+    return complete && PANE_ID.test(recorded) && !all.some((p) => p.id === recorded) ? "gone" : "unknown";
+  }
+
+  /** Throws AgentPaneError when the agent's pane is closed or unknown. */
+  private async agentPane(sessionName: string): Promise<PaneRow> {
+    const pane = this.findPane(sessionName, await this.listPanes());
+    if (typeof pane === "string") throw new AgentPaneError(pane);
+    return pane;
+  }
+
+  /** tmux target of the agent's pane; throws AgentPaneError when it is closed or unknown. */
+  async agentTarget(sessionName: string): Promise<string> {
+    return paneTarget(sessionName, (await this.agentPane(sessionName)).id);
   }
 
   /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
@@ -228,30 +360,29 @@ export class TmuxBackend {
   agentStillRuns?: (sessionName: string, mark: ExitMark) => Promise<boolean>;
 
   async exitMark(sessionName: string): Promise<ExitMark> {
-    const out = await this.run(["display-message", "-p", "-t", sessionName, `#{pane_pid} #{${AGENT_EXITED_OPTION}}`]);
-    const [panePid, value = ""] = out.trim().split(" ");
-    return { panePid: Number(panePid), value };
+    const { panePid, value } = await this.agentPane(sessionName);
+    return { panePid, value };
   }
 
-  /** Runs `command` in the pane unless its agent has exited; false when refused. */
-  private async guardedSend(sessionName: string, command: string): Promise<boolean> {
-    if (await this.sendUnlessExited(sessionName, command)) return true;
-    return (await this.clearFalseExit(sessionName)) && this.sendUnlessExited(sessionName, command);
+  /** Runs `command` unless the agent of the pane `target` has exited; false when refused. */
+  private async guardedSend(sessionName: string, target: string, command: string): Promise<boolean> {
+    if (await this.sendUnlessExited(target, command)) return true;
+    return (await this.clearFalseExit(sessionName, target)) && this.sendUnlessExited(target, command);
   }
 
   /** Call inside the session's send chain: between the clear and the second check nothing else may type. */
-  private async clearFalseExit(sessionName: string): Promise<boolean> {
+  private async clearFalseExit(sessionName: string, target: string): Promise<boolean> {
     if (!this.agentStillRuns) return false;
     const mark = await this.exitMark(sessionName);
     if (!(await this.agentStillRuns(sessionName, mark))) return false;
     // Only the mark and the pane that were judged: the session may have been relaunched, or its agent have exited, since.
-    const target = tmuxQuote(sessionName);
+    const quoted = tmuxQuote(target);
     const samePane = `#{==:#{pane_pid},${mark.panePid}}`;
     const sameMark = `#{&&:${samePane},#{==:#{${AGENT_EXITED_OPTION}},${mark.value}}}`;
-    await this.run(["if-shell", "-F", "-t", sessionName, sameMark, `set-option -p -u -t ${target} ${AGENT_EXITED_OPTION}`]);
+    await this.run(["if-shell", "-F", "-t", target, sameMark, `set-option -p -u -t ${quoted} ${AGENT_EXITED_OPTION}`]);
     // An agent that exits from here on sets the option again; one that exited just before the clear lost its mark to it.
     if (!(await this.agentStillRuns(sessionName, mark))) {
-      await this.run(["if-shell", "-F", "-t", sessionName, samePane, `set-option -p -oq -t ${target} ${AGENT_EXITED_OPTION} 1`]);
+      await this.run(["if-shell", "-F", "-t", target, samePane, `set-option -p -oq -t ${quoted} ${AGENT_EXITED_OPTION} 1`]);
       return false;
     }
     logEvent("warn", "tmux", "false_exit_mark_cleared", { session: sessionName });
@@ -259,12 +390,12 @@ export class TmuxBackend {
   }
 
   /** Check and command are one tmux step. */
-  private async sendUnlessExited(sessionName: string, command: string): Promise<boolean> {
+  private async sendUnlessExited(target: string, command: string): Promise<boolean> {
     const out = await this.run([
       "if-shell",
       "-F",
       "-t",
-      sessionName,
+      target,
       `#{${AGENT_EXITED_OPTION}}`,
       `display-message -p ${SEND_REFUSED}`,
       command,
@@ -273,45 +404,46 @@ export class TmuxBackend {
   }
 
   private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
-    const target = tmuxQuote(sessionName);
     const interruptsBefore = this.interrupts.get(sessionName);
-    if (!(await this.guardedSend(sessionName, `send-keys -t ${target} -l -- ${tmuxQuote(text)}`))) return false;
+    // Looked up once: the Enter must reach the pane that got the text, or none.
+    const target = await this.agentTarget(sessionName);
+    if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
     if (!pressEnter) return true;
     // An Enter in the same input burst is taken as part of the paste (multi-line bracketed or a long single line) and not submitted.
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
     const interrupted = () => this.interrupts.get(sessionName) !== interruptsBefore;
-    if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
+    if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
     // The agent may have exited during the settle; Enter must not reach the shell either.
-    const enter = `send-keys -t ${target} Enter`;
+    const enter = `send-keys -t ${tmuxQuote(target)} Enter`;
     try {
-      return await this.guardedSend(sessionName, enter);
+      return await this.guardedSend(sessionName, target, enter);
     } catch (err) {
       // A timeout kill may come after tmux already ran the Enter; spawn errors and tmux's own failures never did.
-      if ((err as { killed?: boolean }).killed) return this.failEnter(sessionName, text, err);
+      if ((err as { killed?: boolean }).killed) return this.failEnter(sessionName, target, text, err);
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
-    if (interrupted()) return this.dropEnter(sessionName, text, "interrupted");
+    if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
     try {
-      return await this.guardedSend(sessionName, enter);
+      return await this.guardedSend(sessionName, target, enter);
     } catch (err) {
-      return this.failEnter(sessionName, text, err);
+      return this.failEnter(sessionName, target, text, err);
     }
   }
 
   /** Stop came between the paste and its Enter (a C-c can even reach tmux before the paste): submit nothing, clear the text. */
   // Returns true on purpose: losing the note after Stop is accepted (it is in the transcript and send_enter_dropped is logged).
-  private async dropEnter(sessionName: string, text: string, reason: string): Promise<true> {
+  private async dropEnter(sessionName: string, target: string, text: string, reason: string): Promise<true> {
     logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason });
-    await this.clearTyped(sessionName, text);
+    await this.clearTyped(sessionName, target, text);
     return true;
   }
 
-  private async failEnter(sessionName: string, text: string, err: unknown): Promise<never> {
+  private async failEnter(sessionName: string, target: string, text: string, err: unknown): Promise<never> {
     // The Enter may have submitted the note: backspaces could then eat the user's next input.
     if ((err as { killed?: boolean }).killed) {
       throw new TmuxDeliveryUnknownError(`tmux Enter timed out, delivery unknown: ${errorMessage(err)}`, { cause: err });
     }
-    await this.clearTyped(sessionName, text);
+    await this.clearTyped(sessionName, target, text);
     throw err;
   }
 
@@ -322,22 +454,22 @@ export class TmuxBackend {
    * "[Pasted text]" tokens (one backspace each; which chunks fold varies), so a long note can also eat the user's draft;
    * upgrade by pasting with tmux paste-buffer -p (one fold per note, one backspace) or a safe clear-input key.
    */
-  private async clearTyped(sessionName: string, text: string): Promise<void> {
+  private async clearTyped(sessionName: string, target: string, text: string): Promise<void> {
     try {
-      await this.guardedSend(sessionName, `send-keys -t ${tmuxQuote(sessionName)} -N ${[...GRAPHEMES.segment(text)].length} BSpace`);
+      await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -N ${[...GRAPHEMES.segment(text)].length} BSpace`);
     } catch (err) {
       logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(err) });
     }
   }
 
   async sendKeys(sessionName: string, keys: string[]): Promise<void> {
-    await this.chained(sessionName, () => this.run(["send-keys", "-t", sessionName, ...keys]));
+    await this.chained(sessionName, async () => this.run(["send-keys", "-t", await this.agentTarget(sessionName), ...keys]));
   }
 
   /** Stays outside the send chain so Stop is immediate; a pending delayed Enter sees the count change and is dropped. */
   async interrupt(sessionName: string): Promise<void> {
     this.interrupts.set(sessionName, (this.interrupts.get(sessionName) ?? 0) + 1);
-    await this.run(["send-keys", "-t", sessionName, "C-c"]);
+    await this.run(["send-keys", "-t", await this.agentTarget(sessionName), "C-c"]);
   }
 
   private readonly interrupts = new Map<string, number>();
@@ -347,16 +479,27 @@ export class TmuxBackend {
       "capture-pane",
       "-p",
       "-t",
-      sessionName,
+      await this.agentTarget(sessionName),
       "-S",
       `-${lines}`,
     ]);
   }
 
-  /** Whole scrollback with wrapped lines joined (-J), for transcript snapshots. */
+  /** Whole scrollback with wrapped lines joined (-J), for transcript snapshots; of every pane when the agent's is unknown. */
   async captureHistory(sessionName: string): Promise<string> {
-    // 20000 history lines of wide output can exceed the default buffer.
-    return this.run(["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", sessionName], 32 * 1024 * 1024);
+    const list = await this.listPanes();
+    const pane = this.findPane(sessionName, list);
+    if (pane === "gone") throw new AgentPaneError(pane);
+    const panes = typeof pane === "string" ? list.panes.filter((p) => p.name === sessionName) : [pane];
+    const texts: string[] = [];
+    for (const { id } of panes) {
+      // 20000 history lines of wide output can exceed the default buffer.
+      texts.push(await this.run(["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", paneTarget(sessionName, id)], 32 * 1024 * 1024));
+    }
+    if (texts.length === 1) return texts[0];
+    // An equal share each, so that a shell's long output cannot push out the agent's.
+    const share = Math.floor(TRANSCRIPT_MAX_BYTES / texts.length) - 1;
+    return texts.map((text) => cleanScrollback(text, share)).join("\n");
   }
 
   async killSession(sessionName: string): Promise<void> {
@@ -366,30 +509,23 @@ export class TmuxBackend {
 
   async listSessions(): Promise<TmuxSessionInfo[]> {
     try {
-      const out = await this.run([
-        "list-sessions",
-        "-F",
-        "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_activity}\t#{pane_current_path}\t#{pane_current_command}\t#{pane_pid}\t#{pane_title}",
-      ]);
-      return out
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          // The title goes last and may itself hold tabs.
-          const [name, windows, attached, activity, cwd, currentCommand, panePid, ...title] = line.split("\t");
-          return {
-            name,
-            windows: Number(windows) || 1,
-            attached: attached === "1",
-            activity: (Number(activity) || 0) * 1000,
-            cwd: cwd || "",
-            currentCommand: currentCommand || "",
-            panePid: Number(panePid) || undefined,
-            title: title.join("\t"),
-          };
-        });
+      const list = await this.listPanes();
+      await this.recordOldSessions(list);
+      return [...new Map(list.panes.map((p) => [p.name, p])).values()].map(({ name, windows, attached, activity }): TmuxSessionInfo => {
+        const pane = this.findPane(name, list);
+        if (typeof pane === "string") return { name, windows, attached, activity, currentCommand: "", noAgentPane: pane };
+        return { name, windows, attached, activity, currentCommand: pane.currentCommand, panePid: pane.panePid || undefined, title: pane.title };
+      });
     } catch {
       return [];
+    }
+  }
+
+  /** Sessions of an older version, before the user splits them with tmux itself. The only pane, and only if Nakhoda started it. */
+  private async recordOldSessions({ panes }: PaneList): Promise<void> {
+    for (const pane of panes) {
+      if (pane.recorded || !pane.launched || panes.some((p) => p !== pane && p.name === pane.name)) continue;
+      await this.runBestEffort(recordPaneArgs(pane));
     }
   }
 

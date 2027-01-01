@@ -706,6 +706,20 @@ describe("children on tmux, and jobs still open there", () => {
       expect(job.status).toBe("in_progress");
     });
 
+    it.each([true, false])("leaves a job alone whose agent's pane is unknown after a daemon restart, with hooks: %s", async (hooks) => {
+      const { job, ws } = await start();
+      await hook(ws, "UserPromptSubmit");
+      await say("on it");
+      harness.agentStatus.forget(ws.id);
+      if (!hooks) ws.statusSource = { kind: "runtime", detail: "message sent", at: Date.now() };
+      const session = { name: ws.externalRef!, windows: 1, attached: false, activity: 1, currentCommand: "", noAgentPane: "unknown" as const };
+      await harness.agentStatus.pollScreens([ws], [session], async () => "", Date.now() + 10 * 60_000);
+      expect(ws.status).toBe(hooks ? "working" : "error");
+      internals().settleEndedTmuxJobs();
+      await settle();
+      expect(job.status).toBe("in_progress");
+    });
+
     it("runs that check when the daemon starts", async () => {
       const { job, ws } = await start();
       await hook(ws, "UserPromptSubmit");
