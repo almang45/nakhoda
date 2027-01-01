@@ -147,7 +147,7 @@ function DropRound({ title, text, decision, busy, onKeep, onDrop }: Readonly<Dro
   );
 }
 
-function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged" | "shownRef"> & { busy: boolean; act: Act }>) {
+function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged"> & { busy: boolean; act: Act }>) {
   const [asking, setAsking] = useKept(`asking:job:${job.id}`, false);
   const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
   const run = (action: () => Promise<unknown>) => () => void act(action);

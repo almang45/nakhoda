@@ -326,6 +326,7 @@ describe("agent hierarchy", () => {
       await settle();
       const unknown = "[from kid] status: unknown · its pane cannot be read, it may still be working";
       expect(sentTo(parent)).toEqual([unknown]);
+      expect(parent.messages.flatMap((m) => m.notes ?? [])).toMatchObject([{ kind: "report", unknown: true }]);
       // The note started a turn there, which ends.
       setStatus(parent, "idle");
       // Closed since: that one is over.

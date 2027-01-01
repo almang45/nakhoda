@@ -96,12 +96,17 @@ function whoOf({ from, jobTitle }: ChildNote): string {
   return title === jobTitle || (title.endsWith("…") && jobTitle.startsWith(title.slice(0, -1))) ? from.slice(0, at) : from;
 }
 
+function labelOf(note: ChildNote): [label: string, color: string] {
+  if (note.decision) return ["Your decision", "text-emerald-300"];
+  return note.unknown ? ["State unknown", "text-orange-300"] : NOTE_LABELS[note.kind];
+}
+
 /** One note from a child, as a line that opens to `text`, what the child wrote. The line comes from the daemon. */
 function NoteCard({ id, note, text }: Readonly<{ id: string; note: ChildNote; text: string }>) {
-  const urgent = URGENT_NOTES.has(note.kind);
+  const urgent = URGENT_NOTES.has(note.kind) || note.unknown === true;
   // Kept: the link to the job takes the reader away from this chat.
   const [open, setOpen] = useKept(`note:${id}`, urgent || note.decision === true);
-  const [label, color] = note.decision ? ["Your decision", "text-emerald-300"] : NOTE_LABELS[note.kind];
+  const [label, color] = labelOf(note);
   const who = whoOf(note);
   const title = note.jobTitle === who ? undefined : note.jobTitle;
   const line = (
@@ -123,7 +128,7 @@ function NoteCard({ id, note, text }: Readonly<{ id: string; note: ChildNote; te
             {line}
           </summary>
           <div className="mt-2">
-            {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+            {MARKDOWN_NOTES.has(note.kind) && !note.decision && !note.unknown ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
           </div>
         </details>
       ) : (
@@ -374,7 +379,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     if (m.quiet) {
       return (
         <div className="flex items-center gap-2 text-[11px] text-slate-500">
-          <span className={`min-w-0 truncate ${orchestrator ? NOTE_BOX + " border-slate-800/60" : ""}`} title={m.content}>{m.content}</span>
+          <span className={`min-w-0 ${orchestrator ? `${NOTE_BOX} break-words border-slate-800/60` : "truncate"}`} title={m.content}>{m.content}</span>
           <MessageTime at={m.timestamp} />
         </div>
       );

@@ -121,7 +121,7 @@ describe("notes from children", () => {
     expect(screen.queryByText(/\[from kid\]/)).toBeNull();
   });
 
-  const noteChat = (note: { kind: ChildNoteKind; from: string; jobTitle?: string; decision?: true }, text: string) =>
+  const noteChat = (note: { kind: ChildNoteKind; from: string; jobTitle?: string; decision?: true; unknown?: true }, text: string) =>
     chat([{ role: "user", content: text, notes: [{ ...note, start: 0, end: text.length }] }]);
 
   it.each(["failed", "blocked", "done", "error", "exited"] as const)("shows the text of a %s note as it was written", (kind) => {
@@ -147,8 +147,8 @@ describe("notes from children", () => {
     const tool = { role: "tool" as const, content: "", toolName: "Bash", toolInput: "ls" };
     const quiet = { role: "system" as const, content: line, quiet: "untold" as const, notes: [{ kind: "exited" as const, from: "kid", start: 28, end: line.length }] };
     const { container } = render(<ChatPane workspace={chat([tool, quiet], { status: "working" })} orchestrator={orchestrator} />);
-    expect(screen.getByText(line).className).toContain("truncate");
-    // In the box of the note lines there, but with nothing to open or press.
+    // In the box of the note lines there, and never cut before the status, but with nothing to open or press.
+    expect(screen.getByText(line).className.includes("truncate")).toBe(!orchestrator);
     expect(screen.getByText(line).className.includes("border")).toBe(orchestrator);
     expect(screen.getByText(line).closest("details, button, a")).toBeNull();
     expect(container.querySelector(".bg-rose-500\\/10")).toBeNull();
@@ -182,6 +182,19 @@ describe("notes from children", () => {
   ] as const)("has a %s note open from the start: %s", (kind, open) => {
     const { container } = render(<ChatPane workspace={noteChat({ kind, from: "kid" }, "text")} orchestrator />);
     expect(container.querySelector("details")!.open).toBe(open);
+  });
+
+  it("has a note about a child whose state is unknown open and standing out, unlike a report", () => {
+    const text = "status: unknown · its pane cannot be read";
+    render(<ChatPane workspace={noteChat({ kind: "report", from: "kid", unknown: true }, text)} orchestrator />);
+    const card = screen.getByLabelText("State unknown: kid");
+    expect(card.querySelector("details")!.open).toBe(true);
+    expect(card.className).toContain("border-rose");
+    expect(card.textContent).toContain(text);
+    cleanup();
+    // Stored by a daemon without the mark.
+    render(<ChatPane workspace={noteChat({ kind: "report", from: "kid" }, text)} orchestrator />);
+    expect(line("Report: kid").open).toBe(false);
   });
 
   it("never collapses the user's own decision by itself", () => {

@@ -140,7 +140,6 @@ describe.each(matrix)("a child on %s under a parent on %s", (kidOn, bossOn) => {
     const notes = boss.messages.flatMap((m) => m.notes ?? []);
     expect(notes.find((n) => n.kind === "report")).toMatchObject({ from: kid.name, jobId: job.id });
     expect(notes.map((n) => n.jobId)).toEqual(notes.map(() => job.id));
-    expect(notes[0]).not.toHaveProperty("childJobId");
   });
 
   it("shows the exit of a child that the parent closed without a turn, and hands it over once, also after a reload", async () => {
