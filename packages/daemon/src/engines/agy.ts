@@ -18,4 +18,5 @@ export const agyAdapter: EngineAdapter = {
     projectMap: false,
   },
   promptSuggestions: false,
+  chatImages: false,
 };

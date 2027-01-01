@@ -1,0 +1,313 @@
+import fs from "node:fs/promises";
+import http, { type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MAX_CHAT_IMAGES, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_SIDE, type AgentEngine, type Workspace } from "@nakhoda/shared";
+import { ENGINE_ADAPTERS } from "../src/engines/index.js";
+import type { ChatImage } from "../src/chatImages.js";
+
+vi.mock("../src/runtime/tmux.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/tmux.js")>()),
+  TmuxBackend: (await import("./runtimeMocks.js")).MockTmuxBackend,
+}));
+vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
+  ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
+}));
+vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
+
+const { ChatRunner, chatImagesRefusal } = await vi.importActual<typeof import("../src/runtime/chatRunner.js")>("../src/runtime/chatRunner.js");
+const { UNSENT_IMAGE_MS, imageInfo } = await import("../src/chatImages.js");
+const { startServer } = await import("../src/server.js");
+type MockChat = InstanceType<typeof import("./runtimeMocks.js").MockChatRunner>;
+
+const SESSION = "11111111-1111-4111-8111-111111111111";
+
+/** Only headers: the daemon never decodes the pixels. */
+function png(width = 20, height = 10): Buffer {
+  const bytes = Buffer.alloc(64);
+  bytes.write("89504e470d0a1a0a0000000d49484452", "hex");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+}
+function gif(width = 20, height = 10): Buffer {
+  const bytes = Buffer.alloc(64);
+  bytes.write("GIF89a", "latin1");
+  bytes.writeUInt16LE(width, 6);
+  bytes.writeUInt16LE(height, 8);
+  return bytes;
+}
+function jpeg(): Buffer {
+  const bytes = Buffer.alloc(64);
+  bytes.write("ffd8ffc0001108000a0014", "hex");
+  return bytes;
+}
+function webp(): Buffer {
+  const bytes = Buffer.alloc(64);
+  bytes.write("RIFF____WEBPVP8X", "latin1");
+  bytes.writeUInt32LE(10, 16);
+  bytes.writeUIntLE(19, 24, 3);
+  bytes.writeUIntLE(9, 27, 3);
+  return bytes;
+}
+
+describe("imageInfo", () => {
+  it.each([
+    ["image/png", png()],
+    ["image/gif", gif()],
+    ["image/jpeg", jpeg()],
+    ["image/webp", webp()],
+  ])("tells %s by its bytes", (mediaType, bytes) => {
+    expect(imageInfo(bytes)).toEqual({ mediaType, width: 20, height: 10 });
+  });
+
+  it("knows nothing else", () => {
+    for (const text of ["", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>", "%PDF-1.7".padEnd(64)]) expect(imageInfo(Buffer.from(text))).toBeNull();
+  });
+});
+
+describe("chat images", () => {
+  let dir: string;
+  let server: Awaited<ReturnType<typeof startServer>>;
+  let logged: string;
+
+  const folder = () => path.join(dir, "data", "chat-images");
+  const files = () => fs.readdir(folder());
+  const harness = () => server.harness;
+  const chat = () => harness().chat as unknown as MockChat;
+  const boot = async () => {
+    server = await startServer({ host: "127.0.0.1", port: 0, dataDir: path.join(dir, "data") });
+  };
+  const url = () => `http://127.0.0.1:${(server.httpServer.address() as AddressInfo).port}`;
+  const call = (route: string, init: RequestInit = {}, token = harness().store.getToken()) =>
+    fetch(`${url()}${route}`, { ...init, headers: { authorization: `Bearer ${token}` } });
+  const post = (bytes: Buffer, token?: string) => call("/api/chat-images", { method: "POST", body: new Uint8Array(bytes) }, token);
+  const upload = async (bytes = png()) => ((await (await post(bytes)).json()) as { id: string }).id;
+  const send = (ws: string, text: string, images: unknown) =>
+    call(`/api/workspaces/${ws}/send`, { method: "POST", body: JSON.stringify({ text, images }) });
+  const refusal = async (res: Response) => [res.status, ((await res.json()) as { error: string }).error];
+  const open = (engine: AgentEngine = "claude") => harness().createWorkspace({ engine, backend: "chat", cwd: dir });
+  const sent = (turn: number) => (chat().turns[turn].opts as { images?: ChatImage[] }).images;
+  const prune = () => (harness() as unknown as { pruneImages(): Promise<void> }).pruneImages();
+  /** As if it was uploaded too long ago. */
+  const age = (id: string) => fs.utimes(path.join(folder(), id), new Date(), new Date(Date.now() - UNSENT_IMAGE_MS - 1000));
+
+  beforeEach(async () => {
+    logged = "";
+    vi.spyOn(process.stderr, "write").mockImplementation((text) => {
+      logged += String(text);
+      return true;
+    });
+    dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-images-")));
+    vi.stubEnv("NAKHODA_TOKEN", "");
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, "claude"));
+    await boot();
+  });
+  afterEach(async () => {
+    await server.close();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("stores an upload privately under a generated id, and serves it as what its bytes are", async () => {
+    const id = await upload(gif());
+    expect(await files()).toEqual([id]);
+    expect((await fs.stat(path.join(folder(), id))).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(folder())).mode & 0o777).toBe(0o700);
+    const got = await call(`/api/chat-images/${id}`);
+    expect([got.status, got.headers.get("content-type"), got.headers.get("x-content-type-options")]).toEqual([200, "image/gif", "nosniff"]);
+    expect(Buffer.from(await got.arrayBuffer())).toEqual(gif());
+    expect((await post(png(), "wrong")).status).toBe(401);
+    expect((await call(`/api/chat-images/${id}`, {}, "wrong")).status).toBe(401);
+  });
+
+  it("refuses what is no image, too large or too many pixels, and stores nothing", async () => {
+    expect(await refusal(await post(Buffer.from("#!/bin/sh\necho not a png".padEnd(64))))).toEqual([400, "The file is not a PNG, JPEG, WebP or GIF image"]);
+    expect(await refusal(await post(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`)))).toEqual([400, expect.stringContaining("not a PNG")]);
+    expect(await refusal(await post(png(MAX_CHAT_IMAGE_SIDE + 1, 10)))).toEqual([400, expect.stringContaining("3000x3000")]);
+    // The daemon answers from the header alone; an unread body could break the connection before fetch has the answer.
+    const answer = await new Promise<IncomingMessage>((resolve, reject) => {
+      const headers = { authorization: `Bearer ${harness().store.getToken()}`, "content-length": MAX_CHAT_IMAGE_BYTES + 1 };
+      const req = http.request(`${url()}/api/chat-images`, { method: "POST", headers }, resolve).on("error", reject);
+      req.flushHeaders();
+    });
+    expect(answer.statusCode).toBe(413);
+    answer.destroy();
+    await expect(files()).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("takes an upload of exactly the limit, over the cap of JSON bodies", async () => {
+    expect((await post(Buffer.concat([png(), Buffer.alloc(MAX_CHAT_IMAGE_BYTES - 64)]))).status).toBe(201);
+    expect((await call("/api/workspaces/x/send", { method: "POST", body: " ".repeat(1024 * 1024 + 1) }).then((r) => r.status, () => 413))).toBe(413);
+  });
+
+  it("reads no path a client names", async () => {
+    await fs.writeFile(path.join(dir, "data", "outside"), png());
+    for (const id of ["..%2Foutside", "%2Fetc%2Fpasswd", "a%00b", "outside"]) expect((await call(`/api/chat-images/${id}`)).status).toBe(404);
+    const ws = await open();
+    for (const images of [["../outside"], "x", [1]]) expect((await send(ws.id, "hi", images)).status).toBe(400);
+    expect(chat().turns).toEqual([]);
+  });
+
+  it("gives the turn its images, and keeps only their ids in the state", async () => {
+    const ws = await open();
+    const ids = [await upload(), await upload(jpeg())];
+    expect((await send(ws.id, "what is this?", ids)).status).toBe(200);
+    expect(chat().turns[0].prompt).toBe("what is this?");
+    expect(sent(0)).toEqual([
+      { id: ids[0], mediaType: "image/png", bytes: png() },
+      { id: ids[1], mediaType: "image/jpeg", bytes: jpeg() },
+    ]);
+    expect(ws.messages).toEqual([expect.objectContaining({ content: "what is this?", images: ids })]);
+    await harness().store.flush();
+    expect(await fs.readFile(path.join(dir, "data", "state.json"), "utf8")).not.toContain(png().toString("base64").slice(0, 20));
+    expect((await harness().searchTranscripts("images", 5))[0].snippets[0]).toContain("what is this? [images: 2]");
+    expect(logged).not.toContain(png().toString("base64").slice(0, 20));
+  });
+
+  it("refuses too many and missing images without a trace", async () => {
+    const ws = await open();
+    const id = await upload();
+    expect(await refusal(await send(ws.id, "hi", Array(MAX_CHAT_IMAGES + 1).fill(id)))).toEqual([400, `A message takes at most ${MAX_CHAT_IMAGES} images`]);
+    expect(await refusal(await send(ws.id, "hi", [id, SESSION]))).toEqual([400, "Image 2 is not stored (any more); add it again"]);
+    expect([ws.messages, chat().turns]).toEqual([[], []]);
+  });
+
+  it("refuses them for a command, a terminal, another engine and the legacy runtime", async () => {
+    const id = await upload();
+    const ws = await open();
+    await harness().updateSettings({ orchestrator: { workspaceId: ws.id } });
+    expect(await refusal(await send(ws.id, "/status", [id]))).toEqual([400, expect.stringContaining("takes no images")]);
+    const term = await harness().createWorkspace({ engine: "claude", backend: "tmux", cwd: dir });
+    expect(await refusal(await send(term.id, "hi", [id]))).toEqual([400, expect.stringContaining("not to a terminal")]);
+    expect(await refusal(await send((await open("agy")).id, "hi", [id]))).toEqual([400, "Images are not supported on agy"]);
+    vi.stubEnv("NAKHODA_CHAT_RUNTIME", "legacy");
+    expect(await refusal(await send(ws.id, "hi", [id]))).toEqual([400, expect.stringContaining("legacy chat runtime")]);
+    expect(chat().turns).toEqual([]);
+  });
+
+  it("keeps the images of a message that has to wait for the running turn", async () => {
+    const ws = await open();
+    await harness().sendMessage(ws.id, "first");
+    const id = await upload();
+    // The daemon queues no message: the client sends the same one again.
+    expect((await send(ws.id, "second", [id])).status).toBe(409);
+    await prune();
+    chat().turns[0].cb.onComplete("ok");
+    // This one is accepted, and waits for the last turn's process to end.
+    let ended = (): void => undefined;
+    chat().endLingering.mockImplementationOnce(() => new Promise((resolve) => (ended = resolve)));
+    const waiting = send(ws.id, "second", [id]);
+    await vi.waitFor(() => expect(chat().endLingering).toHaveBeenCalledTimes(2));
+    await prune();
+    ended();
+    expect((await waiting).status).toBe(200);
+    expect(sent(1)?.map((i) => i.id)).toEqual([id]);
+  });
+
+  it("deletes uploads that were never sent, after an hour", async () => {
+    const [fresh, old] = [await upload(), await upload()];
+    await age(old);
+    await prune();
+    expect(await files()).toEqual([fresh]);
+  });
+
+  it("keeps sent images over a restart, and deletes them with a chat that cannot be reopened", async () => {
+    const ws = await open();
+    const id = await upload();
+    await send(ws.id, "", [id]);
+    await age(id);
+    await server.close();
+    await boot();
+    expect(harness().findWorkspace(ws.id)?.messages[0].images).toEqual([id]);
+    expect((await call(`/api/chat-images/${id}`)).status).toBe(200);
+    const unsent = await upload();
+    await harness().removeWorkspace(ws.id);
+    await vi.waitFor(async () => expect(await files()).toEqual([unsent]));
+  });
+
+  it("keeps them with a closed chat, for its reopening, and deletes them once its history goes", async () => {
+    await fs.mkdir(path.join(dir, "claude", "projects", "slug"), { recursive: true });
+    await fs.writeFile(path.join(dir, "claude", "projects", "slug", `${SESSION}.jsonl`), "{}\n");
+    const ws = await open();
+    ws.sessionId = SESSION;
+    const id = await upload();
+    await send(ws.id, "look", [id]);
+    chat().turns[0].cb.onComplete("ok");
+    expect(await harness().removeWorkspace(ws.id)).toMatchObject({ reopenable: true });
+    await prune();
+    expect(await files()).toEqual([id]);
+    const { workspace: back } = await harness().reopenWorkspace(ws.id);
+    expect(back.messages[0].images).toEqual([id]);
+    await prune();
+    expect(await files()).toEqual([id]);
+    await harness().removeWorkspace(back.id);
+    harness().store.getState().closed = [];
+    await (harness() as unknown as { pruneChats(): Promise<void> }).pruneChats();
+    expect(await files()).toEqual([]);
+  });
+
+  it("keeps images that a damaged state may still name", async () => {
+    const id = await upload();
+    await age(id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fs.writeFile(path.join(dir, "data", "state.json.corrupt-x"), "{");
+    await prune();
+    expect(await files()).toEqual([id]);
+  });
+
+  it("tells the web UI which engines take none", async () => {
+    const families = async () => Object.keys((await harness().getSnapshot()).ops.noChatImages ?? {});
+    expect(await families()).toEqual(Object.values(ENGINE_ADAPTERS).filter((a) => !a.chatImages).map((a) => a.family));
+    expect(chatImagesRefusal("claude:work")).toBeUndefined();
+    vi.stubEnv("NAKHODA_CHAT_RUNTIME", "legacy");
+    expect(chatImagesRefusal("claude:work")).toContain("legacy chat runtime");
+  });
+});
+
+describe("the message on Claude's stdin", () => {
+  // Writes the first line it reads to a file, then ends the turn.
+  const FAKE = `#!/usr/bin/env node
+require("node:readline").createInterface({ input: process.stdin }).once("line", (line) => {
+  require("node:fs").writeFileSync(process.env.FAKE_INPUT, line);
+  console.log(JSON.stringify({ type: "result", subtype: "success", result: "ok", usage: {} }));
+}).on("close", () => process.exit(0));
+`;
+  const content = async (prompt: string, images?: ChatImage[]): Promise<unknown> => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-stdin-"));
+    const input = path.join(dir, "input");
+    vi.stubEnv("FAKE_INPUT", input);
+    try {
+      await fs.writeFile(path.join(dir, "claude"), FAKE, { mode: 0o755 });
+      const ws = { id: "ws-0000dddd", name: "chat", engine: "claude", backend: "chat", cwd: dir, unread: 0, usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 }, messages: [] } as unknown as Workspace;
+      await new Promise<void>((resolve, reject) =>
+        new ChatRunner().runTurn(
+          ws,
+          prompt,
+          { socketPath: "/tmp/x.sock", serverUrl: "http://127.0.0.1:1", cliBinDir: dir, onPermissionRequest: () => Promise.reject(new Error("unused")), images },
+          { onMessage: () => undefined, onUpdateWorkspace: () => undefined, onComplete: () => resolve(), onInterrupted: reject, onError: reject }
+        )
+      );
+      return (JSON.parse(await fs.readFile(input, "utf8")) as { message: { content: unknown } }).message.content;
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  };
+  // Larger than a pipe's buffer.
+  const image = { id: SESSION, mediaType: "image/png", bytes: Buffer.concat([png(), Buffer.alloc(1_000_000, 7)]) };
+  const block = { type: "image", source: { type: "base64", media_type: "image/png", data: image.bytes.toString("base64") } };
+
+  it("has the images as blocks before the text, and no empty text", async () => {
+    expect(await content("what is this?", [image])).toEqual([block, { type: "text", text: "what is this?" }]);
+    expect(await content("", [image])).toEqual([block]);
+  });
+
+  it("is plain text without images, as before", async () => {
+    expect(await content("hi", [])).toBe("hi");
+  });
+});

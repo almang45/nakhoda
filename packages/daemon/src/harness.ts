@@ -65,6 +65,7 @@ import {
   onlyStartFailed,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
+  MAX_CHAT_IMAGES,
   LEAD_SLUG,
   ORCHESTRATOR_SLUG,
   PERSONAL_ASSISTANT_SLUG,
@@ -74,7 +75,7 @@ import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, chatImagesRefusal, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
@@ -90,7 +91,7 @@ import {
 } from "./runtime/engines.js";
 import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, sliceCodePoints, type NoteCard } from "./hierarchy.js";
 import { OpsManager } from "./ops/index.js";
-import { type LaunchPart, adapterFor } from "./engines/index.js";
+import { ENGINE_ADAPTERS, type LaunchPart, adapterFor, type EngineFamily } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
 import { EngineSpaceError, engineLimit, realDir } from "./engineSpaces.js";
 import { andonLamp } from "./ops/andon.js";
@@ -138,6 +139,7 @@ import {
   type RunOutcome,
 } from "./scheduleRuns.js";
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
+import { ChatImages, UNSENT_IMAGE_MS, type ChatImage } from "./chatImages.js";
 import { CrewAvatars, avatarVersion, encodeAvatar } from "./crewAvatar.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
 import { RequestService, capText, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
@@ -473,6 +475,8 @@ export class NakhodaHarness {
   private cliBinDir: string | undefined;
   readonly templates: TemplateStore;
   readonly avatars: CrewAvatars;
+  readonly chatImages: ChatImages;
+  private imageTimer?: NodeJS.Timeout;
   readonly memory: MemoryStore;
   readonly transcripts: TranscriptStore;
   readonly usage: UsageLog;
@@ -528,6 +532,7 @@ export class NakhodaHarness {
     this.skills = new SkillManager(this.store.dataDir);
     this.templates = new TemplateStore(path.join(this.store.dataDir, "templates"));
     this.avatars = new CrewAvatars(this.store.avatarsDir);
+    this.chatImages = new ChatImages(this.store.chatImagesDir);
     this.memory = new MemoryStore(this.store.memoryDir);
     this.transcripts = new TranscriptStore(path.join(this.store.dataDir, "transcripts"));
     this.usage = new UsageLog(path.join(this.store.dataDir, "usage"));
@@ -649,6 +654,7 @@ export class NakhodaHarness {
     this.listening = listening?.then(() => void (this.listening = undefined));
     await this.store.init();
     await this.pruneChats();
+    this.imageTimer = setInterval(() => void this.pruneImages(), UNSENT_IMAGE_MS).unref();
     await this.keymap.load();
     this.keymap.watch();
     const legacySessions = await this.tmux.adoptLegacySocket();
@@ -960,6 +966,7 @@ export class NakhodaHarness {
     if (this.andonTimer) clearTimeout(this.andonTimer);
     if (this.requestsTimer) clearTimeout(this.requestsTimer);
     if (this.listingTimer) clearTimeout(this.listingTimer);
+    clearInterval(this.imageTimer);
     this.agentStatus.stop();
     this.watches.dispose();
     this.keymap.stop();
@@ -1074,6 +1081,12 @@ export class NakhodaHarness {
       engineSpaces: now.settings.engineSpaces,
       orchestrator: now.settings.orchestrator,
       ...(orchestratorOverCap ? { orchestratorOverCap } : {}),
+      noChatImages: Object.fromEntries(
+        (Object.keys(ENGINE_ADAPTERS) as EngineFamily[]).flatMap((family) => {
+          const refusal = chatImagesRefusal(family);
+          return refusal ? [[family, refusal]] : [];
+        })
+      ),
     };
   }
 
@@ -2447,7 +2460,7 @@ export class NakhodaHarness {
   async sendMessage(
     idOrName: string,
     text: string,
-    opts?: { fromWorkspace?: string; notes?: ChildNote[]; wait?: boolean; preamble?: string; /** The user wrote it in the UI. */ attended?: boolean; onTurnEnd?: (outcome: RunOutcome) => void }
+    opts?: { fromWorkspace?: string; notes?: ChildNote[]; wait?: boolean; preamble?: string; /** The user wrote it in the UI. */ attended?: boolean; /** Ids of uploaded images. */ images?: string[]; onTurnEnd?: (outcome: RunOutcome) => void }
   ): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
@@ -2457,6 +2470,7 @@ export class NakhodaHarness {
     // Before every check a turn needs: a command starts none, so it also works during one.
     const command = opts?.fromWorkspace || opts?.notes ? null : this.commandFor(ws, text);
     if (command) {
+      if (opts?.images?.length) throw new ValidationError("Nakhoda answers this command itself and takes no images; remove them, or send them with another message");
       const reply = await this.runCommand(ws, text, command);
       opts?.onTurnEnd?.({ status: "ok", text: reply });
       return { workspace: ws, reply };
@@ -2464,6 +2478,7 @@ export class NakhodaHarness {
     this.assertEngineAllowed(this.messageRefusal(ws), { workspaceId: ws.id });
     // Early answer for a send that is busy already, before the context build (which may wait on a map build).
     this.assertNotBusy(ws, sender);
+    const images = await this.readChatImages(ws, opts?.images ?? []);
     // A resumed session keeps the system prompt it began with: any change to it re-bills the whole
     // conversation as a prompt-cache write. A changed context is pointed to once instead.
     const systemChat = ws.backend === "chat" && launchOf(ws.engine).context === "system";
@@ -2509,9 +2524,11 @@ export class NakhodaHarness {
       content: formatted,
       fromWorkspace: opts?.fromWorkspace,
       ...(opts?.notes ? { notes: opts.notes } : {}),
+      ...(images.length > 0 ? { images: images.map((i) => i.id) } : {}),
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
+    if (images.length > 0) void this.chatImages.markSent(images);
     ws.unread = 0;
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
@@ -2580,6 +2597,7 @@ export class NakhodaHarness {
           sessionName: this.sessionNameFor(ws),
           permissionMode: ws.permissionMode,
           suggest: opts?.attended === true && this.store.getState().settings.chatSuggestions === true && adapterFor(ws.engine).promptSuggestions,
+          images,
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
@@ -2657,6 +2675,21 @@ export class NakhodaHarness {
       return { workspace: ws, reply };
     }
     return { workspace: ws };
+  }
+
+  /** The stored images a message names, checked before the message is recorded. */
+  private async readChatImages(ws: Workspace, ids: string[]): Promise<ChatImage[]> {
+    if (ids.length === 0) return [];
+    const refusal = ws.backend === "chat" ? chatImagesRefusal(ws.engine) : "Images can only be sent in a chat, not to a terminal";
+    if (refusal) throw new ValidationError(refusal);
+    if (ids.length > MAX_CHAT_IMAGES) throw new ValidationError(`A message takes at most ${MAX_CHAT_IMAGES} images`);
+    return Promise.all(
+      ids.map(async (id, i) => {
+        const image = await this.chatImages.read(id);
+        if (!image) throw new ValidationError(`Image ${i + 1} is not stored (any more); add it again`);
+        return image;
+      })
+    );
   }
 
   /** A chat runs one turn at a time. A terminal takes the user's text at any time, but an agent's could answer a Lead's permission prompt or be lost in its turn. */
@@ -3378,6 +3411,8 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
     if (record) this.emitClosed();
+    // With a record they stay as long as the saved chat.
+    else if (ws.messages.some((m) => m.images)) void this.pruneImages();
 
     if (!settled) return this.releaseClosed(ws, record);
     // Now: its cut turn may end before the releases, and nobody would keep what it still said.
@@ -3492,6 +3527,23 @@ export class NakhodaHarness {
       await this.transcripts.pruneChats(kept, await this.store.damagedStateAt());
     } catch (err) {
       logEvent("warn", "harness", "closed_chats_prune_failed", { error: errorMessage(err) });
+    }
+    await this.pruneImages();
+  }
+
+  /** Deletes the images that no open or saved chat shows any more, and uploads that were never sent. */
+  private async pruneImages(): Promise<void> {
+    try {
+      const open = (): string[] => this.store.getState().workspaces.flatMap((w) => w.messages.flatMap((m) => m.images ?? []));
+      // Before and after the files: a chat that is closed or reopened meanwhile is in one of the three.
+      const before = open();
+      const saved = await this.transcripts.idsInChats();
+      // The state on disk must not name what is deleted.
+      await this.store.flush();
+      const removed = await this.chatImages.prune((id) => saved.has(id) || before.includes(id) || open().includes(id), await this.store.damagedStateAt());
+      if (removed > 0) logEvent("info", "harness", "chat_images_pruned", { removed });
+    } catch (err) {
+      logEvent("warn", "harness", "chat_images_prune_failed", { error: errorMessage(err) });
     }
   }
 

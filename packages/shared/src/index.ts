@@ -64,9 +64,21 @@ export interface ChatMessage {
   commandAnswer?: true;
   /** The notes from children that `content` is made of. Only the daemon sets them, so text that looks like a note has none. */
   notes?: ChildNote[];
+  /** Ids of the images sent with it, read from /api/chat-images/<id>. */
+  images?: string[];
   /** A tool call after which the user was asked for an approval, an answer or a plan review. */
   asked?: true;
 }
+
+/**
+ * Limits for images in a chat, from https://platform.claude.com/docs/en/build-with-claude/vision (2027-01): types as listed
+ * there. At most 5 MB each as base64 and 20 MB per request on Amazon Bedrock, the strictest platform; 3,000 px a side is
+ * safe for a conversation of more than 20 images, which every later turn sends again.
+ */
+export const CHAT_IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+export const MAX_CHAT_IMAGES = 4;
+export const MAX_CHAT_IMAGE_BYTES = 3_500_000;
+export const MAX_CHAT_IMAGE_SIDE = 3000;
 
 /** "review" and "failed" are the daemon's word on a job, "report" is the child's own; the rest is its status. */
 export type ChildNoteKind = "review" | "failed" | "report" | "blocked" | "done" | "error" | "exited";
@@ -745,6 +757,8 @@ export interface OpsSnapshot {
   orchestrator?: NakhodaSettings["orchestrator"];
   /** The pinned Orchestrator is a crew member's and its engine is over its cap; `next` is the member's next one that may run there. */
   orchestratorOverCap?: { workspaceId: string; engine: AgentEngine; next?: AgentEngine };
+  /** Why a chat on an engine takes no images, by engine family; families that take them are left out. */
+  noChatImages?: Record<string, string>;
   tools: {
     tmux: boolean;
     claude: boolean;
