@@ -8,6 +8,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { PhotonImage, initSync } from "@silvia-odwyer/photon/photon_rs.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_CHAT_IMAGES, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_SIDE, type AgentEngine, type Workspace } from "@nakhoda/shared";
+import { serialized } from "../src/git/repoLock.js";
 import { ENGINE_ADAPTERS } from "../src/engines/index.js";
 import type { ChatImage } from "../src/chatImages.js";
 
@@ -302,10 +303,59 @@ describe("chat images", () => {
     await send(second.id, "look", [shared]);
     await isSent(own);
     await harness().removeWorkspace(first.id);
-    expect(await files()).toEqual([shared]);
+    await vi.waitFor(async () => expect(await files()).toEqual([shared]));
     vi.spyOn(harness().store, "flush").mockRejectedValueOnce(new Error("disk full"));
     await harness().removeWorkspace(second.id);
+    await vi.waitFor(() => expect(logged).toContain("chat_images_not_deleted"));
     expect(await files()).toEqual([shared]);
+  });
+
+  it.each([false, true])("closes a chat while an upload is being decoded, and deletes its images after that unless the daemon has stopped (%s)", async (stopped) => {
+    const ws = await open();
+    const id = await upload();
+    await send(ws.id, "look", [id]);
+    await isSent(id);
+    let decoded = (): void => undefined;
+    const decoding = serialized(folder(), () => new Promise<void>((resolve) => (decoded = resolve)));
+    const pruned = vi.spyOn(harness().chatImages, "prune");
+    await harness().removeWorkspace(ws.id);
+    await vi.waitFor(() => expect(pruned).toHaveBeenCalledWith(expect.anything(), [id]));
+    expect(await files()).toEqual([id]);
+    if (stopped) harness().stop();
+    decoded();
+    await decoding;
+    await Promise.all(pruned.mock.results.map((r) => r.value as Promise<number>));
+    expect(await files()).toEqual(stopped ? [id] : []);
+  });
+
+  it("keeps an old upload while a message with it is being sent, and as an unsent one when that is refused", async () => {
+    const ws = await open();
+    const id = await upload();
+    const inner = harness() as unknown as { buildAgentContext(...args: unknown[]): Promise<string> };
+    const build = inner.buildAgentContext.bind(harness());
+    const context = vi.spyOn(inner, "buildAgentContext");
+    await age(`${id}.unsent`, UNSENT_IMAGE_MS);
+    context.mockImplementationOnce(async () => {
+      await prune();
+      throw new Error("no context");
+    });
+    await expect(harness().sendMessage(ws.id, "look", { images: [id] })).rejects.toThrow("no context");
+    expect(await files()).toEqual([`${id}.unsent`]);
+    context.mockImplementationOnce(async (...args) => {
+      await prune();
+      return build(...args);
+    });
+    await harness().sendMessage(ws.id, "look", { images: [id] });
+    await isSent(id);
+    expect(ws.messages[0].images).toEqual([id]);
+    expect((await call(`/api/chat-images/${id}`)).status).toBe(200);
+    // Held no longer.
+    const refused = await upload();
+    context.mockRejectedValueOnce(new Error("no context"));
+    await expect(harness().sendMessage(ws.id, "look", { images: [refused] })).rejects.toThrow();
+    await age(`${refused}.unsent`, UNSENT_IMAGE_MS);
+    await prune();
+    expect(await files()).toEqual([id]);
   });
 
   it("keeps the images of all chats when it starts without a state, however old they are", async () => {

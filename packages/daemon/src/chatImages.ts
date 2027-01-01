@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { Stats } from "node:fs";
+import { existsSync, renameSync, rmSync, utimesSync, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_SIDE } from "@nakhoda/shared";
@@ -9,7 +9,7 @@ import { errorCode, errorMessage, logEvent } from "./log.js";
 import { ValidationError } from "./runtime/engines.js";
 import { readRegularBytes, writeFileAtomic } from "./safeFs.js";
 
-/** An upload that was not sent after this long is deleted. */
+/** An upload that was not sent after this long is deleted by the next sweep, which runs as often. */
 export const UNSENT_IMAGE_MS = 60 * 60 * 1000;
 /** How long an image stays once no chat is found to name it: a start with a lost or damaged state names none. */
 export const UNUSED_IMAGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -93,7 +93,16 @@ export function imageInfo(bytes: Buffer): ImageInfo | null {
 
 /** The images of all chats in the data dir, by a generated id. State and transcripts hold only the ids. */
 export class ChatImages {
+  /** The ids of each message being sent: from before its images are read until it is recorded or refused. */
+  readonly sending = new Set<string[]>();
+  private stopped = false;
+
   constructor(private readonly dir: string) {}
+
+  /** From here on nothing is renamed or deleted; the next start does what is left. */
+  stop(): void {
+    this.stopped = true;
+  }
 
   async save(bytes: Buffer): Promise<string> {
     if (bytes.length > MAX_CHAT_IMAGE_BYTES) throw new ValidationError(CHAT_IMAGE_TOO_LARGE);
@@ -105,7 +114,7 @@ export class ChatImages {
     // One at a time: each decode can take 200 MB, and the next upload must see this one in the total.
     return serialized(this.dir, async () => {
       if ((await this.unsentBytes()) + bytes.length > MAX_UNSENT_BYTES) {
-        throw new UnsentImagesError("Too many uploaded images wait to be sent; they are deleted after about an hour, try again then");
+        throw new UnsentImagesError("Too many uploaded images wait to be sent; each is deleted one to two hours after its upload, try again then");
       }
       if (!(await isReadable(bytes, info))) throw new ValidationError("The image is damaged, or of a kind that cannot be read");
       const id = crypto.randomUUID();
@@ -152,7 +161,10 @@ export class ChatImages {
   /** Once a message names them. */
   async markSent(ids: string[]): Promise<void> {
     try {
-      await serialized(this.dir, () => Promise.all(ids.map((id) => this.keepSent(id))));
+      await serialized(this.dir, () => {
+        for (const id of ids) this.keepSent(id);
+        return Promise.resolve();
+      });
     } catch (err) {
       // The next prune does it.
       logEvent("warn", "chat-images", "mark_sent_failed", { error: errorMessage(err) });
@@ -160,10 +172,11 @@ export class ChatImages {
   }
 
   /** The mtime of a sent image is 0 while it is in use, and else when it was first found unused. */
-  private async keepSent(id: string): Promise<void> {
+  private keepSent(id: string): void {
+    if (this.stopped) return;
     const file = path.join(this.dir, id);
-    if (await this.stat(id + UNSENT)) await fs.rename(file + UNSENT, file);
-    await fs.utimes(file, 0, 0);
+    if (existsSync(file + UNSENT)) renameSync(file + UNSENT, file);
+    utimesSync(file, 0, 0);
   }
 
   /** Returns how many it deleted. Those in `deleted` do not wait a week: their chat is known to be gone. */
@@ -173,19 +186,23 @@ export class ChatImages {
       for (const entry of await this.entries()) {
         const file = path.join(this.dir, entry);
         const stat = await this.stat(entry);
+        if (this.stopped) break;
         if (!stat) continue;
+        // No await from here on: a send or the stop could come between the check and the change.
         const sent = CHAT_IMAGE_ID.test(entry);
         const id = entry.replace(UNSENT, "");
         if (CHAT_IMAGE_ID.test(id) && inUse(id)) {
-          if (!sent || stat.mtimeMs !== 0) await this.keepSent(id);
+          if (!sent || stat.mtimeMs !== 0) this.keepSent(id);
+        } else if ([...this.sending].some((ids) => ids.includes(id))) {
+          continue;
         } else if (deleted.includes(id)) {
-          await fs.rm(file, { force: true });
+          rmSync(file, { force: true });
           removed++;
         } else if (sent && stat.mtimeMs === 0) {
           const now = new Date();
-          await fs.utimes(file, now, now);
+          utimesSync(file, now, now);
         } else if (Date.now() - stat.mtimeMs > (sent ? UNUSED_IMAGE_MS : UNSENT_IMAGE_MS)) {
-          await fs.rm(file, { force: true });
+          rmSync(file, { force: true });
           removed++;
         }
       }

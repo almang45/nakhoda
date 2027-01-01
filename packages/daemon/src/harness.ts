@@ -967,6 +967,7 @@ export class NakhodaHarness {
     if (this.requestsTimer) clearTimeout(this.requestsTimer);
     if (this.listingTimer) clearTimeout(this.listingTimer);
     clearInterval(this.imageTimer);
+    this.chatImages.stop();
     this.agentStatus.stop();
     this.watches.dispose();
     this.keymap.stop();
@@ -2462,6 +2463,16 @@ export class NakhodaHarness {
     text: string,
     opts?: { fromWorkspace?: string; notes?: ChildNote[]; wait?: boolean; preamble?: string; /** The user wrote it in the UI. */ attended?: boolean; /** Ids of uploaded images. */ images?: string[]; onTurnEnd?: (outcome: RunOutcome) => void }
   ): Promise<{ workspace: Workspace; reply?: string }> {
+    const images = opts?.images ?? [];
+    this.chatImages.sending.add(images);
+    try {
+      return await this.deliverMessage(idOrName, text, opts);
+    } finally {
+      this.chatImages.sending.delete(images);
+    }
+  }
+
+  private async deliverMessage(idOrName: string, text: string, opts: Parameters<NakhodaHarness["sendMessage"]>[2]): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Notes name their child in fromWorkspace; the text a user types in a plain shell is the user's own, that of a Claude started there is not.
@@ -2528,7 +2539,11 @@ export class NakhodaHarness {
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
-    if (images.length > 0) void this.chatImages.markSent(images.map((i) => i.id));
+    if (opts?.images && images.length > 0) {
+      // The chat names them now. Not only at the end: a caller may wait for the whole turn.
+      this.chatImages.sending.delete(opts.images);
+      void this.chatImages.markSent(opts.images);
+    }
     ws.unread = 0;
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
@@ -3412,8 +3427,8 @@ export class NakhodaHarness {
     this.store.scheduleSave();
     this.emit({ type: "workspace_removed", id: ws.id });
     if (record) this.emitClosed();
-    // With a record they stay as long as the saved chat.
-    else await this.deleteImages(ws.messages.flatMap((m) => m.images ?? []));
+    // With a record they stay as long as the saved chat. Not awaited: an upload being decoded can hold it up for 20 s.
+    else void this.deleteImages(ws.messages.flatMap((m) => m.images ?? []));
 
     if (!settled) return this.releaseClosed(ws, record);
     // Now: its cut turn may end before the releases, and nobody would keep what it still said.
@@ -3534,7 +3549,7 @@ export class NakhodaHarness {
 
   /** For a chat whose history is gone; an image that another chat names stays. */
   private async deleteImages(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
+    if (ids.length === 0 || this.stopped) return;
     try {
       // The state on disk must not name what is deleted.
       await this.store.flush();

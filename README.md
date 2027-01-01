@@ -679,7 +679,7 @@ animation is used), at most 4 per message. Claude gets them as image blocks befo
 - Stored in `<data dir>/chat-images/` under generated names (`0600`); file names are not sent to the daemon. An image is
   deleted at once when its chat is closed and cannot be reopened, else a week after it is first found that neither an
   open chat nor a saved one names it. The text transcript stays for search. An upload that was
-  never sent goes after about an hour. At most 100 MB of unsent uploads are kept; then `POST` answers `507`.
+  never sent goes one to two hours later. At most 100 MB of unsent uploads are kept; then `POST` answers `507`.
   Claude's own session file keeps its copy.
 
 ### Permission approvals
