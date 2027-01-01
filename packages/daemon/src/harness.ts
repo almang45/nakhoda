@@ -185,6 +185,14 @@ function skippedNote(result: RollbackResult): string {
 const TRANSCRIPT_SNAPSHOT_MS = 120_000;
 // A closed workspace's Claude gets this long to stop before its session counts as open elsewhere.
 const CLOSE_SETTLE_MS = 10_000;
+const STOP_REFUSED = "Stop refused, still running";
+const LEFT_RUNNING = "Command ended, but a process it started still runs";
+
+/** `reason` says what still runs and keeps the chat busy when not everything stopped. */
+export interface InterruptResult {
+  stopped: boolean;
+  reason?: string;
+}
 
 function tmuxSessionNameFor(workspaceId: string): string {
   return `jd-${workspaceId.slice(-6)}`;
@@ -2606,6 +2614,13 @@ export class NakhodaHarness {
     const claudeMcpConfigPath = this.mapMcpConfigPath();
     // What this turn really has, not what the settings say now: a frozen chat keeps the system prompt it started with.
     const mapFlags = { mapTools: claudeMcpConfigPath !== null, mapBrief: /^<project-brief>\n/m.test(systemPrompt) };
+    // A turn can outlive its closed workspace, which must not come back in the sidebar.
+    const isOpen = (): boolean => this.findWorkspace(ws.id) === ws;
+    const updated = (): void => {
+      if (!isOpen()) return;
+      this.emit({ type: "workspace_updated", workspace: ws });
+      this.store.scheduleSave();
+    };
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -2632,22 +2647,20 @@ export class NakhodaHarness {
             const idx = ws.messages.findIndex((m) => m.id === msg.id);
             if (idx >= 0) ws.messages[idx] = msg;
             else this.appendMessage(ws, msg);
-            this.emit({ type: "workspace_updated", workspace: ws });
-            this.store.scheduleSave();
+            updated();
           },
           onUpdateWorkspace: (patch) => {
             const { status, activity, ...rest } = patch;
             const sessionChanged = rest.sessionId !== undefined && rest.sessionId !== ws.sessionId;
             Object.assign(ws, rest);
-            if (sessionChanged) this.store.saveNow();
+            if (sessionChanged && isOpen()) this.store.saveNow();
             if (status) {
               const change = { status, activity: activity ?? ws.activity };
               this.agentStatus.runtimeTransition(ws, change, `chat turn: ${activity ?? status}`);
             } else if (activity !== undefined) {
               ws.activity = activity;
             }
-            this.emit({ type: "workspace_updated", workspace: ws });
-            this.store.scheduleSave();
+            updated();
           },
           onComplete: (finalText) => {
             if (frozen?.pending !== undefined) {
@@ -2667,8 +2680,7 @@ export class NakhodaHarness {
           onInterrupted: (partialText) => {
             if (frozen) frozen.pending = undefined;
             this.notify(`${workspaceLabel(ws)} interrupted`, "Turn stopped before completion", "warning", ws.id);
-            this.emit({ type: "workspace_updated", workspace: ws });
-            this.store.scheduleSave();
+            updated();
             // Ended by the daemon's own shutdown, not by the user: the next start fails the job and can still tell its parent.
             if (!this.stopped) this.failJob(ws, INTERRUPTED);
             opts?.onTurnEnd?.({ status: "error", text: `${INTERRUPTED}\n${partialText}` });
@@ -2684,8 +2696,7 @@ export class NakhodaHarness {
               timestamp: Date.now(),
             });
             this.notify(`${workspaceLabel(ws)} error`, err.slice(0, 140), "error", ws.id);
-            this.emit({ type: "workspace_updated", workspace: ws });
-            this.store.scheduleSave();
+            updated();
             this.failJob(ws, `Error: ${err}`);
             opts?.onTurnEnd?.({ status: "error", text: `Error: ${err}` });
             resolve(`Error: ${err}`);
@@ -3155,7 +3166,7 @@ export class NakhodaHarness {
     return ws;
   }
 
-  async interruptWorkspace(idOrName: string): Promise<void> {
+  async interruptWorkspace(idOrName: string): Promise<InterruptResult> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
     // Before interrupting: the interrupt's own status events must not flush queued child notes.
@@ -3171,6 +3182,18 @@ export class NakhodaHarness {
       }
     } else {
       chatStopped = this.chat.interrupt(ws.id);
+      if (!chatStopped && this.chat.isRunning(ws.id)) {
+        const outcome = await this.chat.afterUndelivered(ws.id);
+        // The turn reported its own result.
+        if (outcome === "ended") return { stopped: true };
+        const reason = outcome === "exited" ? LEFT_RUNNING : STOP_REFUSED;
+        if (!this.stopped && this.findWorkspace(ws.id) === ws) {
+          if (outcome !== "interrupted") this.stillRuns(ws, reason);
+          if (outcome === "exited") this.failJob(ws, INTERRUPTED);
+          if (outcome === "refused" && held) this.hierarchy.releaseNotes(ws.id);
+        }
+        return { stopped: false, reason };
+      }
     }
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
     if (ws.backend === "tmux") await this.cutTmuxTurn(ws, INTERRUPTED);
@@ -3179,6 +3202,16 @@ export class NakhodaHarness {
     ws.updatedAt = Date.now();
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
+    return { stopped: true };
+  }
+
+  /** Tells the user, once per turn, what still runs after a Stop. */
+  private stillRuns(ws: Workspace, reason: string): void {
+    const told = ws.activity === reason;
+    this.agentStatus.runtimeTransition(ws, { status: reason === STOP_REFUSED ? "working" : "idle", activity: reason }, "stop not complete");
+    this.emit({ type: "workspace_updated", workspace: ws });
+    this.store.scheduleSave();
+    if (!told) this.notify(`${workspaceLabel(ws)} is still busy`, `${reason}. The chat is busy until it ends.`, "warning", ws.id);
   }
 
   /**
@@ -3393,9 +3426,10 @@ export class NakhodaHarness {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
     } else {
-      this.chat.interrupt(ws.id);
-      // Now, while the request is being settled; its process may end later.
-      if (settled) this.failJob(ws, INTERRUPTED);
+      const running = this.chat.isRunning(ws.id);
+      const delivered = this.chat.interrupt(ws.id, true);
+      // Now, while the request is being settled, or when its process runs on; it may end much later.
+      if (settled || (running && !delivered)) this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);
@@ -4145,7 +4179,9 @@ export class NakhodaHarness {
     // An agent writing files mid-restore would interleave with checkout-index.
     if (busy) {
       try {
-        await this.interruptWorkspace(ws.id);
+        if ((await this.interruptWorkspace(ws.id)).reason === STOP_REFUSED) {
+          throw new ValidationError(`${ws.name} could not be stopped and is still running; nothing was rolled back`);
+        }
       } catch (err) {
         // Forced, and nothing can stop an agent whose pane is not known.
         if (!(err instanceof AgentPaneError)) throw err;
