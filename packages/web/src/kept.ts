@@ -16,11 +16,14 @@ export function forgetKept(): void {
 /**
  * State that outlives its component, until the page is reloaded: a request card is drawn anew in each lane it moves to,
  * and what the user typed or opened in it must not go with the old one. Components with the same key share it.
+ * As in useState, a function gets the value of that moment.
  */
-export function useKept<T>(key: string, initial: T): [T, (value: T) => void] {
+export function useKept<T>(key: string, initial: T): [T, (value: T | ((now: T) => T)) => void] {
   const value = useSyncExternalStore(subscribe, () => (values.has(key) ? (values.get(key) as T) : initial));
   const set = useCallback(
-    (next: T) => {
+    (value: T | ((now: T) => T)) => {
+      const now = values.has(key) ? (values.get(key) as T) : initial;
+      const next = typeof value === "function" ? (value as (now: T) => T)(now) : value;
       if (next === initial) values.delete(key);
       else values.set(key, next);
       for (const listener of listeners) listener();

@@ -26,7 +26,7 @@ Nakhoda is **tmux-only**: tmux is its single terminal runtime and it does not sh
 - **Registered working directories**: the Launch and Hire Crew forms suggest registered folders, then the folders of existing workspaces, and still take any typed path. The bookmark button beside the field registers or removes the typed folder (`settings.workdirs` in `state.json`, via `PATCH /api/settings {"workdirs": [...]}`; absolute paths or `~/…`, at most 50, each must exist when added). Esc closes the Launch form.
 - **Settings page** (sidebar, or **Settings…** / ⌘, in the macOS app menu and the tray): app version and **Check for updates** (desktop), the default Claude account, registered working directories (add, reorder, remove), and **Mods**: switch the built-in Andon bridge, Infra chip, Background jobs, Bots and Worktrees board on or off (`settings.disabledMods`; a mod that is off is not polled, and the Andon bridge removes its files). User-installed mods are planned for 0.4 (`docs/design/mods.md`).
 - **Updates**: the desktop app checks on launch and every six hours, and on **Check for Updates…** in the macOS app menu (Nakhoda → Check for Updates…), the tray menu or the Settings page.
-- **Crew & Requests**: Hire specialized AI crew members with persistent Markdown memory and dispatch sub-agent jobs. Give a member a picture in its edit form (PNG, JPEG or still WebP, up to 4 MiB and 4096×4096; its centre square is stored as a 128×128 PNG without metadata in `<data dir>/avatars/`), or keep the coloured initial. REST: `PUT`/`GET`/`DELETE /api/crew/<id>/avatar` with the raw image as the body. The card of a member that runs on a schedule shows the next run, a run that is going on or a failed one, with **Pause**/**Start** and **Run now**; pausing stops future runs only, and the member still takes jobs. The **Requests** page shows every request in the lanes *Needs you*, *In progress* and *Done* with its ticket, links and cost; open one for its jobs and every round. Approve, send back or cancel a whole request (it first lists what closes, stops and stays), or act on one job. PR states come from the Worktrees board, so only PRs of a worktree listed there have one. The **Requests** button in the Orchestrator chat shows the same list beside it (or opens the page when the pane is too narrow), and the Requests entry in the sidebar counts what needs you.
+- **Crew & Requests**: Hire specialized AI crew members with persistent Markdown memory and dispatch sub-agent jobs. Give a member a picture in its edit form (PNG, JPEG or still WebP, up to 4 MiB and 4096×4096; its centre square is stored as a 128×128 PNG without metadata in `<data dir>/avatars/`), or keep the coloured initial. REST: `PUT`/`GET`/`DELETE /api/crew/<id>/avatar` with the raw image as the body. The edit form also takes a **Background story** (plain text, up to 1,000 characters; REST: `story` in `PATCH /api/crew/<id>`, empty removes it), shown on the card. It is for people only: Nakhoda leaves it out of the agent context, job instructions, crew memory and `nakhoda crew`. It is stored in `state.json` and returned by the HTTP API, so it is not hidden from an agent that goes looking there. The card of a member that runs on a schedule shows the next run, a run that is going on or a failed one, with **Pause**/**Start** and **Run now**; pausing stops future runs only, and the member still takes jobs. The **Requests** page shows every request in the lanes *Needs you*, *In progress* and *Done* with its ticket, links and cost; open one for its jobs and every round. Approve, send back or cancel a whole request (it first lists what closes, stops and stays), or act on one job. PR states come from the Worktrees board, so only PRs of a worktree listed there have one. The **Requests** button in the Orchestrator chat shows the same list beside it (or opens the page when the pane is too narrow), and the Requests entry in the sidebar counts what needs you.
 - **Find in terminal & Changes view**: ⌘F (Ctrl+Shift+F on Linux) searches the terminal's scrollback with match case and regex toggles; the Changes drawer shows a workspace's uncommitted files and their diffs.
 - **Links in a chat** open in a panel beside it: a GitHub pull request as its diff, any other web page in a browser view. In the desktop app, ⌘-click (Ctrl-click on Linux) or the panel's **Open in browser** button opens the system browser instead, and Slack links always go there because Slack refuses the built-in view. Hovering a link shows its real address.
 - **Git Worktrees, Checkpoints & Rollback**: Launch any workspace or crew job in its own `git worktree` (`<repo>/.nakhoda/worktrees/<slug>` on branch `nakhoda/<slug>`), snapshot its files on job start or on demand, and roll back with an automatic "pre-rollback" checkpoint. See [Worktrees & checkpoints](#worktrees--checkpoints).
@@ -665,6 +665,28 @@ is never sent by itself. Only messages sent from the Web UI ask for one, not job
   Opus 5.6: about $0.01 at 35k tokens of context and $0.045 at 210k. Claude reports it only in the running total of the
   session's next turn, so the tokens of a suggestion are not in the token counts here.
 - Claude may send none: seen on the first turn, in plan mode, and after an interrupted turn. Older versions ignore the request.
+
+#### Images
+
+Paste images into the message box, or pick them with the image button: PNG, JPEG, WebP or GIF (only the first frame of an
+animation is used), at most 4 per message. Claude gets them as image blocks before the text.
+
+- Limits: 3.5 MB and 3000 px a side per image. One message with four of them fits the 20 MB request limit of Amazon
+  Bedrock, but the images of a chat go with every later turn, so a long chat with many can still reach it. The Web UI
+  first tries to make a larger image smaller (PNG, then JPEG, then JPEG at half the size); the daemon refuses one.
+- The daemon decodes each upload (an animation's first frame) and refuses a damaged image. It cannot tell every damage:
+  a lossy WebP or a JPEG with wrong pixels inside still decodes. When a turn fails in a chat with images, the chat says
+  that a new one may be needed, since an image that Claude refuses fails every later turn too.
+- Only Claude chats take images. Elsewhere (`agy`, `shell`, `NAKHODA_CHAT_RUNTIME=legacy`) the button is off and says why.
+  Images go with messages from the Web UI or `POST /api/workspaces/<id>/send` only: `nakhoda send`, notes, schedules and
+  jobs are text. Transcripts and search show `[images: N]`.
+- REST: `POST /api/chat-images` with the raw image as the body answers `{"id": …}`; send that in
+  `{"text": …, "images": ["<id>"]}`. `GET /api/chat-images/<id>` returns the image.
+- Stored in `<data dir>/chat-images/` under generated names (`0600`); file names are not sent to the daemon. An image is
+  deleted at once when its chat is closed and cannot be reopened, else a week after it is first found that neither an
+  open chat nor a saved one names it. The text transcript stays for search. An upload that was
+  never sent goes one to two hours later. At most 100 MB of unsent uploads are kept; then `POST` answers `507`.
+  Claude's own session file keeps its copy.
 
 ### Permission approvals
 

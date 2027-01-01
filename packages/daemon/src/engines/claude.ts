@@ -53,4 +53,5 @@ export const claudeAdapter: EngineAdapter = {
     projectMap: true,
   },
   promptSuggestions: true,
+  chatImages: true,
 };
