@@ -52,8 +52,14 @@ export const SCREEN_QUIET_MS = 2000;
 export const HOOK_STALE_MS = 5 * 60 * 1000;
 // A listing taken this soon after another source set the status may still show what was before it.
 const LISTING_SETTLE_MS = 2000;
-/** Status source of a workspace whose agent's pane is closed or unknown, so that its screen cannot be read. */
-const NO_AGENT_PANE = "no agent pane";
+/** Status source of a workspace whose agent's pane is closed or unknown, followed by the status it had before. */
+const NO_AGENT_PANE = "no agent pane, was ";
+const NO_PANE_ACTIVITY = "Agent's pane not readable";
+const NO_PANE_REASON = {
+  gone: "the pane its agent ran in was closed",
+  unknown: "cannot tell which pane its agent runs in",
+} as const;
+const FOUND_ACTIVITY = { working: "Working", blocked: "Needs you: answer in the terminal" } as const;
 /** Screen rules that recognise something; the quiet one only guesses that a turn ended. */
 const QUIET_GUESS = "claude:quiet";
 /** `state` values of `claude agents --json`. */
@@ -480,21 +486,29 @@ export class AgentStatusService {
   }
 
   /**
-   * True when there is no screen to judge. "working" would then stay for good, so it becomes an error, unless hooks still
-   * tell. Not a turn end: the agent may run on, and its next hook settles a job.
+   * True when there is no screen to judge. Hooks settle a turn without one, so only the text tells; any other engine would
+   * stay "working" for good, so that becomes an error. Not a turn end: the agent may run on.
    */
   private judgePane(ws: Workspace, live: TmuxSessionInfo, now: number): boolean {
-    const busy = ws.status === "working" || ws.status === "blocked";
+    const hookDriven = this.usesHooks(ws);
     if (live.noAgentPane) {
-      if (this.usesHooks(ws) ? this.isHookStale(ws, 0, now) : busy) {
-        this.runtimeTransition(ws, { status: "error", activity: "Status unknown: cannot tell which pane its agent runs in" }, NO_AGENT_PANE);
-        this.deps.publish(ws);
-      }
+      const busy = ws.status === "working" || ws.status === "blocked";
+      if (!(hookDriven ? this.isHookStale(ws, 0, now) : busy)) return true;
+      const activity = `${NO_PANE_ACTIVITY} (last known: ${ws.status}): ${NO_PANE_REASON[live.noAgentPane]}`;
+      if (ws.activity === activity) return true;
+      if (hookDriven) ws.activity = activity;
+      else this.runtimeTransition(ws, { status: "error", activity }, `${NO_AGENT_PANE}${ws.status}`);
+      this.deps.publish(ws);
       return true;
     }
-    if (ws.statusSource?.kind === "runtime" && ws.statusSource.detail === NO_AGENT_PANE) {
+    if (lostItsPane(ws)) {
+      // What it was before; its screen settles the rest, and with it the end of a turn.
+      const status = ws.statusSource?.detail === `${NO_AGENT_PANE}blocked` ? "blocked" : "working";
       this.screenJudgedAt.delete(ws.id);
-      this.runtimeTransition(ws, { status: "idle", activity: "Ready" }, "agent pane found");
+      this.runtimeTransition(ws, { status, activity: FOUND_ACTIVITY[status] }, "agent pane found");
+      this.deps.publish(ws);
+    } else if (hookDriven && (ws.status === "working" || ws.status === "blocked") && ws.activity.startsWith(NO_PANE_ACTIVITY)) {
+      ws.activity = FOUND_ACTIVITY[ws.status];
       this.deps.publish(ws);
     }
     return false;
@@ -536,6 +550,11 @@ export class AgentStatusService {
   stop(): void {
     this.approvals.cancelAll();
   }
+}
+
+/** Its "error" only says that its pane cannot be read, not that a turn ended. */
+export function lostItsPane(ws: Workspace): boolean {
+  return ws.statusSource?.kind === "runtime" && ws.statusSource.detail.startsWith(NO_AGENT_PANE);
 }
 
 function sourceName(source: StatusSource): string {

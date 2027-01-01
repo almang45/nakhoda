@@ -67,6 +67,13 @@ describe("ScheduleRunTracker", () => {
     expect(finished).toEqual([["s1", { status: "ok", text: "line2\nline3" }]]);
   });
 
+  it("records a tmux run that ends in an error as one", async () => {
+    workspaces.set("ws-1", ws({ status: "error" }));
+    tracker.begin("s1", "ws-1").dispatched();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(finished).toEqual([["s1", { status: "error", text: "line2\nline3" }]]);
+  });
+
   it("times out tmux runs with the screen tail", async () => {
     workspaces.set("ws-1", ws({}));
     tracker.begin("s1", "ws-1").dispatched();

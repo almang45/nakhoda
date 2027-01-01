@@ -379,7 +379,7 @@ describe("AgentStatusService", () => {
       clock.mockRestore();
     });
 
-    it.each(["gone", "unknown"] as const)("says once that it cannot tell when the agent's pane is %s, until it is found", async (noAgentPane) => {
+    it.each(["gone", "unknown"] as const)("is an error once, without hooks, when the agent's pane is %s, until it is found", async (noAgentPane) => {
       ws.engine = "agy";
       ws.status = "working";
       const now = Date.now();
@@ -387,21 +387,42 @@ describe("AgentStatusService", () => {
       const poll = (missing?: "gone" | "unknown") => service.pollScreens(workspaces, [{ ...session, noAgentPane: missing }], capture, now);
       await poll(noAgentPane);
       await poll(noAgentPane);
-      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining("cannot tell which pane") as string });
+      const reason = noAgentPane === "gone" ? "was closed" : "cannot tell which pane";
+      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining(reason) as string });
       expect(publish).toHaveBeenCalledTimes(1);
       expect(capture).not.toHaveBeenCalled();
+      // Still printing: the turn runs on.
+      await service.pollScreens(workspaces, [{ ...session, activity: now }], capture, now);
+      expect(ws.status).toBe("working");
       capture.mockResolvedValue("All done");
       await poll();
-      expect(ws.status).toBe("idle");
+      expect(ws.status).toBe("done");
     });
 
-    it("believes hooks while the agent's pane is unknown, as long as they come", async () => {
+    it("is blocked again when the pane of a blocked agent without hooks is found", async () => {
+      Object.assign(ws, { engine: "agy", status: "blocked" });
+      const now = Date.now();
+      const session = { name: "jd-00aaaa", windows: 1, attached: false, activity: now, currentCommand: "agy" };
+      await service.pollScreens(workspaces, [{ ...session, noAgentPane: "unknown" }], capture, now);
+      expect(ws.status).toBe("error");
+      await service.pollScreens(workspaces, [session], capture, now);
+      expect(ws).toMatchObject({ status: "blocked", needsAttention: true });
+    });
+
+    it.each(["working", "blocked"] as const)("keeps %s with hooks while the agent's pane is unknown, and only says so", async (status) => {
       await hook("UserPromptSubmit");
+      Object.assign(ws, { status, needsAttention: status === "blocked" });
       const session = { name: "jd-00aaaa", windows: 1, attached: false, activity: Date.now(), currentCommand: "", noAgentPane: "unknown" as const };
       await service.pollScreens(workspaces, [session], capture);
-      expect(ws.status).toBe("working");
-      await service.pollScreens(workspaces, [session], capture, Date.now() + HOOK_STALE_MS);
-      expect(ws).toMatchObject({ status: "error", activity: expect.stringContaining("cannot tell which pane") as string });
+      expect(ws.activity).not.toContain("cannot tell");
+      publish.mockClear();
+      for (let i = 0; i < 2; i++) await service.pollScreens(workspaces, [session], capture, Date.now() + HOOK_STALE_MS);
+      const said = { status, needsAttention: status === "blocked", statusSource: { kind: "hook" } };
+      expect(ws).toMatchObject({ ...said, activity: expect.stringContaining("cannot tell which pane") as string });
+      expect(publish).toHaveBeenCalledTimes(1);
+      await service.pollScreens(workspaces, [{ ...session, noAgentPane: undefined }], capture);
+      expect(ws).toMatchObject(said);
+      expect(ws.activity).not.toContain("cannot tell");
     });
 
     it("waits for output to go quiet", async () => {

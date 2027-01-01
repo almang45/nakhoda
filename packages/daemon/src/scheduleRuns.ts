@@ -185,9 +185,10 @@ export class ScheduleRunTracker {
       return;
     }
     if (ws.status === "working") return;
+    const status = ws.status === "error" ? "error" : "ok";
     run.polling = true;
     void this.captureTail(ws)
-      .then((text) => this.complete(run, { status: "ok", text }))
+      .then((text) => this.complete(run, { status, text }))
       .finally(() => {
         run.polling = false;
       });

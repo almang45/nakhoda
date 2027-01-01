@@ -4,6 +4,7 @@ import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
 import { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentPaneError } from "./paneLifecycle.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
 import { errorMessage, logEvent } from "../log.js";
+import { TRANSCRIPT_MAX_BYTES, cleanScrollback } from "../transcripts.js";
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_TMUX_SOCKET = "nakhoda";
@@ -484,7 +485,10 @@ export class TmuxBackend {
       // 20000 history lines of wide output can exceed the default buffer.
       texts.push(await this.run(["capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", paneTarget(sessionName, id)], 32 * 1024 * 1024));
     }
-    return texts.join("\n");
+    if (texts.length === 1) return texts[0];
+    // An equal share each, so that a shell's long output cannot push out the agent's.
+    const share = Math.floor(TRANSCRIPT_MAX_BYTES / texts.length) - 1;
+    return texts.map((text) => cleanScrollback(text, share)).join("\n");
   }
 
   async killSession(sessionName: string): Promise<void> {

@@ -541,15 +541,16 @@ and then runs the session itself (a workspace attached before this version can d
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.
 
-**In a split terminal** messages, Stop, `nakhoda read`, transcripts and the status belong to the pane the agent was started
-in, whichever pane is active; what you type in the browser goes to the active one. When the agent's pane is closed, the
-agent counts as exited, and messages are refused even if another pane is left; a Herdr or background-agent attach then
-offers **Reattach** when its terminal is opened again, which closes the panes that are left. When Nakhoda cannot tell which
-pane is the agent's (the session was split before the upgrade to this version, or something else was started in that pane
-with `respawn-pane`), messages and Stop are refused, `nakhoda explain` says so, a status that would stay on *working* becomes
-an error (with hooks only after 5 minutes without one), and the transcript holds all panes. That ends when only the
-agent's pane is left; otherwise close the workspace and reopen it. A raw shell workspace has no agent: once its first pane is
-closed, the active pane takes its place.
+**In a split terminal** messages, Stop, `nakhoda read`, transcripts and the status belong to the pane the agent was
+started in, whichever pane is active; what you type in the browser goes to the active one. When the agent's pane is
+closed, the agent counts as exited, and messages are refused even if another pane is left; a Herdr or background-agent
+attach then offers **Reattach** when its terminal is opened again, which closes the panes that are left. When Nakhoda
+cannot tell which pane is the agent's (the session already had a split or a second tmux window before the upgrade to this
+version, or something else was started in that pane with `respawn-pane`), messages and Stop are refused, `nakhoda explain`
+says so, and the transcript holds all panes, with an equal share each. Claude with hooks then keeps its status, and after
+5 minutes without a hook its text says that the pane cannot be read; for other engines *working* or *blocked* becomes an
+error until the pane is found again. That ends when only the agent's pane is left; otherwise close the workspace and
+reopen it. A raw shell workspace has no agent: once its first pane is closed, the active pane takes its place.
 
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.

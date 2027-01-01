@@ -98,7 +98,7 @@ import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
 import { JOB_LOST, lostItsJob } from "./agentStatus/statusMapping.js";
-import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
+import { AgentStatusService, isResumableSessionId, lostItsPane, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
 import { SkillManager } from "./ops/skillManager.js";
 import { isBusy, listAccountSessions, parseBackgroundId, stopBackgroundSession, type AccountSessions } from "./claudeBackground.js";
@@ -949,7 +949,7 @@ export class NakhodaHarness {
   /** A turn end is settled from memory, so one that landed just before the old daemon stopped is settled here. */
   private settleEndedTmuxJobs(): void {
     for (const ws of this.store.getState().workspaces) {
-      if (ws.backend !== "tmux" || !this.runningJob(ws) || ws.status === "working" || ws.status === "blocked") continue;
+      if (ws.backend !== "tmux" || !this.runningJob(ws) || ws.status === "working" || ws.status === "blocked" || lostItsPane(ws)) continue;
       const status = ws.status === "error" ? "error" : "done";
       this.tmuxTurnEnded(ws, { status, fromHook: ws.status === "done" && ws.statusSource?.kind === "hook" });
     }
@@ -1322,7 +1322,7 @@ export class NakhodaHarness {
           const label = w.agentExited ? "Agent exited" : "tmux";
           const nextActivity = live.currentCommand ? `${label} · ${foregroundProgram(live.currentCommand)}` : "tmux session";
           // Hook and listing activity ("Using Bash…") and a blocked or error reason are more useful than the foreground command.
-          const told = w.statusSource?.kind === "hook" || w.statusSource?.kind === "listing" || w.status === "blocked" || w.status === "error";
+          const told = live.noAgentPane || w.statusSource?.kind === "hook" || w.statusSource?.kind === "listing" || w.status === "blocked" || w.status === "error";
           if (w.activity !== nextActivity && !told) {
             w.activity = nextActivity;
             touched.add(w);

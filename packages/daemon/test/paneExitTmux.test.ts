@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, Workspace } from "@nakhoda/shared";
 import type { Proc } from "../src/handStarted.js";
+import { cleanScrollback } from "../src/transcripts.js";
 import { JobRuntime, sessionOf } from "./jobRuntime.js";
 
 // Real tmux on a socket of its own; only Claude and the chat runtime are stand-ins.
@@ -534,6 +535,19 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
       const history = await rt.harness.tmux.captureHistory(ws.externalRef!);
       expect(history).toContain("ready");
       expect(history).toContain("sh42");
+    });
+
+    it("keeps the agent's text in the transcript next to a shell with a lot of output", async () => {
+      const ws = await agent();
+      const { other } = await split(ws);
+      forgetPane(ws);
+      tmux("send-keys", "-t", other, `awk 'BEGIN { for (i = 0; i < 1900; i++) printf "%0200d\\n", i; print "end" 7 }'`, "Enter");
+      await vi.waitFor(() => expect(shown(other)).toContain("end7"), { timeout: 5000 });
+      const raw = tmux("capture-pane", "-p", "-J", "-S", "-", "-t", other);
+      expect(raw.length).toBeGreaterThan(256 * 1024);
+      const saved = cleanScrollback(await rt.harness.tmux.captureHistory(ws.externalRef!));
+      expect(saved).toContain("ready");
+      expect(saved).toContain("end7");
     });
 
     it("types nothing into a shell that replaced the agent in its pane", async () => {
