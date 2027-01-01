@@ -73,7 +73,7 @@ import {
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { TmuxBackend, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
-import { AgentExitedError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
+import { AgentExitedError, AgentPaneError, PaneMarkers, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, type PermissionReply, type TurnUsage } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
@@ -743,10 +743,11 @@ export class NakhodaHarness {
 
   /** Follows panes whose agent exited into a shell, and closes workspaces whose shell was exited. */
   private async syncPaneExits(sessions: TmuxSessionInfo[]): Promise<void> {
-    const live = new Set(sessions.map((s) => s.name));
+    const live = new Map(sessions.map((s) => [s.name, s]));
     for (const ws of [...this.store.getState().workspaces]) {
       if (ws.backend !== "tmux" || !ws.externalRef) continue;
       try {
+        if (live.get(ws.externalRef)?.agentPaneGone) await this.markPaneGone(ws, ws.externalRef);
         const phase = this.paneMarkers.read(ws.id);
         if (!phase) continue;
         if (adapterFor(ws.engine).agent && !ws.agentExited) await this.markAgentExited(ws);
@@ -2482,6 +2483,7 @@ export class NakhodaHarness {
     const changedFile = changed ? await this.contextFiles.write(ws.id, context) : undefined;
     const systemPrompt = frozen?.prompt ?? context;
     if (ws.backend === "chat") await this.chat.endLingering(ws.id);
+    if (ws.backend === "tmux" && ws.externalRef) await this.assertAgentPane(ws, ws.externalRef);
     // Reject before recording the message so a refused send leaves no trace in the transcript.
     this.assertNotBusy(ws, sender);
     // A send that began before stop() (a watch wake) must not start a turn after chat.killAll().
@@ -2540,7 +2542,7 @@ export class NakhodaHarness {
         sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
       } catch (err) {
         restore();
-        throw err;
+        throw await this.paneRefusal(ws, ws.externalRef, err);
       }
       if (sent === false) {
         restore();
@@ -5159,6 +5161,41 @@ export class NakhodaHarness {
     });
   }
 
+  /**
+   * The agent's pane was closed, which kills its wrapper before that writes the marker file: writes it here, so the agent
+   * counts as exited and can be resumed. Not for a raw shell, nor for an attach, whose agent runs on elsewhere.
+   * True when the marker is there.
+   */
+  private async markPaneGone(ws: Workspace, sessionName: string): Promise<boolean> {
+    if (!adapterFor(ws.engine).agent || ws.herdr || ws.claudeBg) return false;
+    // Same lock as a relaunch, whose new agent must not get the marker of the one before it.
+    await serialized(`terminal:${ws.id}`, async () => {
+      if (this.isClosed(ws) || this.paneMarkers.read(ws.id)) return;
+      const session = (await this.tmux.listSessions()).find((s) => s.name === sessionName);
+      if (!session?.agentPaneGone) return;
+      logEvent("warn", "harness", "agent_pane_closed", { workspaceId: ws.id });
+      await this.paneMarkers.reset(ws.id, "shell");
+    });
+    return this.paneMarkers.read(ws.id) !== null;
+  }
+
+  /** What to tell the sender of a message that failed with `err`. */
+  private async paneRefusal(ws: Workspace, sessionName: string, err: unknown): Promise<unknown> {
+    if (!(err instanceof AgentPaneError)) return err;
+    if (await this.markPaneGone(ws, sessionName)) return new AgentExitedError(workspaceLabel(ws), err.gone ? "agent's pane was closed" : undefined);
+    return new ValidationError(`Message to ${workspaceLabel(ws)} refused: ${err.message}`);
+  }
+
+  private async assertAgentPane(ws: Workspace, sessionName: string): Promise<void> {
+    try {
+      await this.tmux.agentTarget(sessionName);
+    } catch (err) {
+      if (err instanceof AgentPaneError) throw await this.paneRefusal(ws, sessionName, err);
+      // Anything else, a session that ended for one, is for the marker check and the send itself to report.
+      logEvent("debug", "harness", "agent_pane_unchecked", { workspaceId: ws.id, error: errorMessage(err) });
+    }
+  }
+
   /** Why messages to this workspace are refused now; undefined when they are not. Changes nothing. */
   private async refusesMessages(ws: Workspace): Promise<string | undefined> {
     if (ws.backend !== "tmux" || !ws.externalRef) return undefined;
@@ -5172,6 +5209,7 @@ export class NakhodaHarness {
       if (isFalse) return undefined;
       if (isFalse === false) return "its agent has exited and its terminal is a plain shell; resume or restart the agent";
     } catch (err) {
+      if (err instanceof AgentPaneError) return err.message;
       logEvent("warn", "harness", "message_check_failed", { workspaceId: ws.id, error: errorMessage(err) });
     }
     return "could not check whether its agent still runs";

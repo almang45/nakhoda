@@ -541,6 +541,12 @@ and then runs the session itself (a workspace attached before this version can d
 Herdr and background-agent attaches end without a shell and offer **Reattach**. Sessions started before an upgrade keep
 their old behaviour until they are relaunched.
 
+**In a split terminal** messages, Stop, `nakhoda read`, transcripts and the status belong to the pane the agent was started
+in, whichever pane is active; what you type in the browser goes to the active one. When the agent's pane is closed, the
+agent counts as exited, and messages are refused even if another pane is left. In a session that was split before the
+upgrade to this version, Nakhoda cannot tell which pane is the agent's: messages and Stop are refused, and `nakhoda explain`
+says so, until only the agent's pane is left or the session is relaunched.
+
 Limitations: only the active pane of the active window is rendered (splits work; the view follows the
 focused pane), and tmux copy mode is not drawn in the browser — use xterm's own scrollback.
 

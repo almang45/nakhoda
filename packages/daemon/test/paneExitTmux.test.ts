@@ -26,7 +26,8 @@ vi.mock("../src/handStarted.js", async (importOriginal) => ({
 const real = await vi.importActual<typeof import("../src/handStarted.js")>("../src/handStarted.js");
 
 const { NakhodaHarness } = await import("../src/harness.js");
-const { AGENT_EXITED_OPTION, AgentExitedError, paneCommand } = await import("../src/runtime/paneLifecycle.js");
+const { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentExitedError, AgentPaneError, paneCommand } = await import("../src/runtime/paneLifecycle.js");
+const { TmuxBackend } = await import("../src/runtime/tmux.js");
 
 const hasTmux = (): boolean => {
   try {
@@ -298,5 +299,174 @@ describe.skipIf(!process.env.CI && !hasTmux())("an exited agent's mark, in a rea
     expect(job.workspaceId).not.toBe(ws.id);
     expect(wsOf(job).sessionId).toBe(session);
     expect(screen(ws)).not.toContain("FIX-");
+  });
+
+  describe("with the session split", () => {
+    const paneOf = (ws: Workspace) => tmux("display-message", "-p", "-t", ws.externalRef!, "#{pane_id}");
+    /** Splits like the terminal's split buttons; the new pane, a plain shell, is the active one. */
+    const split = async (ws: Workspace) => {
+      const own = paneOf(ws);
+      await rt.harness.tmux.splitPane(ws.externalRef!, "h", ws.cwd);
+      const other = paneOf(ws);
+      expect(other).not.toBe(own);
+      await shellReads(ws);
+      return { own, other };
+    };
+    const shown = (pane: string) => tmux("capture-pane", "-p", "-J", "-t", pane);
+    /** As a session started by a version that recorded no pane. */
+    const forgetPane = (ws: Workspace) => tmux("set-option", "-u", "-t", ws.externalRef!, AGENT_PANE_OPTION);
+    const poll = () => (rt.harness as unknown as { pollAgentStatus(): Promise<void> }).pollAgentStatus();
+    const nothingIn = async (pane: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(shown(pane)).not.toContain("pwned");
+      await expect(fs.access(path.join(rt.dir, "pwned"))).rejects.toThrow();
+    };
+
+    it.each(["the shell's", "the agent's"])("sends a message and its Enter to the agent's pane only, with %s pane active", async (active) => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      if (active === "the agent's") tmux("select-pane", "-t", own);
+      await rt.harness.sendMessage(ws.id, "touch pwned");
+      await vi.waitFor(() => expect(shown(own)).toContain("agent got: touch pwned"));
+      await nothingIn(other);
+    });
+
+    it("reaches a live agent that something else marked as exited", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      tmux("set-option", "-p", "-t", own, AGENT_EXITED_OPTION, "1");
+      await rt.harness.sendMessage(ws.id, "touch pwned");
+      await vi.waitFor(() => expect(shown(own)).toContain("agent got: touch pwned"));
+      await nothingIn(other);
+    });
+
+    it("stops the agent, not what runs in the active pane", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      tmux("send-keys", "-t", other, "sleep 60", "Enter");
+      const program = (pane: string) => tmux("display-message", "-p", "-t", pane, "#{pane_current_command}");
+      await vi.waitFor(() => expect(program(other)).toBe("sleep"));
+      await rt.harness.interruptWorkspace(ws.id);
+      // The fake agent ends on Ctrl+C.
+      await vi.waitFor(() => expect(tmux("show-options", "-pqv", "-t", own, AGENT_EXITED_OPTION)).not.toBe(""), { timeout: 5000 });
+      expect(program(other)).toBe("sleep");
+    });
+
+    it("clears a stopped message from the agent's pane and leaves the active one alone", async () => {
+      const ws = await agent();
+      const { other } = await split(ws);
+      tmux("send-keys", "-t", other, "-l", "my draft");
+      const typed = rt.harness.tmux.sendText(ws.externalRef!, "touch pwned");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await rt.harness.tmux.interrupt(ws.externalRef!);
+      await typed;
+      await nothingIn(other);
+      expect(shown(other)).toMatch(/my draft$/);
+    });
+
+    it("reads screen, transcript and status from the agent's pane", async () => {
+      const ws = await agent();
+      const { own } = await split(ws);
+      const { screen: read } = await rt.harness.readWorkspace(ws.id, { screen: true });
+      expect(read).toContain("ready");
+      expect(read).not.toContain("sh42");
+      const history = await rt.harness.tmux.captureHistory(ws.externalRef!);
+      expect(history).toContain("ready");
+      expect(history).not.toContain("sh42");
+      const [live] = await rt.harness.tmux.listSessions();
+      expect(live).toMatchObject({ name: ws.externalRef, agentPane: own, panePid: Number(tmux("display-message", "-p", "-t", own, "#{pane_pid}")) });
+    });
+
+    it("refuses a message when the agent has exited, also without its marker file", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      tmux("send-keys", "-t", own, "/exit", "Enter");
+      await vi.waitFor(() => expect(tmux("show-options", "-pqv", "-t", own, AGENT_EXITED_OPTION)).not.toBe(""), { timeout: 5000 });
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toBeInstanceOf(AgentExitedError);
+      await fs.rm(markerOf(ws));
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toBeInstanceOf(AgentExitedError);
+      await nothingIn(own);
+      await nothingIn(other);
+    });
+
+    it("refuses a message once the agent's pane was closed, says so, and can start the agent again", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      tmux("kill-pane", "-t", own);
+      expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toMatch(/pane its agent ran in was closed/);
+      await expect(fs.access(markerOf(ws))).rejects.toThrow();
+      await expect(rt.harness.tmux.sendText(ws.externalRef!, "touch pwned")).rejects.toBeInstanceOf(AgentPaneError);
+      await expect(rt.harness.interruptWorkspace(ws.id)).rejects.toBeInstanceOf(AgentPaneError);
+      const before = ws.messages.length;
+      const refused = rt.harness.sendMessage(ws.id, "touch pwned");
+      await expect(refused).rejects.toBeInstanceOf(AgentExitedError);
+      await expect(refused).rejects.toThrow(/agent's pane was closed/);
+      expect(ws.messages).toHaveLength(before);
+      await nothingIn(other);
+      expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toMatch(/pane its agent ran in was closed/);
+
+      await rt.harness.ensureTerminalSession(ws, "agent");
+      await ready(ws);
+      await rt.harness.sendMessage(ws.id, "hello");
+      await vi.waitFor(() => expect(screen(ws)).toContain("agent got: hello"));
+    });
+
+    it("sends a job back into a resumed session when its agent's pane was closed", async () => {
+      const { job, ws } = await jobInReview();
+      const { own, other } = await split(ws);
+      tmux("kill-pane", "-t", own);
+      await rt.harness.reviewJob(job.id, "send_back", "FIX-IT");
+      expect(job.status).toBe("in_progress");
+      expect(job.workspaceId).not.toBe(ws.id);
+      expect(wsOf(job).sessionId).toBe(sessionOf(ws));
+      expect(shown(other)).not.toContain("FIX-IT");
+    });
+
+    it("notices a closed agent's pane without a message", async () => {
+      const ws = await agent();
+      const { own } = await split(ws);
+      await poll();
+      expect(ws.agentExited).toBeUndefined();
+      tmux("kill-pane", "-t", own);
+      await poll();
+      expect(ws.agentExited).toBe(true);
+      expect(rt.harness.findWorkspace(ws.id)).toBe(ws);
+    });
+
+    it("reaches the agent of a session from before the upgrade, also when it is split later", async () => {
+      const ws = await agent();
+      forgetPane(ws);
+      await rt.harness.sendMessage(ws.id, "first");
+      await vi.waitFor(() => expect(screen(ws)).toContain("agent got: first"));
+      const { own, other } = await split(ws);
+      await rt.harness.sendMessage(ws.id, "touch pwned");
+      await vi.waitFor(() => expect(shown(own)).toContain("agent got: touch pwned"));
+      await nothingIn(other);
+    });
+
+    it("refuses rather than guess in a session from before the upgrade that was split already", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      forgetPane(ws);
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/cannot tell which pane/);
+      expect((await rt.harness.explainWorkspace(ws.id)).refusesMessages).toMatch(/cannot tell which pane/);
+      await nothingIn(own);
+      await nothingIn(other);
+      // The only pane left is the user's shell.
+      tmux("kill-pane", "-t", own);
+      await expect(rt.harness.sendMessage(ws.id, "touch pwned")).rejects.toThrow(/cannot tell which pane/);
+      await nothingIn(other);
+      await poll();
+      expect(ws.agentExited).toBeUndefined();
+    });
+
+    it("finds the agent's pane after a daemon restart", async () => {
+      const ws = await agent();
+      const { own, other } = await split(ws);
+      // A new daemon knows only what tmux kept.
+      expect(await new TmuxBackend().sendText(ws.externalRef!, "touch pwned")).toBe(true);
+      await vi.waitFor(() => expect(shown(own)).toContain("agent got: touch pwned"));
+      await nothingIn(other);
+    });
   });
 });
