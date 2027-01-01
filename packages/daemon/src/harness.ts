@@ -3100,7 +3100,7 @@ export class NakhodaHarness {
     return ws;
   }
 
-  /** False when its process refused the signal and runs on. */
+  /** False when its process runs on. */
   async interruptWorkspace(idOrName: string): Promise<boolean> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
@@ -3111,8 +3111,15 @@ export class NakhodaHarness {
       await this.tmux.interrupt(ws.externalRef);
     } else {
       chatStopped = this.chat.interrupt(ws.id);
-      // Not stopped by us: the turn ends with its own result, now or later.
-      if (!chatStopped && this.chat.isRunning(ws.id)) return !(await this.stopRefused(ws));
+      if (!chatStopped && this.chat.isRunning(ws.id)) {
+        const outcome = await this.chat.afterUndelivered(ws.id);
+        // The turn reported its own result.
+        if (outcome === "ended") return true;
+        chatStopped = outcome === "exited";
+        if (this.stopped || this.findWorkspace(ws.id) !== ws) return chatStopped;
+        if (outcome === "refused") this.stopRefused(ws);
+        if (!chatStopped) return false;
+      }
     }
     this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Interrupted" }, "interrupted by user");
     if (ws.backend === "tmux") await this.cutTmuxTurn(ws, INTERRUPTED);
@@ -3124,16 +3131,13 @@ export class NakhodaHarness {
     return true;
   }
 
-  /** A chat turn that got no signal: tells the user, once per turn, when it really runs on (a `sudo` command). */
-  private async stopRefused(ws: Workspace): Promise<boolean> {
-    if (!(await this.chat.outlastsSignal(ws.id))) return false;
-    if (this.stopped || this.findWorkspace(ws.id) !== ws) return true;
+  /** Tells the user, once per turn, that its process runs on (a `sudo` command). */
+  private stopRefused(ws: Workspace): void {
     const told = ws.activity === STOP_REFUSED;
     this.agentStatus.runtimeTransition(ws, { status: "working", activity: STOP_REFUSED }, "stop refused");
     this.emit({ type: "workspace_updated", workspace: ws });
     this.store.scheduleSave();
     if (!told) this.notify(`${workspaceLabel(ws)} could not be stopped`, "Its process refused the signal and still runs; the chat is busy until it ends.", "warning", ws.id);
-    return true;
   }
 
   /**
@@ -3345,9 +3349,9 @@ export class NakhodaHarness {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
     } else {
-      this.chat.interrupt(ws.id, true);
-      // Now, while the request is being settled; its process may end later.
-      if (settled) this.failJob(ws, INTERRUPTED);
+      const delivered = this.chat.interrupt(ws.id, true);
+      // Now, while the request is being settled, or when its process runs on; it may end much later.
+      if (settled || !delivered) this.failJob(ws, INTERRUPTED);
     }
     this.agentStatus.forget(ws.id);
     this.transcriptSnapshotAt.delete(ws.id);

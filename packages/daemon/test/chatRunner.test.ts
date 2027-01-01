@@ -217,7 +217,7 @@ describe("ChatRunner turns ended by a signal", () => {
     const allow = refuseSignals();
     try {
       expect(runner.interrupt("ws-0000dddd")).toBe(false);
-      expect(await runner.outlastsSignal("ws-0000dddd")).toBe(true);
+      expect(await runner.afterUndelivered("ws-0000dddd")).toBe("refused");
       await expect(start().ended).rejects.toBeInstanceOf(ChatBusyError);
       expect(patches.map((p) => p.status)).toEqual(["working"]);
       const logged = stderr.mock.calls.map(([line]) => String(line)).filter((line) => line.includes("signal_failed"));
@@ -237,13 +237,36 @@ describe("ChatRunner turns ended by a signal", () => {
     const allow = refuseSignals();
     try {
       expect(runner.interrupt("ws-0000dddd")).toBe(false);
-      const outlasts = runner.outlastsSignal("ws-0000dddd");
+      const outcome = runner.afterUndelivered("ws-0000dddd");
       await fs.writeFile(path.join(dir, "go"), "");
-      expect(await outlasts).toBe(false);
+      expect(await outcome).toBe("ended");
+      // Only the interrupt's own: the group id of a closed turn may belong to someone else.
+      expect(vi.mocked(process.kill)).toHaveBeenCalledTimes(1);
     } finally {
       allow();
     }
     expect(await ended).toBe("complete");
+  });
+
+  it("ends what an exited command left behind, and only then counts as interrupted", async () => {
+    const pidFile = path.join(dir, "pid");
+    const { ended } = await run(`sleep 30 & echo $! > ${pidFile}; echo started`);
+    const { child } = (runner as unknown as { active: Map<string, { child: ChildProcess }> }).active.get("ws-0000dddd")!;
+    await vi.waitFor(() => expect(child.exitCode).toBe(0));
+    const pid = Number(await fs.readFile(pidFile, "utf8"));
+    expect(runner.isRunning("ws-0000dddd")).toBe(true);
+    try {
+      expect(runner.interrupt("ws-0000dddd")).toBe(false);
+      expect(await runner.afterUndelivered("ws-0000dddd")).toBe("exited");
+      expect(await ended).toBe("interrupted");
+      await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/));
+    } finally {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Ended, as it should be.
+      }
+    }
   });
 
   it.each([
@@ -257,6 +280,7 @@ describe("ChatRunner turns ended by a signal", () => {
     const allow = refuseSignals();
     try {
       expect(stop()).toBe(false);
+      expect(await runner.afterUndelivered("ws-0000dddd")).toBe("interrupted");
     } finally {
       allow();
       await fs.writeFile(path.join(dir, "go"), "");

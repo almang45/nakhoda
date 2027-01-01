@@ -92,7 +92,7 @@ interface ActiveTurn {
   interrupted: boolean;
 }
 
-/** True when the signal was delivered. False alone is no refusal: the process may have exited (see `outlastsSignal`). */
+/** True when the signal was delivered. False alone is no refusal: the process may have exited (see `afterUndelivered`). */
 function signalTurn(child: ChildProcess, signal: NodeJS.Signals): boolean {
   if (child.exitCode !== null || child.signalCode !== null) return false;
   // Turns run in their own process group so a signal reaches the whole tree (shell pipelines,
@@ -189,14 +189,29 @@ export class ChatRunner {
   }
 
   /**
-   * After an `interrupt` that was not delivered: whether the same turn still runs. EPERM also means an exited process
-   * that is not reaped yet, whose end arrives within moments; only a turn that outlasts that time refused to stop.
+   * After an `interrupt` that was not delivered: what became of the turn. EPERM also means an exited process that is
+   * not reaped yet, whose end arrives within moments; only a turn that outlasts that time did not stop.
+   * - `ended`: it ended by itself.
+   * - `exited`: its process did, but one it started holds the output open. That one is told to end, as an interrupt.
+   * - `interrupted`: an earlier signal was delivered.
+   * - `refused`: its process runs on.
    */
-  async outlastsSignal(workspaceId: string): Promise<boolean> {
+  async afterUndelivered(workspaceId: string): Promise<"ended" | "exited" | "interrupted" | "refused"> {
     const turn = this.active.get(workspaceId);
     const until = Date.now() + REFUSAL_SETTLE_MS;
     while (turn && this.active.get(workspaceId) === turn && Date.now() < until) await delay(20, undefined, { ref: false });
-    return turn !== undefined && this.active.get(workspaceId) === turn;
+    // Once the turn has closed, its group id may belong to someone else.
+    if (!turn || this.active.get(workspaceId) !== turn) return "ended";
+    const { child } = turn;
+    if (child.pid === undefined || (child.exitCode === null && child.signalCode === null)) return turn.interrupted ? "interrupted" : "refused";
+    turn.interrupted = true;
+    try {
+      // Not SIGINT: background jobs of sh ignore it.
+      process.kill(-child.pid, "SIGTERM");
+    } catch (err) {
+      logEvent("warn", "chat", "signal_failed", { workspaceId, error: errorMessage(err) });
+    }
+    return "exited";
   }
 
   /** Terminate every running turn; used on daemon shutdown so agents are not orphaned. */

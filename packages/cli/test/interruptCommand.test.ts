@@ -25,7 +25,7 @@ it.each([
   process.argv = ["node", "nakhoda", "interrupt", "kid"];
   await import("../src/index.js");
   await vi.waitFor(() => expect(log.mock.calls.length + error.mock.calls.length).toBeGreaterThan(0));
-  expect(error.mock.calls).toEqual(refused ? [["kid refused the signal and is still running"]] : []);
+  expect(error.mock.calls).toEqual(refused ? [["kid could not be stopped and is still running"]] : []);
   expect(exit.mock.calls).toEqual(refused ? [[1]] : []);
   if (!refused) expect(log).toHaveBeenCalledWith("Interrupted kid");
 });

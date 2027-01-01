@@ -587,6 +587,12 @@ describe("server error mapping", () => {
       expect(again.status).toBe(404);
     });
 
+    it.each([true, false])("says whether an interrupt stopped the workspace (%s)", async (stopped) => {
+      vi.spyOn(server.harness, "interruptWorkspace").mockResolvedValue(stopped);
+      const res = await api("/api/workspaces/ws-1/interrupt", { method: "POST" });
+      expect(await res.json()).toEqual({ ok: true, stopped });
+    });
+
     it("answers a chat question with answers and sets a chat permission mode", async () => {
       const ws = await server.harness.createWorkspace({ engine: "claude", name: "chat", cwd: dir });
       // Stands in for a connected web UI: with none, a chat prompt is refused without a card.

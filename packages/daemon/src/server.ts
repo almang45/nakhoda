@@ -529,8 +529,7 @@ export async function startServer(options: {
           return;
         }
         if (action === "interrupt" && req.method === "POST") {
-          await harness.interruptWorkspace(id);
-          sendJson(res, 200, { ok: true });
+          sendJson(res, 200, { ok: true, stopped: await harness.interruptWorkspace(id) });
           return;
         }
         if (action === "open-path" && req.method === "POST") {

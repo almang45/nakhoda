@@ -830,11 +830,16 @@ describe("NakhodaHarness", () => {
       if (backend === "chat") expect(harness.chat.interrupt).toHaveBeenCalledWith(ws.id);
     });
 
-    it("keeps a chat working, with its job, when its process refuses to stop", async () => {
+    const runningJob = async () => {
       const job = await harness.addJob({ title: "Build", instructions: "Do it", crewId: "crew-concierge", cwd: dir });
       await vi.waitFor(() => expect(job.workspaceId).toBeDefined());
       const ws = harness.findWorkspace(job.workspaceId!)!;
       await vi.waitFor(() => expect(harness.chat.isRunning(ws.id)).toBe(true));
+      return { job, ws };
+    };
+
+    it("keeps a chat working, with its job, when its process refuses to stop", async () => {
+      const { job, ws } = await runningJob();
       const { cb } = lastTurn();
       vi.mocked(harness.chat.interrupt).mockReturnValue(false);
       events.length = 0;
@@ -850,15 +855,44 @@ describe("NakhodaHarness", () => {
       expect(job).toMatchObject({ status: "review", resultSummary: "built" });
     });
 
+    it("counts a command that exited and left a process behind as interrupted", async () => {
+      const { job, ws } = await runningJob();
+      vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
+      vi.mocked(harness.chat.afterUndelivered).mockResolvedValueOnce("exited");
+      expect(await harness.interruptWorkspace(ws.id)).toBe(true);
+      expect(ws).toMatchObject({ status: "idle", activity: "Interrupted" });
+      expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
+    });
+
+    it("keeps an interrupted chat interrupted when a second Stop is refused", async () => {
+      const { ws } = await runningJob();
+      expect(await harness.interruptWorkspace(ws.id)).toBe(true);
+      vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
+      vi.mocked(harness.chat.afterUndelivered).mockResolvedValueOnce("interrupted");
+      events.length = 0;
+      expect(await harness.interruptWorkspace(ws.id)).toBe(false);
+      expect(ws).toMatchObject({ status: "idle", activity: "Interrupted" });
+      expect(eventsOf("toast")).toEqual([]);
+    });
+
+    it("fails the job of a closed workspace whose process refused to stop", async () => {
+      const { job, ws } = await runningJob();
+      vi.mocked(harness.chat.interrupt).mockReturnValue(false);
+      await harness.interruptWorkspace(ws.id);
+      expect(job.status).toBe("in_progress");
+      await harness.removeWorkspace(ws.id);
+      expect(job).toMatchObject({ status: "failed", resultSummary: "Interrupted before completion." });
+    });
+
     it("leaves the result alone of a turn that ended by itself just before Stop", async () => {
       const ws = await harness.createWorkspace({ engine: "claude", backend: "chat" });
       await harness.sendMessage(ws.id, "go");
       const { cb } = lastTurn();
       vi.mocked(harness.chat.interrupt).mockReturnValueOnce(false);
-      vi.mocked(harness.chat.outlastsSignal).mockImplementationOnce(async () => {
+      vi.mocked(harness.chat.afterUndelivered).mockImplementationOnce(async () => {
         cb.onUpdateWorkspace({ status: "done", activity: "Ready" });
         cb.onComplete("ok");
-        return false;
+        return "ended";
       });
       events.length = 0;
       expect(await harness.interruptWorkspace(ws.id)).toBe(true);

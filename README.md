@@ -651,8 +651,9 @@ it, the child runs on, its row shows `remote: off` and the daemon logs `remote_c
 
 `Enter` sends; `Shift+Enter` and `Option/Alt+Enter` add a new line.
 
-**Stop** cannot end a command that runs as another user, such as `sudo`. The chat then shows "Stop refused, still
-running" and stays busy until the command ends; `nakhoda interrupt` exits with 1.
+**Stop** may not reach a command that runs as another user, such as `sudo`. When the chat's process refuses the signal, the
+chat shows "Stop refused, still running" and stays busy until the command ends; `nakhoda interrupt` exits with 1. When only
+a part of it refuses, as in `sudo x; echo done`, the chat shows "Interrupted", but stays busy just as long.
 
 `chatSuggestions` (default off, Settings page or `PATCH /api/settings {"chatSuggestions":true}`) shows Claude's guess at
 your next prompt in the empty message box after a turn. `Tab`, `Right arrow` or the **Use** button puts it in the box; it
