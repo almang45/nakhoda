@@ -82,6 +82,9 @@ const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
 /** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */
 const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"]);
 
+/** Shared with the quiet status lines, which ask nothing of the user: they get no colour and nothing to press. */
+const NOTE_BOX = "rounded-lg border px-3 py-2 text-xs";
+
 /** Open until the reader closes them: they need the user. */
 const URGENT_NOTES: ReadonlySet<ChildNoteKind> = new Set(["blocked", "failed", "error"]);
 
@@ -111,7 +114,7 @@ function NoteCard({ id, note, text }: Readonly<{ id: string; note: ChildNote; te
   return (
     <section
       aria-label={`${label}: ${note.from}`}
-      className={`w-full min-w-0 rounded-lg border px-3 py-2 text-xs text-slate-300 @lg:w-auto @lg:max-w-[85%] @lg:flex-1 ${urgent ? "border-rose-500/40 bg-rose-500/5" : "border-slate-700/80 bg-slate-900/60"}`}
+      className={`w-full min-w-0 ${NOTE_BOX} text-slate-300 @lg:w-auto @lg:max-w-[85%] @lg:flex-1 ${urgent ? "border-rose-500/40 bg-rose-500/5" : "border-slate-700/80 bg-slate-900/60"}`}
     >
       {text.trim() ? (
         <details data-note open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="group">
@@ -371,7 +374,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     if (m.quiet) {
       return (
         <div className="flex items-center gap-2 text-[11px] text-slate-500">
-          <span className="min-w-0 truncate" title={m.content}>{m.content}</span>
+          <span className={`min-w-0 truncate ${orchestrator ? NOTE_BOX + " border-slate-800/60" : ""}`} title={m.content}>{m.content}</span>
           <MessageTime at={m.timestamp} />
         </div>
       );

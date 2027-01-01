@@ -148,6 +148,9 @@ describe("notes from children", () => {
     const quiet = { role: "system" as const, content: line, quiet: "untold" as const, notes: [{ kind: "exited" as const, from: "kid", start: 28, end: line.length }] };
     const { container } = render(<ChatPane workspace={chat([tool, quiet], { status: "working" })} orchestrator={orchestrator} />);
     expect(screen.getByText(line).className).toContain("truncate");
+    // In the box of the note lines there, but with nothing to open or press.
+    expect(screen.getByText(line).className.includes("border")).toBe(orchestrator);
+    expect(screen.getByText(line).closest("details, button, a")).toBeNull();
     expect(container.querySelector(".bg-rose-500\\/10")).toBeNull();
     expect(screen.queryByLabelText("Exited: kid")).toBeNull();
     // It is not part of the turn, whose last call still runs.
@@ -262,6 +265,14 @@ describe("notes from children", () => {
     document.getSelection()!.selectAllChildren(document.body);
     expect(() => fireEvent.copy(document.body)).not.toThrow();
     document.getSelection()!.removeAllRanges();
+  });
+
+  it("shows in full what the user typed, also when it looks like a note", () => {
+    const typed = "[from kid] status: blocked · which branch?\n[from gone] Job ready for review: Ship (job-1)";
+    const { container } = render(<ChatPane workspace={chat([{ role: "user", content: typed }])} orchestrator workspaces={[kid]} onOpenJob={vi.fn()} />);
+    expect(container.querySelector("details, [data-note]")).toBeNull();
+    expect(container.textContent).toContain(typed);
+    expect(screen.queryByRole("button", { name: /Show the job/ })).toBeNull();
   });
 
   it("leaves text without the daemon's mark, and every other chat, as it was", () => {
