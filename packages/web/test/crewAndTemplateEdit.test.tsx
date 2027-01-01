@@ -125,6 +125,38 @@ describe("crew edit", () => {
     );
   });
 
+  it("adds, changes and removes a story", async () => {
+    const save = async (from: string | undefined, to: string) => {
+      render(<CrewRoster crew={[{ ...member, story: from }]} accounts={["work"]} defaultAccount={null} />);
+      fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));
+      const box = screen.getByLabelText<HTMLTextAreaElement>(/Background story/);
+      expect(box.value).toBe(from ?? "");
+      expect(box.maxLength).toBe(1000);
+      fireEvent.change(box, { target: { value: to } });
+      fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+      await waitFor(() => expect(api.updateCrew).toHaveBeenLastCalledWith("crew-1", expect.objectContaining({ story: to })));
+      cleanup();
+    };
+    await save(undefined, "Example story text.");
+    await save("Example story text.", "Example story text, changed.");
+    await save("Example story text, changed.", "");
+  });
+
+  it("shows a story as plain text, in full on demand, and nothing without one", () => {
+    const story = "Example <b>story</b> **text**.";
+    const { rerender } = render(<CrewRoster crew={[{ ...member, story }]} accounts={["work"]} defaultAccount={null} />);
+    const text = screen.getByText(story);
+    expect(text.children).toHaveLength(0);
+    expect(text.className).toContain("line-clamp-2");
+    fireEvent.click(screen.getByRole("button", { name: "Show full story: Lopa" }));
+    expect(text.className).not.toContain("line-clamp-2");
+    fireEvent.click(screen.getByRole("button", { name: "Show less: Lopa" }));
+    expect(text.className).toContain("line-clamp-2");
+    rerender(<CrewRoster crew={[member]} accounts={["work"]} defaultAccount={null} />);
+    expect(screen.queryByText(story)).toBeNull();
+    expect(screen.queryByRole("button", { name: /full story/ })).toBeNull();
+  });
+
   it("removes only on the second click", async () => {
     renderBoard();
     fireEvent.click(screen.getByRole("button", { name: "Edit Lopa" }));

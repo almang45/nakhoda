@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useEscape } from "../escape";
-import { ORCHESTRATOR_SLUG, type AgentEngine, type CrewMember, type NakhodaSettings, type RoleTemplate, type ScheduledPrompt, type Space } from "@nakhoda/shared";
+import { MAX_STORY_CHARS, ORCHESTRATOR_SLUG, type AgentEngine, type CrewMember, type NakhodaSettings, type RoleTemplate, type ScheduledPrompt, type Space } from "@nakhoda/shared";
 import { Bot, FileText, Pencil, Plus, X } from "lucide-react";
 import { api } from "../api";
 import { useInFlight } from "../inFlight";
@@ -35,6 +35,25 @@ const crewEngineList = (m: CrewMember): AgentEngine[] => (m.engines?.length ? m.
 function nextUnusedEngine(used: AgentEngine[], accounts: string[]): AgentEngine | null {
   const all: AgentEngine[] = [...accounts.map((a): AgentEngine => `claude:${a}`), "agy"];
   return all.find((e) => !used.includes(e)) ?? null;
+}
+
+/** Rendered as text only. The button is there for a short story too: the text is not measured. */
+function CrewStory({ name, story }: Readonly<{ name: string; story: string }>) {
+  const [open, setOpen] = useState(false);
+  const label = open ? "Show less" : "Show full story";
+  return (
+    <div className="mt-2 text-[11px] text-slate-400">
+      <p className={`whitespace-pre-line break-words italic ${open ? "" : "line-clamp-2"}`}>{story}</p>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-label={`${label}: ${name}`}
+        className="text-[10px] text-indigo-300 hover:text-indigo-200"
+      >
+        {label}
+      </button>
+    </div>
+  );
 }
 
 export function CrewRoster({
@@ -82,6 +101,7 @@ export function CrewRoster({
   const [confirmRemove, setConfirmRemove] = useState(false);
   // A picked file, or null to remove the current picture; undefined leaves it as it is.
   const [picture, setPicture] = useState<File | null | undefined>();
+  const [editStory, setEditStory] = useState("");
   // Launch settings, edited as text: KEY=value per line, tool rules one per line.
   const [editEnv, setEditEnv] = useState("");
   const [editAllowed, setEditAllowed] = useState("");
@@ -155,6 +175,7 @@ export function CrewRoster({
     setEditEngines(crewEngineList(m));
     setHireCwd(m.defaultCwd);
     setHireTemplate(m.templateSlug ?? "");
+    setEditStory(m.story ?? "");
     setEditEnv(formatEnv(m.env));
     setEditAllowed((m.allowedTools ?? []).join("\n"));
     setEditDisallowed((m.disallowedTools ?? []).join("\n"));
@@ -195,6 +216,7 @@ export function CrewRoster({
           ...(formatEnv(env) === formatEnv(editing.env) ? {} : { env }),
           ...(allowedTools.join() === (editing.allowedTools ?? []).join() ? {} : { allowedTools }),
           ...(disallowedTools.join() === (editing.disallowedTools ?? []).join() ? {} : { disallowedTools }),
+          ...(editStory.trim() === (editing.story ?? "") ? {} : { story: editStory.trim() }),
           name: hireName.trim(),
           // An emptied role keeps the current one; the daemon refuses an empty role.
           ...(hireRole.trim() ? { role: hireRole.trim() } : {}),
@@ -349,6 +371,7 @@ export function CrewRoster({
                 </div>
               </div>
               <p className="mt-2 text-[11px] text-slate-400 line-clamp-2" title={m.role}>{m.role}</p>
+              {m.story && <CrewStory name={m.name} story={m.story} />}
               {m.skills && m.skills.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-1">
                   {m.skills.map((skill) => (
@@ -442,6 +465,18 @@ export function CrewRoster({
               rows={3}
               className="w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
             />
+            {editing && (
+              <label className="block text-slate-400">
+                Background story (for people only, never sent to agents; up to {MAX_STORY_CHARS} characters)
+                <textarea
+                  value={editStory}
+                  onChange={(e) => setEditStory(e.target.value)}
+                  maxLength={MAX_STORY_CHARS}
+                  rows={3}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-black/40 px-3 py-2 text-slate-100"
+                />
+              </label>
+            )}
             <EngineSelect
               defaultAccount={defaultAccount}
               value={formEngine}
