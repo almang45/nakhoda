@@ -1,6 +1,6 @@
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_CHAT_IMAGE_SIDE, type ChatMessage, type Workspace } from "@nakhoda/shared";
+import { MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_SIDE, type ChatMessage, type Workspace } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   api: {
@@ -16,6 +16,15 @@ globalThis.ResizeObserver = class {
   disconnect = vi.fn();
 } as unknown as typeof ResizeObserver;
 
+let show: Array<(near: boolean) => void> = [];
+globalThis.IntersectionObserver = class {
+  observe = vi.fn();
+  disconnect = vi.fn();
+  constructor(seen: (entries: Array<{ isIntersecting: boolean }>) => void) {
+    show.push((isIntersecting) => seen([{ isIntersecting }]));
+  }
+} as unknown as typeof IntersectionObserver;
+
 const { api } = await import("../src/api");
 const { ChatPane } = await import("../src/components/ChatPane");
 const { attachImage } = await import("../src/chatImages");
@@ -28,6 +37,7 @@ beforeEach(() => vi.stubGlobal("createImageBitmap", decode));
 afterEach(() => {
   cleanup();
   forgetKept();
+  show = [];
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -135,6 +145,70 @@ describe("images in the message box", () => {
     expect(box().value).toBe("look");
   });
 
+  it("waits for an image that is still being read after the chat was left, and counts it", async () => {
+    let read = (): void => undefined;
+    decode.mockImplementationOnce(() => new Promise((resolve) => (read = () => resolve({ width: 8, height: 6, close }))));
+    const first = render(<ChatPane workspace={chat()} />);
+    await paste([png("slow.png")]);
+    first.unmount();
+    render(<ChatPane workspace={chat()} />);
+    fireEvent.change(box(), { target: { value: "look" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(sendButton().disabled).toBe(true);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+    await pick(["1", "2", "3", "4"].map((n) => png(n)));
+    expect(thumbnails()).toHaveLength(3);
+    read();
+    await settle();
+    expect(thumbnails()).toHaveLength(4);
+    fireEvent.click(sendButton());
+    await settle();
+    expect(api.sendMessage).toHaveBeenCalledWith("ws-1", "look", ["id-of-1", "id-of-2", "id-of-3", "id-of-slow.png"]);
+  });
+
+  it("joins a refused message with what was added meanwhile, and uploads nothing twice", async () => {
+    let refuse = (): void => undefined;
+    vi.mocked(api.sendMessage).mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = () => reject(new Error("busy")))));
+    render(<ChatPane workspace={chat()} />);
+    await pick(["1", "2", "3"].map((n) => png(n)));
+    fireEvent.change(box(), { target: { value: "first" } });
+    fireEvent.click(sendButton());
+    await settle();
+    fireEvent.change(box(), { target: { value: "second" } });
+    await pick(["4", "5"].map((n) => png(n)));
+    refuse();
+    await settle();
+    expect(box().value).toBe("first\nsecond");
+    expect(thumbnails()).toEqual(["1", "2", "3", "4", "5"].map((n) => `Image ${n}: ${n}`));
+    expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual(["busy", "A message takes at most 4 images: remove 1 to send it."]);
+    expect(sendButton().disabled).toBe(true);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Remove image 5: 5" }));
+    fireEvent.click(sendButton());
+    await settle();
+    expect(api.sendMessage).toHaveBeenLastCalledWith("ws-1", "first\nsecond", ["id-of-1", "id-of-2", "id-of-3", "id-of-4"]);
+    expect(api.uploadChatImage).toHaveBeenCalledTimes(4);
+  });
+
+  it("takes the text and the image of a paste that has both", async () => {
+    render(<ChatPane workspace={chat()} />);
+    fireEvent.change(box(), { target: { value: "see: " } });
+    box().setSelectionRange(5, 5);
+    expect(await paste([png()], { "text/plain": "the caption" })).toBe(true);
+    expect(box().value).toBe("see: the caption");
+    expect(thumbnails()).toEqual(["Image 1: shot.png"]);
+    // A file manager gives the names of copied files as text.
+    await paste([png("a.png")], { "text/plain": "a.png" });
+    expect(box().value).toBe("see: the caption");
+  });
+
+  it("leaves a paste with text to the browser where the engine takes no images", async () => {
+    render(<ChatPane workspace={chat()} noImages="No images here" />);
+    expect(await paste([png()], { "text/plain": "the caption" })).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("is off where the engine takes no images, and says why", async () => {
     render(<ChatPane workspace={chat()} noImages="Antigravity chats take no images" />);
     const button = screen.getByRole("button", { name: "Add images. Antigravity chats take no images" });
@@ -159,11 +233,27 @@ it("makes an image over the limit smaller", async () => {
   expect(close).toHaveBeenCalled();
 });
 
+it("tries a smaller scale for an image that is still too large, and then gives up", async () => {
+  for (let i = 0; i < 2; i++) decode.mockResolvedValueOnce({ width: 6000, height: 1000, close });
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage, fillRect: vi.fn() } as unknown as null);
+  const large = { size: MAX_CHAT_IMAGE_BYTES + 1 } as Blob;
+  const small = new Blob(["small"]);
+  const encoded = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(encoded.mock.calls.length % 3 === 0 ? small : large));
+  expect((await attachImage(png())).image).toBe(small);
+  expect(drawImage.mock.calls.map((c) => c[3] as number)).toEqual([3000, 3000, 1500]);
+  encoded.mockImplementation((done) => done(large));
+  await expect(attachImage(png())).rejects.toThrow("shot.png is over 3.5 MB");
+});
+
 describe("images of sent messages", () => {
   const sent = { role: "user", content: "look", timestamp: 1, images: ["img-1", "img-2"] } as unknown as ChatMessage;
 
   it("show in the chat, read by their id", async () => {
     render(<ChatPane workspace={chat([sent])} />);
+    act(() => show.forEach((seen) => seen(false)));
+    expect(api.getChatImage).not.toHaveBeenCalled();
+    act(() => show.forEach((seen) => seen(true)));
     await settle();
     expect(api.getChatImage).toHaveBeenCalledWith("img-1");
     expect(screen.getByRole("img", { name: "Image 2 of 2 sent with this message" }).getAttribute("src")).toBe("data:image/png;base64,c2VudA==");
@@ -173,6 +263,7 @@ describe("images of sent messages", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.mocked(api.getChatImage).mockRejectedValueOnce(new Error("404"));
     render(<ChatPane workspace={chat([sent])} />);
+    act(() => show.forEach((seen) => seen(true)));
     await settle();
     expect(screen.getByRole("img", { name: "Image 1 of 2 sent with this message, could not be loaded" })).toBeTruthy();
   });

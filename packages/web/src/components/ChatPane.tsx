@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { attachImage, pastedImages, type Attachment } from "../chatImages";
+import { attachImage, pastedImages, pastedText, uploadImage, type Attachment } from "../chatImages";
 import { useEscape } from "../escape";
 import { useKept } from "../kept";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -152,10 +152,11 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
   // Kept: the requests page, or another workspace, may take the place of this pane before it is sent.
   const [input, setInput] = useKept(`draft:${workspace.id}`, "");
   const [images, setImages] = useKept(`images:${workspace.id}`, NO_ATTACHMENTS);
-  const [preparing, setPreparing] = useState(0);
+  /** How many images are still being read. */
+  const [preparing, setPreparing] = useKept(`preparing:${workspace.id}`, 0);
   const filePicker = useRef<HTMLInputElement | null>(null);
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendError, setSendError] = useKept<string | null>(`send-error:${workspace.id}`, null);
   const [side, setSide] = useState<SideView | null>(null);
   // The daemon runs one turn per workspace and answers 409 to a second send.
   // A turn waiting on an approval is still running, so it counts as busy too.
@@ -195,12 +196,12 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     toEnd();
     try {
       if (attached.length === 0) await api.sendMessage(workspace.id, text);
-      else await api.sendMessage(workspace.id, text, await Promise.all(attached.map((a) => api.uploadChatImage(a.image))));
+      else await api.sendMessage(workspace.id, text, await Promise.all(attached.map(uploadImage)));
     } catch (err) {
-      // Give the text back so a refused send (e.g. turn still running) is not lost.
+      // Give the message back so a refused send (e.g. turn still running) is not lost, before what was added meanwhile.
       if (typed) {
-        setInput(text);
-        setImages((now) => [...attached, ...now].slice(0, MAX_CHAT_IMAGES));
+        setInput((now) => [text, now].filter((part) => part.trim()).join("\n"));
+        setImages((now) => [...attached, ...now]);
       }
       setSendError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -231,9 +232,10 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     box.current?.focus();
   };
 
+  const tooMany = images.length - MAX_CHAT_IMAGES;
   const handleSend = () => {
     // An image that is still being read would be left behind.
-    if (!mustWait && preparing === 0) void send(input.trim(), true);
+    if (!mustWait && preparing === 0 && tooMany <= 0) void send(input.trim(), true);
   };
   const commands = useCommandList(orchestrator, input, setInput);
   const approvals = workspace.pendingApprovals ?? [];
@@ -337,7 +339,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
           {m.images && (
             <div className={`flex flex-wrap gap-2 ${m.content ? "mb-2" : ""}`}>
               {m.images.map((id, i) => (
-                <ChatImage key={id} id={id} label={`Image ${i + 1} of ${m.images?.length} sent with this message`} />
+                <ChatImage key={id} id={id} scroller={transcriptRef} label={`Image ${i + 1} of ${m.images?.length} sent with this message`} />
               ))}
             </div>
           )}
@@ -497,6 +499,11 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
               ))}
             </ul>
           )}
+          {tooMany > 0 && (
+            <p role="alert" className="mb-2 text-[11px] text-rose-200">
+              A message takes at most {MAX_CHAT_IMAGES} images: remove {tooMany} to send it.
+            </p>
+          )}
           <div className="relative flex items-end gap-2">
             {commands.list}
             <input
@@ -543,8 +550,10 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
               }}
               onPaste={(e) => {
                 const files = pastedImages(e.clipboardData);
-                if (files.length === 0) return;
+                const text = pastedText(e.clipboardData);
+                if (files.length === 0 || (noImages && text)) return;
                 e.preventDefault();
+                if (text) insertText(e.currentTarget, text);
                 void addImages(files);
               }}
               onKeyDown={(e) => {
@@ -585,7 +594,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
             )}
             <button
               onClick={handleSend}
-              disabled={sending || mustWait || preparing > 0 || (!input.trim() && images.length === 0)}
+              disabled={sending || mustWait || preparing > 0 || tooMany > 0 || (!input.trim() && images.length === 0)}
               title={mustWait ? "Wait for the current turn to finish or press Stop" : undefined}
               className="flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
             >
