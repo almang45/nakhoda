@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { Duplex } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
+import { MAX_CHAT_IMAGE_BYTES, TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { SettleChangedError } from "./requestSettle.js";
 import { type DiscardRound, JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
@@ -44,6 +44,7 @@ import { parseUsageRange } from "./usage.js";
 import { PathNotFoundError, openPath, resolveOpenTargets } from "./openPath.js";
 import { KeymapInvalidError } from "./keymap.js";
 import { isPathString } from "./safeFs.js";
+import { CHAT_IMAGE_ID, CHAT_IMAGE_TOO_LARGE, ImageGoneError, UnsentImagesError } from "./chatImages.js";
 import { MAX_AVATAR_BYTES, avatarVersion } from "./crewAvatar.js";
 import { crewForSocket, parseCrewEngines, parseCrewEnv, parseCrewPatch, parseCrewTools } from "./crewEdit.js";
 import {
@@ -104,9 +105,9 @@ class HttpError extends Error {
   }
 }
 
-async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
+async function readRawBody(req: http.IncomingMessage, maxBytes: number, tooLarge = "Request body too large"): Promise<Buffer> {
   const declared = Number(req.headers["content-length"] ?? 0);
-  if (declared > maxBytes) throw new HttpError(413, "Request body too large");
+  if (declared > maxBytes) throw new HttpError(413, tooLarge);
 
   const chunks: Buffer[] = [];
   let size = 0;
@@ -115,7 +116,7 @@ async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise
     size += buf.length;
     if (size > maxBytes) {
       req.destroy();
-      throw new HttpError(413, "Request body too large");
+      throw new HttpError(413, tooLarge);
     }
     chunks.push(buf);
   }
@@ -174,6 +175,12 @@ function parseDiffPath(value: unknown): string {
     throw new ValidationError("path must be a non-empty repository-relative path");
   }
   return value;
+}
+
+function parseImageIds(value: unknown): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (Array.isArray(value) && value.every((id): id is string => typeof id === "string" && CHAT_IMAGE_ID.test(id))) return value;
+  throw new ValidationError("images must be a list of ids from POST /api/chat-images");
 }
 
 function parseOptionalBool(value: unknown, field: string): boolean {
@@ -505,6 +512,7 @@ export async function startServer(options: {
               typeof body.fromWorkspace === "string" ? body.fromWorkspace : undefined,
             wait: Boolean(body.wait),
             attended: typeof body.fromWorkspace !== "string",
+            images: parseImageIds(body.images),
           });
           sendJson(res, 200, result);
           return;
@@ -624,6 +632,20 @@ export async function startServer(options: {
           replace: parseOptionalBool(body.replace, "replace"),
         });
         sendJson(res, 201, ws);
+        return;
+      }
+
+      if (pathname === "/api/chat-images" && req.method === "POST") {
+        const upload = await readRawBody(req, MAX_CHAT_IMAGE_BYTES, CHAT_IMAGE_TOO_LARGE);
+        sendJson(res, 201, { id: await harness.chatImages.save(upload) });
+        return;
+      }
+      const chatImageMatch = /^\/api\/chat-images\/([^/]+)$/.exec(pathname);
+      if (chatImageMatch && req.method === "GET") {
+        const image = await harness.chatImages.read(decodeURIComponent(chatImageMatch[1]));
+        if (!image) throw new HttpError(404, "Image not found");
+        res.writeHead(200, { "Content-Type": image.mediaType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        res.end(image.bytes);
         return;
       }
 
@@ -1014,8 +1036,16 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.impact, code: "orchestrator_replace" });
         return;
       }
+      if (err instanceof ImageGoneError) {
+        sendJson(res, 400, { error: err.message, code: "image_gone" });
+        return;
+      }
       if (err instanceof HttpError || err instanceof ValidationError) {
         sendJson(res, err instanceof HttpError ? err.status : 400, { error: err.message });
+        return;
+      }
+      if (err instanceof UnsentImagesError) {
+        sendJson(res, 507, { error: err.message });
         return;
       }
       if (err instanceof CheckpointError) {

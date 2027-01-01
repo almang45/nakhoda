@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import type { ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
+import type { AgentEngine, ChatMessage, ChatPermissionMode, TokenCounts, Workspace } from "@nakhoda/shared";
+import type { ChatImage } from "../chatImages.js";
 import { adapterFor } from "../engines/index.js";
 import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSettingsArgs, claudeToolArgs, isClaudeEngine } from "./engines.js";
 
@@ -12,6 +13,24 @@ import { type CrewLaunch, buildAgentEnv, claudeMcpArgs, claudeNameArgs, claudeSe
  */
 export function chatPromptsViaStdio(): boolean {
   return process.env.NAKHODA_CHAT_RUNTIME !== "legacy";
+}
+
+/** Why a chat on this engine takes no images; undefined when it does. */
+export function chatImagesRefusal(engine: AgentEngine): string | undefined {
+  if (!adapterFor(engine).chatImages) return `Images are not supported on ${engine}`;
+  // The prompt is a command-line argument there, which holds text only.
+  if (!chatPromptsViaStdio()) return "Images are not supported by the legacy chat runtime (NAKHODA_CHAT_RUNTIME=legacy)";
+  return undefined;
+}
+
+/** The `content` of the user message: a plain string without images, else blocks with the images first. */
+function userContent(prompt: string, images: ChatImage[] = []): unknown {
+  if (images.length === 0) return prompt;
+  return [
+    ...images.map(({ mediaType, bytes }) => ({ type: "image", source: { type: "base64", media_type: mediaType, data: bytes.toString("base64") } })),
+    // The API refuses an empty text block.
+    ...(prompt.trim() ? [{ type: "text", text: prompt }] : []),
+  ];
 }
 
 /** Abort reason when Claude itself withdraws a prompt (control_cancel_request) while the turn goes on. */
@@ -211,6 +230,8 @@ export class ChatRunner {
       onPermissionRequest?: PermissionRequestHandler;
       /** Ask for a suggested next prompt (engines with `promptSuggestions`); not in legacy mode. */
       suggest?: boolean;
+      /** Sent with the prompt; only where chatImagesRefusal has no objection. */
+      images?: ChatImage[];
     },
     cb: ChatTurnCallbacks
   ): void {
@@ -269,7 +290,7 @@ export class ChatRunner {
     if (permissionHandler) {
       // Not --prompt-suggestions: an older CLI refuses to start with it, but ignores this field.
       if (suggest) writeLine({ type: "control_request", request_id: "init", request: { subtype: "initialize", promptSuggestions: true } });
-      writeLine({ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null });
+      writeLine({ type: "user", message: { role: "user", content: userContent(prompt, opts.images) }, parent_tool_use_id: null });
     }
     const answerPrompt = (requestId: string, request: Record<string, unknown>): void => {
       // After the turn nobody waits for a prompt, and stdin is closed, so not even a denial could be sent.
