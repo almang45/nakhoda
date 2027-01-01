@@ -336,9 +336,9 @@ export const api = {
   getRequest: (id: string) => req<RequestDetail>(`/api/requests/${encodeURIComponent(id)}`),
   getSettlePlan: (id: string, decision: SettleDecision) =>
     req<SettlePlan>(`/api/requests/${encodeURIComponent(id)}/settle?decision=${decision}`),
-  /** Carries out the plan the user saw; rejects with code "settle_changed" when it would do something else by now. */
-  settleRequest: (id: string, { decision, running, approving }: SettlePlan) =>
-    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision, stop: running.map((r) => r.id), approve: approving.map((j) => j.id) }) }),
+  /** Carries out the plan the user saw, with the rounds left in `waiting` dropped; rejects with code "settle_changed" when it would do something else by now. */
+  settleRequest: (id: string, { decision, running, approving, waiting }: SettlePlan) =>
+    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision, stop: running.map((r) => r.id), approve: approving.map((j) => j.id), discard: waiting.map(({ id: jobId, round }) => ({ id: jobId, round })) }) }),
   sendBackRequest: (id: string, message: string) =>
     req<{ queued: boolean }>(`/api/requests/${encodeURIComponent(id)}/send-back`, { method: "POST", body: JSON.stringify({ message }) }),
 
@@ -362,15 +362,17 @@ export const api = {
       body: JSON.stringify({ fresh }),
     }),
 
-  reviewJob: (id: string, decision: "approve" | "send_back", feedback?: string) =>
+  /** `discardRound`: the text of the waiting round that the user agreed to drop. */
+  reviewJob: (id: string, decision: "approve" | "send_back", feedback?: string, discardRound?: string) =>
     req<CrewJob>(`/api/jobs/${encodeURIComponent(id)}/review`, {
       method: "POST",
-      body: JSON.stringify({ decision, feedback }),
+      body: JSON.stringify({ decision, feedback, discardRound }),
     }),
 
-  archiveJob: (id: string) =>
+  archiveJob: (id: string, discardRound?: string) =>
     req<ArchivedJob>(`/api/jobs/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      body: JSON.stringify({ discardRound }),
     }),
 
   addSchedule: (payload: {

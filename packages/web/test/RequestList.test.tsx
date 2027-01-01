@@ -44,7 +44,7 @@ const job = (id: string, over: Partial<CrewJob> = {}): CrewJob => ({
   usage,
   ...over,
 });
-const plan = (over: Partial<SettlePlan> = {}): SettlePlan => ({ decision: "approve", approving: [], unfinished: [], running: [], closing: [], worktrees: [], ...over });
+const plan = (over: Partial<SettlePlan> = {}): SettlePlan => ({ decision: "approve", approving: [], unfinished: [], waiting: [], running: [], closing: [], worktrees: [], ...over });
 
 const onOpen = vi.fn();
 const list = (cards: RequestCard[], over: Partial<RequestsView> = {}, worktrees?: OpsSnapshot["worktrees"]) => (
@@ -56,10 +56,11 @@ const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("b
 /** Jobs that came from the fetch may be on screen before their effects ran; only then does a click show at once. */
 const settled = () => act(async () => undefined);
 /** Renders one card, opened, with these jobs. */
+let view: ReturnType<typeof render>;
 const openWith = async (jobs: CrewJob[], over: Partial<RequestCard> = {}, detail: Partial<RequestDetail> = {}) => {
   const shown = card("a", over);
   vi.mocked(api.getRequest).mockResolvedValue({ ...shown, ...detail, jobs });
-  render(list([shown]));
+  view = render(list([shown]));
   fireEvent.click(button("Request a"));
   await waitFor(() => expect(screen.queryByText("Loading jobs…")).toBeNull());
   await settled();
@@ -205,22 +206,101 @@ describe("jobs of an open card", () => {
     await act(async () => undefined);
   });
 
-  it("starts a job that waits, says why it waits, and offers no approval over a waiting round", async () => {
+  it("starts a job that waits, says why it waits, and approves over a waiting round only after it was shown", async () => {
     const pendingRound = { feedback: "Look again" } as CrewJob["pendingRound"];
     await openWith([job("a", { status: "todo", waitingReason: "usage limit" }), job("b", { pendingRound })]);
     expect(screen.getByText(/usage limit/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Approve Job b" })).toBeNull();
     expect(button("Start Job b")).toBeTruthy();
+    fireEvent.click(button("Approve Job b"));
+    expect(api.reviewJob).not.toHaveBeenCalled();
+    const asked = within(screen.getByRole("group", { name: "Drop the waiting round of Job b" }));
+    expect(asked.getByText("Look again")).toBeTruthy();
+    fireEvent.click(asked.getByRole("button", { name: "Keep it" }));
+    expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull();
+    fireEvent.click(button("Approve Job b"));
+    fireEvent.click(button("Drop it and approve"));
+    expect(api.reviewJob).toHaveBeenCalledWith("b", "approve", undefined, "Look again");
+    await waitFor(() => expect(button("Start Job a").disabled).toBe(false));
     fireEvent.click(button("Start Job a"));
     expect(api.startJob).toHaveBeenLastCalledWith("a");
     await act(async () => undefined);
+  });
+
+  it("offers to approve a job that failed only because its follow-up could not start", async () => {
+    const pendingRound = { kind: "fix" as const, feedback: "Look again" };
+    const round = { round: 1, kind: "implement" as const, startedAt: 1, endedAt: 2 };
+    await openWith([job("a", { status: "failed", pendingRound, rounds: [round] }), job("b", { status: "failed", pendingRound, rounds: [{ ...round, failed: true }] })]);
+    expect(screen.queryByRole("button", { name: "Archive Job a" })).toBeNull();
+    expect(button("Retry Job a")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve Job b" })).toBeNull();
+    expect(button("Archive Job b")).toBeTruthy();
+    fireEvent.click(button("Approve Job a"));
+    fireEvent.click(button("Drop it and approve"));
+    expect(api.reviewJob).toHaveBeenCalledWith("a", "approve", undefined, "Look again");
+    await settled();
+  });
+
+  it("moves the focus into the question about a waiting round, and back when it closes", async () => {
+    vi.mocked(api.reviewJob).mockRejectedValueOnce(new Error("is being started"));
+    await openWith([job("b", { pendingRound: { kind: "fix", feedback: "Look again" } })]);
+    fireEvent.click(button("Approve Job b"));
+    expect(document.activeElement).toBe(button("Keep it"));
+    const described = screen.getByRole("group", { name: /^Drop/ }).getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(described)?.textContent).toContain("Look again");
+    fireEvent.click(button("Keep it"));
+    expect(document.activeElement).toBe(button("Approve Job b"));
+
+    fireEvent.click(button("Approve Job b"));
+    button("Drop it and approve").focus();
+    fireEvent.click(button("Drop it and approve"));
+    // Refused: the question stays, with the focus.
+    expect(await screen.findByText("is being started")).toBeTruthy();
+    expect(document.activeElement).toBe(button("Drop it and approve"));
+    fireEvent.click(button("Drop it and approve"));
+    await waitFor(() => expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull());
+    // Not a button: the next one there archives at once.
+    expect(document.activeElement).toBe(button("Approve Job b").closest("li"));
+  });
+
+  it("closes the question about a waiting round when another one waits, and does not open it again by itself", async () => {
+    const shown = card("a");
+    const waits = (feedback: string | undefined) => job("b", feedback === undefined ? { status: "done" } : { pendingRound: { kind: "fix", feedback } });
+    await openWith([waits("one")]);
+    const change = async (feedback: string | undefined, updatedAt: number) => {
+      vi.mocked(api.getRequest).mockResolvedValue({ ...shown, jobs: [waits(feedback)] });
+      const calls = vi.mocked(api.getRequest).mock.calls.length;
+      view.rerender(list([{ ...shown, updatedAt }]));
+      await waitFor(() => expect(vi.mocked(api.getRequest).mock.calls.length).toBeGreaterThan(calls));
+      await settled();
+    };
+    fireEvent.click(button("Approve Job b"));
+    await change("two", 2);
+    expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull();
+    fireEvent.click(button("Approve Job b"));
+    fireEvent.click(button("Drop it and approve"));
+    expect(api.reviewJob).toHaveBeenCalledWith("b", "approve", undefined, "two");
+    await settled();
+    fireEvent.click(button("Approve Job b"));
+    await change(undefined, 3);
+    expect(document.activeElement).toBe(button("Archive Job b").closest("li"));
+    await change("three", 4);
+    expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull();
+  });
+
+  it("archives a job with a waiting round only after it was shown", async () => {
+    await openWith([job("a", { status: "failed", pendingRound: { kind: "fix" } })]);
+    fireEvent.click(button("Archive Job a"));
+    expect(api.archiveJob).not.toHaveBeenCalled();
+    fireEvent.click(button("Drop it and archive"));
+    expect(api.archiveJob).toHaveBeenCalledWith("a", "");
+    await settled();
   });
 
   it("archives finished jobs only, reads the jobs again, and hides archived ones until asked", async () => {
     await openWith([job("a", { status: "done" }), job("b", { status: "failed", archivedAt: 1 }), job("c")]);
     expect(screen.getAllByRole("button", { name: /^Archive / }).map((b) => b.getAttribute("aria-label"))).toEqual(["Archive Job a"]);
     fireEvent.click(button("Archive Job a"));
-    expect(api.archiveJob).toHaveBeenCalledWith("a");
+    expect(api.archiveJob).toHaveBeenCalledWith("a", undefined);
     // No event follows an archived job.
     await waitFor(() => expect(api.getRequest).toHaveBeenCalledTimes(2));
     expect(screen.queryByText("Job b")).toBeNull();
@@ -307,6 +387,18 @@ describe("decisions on a request", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(document.activeElement).toBe(button("Approve request Request a"));
     expect(api.settleRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("drops the rounds that wait only when that was asked for (%s)", async (asked) => {
+    const waiting = [{ id: "j", title: "Form", round: "Fix the label" }];
+    const dialog = await openDialog("Approve request Request a", plan({ waiting, unfinished: [{ id: "j", title: "Form", status: "review" }] }));
+    expect(dialog.getByText("Form: Fix the label")).toBeTruthy();
+    expect(dialog.queryByText("Will not be finished")).toBeNull();
+    if (asked) fireEvent.click(dialog.getByRole("checkbox"));
+    vi.mocked(api.settleRequest).mockResolvedValueOnce({ closed: 0, warnings: [] });
+    fireEvent.click(dialog.getByRole("button", { name: "Approve and close" }));
+    expect(api.settleRequest).toHaveBeenCalledWith("a", expect.objectContaining({ waiting: asked ? waiting : [] }));
+    await settled();
   });
 
   it("does not approve while an agent runs", async () => {

@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { CrewJob, CrewMember, JobRound, RequestCard, RequestDetail } from "@nakhoda/shared";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { onlyStartFailed, type CrewJob, type CrewMember, type JobRound, type RequestCard, type RequestDetail } from "@nakhoda/shared";
 import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
 import { useKept } from "../kept";
-import { ACTION_BUTTON, APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
+import { ACTION_BUTTON, APPROVE_BUTTON, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { CrewAvatar } from "./CrewAvatar";
 import { FeedbackForm } from "./FeedbackForm";
@@ -90,17 +90,88 @@ interface JobProps {
 
 type Act = (action: () => Promise<unknown>) => Promise<boolean>;
 
+interface DropRoundProps {
+  title: string;
+  /** The round's text as it was when the user opened this. */
+  text: string;
+  decision: "approve" | "archive";
+  busy: boolean;
+  onKeep: () => void;
+  onDrop: () => void;
+}
+
+function DropRound({ title, text, decision, busy, onKeep, onDrop }: Readonly<DropRoundProps>) {
+  const keep = useRef<HTMLButtonElement>(null);
+  const facts = useId();
+  useEffect(() => {
+    // Focused first, so an Enter still held down drops nothing.
+    keep.current?.focus();
+    const card = keep.current?.closest("li");
+    return () => {
+      // Closed without "Keep it": the button may be a plain Archive by now, where an Enter archives at once.
+      if (document.activeElement === document.body) card?.focus();
+    };
+  }, []);
+  return (
+    <div role="group" aria-label={`Drop the waiting round of ${title}`} aria-describedby={facts} className="space-y-2 rounded border border-amber-500/30 bg-amber-500/5 p-2">
+      <div id={facts} className="space-y-2">
+        <p className="text-amber-300">
+          This drops the round that waits, for good{decision === "approve" ? ", and accepts the finished result" : ""}
+          {text ? ":" : "."}
+        </p>
+        {text && <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-slate-200">{text}</p>}
+      </div>
+      <div className="flex gap-1.5">
+        <button ref={keep} onClick={onKeep} className={`${ACTION_BUTTON} border-slate-700 bg-slate-800/50 text-slate-200 hover:bg-slate-800`}>
+          Keep it
+        </button>
+        <button
+          onClick={() => {
+            if (!busy) onDrop();
+          }}
+          // Not `disabled`: that would drop the focus.
+          aria-disabled={busy}
+          className={`${ACTION_BUTTON} border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 aria-disabled:opacity-40`}
+        >
+          Drop it and {decision}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged"> & { busy: boolean; act: Act }>) {
   const [asking, setAsking] = useKept(`asking:job:${job.id}`, false);
   const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
   const run = (action: () => Promise<unknown>) => () => void act(action);
+  /** The text of the waiting round as the user was shown it. */
+  const [dropping, setDropping] = useState<string | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const approvable = job.status === "review" || onlyStartFailed(job);
+  const decision = approvable ? "approve" : "archive";
+  const decide = (discardRound?: string) => (decision === "approve" ? api.reviewJob(job.id, "approve", undefined, discardRound) : api.archiveJob(job.id, discardRound));
+  const waiting = roundWaits ? (job.pendingRound?.feedback ?? "") : null;
+  // Another round waits now, or none: what the user agreed to is not that.
+  if (dropping !== null && dropping !== waiting) setDropping(null);
+  const keepRound = () => {
+    opener.current?.focus();
+    setDropping(null);
+  };
+  const toggleDrop = () => (dropping === null ? setDropping(waiting) : keepRound());
   return (
     <>
       <div className="flex flex-wrap gap-1.5">
-        {/* The daemon refuses an approval that would drop a waiting round. */}
-        {job.status === "review" && !roundWaits && (
-          <button disabled={busy} onClick={run(() => api.reviewJob(job.id, "approve"))} aria-label={`Approve ${job.title}`} className={APPROVE_BUTTON}>
-            <CheckCircle2 className="h-3 w-3" /> Approve
+        {/* A waiting round is dropped only after the user has agreed to that. */}
+        {approvable && (
+          <button
+            ref={opener}
+            disabled={busy}
+            onClick={roundWaits ? toggleDrop : run(() => decide())}
+            aria-expanded={roundWaits ? dropping !== null : undefined}
+            aria-label={`Approve ${job.title}`}
+            className={roundWaits ? QUIET_APPROVE_BUTTON : APPROVE_BUTTON}
+          >
+            <CheckCircle2 className="h-3 w-3" /> {roundWaits ? "Approve…" : "Approve"}
           </button>
         )}
         {job.status === "review" && (live || (resumable && owner)) && (
@@ -130,13 +201,30 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
             </button>
           </>
         )}
-        {(job.status === "done" || job.status === "failed") && job.archivedAt === undefined && (
-          <button disabled={busy} onClick={run(() => api.archiveJob(job.id))} aria-label={`Archive ${job.title}`} className={`${ACTION_BUTTON} border-transparent text-slate-400 hover:text-slate-200`}>
-            <Archive className="h-3 w-3" /> Archive
+        {(job.status === "done" || job.status === "failed") && !approvable && job.archivedAt === undefined && (
+          <button
+            ref={opener}
+            disabled={busy}
+            onClick={roundWaits ? toggleDrop : run(() => decide())}
+            aria-expanded={roundWaits ? dropping !== null : undefined}
+            aria-label={`Archive ${job.title}`}
+            className={`${ACTION_BUTTON} border-transparent text-slate-400 hover:text-slate-200`}
+          >
+            <Archive className="h-3 w-3" /> {roundWaits ? "Archive…" : "Archive"}
           </button>
         )}
         {job.archivedAt !== undefined && <span className="py-1 text-[11px] text-slate-500">Archived</span>}
       </div>
+      {dropping !== null && (
+        <DropRound
+          title={job.title}
+          text={dropping}
+          decision={decision}
+          busy={busy}
+          onKeep={keepRound}
+          onDrop={() => void act(() => decide(dropping)).then((done) => done && setDropping(null))}
+        />
+      )}
       {asking && (
         <FeedbackForm
           id={`job:${job.id}`}
@@ -172,7 +260,7 @@ function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
   };
   const { workspaceId, pendingRound, rounds = [] } = job;
   return (
-    <li className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs">
+    <li tabIndex={-1} className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {owner && <CrewAvatar member={owner} size={24} />}
         <span className="min-w-0 break-words font-semibold text-slate-100">{job.title}</span>

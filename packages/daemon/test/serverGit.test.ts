@@ -256,7 +256,17 @@ describe("worktree & checkpoint API", { timeout: 30_000 }, () => {
     expect(board.status).toBe(400);
     expect(board.body.error).toContain(hint);
     expect(running).toMatchObject({ status: "review", pendingRound: { feedback: "FIX-SQLI" } });
-    delete running.pendingRound;
+    expect((await sock("job.approve", { jobId: running.id, discardRound: 1 })).error).toMatch(/discardRound must be/);
+    const dropped = await post<{ droppedRound?: string }>(`/api/jobs/${running.id}/review`, { decision: "approve", discardRound: "FIX-SQLI" });
+    expect(dropped).toMatchObject({ status: 200, body: { status: "done", droppedRound: "FIX-SQLI" } });
+    running.pendingRound = { kind: "fix", feedback: "FIX-XSS" };
+    const archive = (body: unknown) => api(`/api/jobs/${running.id}`, { method: "DELETE", body: JSON.stringify(body) });
+    expect((await archive({ discardRound: "FIX-SQLI" })).status).toBe(400);
+    expect((await sock("job_archive", { jobIds: [running.id] })).error).toContain("FIX-XSS");
+    expect((await sock("job_archive", { jobIds: [running.id], discardRound: true, fromWorkspace: running.workspaceId })).error).toMatch(/runs in this workspace/);
+    expect((await sock("job_archive", { jobIds: [running.id], discardRound: true })).data).toMatchObject([{ droppedRound: "FIX-XSS" }]);
+    running.archivedAt = undefined;
+    running.status = "review";
     expect((await sock("job.approve", { jobId: running.id, fromWorkspace: "ws-lead" })).data).toMatchObject({ id: running.id, status: "done" });
     running.status = "in_progress";
     const review = vi.spyOn(server.harness, "reviewJob");

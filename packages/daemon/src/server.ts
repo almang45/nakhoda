@@ -9,7 +9,7 @@ import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
 import { SettleChangedError } from "./requestSettle.js";
-import { JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
+import { type DiscardRound, JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
 import { TmuxUnsupportedError, tmuxClientEnv } from "./runtime/tmux.js";
 import { ChatBusyError } from "./runtime/chatRunner.js";
@@ -140,6 +140,13 @@ async function readBody(req: http.IncomingMessage, required = false): Promise<Re
   return parsed as Record<string, unknown>;
 }
 
+/** `true` drops whatever round waits, a text only the round that reads so. */
+function parseDiscardRound(value: unknown): DiscardRound | undefined {
+  if (value === undefined || value === null || value === false) return undefined;
+  if (value === true || typeof value === "string") return value;
+  throw new ValidationError("discardRound must be true or the text of the round that waits");
+}
+
 function parseNotifyLevel(value: unknown): NotificationToast["level"] {
   if (value === undefined || value === null || value === "") return "info";
   if (typeof value === "string" && NOTIFY_LEVELS.has(value)) {
@@ -214,7 +221,9 @@ function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404): void {
   const text = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found" }[status];
   // Node hands the socket over without an error listener, and the client may already be gone.
   socket.on("error", (err) => logEvent("debug", "ws", "rejected_socket_error", { error: err.message }));
-  socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`);
+  const answer = `HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nContent-Security-Policy: ${CONTENT_SECURITY_POLICY}\r\n\r\n`;
+  // Ending closes only our side, so a client that never closes its own would hold the connection.
+  socket.end(answer, () => socket.destroy());
 }
 
 /** The request URL, or null when it cannot be parsed or percent-decoded. A path that decodes as a whole does so in each segment. */
@@ -301,7 +310,8 @@ export async function startServer(options: {
   }
   // Before init: restored workspaces may run git (worktree checks) right away.
   await configureGitSshAuthSock();
-  await harness.init();
+  let opened = (): void => undefined;
+  await harness.init(new Promise<void>((resolve) => (opened = resolve)));
 
   const token = harness.store.getToken();
   if (!token) {
@@ -683,7 +693,8 @@ export async function startServer(options: {
       if (jobIdMatch && req.method === "DELETE") {
         const jobId = decodeURIComponent(jobIdMatch[1]);
         if (!harness.store.getState().jobs.some((j) => j.id === jobId)) throw new HttpError(404, `Job not found: ${jobId}`);
-        sendJson(res, 200, harness.archiveJobs([jobId])[0]);
+        const { discardRound } = await readBody(req);
+        sendJson(res, 200, harness.archiveJobs([jobId], parseDiscardRound(discardRound))[0]);
         return;
       }
 
@@ -701,7 +712,7 @@ export async function startServer(options: {
           const decision = body.decision === "send_back" ? "send_back" : "approve";
           const reviewed =
             decision === "approve"
-              ? harness.approveJob(jobId)
+              ? harness.approveJob(jobId, undefined, parseDiscardRound(body.discardRound))
               : harness.reviewJob(jobId, decision, typeof body.feedback === "string" ? body.feedback : undefined);
           sendJson(res, 200, withoutRounds(await reviewed));
           return;
@@ -1257,6 +1268,7 @@ export async function startServer(options: {
     await listenOn(unixServer, socketPath);
     // The socket is the CLI's trust boundary, so a failed chmod must abort startup.
     await fs.chmod(socketPath, 0o600);
+    opened();
   } catch (err) {
     harness.stop();
     unixServer.close();
@@ -1406,12 +1418,12 @@ async function handleSocketCommand(
     case "job.send_back":
       return withoutRounds(await harness.reviewJob(String(args.jobId || ""), "send_back", String(args.feedback || ""), typeof args.fromWorkspace === "string" ? args.fromWorkspace : undefined));
     case "job.approve":
-      return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace)));
+      return withoutRounds(await harness.approveJob(String(args.jobId || ""), optionalString(args.fromWorkspace), parseDiscardRound(args.discardRound)));
     case "job.start":
       return withoutRounds(await harness.startWaitingJob(String(args.jobId || ""), parseOptionalBool(args.fresh, "fresh"), optionalString(args.fromWorkspace)));
     case "job_archive":
       if (!Array.isArray(args.jobIds)) throw new ValidationError("jobIds must be an array of job ids");
-      return harness.archiveJobs(args.jobIds.map(String));
+      return harness.archiveJobs(args.jobIds.map(String), parseDiscardRound(args.discardRound), optionalString(args.fromWorkspace));
     case "job_prune":
       return harness.pruneJobs(parseOlderThan(args.olderThan), parseOptionalBool(args.dryRun, "dryRun"));
     case "orchestrator.show":

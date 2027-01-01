@@ -105,7 +105,7 @@ export function parseRequestStatus(value: unknown): RequestStatus | undefined {
 
 // ---- Job rounds ----
 
-function capText(text: string): string {
+export function capText(text: string): string {
   if (Buffer.byteLength(text, "utf8") <= MAX_ROUND_TEXT_BYTES) return text;
   return truncateUtf8(text, MAX_ROUND_TEXT_BYTES - TRUNCATED_MARK.length) + TRUNCATED_MARK;
 }

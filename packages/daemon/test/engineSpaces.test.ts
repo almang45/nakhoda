@@ -321,6 +321,197 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
       expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
     });
 
+    it.each([
+      ["open", true],
+      ["closed", true],
+      ["open", false],
+    ])("approves the finished round and archives the job after a round that cannot start was dropped (%s workspace, in a request: %s)", async (workspace, inRequest) => {
+      const j = await job(inRequest ? { request: rt.harness.requests.create({ title: "jobs-PROJ-1" }).id } : {});
+      await finish(j);
+      if (workspace === "closed") await rt.harness.removeWorkspace(j.workspaceId ?? "");
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+
+      await expect(rt.harness.approveJob(j.id)).rejects.toThrow(/"one".*job's card.*nakhoda job approve job-\w+ --discard-round/);
+      // Agreed to for another text than the one that waits now.
+      await expect(rt.harness.approveJob(j.id, undefined, "")).rejects.toThrow("would drop it");
+      if (workspace === "open") await expect(rt.harness.approveJob(j.id, j.workspaceId, true)).rejects.toThrow("runs in this workspace");
+      expect(() => rt.harness.archiveJobs([j.id], true)).toThrow("only done or failed jobs");
+      expect(j).toMatchObject({ status: "review", pendingRound: { feedback: "one" } });
+
+      expect(await rt.harness.approveJob(j.id, undefined, "one")).toMatchObject({ status: "done", droppedRound: "one" });
+      expect(j.pendingRound).toBeUndefined();
+      expect(j.rounds).toHaveLength(1);
+      expect(j.rounds?.[0]).toMatchObject({ approved: true, feedback: undefined });
+      // A later start must not run the dropped text.
+      expect(j.feedback).toBeUndefined();
+      await expect(rt.harness.approveJob(j.id, undefined, "one")).rejects.toThrow("only a job in review");
+      expect(rt.harness.archiveJobs([j.id])).toEqual([expect.not.objectContaining({ droppedRound: expect.anything() })]);
+    });
+
+    it.each([
+      ["sent back", true],
+      ["sent back", false],
+      ["started", true],
+      ["started", false],
+    ])("drops no waiting round while the job is %s (in a request: %s), and does so once that failed", async (how, inRequest) => {
+      const request = inRequest ? rt.harness.requests.create({ title: "jobs-PROJ-1" }).id : undefined;
+      const j = await job({ request });
+      await finish(j);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      state().settings.engineSpaces = undefined;
+      let fail = (_err: Error): void => undefined;
+      const send = vi.spyOn(rt.harness, "sendMessage").mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)));
+      const start = how === "started" ? rt.harness.startWaitingJob(j.id) : rt.harness.reviewJob(j.id, "send_back", "two");
+      const failed = expect(start).rejects.toThrow("no luck");
+      await vi.waitFor(() => expect(send).toHaveBeenCalled());
+
+      await expect(rt.harness.approveJob(j.id, undefined, "one")).rejects.toThrow("is being started");
+      if (request) {
+        const settle = rt.harness.settler.settle(request, "approve", { stop: [], approve: [], discard: [{ id: j.id, round: "one" }] });
+        await expect(settle).rejects.toThrow("is being started");
+        expect(rt.harness.requests.require(request).status).toBe("active");
+      }
+      j.status = "done";
+      expect(() => rt.harness.archiveJobs([j.id], true)).toThrow("is being started");
+      j.status = "review";
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+
+      fail(new Error("no luck"));
+      await failed;
+      expect(await rt.harness.approveJob(j.id, undefined, "one")).toMatchObject({ status: "done", droppedRound: "one" });
+    });
+
+    it("lets no agent drop the round that waits for its own job by archiving it", async () => {
+      const j = await job();
+      await finish(j);
+      await rt.harness.approveJob(j.id);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      expect(() => rt.harness.archiveJobs([j.id], true, j.workspaceId)).toThrow("runs in this workspace");
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+      expect(rt.harness.archiveJobs([j.id], true, "ws-lead")).toMatchObject([{ droppedRound: "one" }]);
+      // Nothing is dropped any more.
+      j.archivedAt = undefined;
+      expect(rt.harness.archiveJobs([j.id], undefined, j.workspaceId)).toHaveLength(1);
+    });
+
+    it("lets no earlier workspace of the job drop its waiting round either", async () => {
+      const j = await job();
+      await finish(j);
+      const earlier = wsOf(j);
+      j.status = "failed";
+      await rt.harness.startJob(j.id, true);
+      expect(j.workspaceId).not.toBe(earlier.id);
+      expect(rt.harness.findWorkspace(earlier.id)).toBeDefined();
+      await finish(j);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      await expect(rt.harness.approveJob(j.id, earlier.id, true)).rejects.toThrow("runs in this workspace");
+      j.status = "done";
+      expect(() => rt.harness.archiveJobs([j.id], true, earlier.id)).toThrow("runs in this workspace");
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+    });
+
+    describe("after the launch of a follow-up failed", () => {
+      const failedFollowUp = async (approvedBefore = false) => {
+        const request = rt.harness.requests.create({ title: "jobs-PROJ-1" }).id;
+        const j = await job({ request });
+        await finish(j);
+        if (approvedBefore) await rt.harness.approveJob(j.id);
+        await rt.harness.removeWorkspace(j.workspaceId ?? "");
+        vi.spyOn(rt.harness, "createWorkspace").mockRejectedValueOnce(new Error("no worktree"));
+        await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toThrow("no worktree");
+        expect(j).toMatchObject({ status: "failed", pendingRound: { feedback: "one" } });
+        return { j, request };
+      };
+      const finished = { status: "done", pendingRound: undefined, resultSummary: "built" };
+
+      it("approves the finished round when the follow-up is dropped", async () => {
+        const { j } = await failedFollowUp();
+        await expect(rt.harness.approveJob(j.id)).rejects.toThrow("--discard-round");
+        expect(await rt.harness.approveJob(j.id, undefined, "one")).toMatchObject({ ...finished, droppedRound: "one" });
+        expect(j.rounds).toMatchObject([{ approved: true }]);
+      });
+
+      it.each([true, false])("archives it as done, so that a start does not run the finished round again (approved before: %s)", async (approvedBefore) => {
+        const { j } = await failedFollowUp(approvedBefore);
+        rt.harness.archiveJobs([j.id], "one");
+        expect(j).toMatchObject(finished);
+        expect(j.rounds?.[0].approved).toBe(approvedBefore ? true : undefined);
+        await expect(rt.harness.startWaitingJob(j.id)).rejects.toThrow("has nothing waiting");
+        expect(j.rounds).toHaveLength(1);
+      });
+
+      it("accepts it with its whole request", async () => {
+        const { j, request } = await failedFollowUp();
+        const { waiting } = await rt.harness.settler.plan(request, "approve");
+        expect(waiting).toEqual([{ id: j.id, title: "Build", round: "one" }]);
+        await rt.harness.settler.settle(request, "approve", { stop: [], approve: [], discard: [{ id: j.id, round: "one" }] });
+        expect(j).toMatchObject(finished);
+        expect(j.rounds).toMatchObject([{ approved: true }]);
+      });
+
+      it("leaves a job whose last round failed as it was, with the whole text of that round for a retry", async () => {
+        const request = rt.harness.requests.create({ title: "jobs-PROJ-1" }).id;
+        const j = await job({ request });
+        await finish(j);
+        const long = "x".repeat(20_000);
+        await rt.harness.reviewJob(j.id, "send_back", long);
+        if (backend === "chat") rt.turnsOf(wsOf(j)).at(-1)?.cb.onError("boom");
+        await rt.harness.removeWorkspace(j.workspaceId ?? "");
+        expect(j).toMatchObject({ status: "failed", rounds: [{}, { failed: true }] });
+        vi.spyOn(rt.harness, "createWorkspace").mockRejectedValueOnce(new Error("no worktree"));
+        await expect(rt.harness.startJob(j.id)).rejects.toThrow("no worktree");
+        expect(j.pendingRound?.feedback).toBe(long);
+        await expect(rt.harness.approveJob(j.id, undefined, true)).rejects.toThrow("only a job in review");
+        expect((await rt.harness.settler.plan(request, "approve")).waiting).toEqual([]);
+        rt.harness.archiveJobs([j.id], true);
+        expect(j).toMatchObject({ status: "failed", pendingRound: undefined });
+        expect(j.feedback?.length).toBe(long.length);
+        await rt.harness.startJob(j.id);
+        expect(await rt.lastPrompt(wsOf(j))).toContain(long);
+      });
+    });
+
+    it("keeps the whole text of the finished round when a later one is dropped", async () => {
+      const j = await job();
+      await finish(j);
+      const long = "x".repeat(20_000);
+      await rt.harness.reviewJob(j.id, "send_back", long);
+      await finish(j);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      await rt.harness.approveJob(j.id, undefined, "one");
+      expect(j.rounds?.at(-1)?.feedback?.length).toBeLessThan(long.length);
+      expect(j.feedback).toBe(long);
+    });
+
+    it("refuses to drop a round that no longer waits, and needs no round for the plain flag", async () => {
+      const j = await job();
+      await finish(j);
+      await expect(rt.harness.approveJob(j.id, undefined, "one")).rejects.toThrow("does not wait any more");
+      expect(j.status).toBe("review");
+      await rt.harness.approveJob(j.id, undefined, true);
+      expect(j.status).toBe("done");
+    });
+
+    it("archives a finished job with a waiting round only when that is dropped, and never prunes it", async () => {
+      const j = await job({ request: rt.harness.requests.create({ title: "jobs-PROJ-1" }).id });
+      await finish(j);
+      await rt.harness.approveJob(j.id);
+      limit();
+      await expect(rt.harness.reviewJob(j.id, "send_back", "one")).rejects.toBeInstanceOf(EngineSpaceError);
+      expect(j.status).toBe("done");
+      expect(rt.harness.pruneJobs(-1000)).toEqual([]);
+      expect(() => rt.harness.archiveJobs([j.id])).toThrow(/"one".*nakhoda job rm job-\w+ --discard-round/);
+      expect(j).toMatchObject({ archivedAt: undefined, pendingRound: { feedback: "one" } });
+      expect(rt.harness.archiveJobs([j.id], true)).toEqual([expect.objectContaining({ id: j.id, droppedRound: "one" })]);
+      expect(j.archivedAt).toBeDefined();
+      expect(j.pendingRound).toBeUndefined();
+    });
+
     it("names every engine of the member when none is allowed", async () => {
       member.engines = [WORK, "claude:home"];
       state().settings.engineSpaces = { [WORK]: [work.id], "claude:home": [other.id] };

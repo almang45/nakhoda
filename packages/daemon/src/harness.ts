@@ -26,6 +26,7 @@ import {
   type WorkspaceChanges,
   type ArchivedJob,
   type CrewJob,
+  type DroppedRound,
   type CrewMember,
   type AgentPersonality,
   type ChatPermissionMode,
@@ -61,6 +62,7 @@ import {
   type Workspace,
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
+  onlyStartFailed,
   workspaceLabel,
   CHAT_PERMISSION_MODES,
   LEAD_SLUG,
@@ -138,7 +140,7 @@ import {
 import { applySchedulePatch, type SchedulePatch } from "./scheduleEdit.js";
 import { CrewAvatars, avatarVersion, encodeAvatar } from "./crewAvatar.js";
 import { applyCrewPatch, parseCrewEnv, parseCrewTools, type CrewPatch } from "./crewEdit.js";
-import { RequestService, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
+import { RequestService, capText, closeRound, firstRoundKind, followUpKind, isOpenRequest, openRound, recordRoundUsage, takeoverPrompt, withoutRounds, type RoundStart } from "./requests.js";
 import { KeymapStore } from "./keymap.js";
 
 export type EventListener = (event: ServerEvent) => void;
@@ -366,6 +368,24 @@ interface FollowUp {
 const jobTask = (job: CrewJob): string => `Job: ${job.title}\n\nInstructions:\n${job.instructions}`;
 
 const startHint = (job: CrewJob, fresh = false): string => `nakhoda job start ${job.id}${fresh ? " --fresh" : ""}`;
+
+/** Which waiting round may be dropped: any, or only the one with the text the user was shown ("" when it has none). */
+export type DiscardRound = true | string;
+
+const MAX_WAITING_CHARS = 1000;
+
+/** Nothing drops a waiting round by default, and what was agreed to for one round does not count for another. */
+function assertMayDrop(job: CrewJob, discard: DiscardRound | undefined, command: "approve" | "rm", starting: boolean): void {
+  const waiting = job.pendingRound && (job.pendingRound.feedback ?? "");
+  if (starting && waiting !== undefined) throw new ValidationError(`The waiting round of job ${job.id} is being started; try again in a moment`);
+  if (discard === true || discard === waiting) return;
+  if (waiting === undefined) throw new ValidationError(`The round of job ${job.id} that you were shown does not wait any more; look at the job again`);
+  const text = waiting.length > MAX_WAITING_CHARS ? `${sliceCodePoints(waiting, MAX_WAITING_CHARS)}…` : waiting;
+  throw new ValidationError(
+    `Job ${job.id} has a round that has not run yet, and ${command === "approve" ? "approving" : "archiving"} would drop it${text ? `: "${text}"` : ""}. ` +
+      `Run it first, on the job's card or with: ${startHint(job)}. Or drop it, on the job's card or with: nakhoda job ${command} ${job.id} --discard-round`
+  );
+}
 
 /** Maps to 409: the job still needs a decision, so it cannot be archived. */
 export class JobOpenError extends ValidationError {
@@ -605,7 +625,8 @@ export class NakhodaHarness {
       isLead: (ws) => this.isLead(ws),
       leadOf: (requestId) => this.reachableLead(requestId),
       isRunning: (ws) => this.isRunning(ws),
-      approve: (jobId) => this.reviewJob(jobId, "approve"),
+      approve: (jobId, discard) => this.reviewJob(jobId, "approve", undefined, undefined, discard),
+      roundStarting: (jobId) => this.startingRounds.has(jobId),
       close: (id, how) => this.removeWorkspace(id, how),
       tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
     });
@@ -620,7 +641,12 @@ export class NakhodaHarness {
   private mapMcp: MapMcp | null = null;
   private mapLib: Promise<MapLib | null> | null = null;
 
-  async init(): Promise<void> {
+  /** Results of jobs wait for this: one can start a turn, and an agent needs the socket to act on it. */
+  private listening?: Promise<void>;
+
+  /** `listening` resolves once the HTTP port and the control socket are open. */
+  async init(listening?: Promise<void>): Promise<void> {
+    this.listening = listening?.then(() => void (this.listening = undefined));
     await this.store.init();
     await this.pruneChats();
     await this.keymap.load();
@@ -647,9 +673,10 @@ export class NakhodaHarness {
     await this.noteLostLeads(leads);
     for (const job of lostJobs) {
       // A parent that lost its own job too is not woken: a turn there would hide that it needs a restart.
-      const parent = job.parentId ? this.findWorkspace(job.parentId) : undefined;
-      if (parent && lostItsJob(parent)) continue;
-      this.reportFailure(job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined, job);
+      const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
+      const { first, receiver } = await this.resultReceivers(ws, job);
+      if ([first, receiver].some((parent) => parent && lostItsJob(parent))) continue;
+      this.reportFailure(ws, job);
     }
   }
 
@@ -660,7 +687,9 @@ export class NakhodaHarness {
       // Also when idle: Claude's own last hook can have said so as the machine went down.
       this.agentStatus.runtimeTransition(ws, { status: "idle", activity: "Session ended" }, SESSION_LOST);
       this.touch(ws);
-      this.hierarchy.noteExited(ws, "session ended");
+      const tell = (): void => this.hierarchy.noteExited(ws, "session ended");
+      if (this.listening) void this.listening.then(tell);
+      else tell();
     }
   }
 
@@ -2383,6 +2412,7 @@ export class NakhodaHarness {
     if (job) {
       job.workspaceId = ws.id;
       job.session = undefined;
+      if (job.pendingRound) job.feedback = job.pendingRound.feedback;
       job.pendingRound = undefined;
       openRound(job, { kind: "implement", ...opts.round, workspaceId: ws.id });
       const owner = this.requests.ownerOf(job);
@@ -2947,12 +2977,20 @@ export class NakhodaHarness {
     );
   }
 
-  private async sendJobResult(ws: Workspace | undefined, job: CrewJob, card: NoteCard, text: string): Promise<void> {
+  /** Who should get a job's result, and who can. */
+  private async resultReceivers(ws: Workspace | undefined, job: CrewJob): Promise<{ first?: Workspace; receiver?: Workspace }> {
     // Whoever asked for the last round gets its result, even from another space or when another workspace started the session.
     const asker = job.parentId && job.parentId !== ws?.id ? this.findWorkspace(job.parentId) : undefined;
     const parent = ws && this.parentOf(ws);
-    const first = asker ?? parent;
-    let receiver = (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws));
+    return { first: asker ?? parent, receiver: (await this.resultReceiver(asker, ws)) ?? (await this.resultReceiver(parent, ws)) };
+  }
+
+  private async sendJobResult(ws: Workspace | undefined, job: CrewJob, card: NoteCard, text: string): Promise<void> {
+    // Not awaited without need: this has to go out before the note that its workspace exited.
+    if (this.listening) await this.listening;
+    const found = await this.resultReceivers(ws, job);
+    const { first } = found;
+    let { receiver } = found;
     while (receiver) {
       const { id } = receiver;
       const message = first && first !== receiver && this.isLead(first) ? passedOn(text, card.head, this.unreached(first)) : text;
@@ -4779,7 +4817,21 @@ export class NakhodaHarness {
     if (canSendBack && (job.status === "review" || job.status === "done") && !job.pendingRound) {
       throw new ValidationError(`Job ${job.id} is ${job.status} and has nothing waiting; use nakhoda job send-back for more work`);
     }
-    return this.startJob(jobId, fresh, fromWorkspace);
+    return this.whileStarting(jobId, () => this.startJob(jobId, fresh, fromWorkspace));
+  }
+
+  /** Starts under way per job, in memory only. Their text has been read, so a waiting round dropped now would still run. */
+  private readonly startingRounds = new Map<string, number>();
+
+  private async whileStarting<T>(jobId: string, run: () => Promise<T>): Promise<T> {
+    this.startingRounds.set(jobId, (this.startingRounds.get(jobId) ?? 0) + 1);
+    try {
+      return await run();
+    } finally {
+      const left = (this.startingRounds.get(jobId) ?? 1) - 1;
+      if (left > 0) this.startingRounds.set(jobId, left);
+      else this.startingRounds.delete(jobId);
+    }
   }
 
   /**
@@ -4928,9 +4980,9 @@ export class NakhodaHarness {
       job.status = "in_progress";
       openRound(job, { kind: round.kind ?? this.followUpKind(job), workspaceId: ws.id, feedback: round.feedback, ...(freshReason ? { freshReason } : {}) });
       job.pendingRound = undefined;
+      job.feedback = round.feedback;
     }
     job.archivedAt = undefined;
-    job.feedback = round.feedback;
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
@@ -4942,7 +4994,7 @@ export class NakhodaHarness {
    * that resumes the session, else a new session with the reason recorded on the round.
    */
   private async nextRound(job: CrewJob, asked: FollowUp, asker?: Workspace): Promise<void> {
-    return this.underWay(asker, (above) => serialized(`job:${job.id}`, () => this.runRound(job, asked, above)));
+    return this.whileStarting(job.id, () => this.underWay(asker, (above) => serialized(`job:${job.id}`, () => this.runRound(job, asked, above))));
   }
 
   private async runRound(job: CrewJob, asked: FollowUp, above: UnderWay): Promise<void> {
@@ -5009,7 +5061,6 @@ export class NakhodaHarness {
 
   private keepRound(job: CrewJob, round: FollowUp): void {
     job.pendingRound = { kind: round.kind ?? this.followUpKind(job), ...(round.feedback === undefined ? {} : { feedback: round.feedback }) };
-    job.feedback = round.feedback;
     // Work waits again, so it must be visible again.
     job.archivedAt = undefined;
     job.updatedAt = Date.now();
@@ -5173,12 +5224,14 @@ export class NakhodaHarness {
     jobId: string,
     decision: "approve" | "send_back",
     feedback?: string,
-    fromWorkspace?: string
+    fromWorkspace?: string,
+    discard?: DiscardRound
   ): Promise<CrewJob> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
     if (!job) throw new Error(`Job not found: ${jobId}`);
     if (decision === "approve") {
-      if (job.pendingRound) throw new ValidationError(`Job ${job.id} has a round that has not run yet, and approving would drop it; run it first: ${startHint(job)}`);
+      assertMayDrop(job, discard, "approve", this.startingRounds.has(job.id));
+      this.dropRound(job);
       job.status = "done";
       closeRound(job);
       const last = job.rounds?.at(-1);
@@ -5198,19 +5251,20 @@ export class NakhodaHarness {
       if (!ws) throw new ValidationError(NO_WORKSPACE);
       const refused = this.workspaceRefusal(ws);
       if (refused) this.refuseRound(job, this.withPending(job, round), refused);
-      const next = this.withPending(job, round);
-      try {
-        await this.sendRound(job, ws, next);
-      } catch (err) {
-        // Nothing can take the text there; a start resumes the session with it in a new workspace.
-        if (!(await this.agentGone(ws))) throw err;
-        // Again: another text may have been kept while this one was being sent.
-        this.keepRound(job, this.withPending(job, round));
-        this.store.scheduleSave();
-        this.emitJobs();
-        if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
-        throw err;
-      }
+      await this.whileStarting(job.id, async () => {
+        try {
+          await this.sendRound(job, ws, this.withPending(job, round));
+        } catch (err) {
+          // Nothing can take the text there; a start resumes the session with it in a new workspace.
+          if (!(await this.agentGone(ws))) throw err;
+          // Again: another text may have been kept while this one was being sent.
+          this.keepRound(job, this.withPending(job, round));
+          this.store.scheduleSave();
+          this.emitJobs();
+          if (err instanceof Error) err.message += `. The round is kept; run it with: ${startHint(job)}`;
+          throw err;
+        }
+      });
     }
     this.store.scheduleSave();
     this.emitJobs();
@@ -5218,38 +5272,69 @@ export class NakhodaHarness {
   }
 
   /** `job approve`: only a finished round can be approved; approving a running job would lose its result. */
-  async approveJob(jobId: string, fromWorkspace?: string): Promise<CrewJob> {
+  async approveJob(jobId: string, fromWorkspace?: string, discard?: DiscardRound): Promise<CrewJob & DroppedRound> {
     const job = this.store.getState().jobs.find((j) => j.id === jobId);
-    if (job?.workspaceId && fromWorkspace && this.findWorkspace(fromWorkspace)?.id === job.workspaceId) {
+    if (job && this.runsIn(job, fromWorkspace)) {
       throw new ValidationError(`Job ${job.id} runs in this workspace; whoever handed it out approves it`);
     }
-    if (job && job.status !== "review") throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
-    return this.reviewJob(jobId, "approve");
+    if (job && job.status !== "review" && !onlyStartFailed(job)) throw new ValidationError(`Job ${job.id} is ${job.status}; only a job in review can be approved`);
+    const waited = job?.pendingRound;
+    const approved = await this.reviewJob(jobId, "approve", undefined, undefined, discard);
+    return waited ? { ...approved, droppedRound: waited.feedback ?? "" } : approved;
   }
 
-  /** All or nothing: one unknown or open job archives none of them. Workspaces are left alone. */
-  archiveJobs(ids: string[]): ArchivedJob[] {
+  /** Also an earlier workspace of the job, which `job start --fresh` can leave open. */
+  private runsIn(job: CrewJob, fromWorkspace: string | undefined): boolean {
+    const caller = fromWorkspace ? this.findWorkspace(fromWorkspace) : undefined;
+    return caller !== undefined && (caller.id === job.workspaceId || caller.jobId === job.id);
+  }
+
+  /** The job goes on as if the round that waits had never been asked for; undefined when none waits. */
+  private dropRound(job: CrewJob): DroppedRound | undefined {
+    const waiting = job.pendingRound;
+    if (!waiting) return undefined;
+    const last = job.rounds?.at(-1);
+    if (onlyStartFailed(job)) {
+      // Left failed, a retry would run the finished round again.
+      job.status = "done";
+      job.resultSummary = last?.resultText?.slice(0, 800);
+    }
+    job.pendingRound = undefined;
+    // A state of an older version has the dropped text here, which a later start would send as the finished round's. A retry has that round's own, uncapped.
+    if (job.feedback === waiting.feedback && capText(job.feedback ?? "") !== last?.feedback) job.feedback = last?.feedback;
+    logEvent("info", "crew", "job_round_dropped", { jobId: job.id, kind: waiting.kind });
+    return { droppedRound: waiting.feedback ?? "" };
+  }
+
+  /** All or nothing: one unknown or open job, or one with a waiting round, archives none of them. Workspaces are left alone. */
+  archiveJobs(ids: string[], discard?: DiscardRound, fromWorkspace?: string): ArchivedJob[] {
     if (ids.length === 0) throw new ValidationError("At least one job id is required");
     const jobs = [...new Set(ids)].map((id) => {
       const job = this.store.getState().jobs.find((j) => j.id === id);
       if (!job) throw new Error(`Job not found: ${id}`);
       if (!isFinished(job)) throw new JobOpenError(job);
+      if (job.archivedAt === undefined) {
+        assertMayDrop(job, discard, "rm", this.startingRounds.has(job.id));
+        if (job.pendingRound && this.runsIn(job, fromWorkspace)) throw new ValidationError(`Job ${job.id} runs in this workspace; whoever handed it out decides on its waiting round`);
+      }
       return job;
     });
     return this.archive(jobs);
   }
 
-  /** Archives finished jobs last updated before the cutoff; open jobs still need a decision and are never touched. */
+  /** Archives finished jobs last updated before the cutoff; open jobs and waiting rounds still need a decision and are never touched. */
   pruneJobs(olderThanMs: number, dryRun = false): ArchivedJob[] {
     const cutoff = Date.now() - olderThanMs;
-    const jobs = this.store.getState().jobs.filter((j) => isFinished(j) && j.archivedAt === undefined && j.updatedAt < cutoff);
+    const jobs = this.store.getState().jobs.filter((j) => isFinished(j) && !j.pendingRound && j.archivedAt === undefined && j.updatedAt < cutoff);
     return dryRun ? jobs.map((j) => this.archivedJob(j)) : this.archive(jobs);
   }
 
   private archive(jobs: CrewJob[]): ArchivedJob[] {
     const fresh = jobs.filter((j) => j.archivedAt === undefined);
+    const dropped = new Map<string, DroppedRound | undefined>();
     if (fresh.length > 0) {
       for (const job of fresh) {
+        dropped.set(job.id, this.dropRound(job));
         job.archivedAt = Date.now();
         this.settleJobErrors(job);
       }
@@ -5257,7 +5342,7 @@ export class NakhodaHarness {
       this.emitJobs();
       logEvent("info", "crew", "jobs_archived", { jobIds: fresh.map((j) => j.id) });
     }
-    return jobs.map((j) => this.archivedJob(j));
+    return jobs.map((j) => ({ ...this.archivedJob(j), ...dropped.get(j.id) }));
   }
 
   private archivedJob({ id, title, workspaceId }: CrewJob): ArchivedJob {

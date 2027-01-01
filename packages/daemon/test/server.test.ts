@@ -144,10 +144,44 @@ describe("server error mapping", () => {
     expect(answer).toMatch(/^content-security-policy: default-src 'self'/im);
   });
 
+  it("closes a refused upgrade although the client keeps its side open", async () => {
+    const connections = () => new Promise<number>((resolve, reject) => server.httpServer.getConnections((err, n) => (err ? reject(err) : resolve(n))));
+    const conn = net.createConnection({ port: port(), host: "127.0.0.1", allowHalfOpen: true });
+    let answer = "";
+    conn.on("error", () => undefined);
+    conn.on("data", (chunk) => (answer += chunk.toString("utf8")));
+    conn.write(`${["GET /ws/nothing HTTP/1.1", ...upgradeHeaders()].join("\r\n")}\r\n\r\n`);
+    try {
+      await vi.waitFor(() => expect(answer).toMatch(/^HTTP\/1\.1 404 [^]*\r\n\r\n$/));
+      await vi.waitFor(async () => expect(await connections()).toBe(0));
+      expect(conn.writableEnded).toBe(false);
+    } finally {
+      conn.destroy();
+    }
+  });
+
   it("sends the content security policy with a refused origin", async () => {
     const res = await api("/api/snapshot", { headers: { origin: "https://other.example.com" } });
     expect(res.status).toBe(403);
     expect(res.headers.get("content-security-policy")).toContain("default-src 'self'");
+  });
+
+  it("tells about jobs lost with the daemon only when the port and the socket are open", async () => {
+    const { store } = server.harness;
+    const boss = await server.harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: dir });
+    await server.harness.addJob({ title: "T", instructions: "x", crewId: store.getState().crew[0].id, cwd: dir, parent: boss.id });
+    await server.close();
+    const { NakhodaHarness } = await import("../src/harness.js");
+    const socket = store.socketPath;
+    const seen: string[] = [];
+    vi.spyOn(NakhodaHarness.prototype, "sendMessage").mockImplementation(async function (this: InstanceType<typeof NakhodaHarness>, _to, text) {
+      const answer = await socketCommand(socket, { cmd: "list" });
+      seen.push(`${text.split("\n")[0]} ${String(answer.ok)}`);
+      return { workspace: this.findWorkspace(boss.id)! };
+    });
+    server = await startServer({ host: "127.0.0.1", port: 0, dataDir: dir });
+    await vi.waitFor(() => expect(seen).toEqual([expect.stringMatching(/^Job failed: T .* true$/)]));
+    vi.mocked(NakhodaHarness.prototype.sendMessage).mockRestore();
   });
 
   it("handles a connection error on a refused upgrade", () => {
