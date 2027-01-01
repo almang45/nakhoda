@@ -17,4 +17,5 @@ export const shellAdapter: EngineAdapter = {
     projectMap: false,
   },
   promptSuggestions: false,
+  chatImages: false,
 };

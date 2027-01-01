@@ -823,6 +823,7 @@ describe("agent hierarchy", () => {
       expect(keeper.parentId).toBeNull();
       expect(keeperKid.parentId).toBe(keeper.id);
       expect(vi.mocked(harness.tmux.killSession).mock.calls.map(([ref]) => ref)).toEqual([leaf.externalRef, mid.externalRef]);
+      await vi.advanceTimersByTimeAsync(0);
       expect(sentTo(top)).toEqual(["[from mid] status: exited · killed"]);
       expect(String(vi.mocked(process.stderr.write).mock.calls.map(([l]) => l).join(""))).toContain('"event":"orphan_reparented"');
     });

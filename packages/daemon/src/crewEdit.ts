@@ -1,10 +1,12 @@
-import type { AgentEngine, AgentPersonality, CrewMember } from "@nakhoda/shared";
+import { MAX_STORY_CHARS, type AgentEngine, type AgentPersonality, type CrewMember } from "@nakhoda/shared";
 import { ValidationError, assertCrewEngine, parseEngine } from "./runtime/engines.js";
 import { assertTemplateSlug, validatePersonality } from "./templates.js";
 
 export interface CrewPatch {
   name?: string;
   role?: string;
+  /** Empty removes it. */
+  story?: string;
   engine?: AgentEngine;
   engines?: AgentEngine[];
   defaultCwd?: string;
@@ -21,6 +23,7 @@ export interface CrewPatch {
 const EDITABLE_FIELDS: ReadonlySet<string> = new Set([
   "name",
   "role",
+  "story",
   "engine",
   "engines",
   "defaultCwd",
@@ -78,9 +81,9 @@ export function parseCrewTools(raw: unknown, field: "allowedTools" | "disallowed
   return [...new Set(raw as string[])];
 }
 
-/** Crew as the control socket returns it: any agent can call the socket, so env values become `envKeys`. */
-export function crewForSocket(crew: CrewMember[]): (Omit<CrewMember, "env"> & { envKeys?: string[] })[] {
-  return crew.map(({ env, ...member }) => (env ? { ...member, envKeys: Object.keys(env) } : member));
+/** Crew as the control socket returns it: any agent can call the socket, so env values become `envKeys` and the story is left out. */
+export function crewForSocket(crew: CrewMember[]): (Omit<CrewMember, "env" | "story"> & { envKeys?: string[] })[] {
+  return crew.map(({ env, story: _story, ...member }) => (env ? { ...member, envKeys: Object.keys(env) } : member));
 }
 
 /** Ordered, non-empty, duplicate-free allowlist of crew engines (shell refused). */
@@ -90,6 +93,15 @@ export function parseCrewEngines(raw: unknown): AgentEngine[] {
   const engines = raw.map((e) => assertCrewEngine(parseEngine(e === "" ? null : e)));
   if (new Set(engines).size !== engines.length) throw new ValidationError("engines must not contain duplicates");
   return engines;
+}
+
+/** Null or blank removes the story. */
+function parseStory(raw: unknown): string {
+  if (raw === null) return "";
+  if (typeof raw !== "string") throw new ValidationError("story must be a text");
+  const story = raw.trim();
+  if (story.length > MAX_STORY_CHARS) throw new ValidationError(`story must be at most ${MAX_STORY_CHARS} characters`);
+  return story;
 }
 
 function nonEmptyText(raw: unknown, field: string, max: number): string {
@@ -109,6 +121,7 @@ export function parseCrewPatch(body: Record<string, unknown>): CrewPatch {
   const patch: CrewPatch = {};
   if (body.name !== undefined) patch.name = nonEmptyText(body.name, "name", MAX_NAME_CHARS);
   if (body.role !== undefined) patch.role = nonEmptyText(body.role, "role", MAX_ROLE_CHARS);
+  if (body.story !== undefined) patch.story = parseStory(body.story);
   if (body.engine !== undefined) {
     if (body.engine === null || body.engine === "") throw new ValidationError("engine must not be empty");
     patch.engine = assertCrewEngine(parseEngine(body.engine));
@@ -148,6 +161,7 @@ export function applyCrewPatch(member: CrewMember, patch: CrewPatch, templateSki
   const before = JSON.stringify(member);
   if (patch.name !== undefined) member.name = patch.name;
   if (patch.role !== undefined) member.role = patch.role;
+  if (patch.story !== undefined) setOrDelete(member, "story", patch.story || undefined);
   if (patch.engines !== undefined) {
     member.engines = patch.engines;
     member.engine = patch.engines[0];
@@ -174,7 +188,7 @@ export function applyCrewPatch(member: CrewMember, patch: CrewPatch, templateSki
   return JSON.stringify(member) !== before;
 }
 
-function setOrDelete<K extends "env" | "allowedTools" | "disallowedTools">(member: CrewMember, key: K, value: CrewMember[K]): void {
+function setOrDelete<K extends "story" | "env" | "allowedTools" | "disallowedTools">(member: CrewMember, key: K, value: CrewMember[K]): void {
   if (value === undefined) delete member[key];
   else member[key] = value;
 }

@@ -59,8 +59,9 @@ export function cleanScrollback(raw: string, maxBytes = TRANSCRIPT_MAX_BYTES): s
 export function chatTranscriptText(messages: ChatMessage[]): string {
   return messages
     .map((m) => {
+      const images = m.images?.length ? ` [images: ${m.images.length}]` : "";
       const who = m.role === "tool" ? `tool ${m.toolName ?? ""}`.trim() : m.role;
-      return `[${new Date(m.timestamp).toISOString()}] ${who}: ${m.content}`;
+      return `[${new Date(m.timestamp).toISOString()}] ${who}: ${m.content}${images}`;
     })
     .join("\n\n");
 }
@@ -163,6 +164,20 @@ export class TranscriptStore {
       logEvent("warn", "transcripts", "chat_unreadable", { workspaceId, error: errorMessage(err) });
       return null;
     }
+  }
+
+  /** Every UUID in the saved chats, which covers the ids of their images; raw text, so a damaged file still counts. */
+  async idsInChats(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    const entries = await fs.readdir(this.dir).catch((err: unknown) => {
+      if (errorCode(err) === "ENOENT") return [];
+      throw err;
+    });
+    for (const entry of entries.filter((e) => CHAT_FILE_PATTERN.test(e))) {
+      const read = await readRegularFile(path.join(this.dir, entry), Number.MAX_SAFE_INTEGER);
+      for (const id of read?.text.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) ?? []) ids.add(id);
+    }
+    return ids;
   }
 
   /** `keep` is asked right before each delete: a workspace may be closing meanwhile. Files not newer than `keepUntil` stay. */

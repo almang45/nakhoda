@@ -860,6 +860,7 @@ export function App() {
         orchestrator={ws.id === orchestratorId}
         member={ws.id === orchestratorId ? crew.find((m) => m.id === ws.crewId) : undefined}
         overCap={ops?.orchestratorOverCap}
+        noImages={ops?.noChatImages?.[ws.engine.split(":")[0]]}
         workspaces={workspaces}
         onOpenWorkspace={openWorkspace}
         onDelete={onDelete}

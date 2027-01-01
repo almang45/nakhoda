@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
-import { openExternal, openableUrl } from "../terminalLinks";
+import { openFromClick, openableUrl } from "../terminalLinks";
 
 export function openLink(href: string): void {
-  openExternal(href).catch((err: unknown) =>
-    console.warn(JSON.stringify({ component: "requests", event: "open_link_failed", error: String(err) }))
-  );
+  openFromClick(href, "requests");
 }
 
 /** A link an agent or a ticket named: http(s) only, anything else stays text. */

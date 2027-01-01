@@ -64,6 +64,7 @@ export class DataStore {
   readonly privateSocketDir: string | null;
   readonly memoryDir: string;
   readonly avatarsDir: string;
+  readonly chatImagesDir: string;
   /** Control socket of a 0.2 daemon on the same data; it must not be live while the data is adopted. */
   readonly legacySocketPath: string;
   /** The 0.2 data dir, adopted on first start; null for a pinned data dir. */
@@ -92,6 +93,7 @@ export class DataStore {
     this.privateSocketDir = paths.privateSocketDir;
     this.memoryDir = path.join(this.dataDir, "memory");
     this.avatarsDir = path.join(this.dataDir, "avatars");
+    this.chatImagesDir = path.join(this.dataDir, "chat-images");
     this.legacyDataDir = resolveLegacyDataDir(dataDir);
     this.legacySocketPath = resolveLegacySocketPath(dataDir);
   }

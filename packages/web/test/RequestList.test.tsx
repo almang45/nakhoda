@@ -162,6 +162,22 @@ describe("links", () => {
     expect(screen.getByText("open, CI failing")).toBeTruthy();
     expect(screen.getByText("bad")).toBeTruthy();
   });
+
+  it("logs a link that failed to open without its full address", async () => {
+    const url = "https://example.com/doc?sig=secret";
+    const open = vi.spyOn(window, "open").mockImplementation(() => {
+      throw new Error(`cannot open "${url}"`);
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    render(list([card("a", { links: [{ kind: "url", ref: "doc", url }] as RequestCard["links"] })]));
+    fireEvent.click(screen.getByRole("link"));
+    await waitFor(() => expect(warn).toHaveBeenCalledOnce());
+    const logged = String(warn.mock.calls[0][0]);
+    open.mockRestore();
+    warn.mockRestore();
+    expect(JSON.parse(logged)).toMatchObject({ component: "requests", origin: "https://example.com" });
+    expect(logged).not.toContain("secret");
+  });
 });
 
 describe("jobs of an open card", () => {

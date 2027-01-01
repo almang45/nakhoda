@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { CHAT_PERMISSION_MODES, parseOrchestratorCommand, type ChatMessage, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type CrewMember, type OpsSnapshot, type Workspace } from "@nakhoda/shared";
+import { CHAT_IMAGE_TYPES, CHAT_PERMISSION_MODES, MAX_CHAT_IMAGES, parseOrchestratorCommand, type ChatMessage, type ChatPermissionMode, type ChildNote, type ChildNoteKind, type CrewMember, type OpsSnapshot, type Workspace } from "@nakhoda/shared";
 import {
   ArrowDown,
   Bot,
+  ImagePlus,
   Send,
   Square,
   Trash2,
@@ -11,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { attachImage, pastedImages, pastedText, uploadImage, type Attachment } from "../chatImages";
 import { useEscape } from "../escape";
 import { useKept } from "../kept";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -19,7 +21,11 @@ import { CheckpointsButton } from "./CheckpointsButton";
 import { SidePanel, sideViewFor, type SideView } from "./SidePanel";
 import { engineLabel } from "./EngineSelect";
 import { useAgentLinks } from "../agentLinks";
+import { isLinkClick, isSlackLink, openFromClick } from "../terminalLinks";
+import { isMacPlatform } from "../terminalSearch";
+import { isDesktop } from "../updater";
 import { ApprovalPrompt } from "./ApprovalPrompt";
+import { ChatImage } from "./ChatImage";
 import { CommandButtons, useCommandList } from "./CommandList";
 import { DayLine, MessageTime } from "./MessageTime";
 import { OrchestratorHeader } from "./OrchestratorHeader";
@@ -37,6 +43,8 @@ interface Props {
   member?: CrewMember;
   /** The Orchestrator's account is over its cap; `next` is the member's next engine. */
   overCap?: OpsSnapshot["orchestratorOverCap"];
+  /** Why this chat takes no images; absent when it does. */
+  noImages?: string;
   /** The open workspaces, for the links on those cards. */
   workspaces?: Workspace[];
   onOpenWorkspace?: (id: string) => void;
@@ -109,6 +117,8 @@ function insertText(box: HTMLTextAreaElement, text: string): void {
   }
 }
 
+const NO_ATTACHMENTS: Attachment[] = [];
+
 const BUBBLE: Record<ChatMessage["role"], string> = {
   user: "bg-indigo-600/90 text-sm text-white",
   assistant: "bg-[#121722] border border-slate-800/90 text-sm text-slate-200",
@@ -130,7 +140,7 @@ function dayStarts(items: Array<ChatMessage | ChatMessage[]>): Map<number, numbe
   return starts;
 }
 
-export function ChatPane({ workspace, orchestrator = false, member, overCap, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
+export function ChatPane({ workspace, orchestrator = false, member, overCap, noImages, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
   const pane = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -141,8 +151,12 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
   }, []);
   // Kept: the requests page, or another workspace, may take the place of this pane before it is sent.
   const [input, setInput] = useKept(`draft:${workspace.id}`, "");
+  const [images, setImages] = useKept(`images:${workspace.id}`, NO_ATTACHMENTS);
+  /** How many images are still being read. */
+  const [preparing, setPreparing] = useKept(`preparing:${workspace.id}`, 0);
+  const filePicker = useRef<HTMLInputElement | null>(null);
   const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const [sendError, setSendError] = useKept<string | null>(`send-error:${workspace.id}`, null);
   const [side, setSide] = useState<SideView | null>(null);
   // The daemon runs one turn per workspace and answers 409 to a second send.
   // A turn waiting on an approval is still running, so it counts as busy too.
@@ -170,25 +184,61 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
   const box = useRef<HTMLTextAreaElement | null>(null);
 
   const send = async (text: string, typed: boolean) => {
-    if (!text || sending) return;
+    const attached = typed ? images : NO_ATTACHMENTS;
+    if ((!text && attached.length === 0) || sending) return;
     dropSuggestion();
     setSending(true);
     setSendError(null);
-    if (typed) setInput("");
+    if (typed) {
+      setInput("");
+      setImages(NO_ATTACHMENTS);
+    }
     toEnd();
     try {
-      await api.sendMessage(workspace.id, text);
+      if (attached.length === 0) await api.sendMessage(workspace.id, text);
+      else await api.sendMessage(workspace.id, text, await Promise.all(attached.map(uploadImage)));
     } catch (err) {
-      // Give the text back so a refused send (e.g. turn still running) is not lost.
-      if (typed) setInput(text);
+      // Give the message back so a refused send (e.g. turn still running) is not lost, before what was added meanwhile.
+      if (typed) {
+        setInput((now) => [text, now].filter((part) => part.trim()).join("\n"));
+        // The next try uploads them again.
+        const gone = (err as { code?: string }).code === "image_gone";
+        const back = gone ? attached.map((a) => ({ ...a, uploaded: undefined })) : attached;
+        setImages((now) => [...back, ...now]);
+      }
       setSendError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
   };
 
+  const addImages = async (files: File[]) => {
+    if (noImages) return setSendError(noImages);
+    const room = MAX_CHAT_IMAGES - images.length - preparing;
+    setSendError(files.length > room ? `A message takes at most ${MAX_CHAT_IMAGES} images` : null);
+    const taken = files.slice(0, Math.max(0, room));
+    setPreparing((n) => n + taken.length);
+    for (const file of taken) {
+      try {
+        const added = await attachImage(file);
+        setImages((now) => [...now, added]);
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setPreparing((n) => n - 1);
+      }
+    }
+  };
+  const removeImage = (key: string) => {
+    setImages((now) => now.filter((a) => a.key !== key));
+    // The button goes away with the image; the keyboard stays in the composer.
+    box.current?.focus();
+  };
+
+  const tooMany = images.length - MAX_CHAT_IMAGES;
   const handleSend = () => {
-    if (!mustWait) void send(input.trim(), true);
+    // An image that is still being read would be left behind.
+    if (!mustWait && preparing === 0 && tooMany <= 0) void send(input.trim(), true);
   };
   const commands = useCommandList(orchestrator, input, setInput);
   const approvals = workspace.pendingApprovals ?? [];
@@ -202,7 +252,8 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
   // Its name is its title, which can be long enough to push the hints out of the box.
   const shortName = orchestrator ? "The Orchestrator" : workspace.name;
 
-  useAgentLinks(transcriptRef, (href) => {
+  useAgentLinks(transcriptRef, (href, e) => {
+    if (isDesktop() && (isSlackLink(href) || isLinkClick(e, isMacPlatform(navigator.userAgent)))) return openFromClick(href, "chat");
     const view = sideViewFor(href);
     if (view) setSide(view);
   });
@@ -288,6 +339,13 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
     return (
       <div className={`flex items-end gap-2 ${isUser ? "flex-row-reverse" : ""}`}>
         <div className={`min-w-0 max-w-[85%] rounded-xl px-3.5 py-2.5 leading-relaxed ${BUBBLE[m.role]}`}>
+          {m.images && (
+            <div className={`flex flex-wrap gap-2 ${m.content ? "mb-2" : ""}`}>
+              {m.images.map((id, i) => (
+                <ChatImage key={id} id={id} scroller={transcriptRef} label={`Image ${i + 1} of ${m.images?.length} sent with this message`} />
+              ))}
+            </div>
+          )}
           {isUser ? <div className="whitespace-pre-wrap">{m.content}</div> : <AgentMarkdown source={m.content} />}
         </div>
         <MessageTime at={m.timestamp} />
@@ -427,8 +485,53 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
             </div>
           )}
           {orchestrator && <CommandButtons disabled={sending} onSend={(text) => void send(text, false)} />}
+          {images.length > 0 && (
+            <ul aria-label="Images to send" className="mb-2 flex flex-wrap gap-2">
+              {images.map((a, i) => (
+                <li key={a.key} className="relative">
+                  <img src={a.url} alt={`Image ${i + 1}: ${a.name}`} title={a.name} className="h-16 w-16 rounded border border-slate-700 object-cover" />
+                  <button
+                    onClick={() => removeImage(a.key)}
+                    aria-label={`Remove image ${i + 1}: ${a.name}`}
+                    title="Remove"
+                    className="absolute -right-1.5 -top-1.5 rounded-full border border-slate-600 bg-slate-800 p-0.5 text-slate-200 hover:bg-rose-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {tooMany > 0 && (
+            <p role="alert" className="mb-2 text-[11px] text-rose-200">
+              A message takes at most {MAX_CHAT_IMAGES} images: remove {tooMany} to send it.
+            </p>
+          )}
           <div className="relative flex items-end gap-2">
             {commands.list}
+            <input
+              ref={filePicker}
+              type="file"
+              multiple
+              hidden
+              accept={CHAT_IMAGE_TYPES.join(",")}
+              onChange={(e) => {
+                const files = [...(e.target.files ?? [])];
+                // So that the same file can be picked again.
+                e.target.value = "";
+                void addImages(files);
+              }}
+            />
+            <button
+              onClick={() => !noImages && filePicker.current?.click()}
+              // Not `disabled`: that takes it from the keyboard, and with it the reason.
+              aria-disabled={noImages !== undefined}
+              aria-label={noImages ? `Add images. ${noImages}` : "Add images"}
+              title={noImages ?? `Add images (or paste them), at most ${MAX_CHAT_IMAGES}`}
+              className="flex h-10 shrink-0 items-center rounded-lg border border-slate-700 px-2.5 text-slate-300 hover:bg-slate-800 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+            >
+              <ImagePlus className="h-4 w-4" />
+            </button>
             <span aria-live="polite" className="sr-only">
               {suggested && `Suggestion: ${suggested}`}
             </span>
@@ -447,6 +550,14 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
                 setInput(e.target.value);
                 dropSuggestion();
                 commands.onInput();
+              }}
+              onPaste={(e) => {
+                const files = pastedImages(e.clipboardData);
+                if (files.length === 0 || (noImages && e.clipboardData.getData("text/plain"))) return;
+                const text = pastedText(e.clipboardData);
+                e.preventDefault();
+                if (text) insertText(e.currentTarget, text);
+                void addImages(files);
               }}
               onKeyDown={(e) => {
                 // Keys of an IME composition; WebKit sends its last Enter after compositionend, marked only by keyCode 229.
@@ -486,7 +597,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
             )}
             <button
               onClick={handleSend}
-              disabled={sending || mustWait || !input.trim()}
+              disabled={sending || mustWait || preparing > 0 || tooMany > 0 || (!input.trim() && images.length === 0)}
               title={mustWait ? "Wait for the current turn to finish or press Stop" : undefined}
               className="flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
             >
@@ -494,6 +605,9 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, wor
               Send
             </button>
           </div>
+          <span aria-live="polite" className="sr-only">
+            {preparing > 0 ? "Reading image…" : images.length > 0 ? `Images to send: ${images.length}` : ""}
+          </span>
         </div>
       </div>
       {side && <SidePanel view={side} onChange={setSide} onClose={() => setSide(null)} />}

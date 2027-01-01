@@ -57,4 +57,6 @@ export interface EngineAdapter {
   launch: LaunchPart;
   /** Its chat can suggest the next prompt after a turn. */
   promptSuggestions: boolean;
+  /** Its chat can take images with a message; see chatImagesRefusal for the runtime's part. */
+  chatImages: boolean;
 }
