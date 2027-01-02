@@ -98,6 +98,8 @@ export interface ChildNote {
   decision?: true;
   /** The child's state cannot be read. Its kind is "report" for the same reason. */
   unknown?: true;
+  /** The user's answer to this decision (`GoalDecision.id`). */
+  decisionId?: string;
   /** Where the note's own words are in the message's `content`. */
   start: number;
   end: number;
@@ -298,6 +300,8 @@ export interface WorkSource {
   url?: string;
   /** Ticket or thread title at hand-off time, for display only. */
   title?: string;
+  /** The person who asked for it. */
+  requestedBy?: string;
 }
 
 export const REQUEST_STATUSES = ["active", "needs_decision", "done", "failed", "cancelled"] as const;
@@ -339,6 +343,8 @@ export interface WorkRequest {
   source?: WorkSource;
   /** Crew id to the workspace that holds (or last held) its one session in this request. */
   crewSessions?: Record<string, string>;
+  /** Only on a main request. Left out of lists, events and command replies; read it with GET /api/requests/:id/goal. */
+  record?: GoalRecord;
   /** Made by the state migration for jobs that had no request; new work never joins it by default. */
   synthetic?: true;
   createdAt: number;
@@ -349,6 +355,69 @@ export interface RequestLead {
   workspaceId: string;
   crewId?: string;
   name: string;
+}
+
+export const MISSING_KINDS = ["finding", "test", "other"] as const;
+export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
+export interface MissingItem {
+  kind: (typeof MISSING_KINDS)[number];
+  /** Only on a finding. */
+  severity?: (typeof SEVERITIES)[number];
+  text: string;
+}
+
+/** What is missing for a goal, as its Lead last wrote it. Without items: nothing is missing. */
+export interface MissingRecord {
+  items: MissingItem[];
+  updatedAt: number;
+  by: RequestLead;
+}
+
+/**
+ * How far the user's answer is on its way to the Lead. "waiting": not typed yet. "sending": being typed; a daemon that
+ * finds this at its start cannot tell, and makes it "unknown": it may have arrived and is never typed again.
+ * "nobody": no Lead could take it.
+ */
+export type AnswerDelivery = "waiting" | "sending" | "sent" | "unknown" | "nobody";
+
+/** One yes or no question of an agent to the user. Open until it has an answer. */
+export interface GoalDecision {
+  id: string;
+  question: string;
+  reason: string;
+  askedBy: RequestLead;
+  askedAt: number;
+  answer?: "approve" | "refuse";
+  answerReason?: string;
+  answeredAt?: number;
+  delivery?: AnswerDelivery;
+}
+
+/** One `nakhoda report` of a Lead. */
+export interface GoalReport {
+  at: number;
+  by: RequestLead;
+  /** Cut like the text of a job round. */
+  text: string;
+}
+
+/** What agents and the user wrote about a goal. Every text is to be rendered as text only. */
+export interface GoalRecord {
+  /** Can have several lines. */
+  goal?: string;
+  acceptance?: string[];
+  /** Absent: never written. */
+  missing?: MissingRecord;
+  /** Oldest first. */
+  decisions?: GoalDecision[];
+  /** Oldest first. */
+  reports?: GoalReport[];
+}
+
+/** A goal's record without its history. */
+export interface GoalRecordView extends Omit<GoalRecord, "missing" | "reports"> {
+  /** `partsChanged`: parts with a job that changed after this was written. Above 0 it is old. */
+  missing?: MissingRecord & { partsChanged: number };
 }
 
 export type JobRoundKind = "implement" | "review" | "fix" | "re-review" | "research";
@@ -379,7 +448,9 @@ export interface JobRound {
 }
 
 /** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
-export interface RequestDetail extends WorkRequest {
+export interface RequestDetail extends Omit<WorkRequest, "record"> {
+  /** Of a main request, also when nothing was written yet. Absent on a part and on a group of older jobs. */
+  record?: GoalRecordView;
   jobs: CrewJob[];
   /** Of a main request, oldest first, without its own jobs. Absent when it has none, and from daemons that know no goals. */
   parts?: Array<RequestPart & { title: string; status: RequestStatus }>;
@@ -397,6 +468,8 @@ export interface NeedsYouItem {
   text?: string;
   /** Epoch ms of the quota reset a job waits for. */
   until?: number;
+  /** The decision that `text` is the question of. */
+  decisionId?: string;
   /** Set in `RequestGoal.needs`: the main request or the part it belongs to. */
   requestId?: string;
 }
@@ -467,7 +540,7 @@ export interface RequestGoal {
 }
 
 /** A request as the Requests view lists it; summary, jobs and rounds come with GET /api/requests/:id. */
-export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions"> {
+export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions" | "record"> {
   lane: RequestLane;
   /** Empty outside the "needs_you" lane. */
   needs: NeedsYouItem[];
@@ -484,6 +557,31 @@ export interface RequestsView {
   cards: RequestCard[];
   /** What waits for the user outside any request. */
   other: NeedsYouItem[];
+}
+
+/** One request of a goal, with everything about its jobs. */
+export interface GoalPageRequest {
+  card: RequestCard;
+  summary?: string;
+  /** Oldest first, rounds included. */
+  jobs: CrewJob[];
+}
+
+/** A round or an answered decision is only named: its texts are in `requests` and `record`. */
+export type GoalHistoryEntry = { at: number } & (
+  | { kind: "round" | "review"; requestId: string; jobId: string; round: number }
+  | ({ kind: "report" } & Omit<GoalReport, "at">)
+  | { kind: "decision"; decisionId: string; event: "asked" | "answered" }
+);
+
+/** GET /api/requests/:id/goal: all there is to show about a goal, or about a request without a Lead. For a part it is that of its goal. */
+export interface GoalPage {
+  /** The main request first, then its parts, oldest first. The card of the main request has `goal`: needs, states and counts. */
+  requests: GoalPageRequest[];
+  /** Absent for a group of older jobs. */
+  record?: GoalRecordView;
+  /** Newest first. */
+  history: GoalHistoryEntry[];
 }
 
 export type SettleDecision = "approve" | "cancel";
@@ -1008,9 +1106,12 @@ export interface ChildWaitResult {
 }
 
 export interface ReportResult {
-  parentId: string;
+  /** Null for a Lead without a parent, whose report is only kept with its goal. */
+  parentId: string | null;
   /** true when the parent was mid-turn and the report will be delivered when it is free. */
   queued: boolean;
+  /** The goal whose history keeps it: that of the Lead that wrote it. */
+  requestId?: string;
 }
 
 // ---- Step 4: per-workspace git worktrees, checkpoints and rollback ----

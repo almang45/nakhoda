@@ -11,6 +11,7 @@ import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { normalizeClosed, normalizeClosedOrchestrators, type ClosedOrchestrator } from "./closedWorkspaces.js";
+import { repairRecords } from "./goalRecord.js";
 import { linkGoals, migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSessionCosts, type SessionCost } from "./sessionCosts.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
@@ -126,8 +127,9 @@ export class DataStore {
       const unpinned = dropLostOrchestrator(this.state.settings, this.state.workspaces);
       // After both: it goes by the children's ids and by who is the Orchestrator.
       const goalsLinked = linkGoals(this.state);
+      const recordsRepaired = repairRecords(this.state.requests);
       const errorsSeen = settleOldErrors(this.state);
-      if (goalsLinked || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      if (goalsLinked || recordsRepaired || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";

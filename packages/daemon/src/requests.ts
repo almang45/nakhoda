@@ -10,6 +10,7 @@ import {
   workspaceLabel,
   type CrewJob,
   type CrewMember,
+  type GoalRecordView,
   type JobRound,
   type JobRoundKind,
   type NakhodaSettings,
@@ -25,12 +26,14 @@ import {
   type WorkSource,
   type Workspace,
 } from "@nakhoda/shared";
+import { recordView, syncDecisionStatus } from "./goalRecord.js";
 import { NotFoundError } from "./knowledgeRoutes.js";
 import { logEvent } from "./log.js";
 import { truncateUtf8 } from "./memory.js";
 import { ValidationError } from "./runtime/engines.js";
 
 const MAX_TITLE_CHARS = 200;
+const MAX_PERSON_CHARS = 100;
 const MAX_REF_CHARS = 200;
 const MAX_URL_CHARS = 2048;
 const MAX_LINKS = 50;
@@ -43,7 +46,7 @@ const GITHUB_REF = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,10})$/;
 
 // ---- Input validation ----
 
-function parseLine(value: unknown, field: string, max: number): string {
+export function parseLine(value: unknown, field: string, max: number): string {
   const text = typeof value === "string" ? value.trim() : "";
   if (!text) throw new ValidationError(`${field} is required`);
   if (text.length > max) throw new ValidationError(`${field} exceeds ${max} characters`);
@@ -76,17 +79,20 @@ function parseSourceRef(value: unknown): Pick<WorkSource, "kind" | "ref"> {
   return { kind, ref };
 }
 
-/** `source` ("jira:PROJ-1", "PROJ-1", "owner/repo#2") with its optional `sourceUrl` and `sourceTitle`. */
+export const parsePerson = (value: unknown): string => parseLine(value, "requested-by", MAX_PERSON_CHARS);
+
+/** `source` ("jira:PROJ-1", "PROJ-1", "owner/repo#2") with its optional `sourceUrl`, `sourceTitle` and `requestedBy`. */
 export function parseSource(args: Record<string, unknown>): WorkSource | undefined {
   const given = (key: string): boolean => args[key] !== undefined && args[key] !== null;
   if (!given("source")) {
-    if (given("sourceUrl") || given("sourceTitle")) throw new ValidationError("a source URL or title needs a source");
+    if (given("sourceUrl") || given("sourceTitle") || given("requestedBy")) throw new ValidationError("a source URL, a title or who asked needs a source");
     return undefined;
   }
   return {
     ...parseSourceRef(args.source),
     ...(given("sourceUrl") ? { url: parseHttpUrl(args.sourceUrl, "source URL") } : {}),
     ...(given("sourceTitle") ? { title: parseLine(args.sourceTitle, "source title", MAX_TITLE_CHARS) } : {}),
+    ...(given("requestedBy") ? { requestedBy: parsePerson(args.requestedBy) } : {}),
   };
 }
 
@@ -309,6 +315,11 @@ export function groupGoals(groups: Map<string, RequestGroup>): Goal[] {
 function isReviewJob(job: CrewJob, crew: CrewMember[]): boolean {
   const kinds = job.rounds?.length ? job.rounds.map((r) => r.kind) : [firstRoundKind(crew.find((c) => c.id === job.crewId)?.templateSlug)];
   return kinds.every((k) => k === "review" || k === "re-review");
+}
+
+/** How many parts have a job that changed after `at`; the jobs of the main request count as one. */
+export function partsChangedSince({ main, parts }: Goal, at: number): number {
+  return [main, ...parts].filter((g) => g.jobs.some((j) => j.updatedAt > at)).length;
 }
 
 /** The main request is a part as well when it has jobs of its own. */
@@ -568,7 +579,32 @@ export class RequestService {
       const request = p.requestId === id ? undefined : groups.get(p.requestId)?.request;
       return request ? [{ ...p, title: request.title, status: request.status }] : [];
     });
-    return { ...group.request, jobs: group.jobs.toReversed(), ...(parts.length > 0 ? { parts } : {}) };
+    const { record: _record, ...request } = group.request;
+    const record = goal && this.recordOf(goal);
+    return { ...request, jobs: group.jobs.toReversed(), ...(parts.length > 0 ? { parts } : {}), ...(record ? { record } : {}) };
+  }
+
+  /** What was written about a goal; undefined for a group of older jobs, on which nothing can be recorded. */
+  recordOf(goal: Goal): GoalRecordView | undefined {
+    const { synthetic, record } = goal.main.request;
+    return synthetic ? undefined : recordView(record ?? {}, (at) => partsChangedSince(goal, at));
+  }
+
+  /** The main request of an open goal, to write to its record. */
+  requireGoal(id: string): WorkRequest {
+    const main = this.requireOpen(id);
+    if (main.synthetic) throw new ValidationError(`${id} only groups jobs that were started without a request; nothing can be recorded on it`);
+    if (main.parentRequestId) throw new ValidationError(`${id} is a part of ${main.parentRequestId}, which holds what is recorded about the goal; use that id`);
+    return main;
+  }
+
+  /** The goal that a Lead reports on: the one it was opened for while that is open, else the newest open one it leads, else the last one. */
+  ledBy(ws: Workspace): WorkRequest | undefined {
+    const state = this.host.state();
+    const leadsOf = goalLeads(state);
+    const led = state.requests.filter((r) => !r.synthetic && !r.parentRequestId && leadsOf(r).includes(ws));
+    const opened = led.find((r) => r === this.mainOf(ws));
+    return (opened && isOpenRequest(opened) ? opened : led.find(isOpenRequest)) ?? opened ?? led[0];
   }
 
   /** What a new request can be a part of. */
@@ -582,13 +618,13 @@ export class RequestService {
   /** Only who leads a goal changes what is in it; the Orchestrator and the user may for any. Like `assertRoute` a guard against mistakes: the caller names itself. */
   assertMayChangeGoal(main: WorkRequest, fromWorkspace: string | undefined): void {
     if (fromWorkspace && !this.host.findWorkspace(fromWorkspace)) {
-      throw new ValidationError(`Workspace ${fromWorkspace} is not open, so it cannot change the parts of ${main.id}. Nothing was changed.`);
+      throw new ValidationError(`Workspace ${fromWorkspace} is not open, so it cannot change ${main.id}. Nothing was changed.`);
     }
     const agent = this.host.callingAgent(fromWorkspace);
     const state = this.host.state();
     if (!agent || agent.id === state.settings.orchestrator?.workspaceId || goalLeads(state)(main).includes(agent)) return;
     throw new ValidationError(
-      `Only the Lead of ${main.id} (${main.title}), the Orchestrator or the user may change its parts, and ${workspaceLabel(agent)} is none of them. Nothing was changed.`
+      `Only the Lead of ${main.id} (${main.title}), the Orchestrator or the user may change it, and ${workspaceLabel(agent)} is none of them. Nothing was changed.`
     );
   }
 
@@ -690,6 +726,7 @@ export class RequestService {
   reopen(id: string, status: "active" | "needs_decision"): void {
     const request = this.requireReal(id);
     request.status = status;
+    syncDecisionStatus(request);
     this.touch(request);
   }
 
@@ -699,6 +736,10 @@ export class RequestService {
     if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
     if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);
     request.links.push(link);
+    return this.noteChange(request);
+  }
+
+  noteChange(request: WorkRequest): WorkRequest {
     if (isOpenRequest(request)) return this.touch(request);
     // The time of a closed request is when it was closed: `/status` compares its jobs with it.
     this.host.save();
