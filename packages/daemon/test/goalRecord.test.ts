@@ -889,3 +889,88 @@ describe("state files", () => {
     }
   });
 });
+describe("a damaged state file", () => {
+  const by = { workspaceId: "w", name: "L" };
+  const open = { id: "d1", question: "Q1?", reason: "r", askedBy: by, askedAt: 1 };
+  const done = { ...open, id: "d2", answer: "approve", answerReason: "ok", answeredAt: 2, delivery: "sent" };
+  const report = { at: 1, by, text: "t" };
+  const good = { goal: "g", acceptance: ["a"], missing: { items: [{ kind: "test", text: "x" }], updatedAt: 2, by }, decisions: [open, done], reports: [report] };
+  const source = { kind: "jira", ref: "PROJ-1", url: "https://example.com/PROJ-1", title: "T", requestedBy: "Ana" };
+  const nobody = { workspaceId: "", name: "unknown" };
+  const SECRET = "SECRETTEXT";
+  const without = (key: string) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+
+  /** What is on disk, what is left of it after the start, and the names in the log. */
+  const cases: Array<[string, { record?: unknown; source?: unknown }, { record?: unknown; source?: unknown }, string[]]> = [
+    ["a record that is a text", { record: SECRET }, {}, ["request.record"]],
+    ["a record that is a list", { record: [SECRET] }, {}, ["request.record"]],
+    ["a goal that is no text", { record: { ...good, goal: { a: SECRET } } }, { record: without("goal") }, ["record.goal"]],
+    ...["acceptance", "decisions", "reports"].flatMap((key) =>
+      [{}, [null], SECRET, null].map((bad): (typeof cases)[number] => [`${key} ${JSON.stringify(bad)}`, { record: { ...good, [key]: bad } }, { record: without(key) }, [Array.isArray(bad) ? `${key}[]` : key]])
+    ),
+    ...[SECRET, [], { updatedAt: 1, by }, { items: [null], updatedAt: 1, by }, { items: {}, updatedAt: 1, by }].map((bad): (typeof cases)[number] => [
+      `missing ${JSON.stringify(bad)}`,
+      { record: { ...good, missing: bad } },
+      { record: without("missing") },
+      [expect.stringMatching(/missing/) as unknown as string],
+    ]),
+    ["one bad entry in each list", {
+      record: { ...good, acceptance: ["a", 1], decisions: [open, { id: SECRET }, done], reports: [{ at: 1 }, report], missing: { ...good.missing, items: [{ kind: "test", text: "x" }, 7] } },
+    }, { record: good }, ["acceptance[]", "reports[]", "decisions[]", "missing.items[]"]],
+    ["fields within entries", {
+      record: {
+        ...good,
+        decisions: [{ ...open, askedBy: null }, { ...done, delivery: SECRET }],
+        reports: [{ ...report, by: 1 }],
+        missing: { items: [{ kind: SECRET, severity: SECRET, text: "x" }], updatedAt: "x", by },
+      },
+    }, {
+      record: {
+        ...good,
+        decisions: [{ ...open, askedBy: nobody }, { ...done, delivery: "unknown" }],
+        reports: [{ ...report, by: nobody }],
+        missing: { items: [{ kind: "other", text: "x" }], updatedAt: 0, by },
+      },
+    }, [
+      "reports[].by.workspaceId", "reports[].by.name", "decisions[].askedBy.workspaceId", "decisions[].askedBy.name", "decisions[].delivery",
+      "missing.items[].kind", "missing.items[].severity", "missing.updatedAt",
+    ]],
+    ["an answer that is none: open again, and not sent", { record: { ...good, decisions: [{ ...done, answer: SECRET, delivery: "waiting" }] } }, { record: { ...good, decisions: [{ ...open, id: "d2" }] } }, [
+      "decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", "decisions[].delivery",
+    ]],
+    ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
+    ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],
+  ];
+
+  it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {
+    h().stop();
+    await h().store.flush();
+    const file = path.join(rt.dir, "state.json");
+    const onDisk = await saved();
+    const { record: _r, source: _s, ...rest } = onDisk.requests[0];
+    onDisk.requests[0] = { ...rest, record: good, source, ...bad } as WorkRequest;
+    await fs.writeFile(file, JSON.stringify(onDisk));
+    const log = vi.mocked(process.stderr.write);
+    log.mockClear();
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+
+    const loaded = state().requests.find((r) => r.id === goal.id)!;
+    const expected = { record: good, source, ...Object.fromEntries(Object.keys(bad).map((k) => [k, undefined])), ...left };
+    expect({ record: loaded.record, source: loaded.source }).toEqual(expected);
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("damaged_fields_dropped"));
+    expect(lines).toHaveLength(1);
+    expect((JSON.parse(lines[0]) as { fields: string[] }).fields.sort()).toEqual([...fields].sort());
+    expect(log.mock.calls.map(([line]) => String(line)).join("")).not.toContain(SECRET);
+
+    // What reads them later.
+    expect(h().goals.page(goal.id).requests).toHaveLength(1);
+    expect(h().requests.detail(goal.id).id).toBe(goal.id);
+    expect(JSON.stringify(requestsView(state()))).toContain(goal.id);
+    await expect(h().settler.plan(goal.id, "cancel", true)).resolves.toBeDefined();
+    await h().store.flush();
+    expect((await saved()).requests[0].record).toEqual(expected.record);
+  });
+});
+
