@@ -26,6 +26,7 @@ vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
   fetchPullRequest: pullRequest,
 }));
 
+const { serialized } = await import("../src/git/repoLock.js");
 const { startServer } = await import("../src/server.js");
 const { NakhodaHarness } = await import("../src/harness.js");
 const { DataStore } = await import("../src/store.js");
@@ -199,22 +200,32 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
     settled: { requests: [part("p2"), part("p1"), main], jobs: [settled("p1"), settled("p2")] },
     "no part": { requests: [main] },
     "main closed": { requests: [part("p2"), part("p1"), { ...main, status: "done" }], jobs: [settled("p1")] },
+    "main settled": { requests: [part("p1"), main], jobs: [settled("main")] },
+    "a job runs": { requests: [part("p2"), part("p1"), main], jobs: [settled("p1"), job("j-p2", "p2", { status: "in_progress" })] },
+    "a job is queued": { requests: [part("p2"), part("p1"), main], jobs: [settled("p1"), job("j-p2", "p2", { status: "todo" })] },
+    // Merged without a job is settled: as the first two columns.
+    "merged, and one stuck": { requests: [part("p2"), part("p1", pr("merged")), main] },
+    "merged": { requests: [part("p1", pr("merged")), main] },
   };
+  /** The columns that say the same as an earlier one. */
+  const same: Record<string, string> = { "a job is queued": "a job runs", "merged, and one stuck": "open", merged: "settled" };
   const agent = "workspace main";
-  it.each<[leadIs: string, open: string[], settled: string[], noPart: string[], mainClosed: string[]]>([
-    ["working", [], [], [], []],
-    ["blocked", [agent], [agent], [agent], [agent]],
-    ["idle", ["close p1"], ["close main"], [], ["close p1"]],
-    ["never", ["close p1"], ["close main"], [], ["close p1"]],
-    ["exited", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"]],
-    ["closed", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"]],
-  ])("Lead %s", (leadIs, ...expected) => {
+  const columns = ["open", "settled", "no part", "main closed", "main settled", "a job runs"];
+  it.each<[leadIs: string, ...needs: string[][]]>([
+    ["working", [], [], [], [], [], []],
+    ["blocked", [agent], [agent], [agent], [agent], [agent], [agent]],
+    ["idle", ["close p1"], ["close main"], [], ["close p1"], [], []],
+    ["never", ["close p1"], ["close main"], [], ["close p1"], [], []],
+    ["exited", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
+    ["closed", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
+  ])("Lead %s", (leadIs, ...needs) => {
     const [workspaces, record] = leads[leadIs];
-    Object.entries(goals).forEach(([parts, state], i) => {
+    Object.entries(goals).forEach(([parts, state]) => {
+      const expected = needs[columns.indexOf(same[parts] ?? parts)];
       const requests = state.requests!.map((r) => (r.id === "main" ? { ...r, lead: record } : r));
       const goal = goalOf({ ...state, requests, workspaces });
-      expect(goal.needs.map((n) => `${n.kind} ${n.requestId}`), parts).toEqual(expected[i]);
-      expect(goal.lane, parts).toBe(expected[i].length > 0 ? "needs_you" : "in_progress");
+      expect(goal.needs.map((n) => `${n.kind} ${n.requestId}`), parts).toEqual(expected);
+      expect(goal.lane, parts).toBe(expected.length > 0 ? "needs_you" : "in_progress");
     });
   });
 
@@ -230,7 +241,7 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
 
   it("goes by the agents: a pinned Orchestrator or a job with that role leads nothing, a lost session or closed pane is gone", () => {
     const lost = (status: Workspace["status"], detail: string) => lead({ status, statusSource: { kind: "runtime", detail, at: 1 } });
-    const noLead = (w: Workspace, settings: LaneState["settings"] = {}) => kinds(goalOf({ ...goals["no part"], workspaces: [w], settings })).length > 0;
+    const noLead = (w: Workspace, settings: LaneState["settings"] = {}) => goalOf({ ...goals["no part"], workspaces: [w], settings }).needs.some((n) => n.kind === "no_lead");
     expect(noLead(lead())).toBe(false);
     expect(noLead(lead(), { orchestrator: { workspaceId: "ws-lead" } })).toBe(true);
     expect(noLead(lead({ jobId: "j" }))).toBe(true);
@@ -333,6 +344,8 @@ describe("goals of a running daemon", () => {
     const before = rt.harness.requests.list().length;
     expect(() => create(boss.id, goal.id)).toThrow(`Only the Lead of ${goal.id}`);
     expect(rt.harness.requests.list()).toHaveLength(before);
+    expect(() => create("ws-gone", goal.id)).toThrow(/ws-gone is not open/);
+    expect(rt.harness.requests.list()).toHaveLength(before);
     expect(create(undefined, goal.id).parentRequestId).toBe(goal.id);
     const shell = await rt.harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: rt.dir });
     expect(create(shell.id, goal.id).parentRequestId).toBe(goal.id);
@@ -409,16 +422,20 @@ describe("goals of a running daemon", () => {
     expect([(await leadIs(apart))[1], (await leadIs(later))[1]]).toEqual([true, true]);
   });
 
-  it("notices that the session of an idle Lead died, once tmux confirms it", async () => {
+  it.each(["idle", "done", "working", "blocked"] as const)("notices that the session of a Lead that is %s died, once tmux confirms it", async (status) => {
     const a = await openLead(goal.id);
-    Object.assign(a, { backend: "tmux", externalRef: "nk-lead", status: "idle" });
+    Object.assign(a, { backend: "tmux", externalRef: "nk-lead", status });
     const gone = vi.mocked(rt.harness.tmux.sessionGone);
     const poll = () => (rt.harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
     // The list is empty, which a slow or failed call is too.
     gone.mockResolvedValue(false);
     await poll();
+    expect(a.status).toBe(status);
     expect((await leadIs())[1]).toBe(false);
     gone.mockResolvedValue(true);
+    // While it is being launched its session does not exist yet.
+    await serialized(`terminal:${a.id}`, () => poll());
+    expect((await leadIs())[1]).toBe(false);
     await poll();
     expect((await leadIs())[1]).toBe(true);
     gone.mockClear();

@@ -115,7 +115,7 @@ import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktre
 import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
-import { serialized } from "./git/repoLock.js";
+import { isSerializing, serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
@@ -708,6 +708,8 @@ export class NakhodaHarness {
     // The session of a job is reported with the job.
     const leads = this.store.getState().workspaces.filter((w) => this.isLead(w) && !w.jobId && !w.agentExited && w.statusSource?.detail !== SESSION_LOST);
     await this.syncExternalTerminals();
+    // Directly after: the next start skips those marked now, so a stop in between would lose the note.
+    await this.noteLostLeads(leads);
     this.opsCache = await this.opsSnapshot();
     this.watches.resume();
     this.scheduler.start();
@@ -715,7 +717,6 @@ export class NakhodaHarness {
     this.scheduleStatusPoll();
     this.scheduleListingPoll();
     // Last, as a report can start a turn in the parent.
-    await this.noteLostLeads(leads);
     for (const job of lostJobs) {
       // A parent that lost its own job too is not woken: a turn there would hide that it needs a restart.
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
@@ -1362,7 +1363,7 @@ export class NakhodaHarness {
     const tmuxByName = new Map(tmuxSessions.map((s) => [s.name, s]));
     const touched = new Set<Workspace>();
     const lost: Workspace[] = [];
-    const idleLeads: Workspace[] = [];
+    const missedLeads: Workspace[] = [];
     for (const w of state.workspaces) {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
@@ -1380,9 +1381,9 @@ export class NakhodaHarness {
             w.activity = nextActivity;
             touched.add(w);
           }
-        } else if (w.status === "idle") {
-          if (this.leadsRequest(w) && !agentEnded(w)) idleLeads.push(w);
-        } else if (!lostItsJob(w)) {
+        } else if (this.leadsRequest(w)) {
+          if (!agentEnded(w) || w.status !== "idle") missedLeads.push(w);
+        } else if (w.status !== "idle" && !lostItsJob(w)) {
           this.hierarchy.parentTurnExited(w.id);
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
           lost.push(w);
@@ -1392,8 +1393,14 @@ export class NakhodaHarness {
     }
 
     // Their goals then ask the user for a new Lead, so tmux has to confirm: an empty list can be a slow or failed call.
-    for (const w of idleLeads) {
-      if (!(await this.tmux.sessionGone(w.externalRef!)) || w.status !== "idle" || !state.workspaces.includes(w)) continue;
+    // One that is being reopened or relaunched is listed before its session exists.
+    for (const w of missedLeads) {
+      const key = `terminal:${w.id}`;
+      if (isSerializing(key) || !(await this.tmux.sessionGone(w.externalRef!)) || isSerializing(key) || !state.workspaces.includes(w)) continue;
+      if (w.status !== "idle") {
+        this.hierarchy.parentTurnExited(w.id);
+        lost.push(w);
+      }
       this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
       touched.add(w);
     }

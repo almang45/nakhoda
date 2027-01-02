@@ -241,13 +241,13 @@ export class RequestSettler {
     return this.host.workspaces().find((w) => w.id === request.orchestratorWorkspaceId && acceptsNotes(w));
   }
 
-  /** The workspaces of the request that close with all below them; never one that would take an Orchestrator along, nor the user's own chat. */
+  /** The workspaces of the request that close with all below them; never one that would take an Orchestrator along, the user's own chat, nor a Lead that has other parts to lead. */
   private roots(id: string): Workspace[] {
     const all = this.host.workspaces();
     const jobIds = new Set(this.jobsOf(id).map((j) => j.id));
     const routing = new Set([this.requests.require(id).orchestratorWorkspaceId, this.host.orchestratorId()]);
     return all.filter(
-      (w) => (w.jobId ? jobIds.has(w.jobId) : w.requestId === id && !w.adopted) && !closingTree(w, all).some((c) => routing.has(c.id))
+      (w) => (w.jobId ? jobIds.has(w.jobId) : !w.adopted && this.requests.closesWith(w, id)) && !closingTree(w, all).some((c) => routing.has(c.id))
     );
   }
 

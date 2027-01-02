@@ -545,6 +545,9 @@ export class RequestService {
 
   /** Only who leads a goal changes what is in it; the Orchestrator and the user may for any. Like `assertRoute` a guard against mistakes: the caller names itself. */
   assertMayChangeGoal(main: WorkRequest, fromWorkspace: string | undefined): void {
+    if (fromWorkspace && !this.host.findWorkspace(fromWorkspace)) {
+      throw new ValidationError(`Workspace ${fromWorkspace} is not open, so it cannot change the parts of ${main.id}. Nothing was changed.`);
+    }
     const agent = this.host.callingAgent(fromWorkspace);
     const state = this.host.state();
     if (!agent || agent.id === state.settings.orchestrator?.workspaceId || goalLeads(state)(main).includes(agent)) return;
@@ -558,6 +561,21 @@ export class RequestService {
     const opened = this.find(ws.requestId);
     const main = this.find(opened?.parentRequestId ?? undefined) ?? opened;
     return main?.synthetic ? undefined : main;
+  }
+
+  /**
+   * Whether a workspace is closed with request `id`: when it was opened for it. A Lead that was opened for a part stays
+   * while it leads another open request, and is closed with the last of them or with the main request.
+   */
+  closesWith(ws: Workspace, id: string): boolean {
+    const state = this.host.state();
+    const opened = this.find(ws.requestId);
+    if (!opened?.parentRequestId || !leadsRequests(ws, state)) return ws.requestId === id;
+    const request = this.find(id);
+    if (request !== opened && (isOpenRequest(opened) || (request?.parentRequestId ?? id) !== opened.parentRequestId)) return false;
+    if (id === opened.parentRequestId) return true;
+    const leadsOf = goalLeads(state);
+    return !state.requests.some((r) => r.id !== id && isOpenRequest(r) && leadsOf(this.find(r.parentRequestId ?? undefined) ?? r).includes(ws));
   }
 
   /** `ws` is open for its request now: when it is a Lead, the goal is named after it from here on. The caller saves. */

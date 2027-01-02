@@ -533,6 +533,23 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(harness().findWorkspace(lead.id)).toBeTruthy();
   });
 
+  it("keeps the Lead of a goal while it has other parts to lead, and closes it with the last one", async () => {
+    const part = () => harness().requests.create({ title: "part", parentRequestId: goal.id });
+    const goal = request;
+    const [one, two] = [part(), part()];
+    const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: one.id });
+    const closes = async (id: string) => (await api<SettlePlan>(`/api/requests/${id}/settle?decision=approve`)).body.closing.map((w) => w.id);
+    // With the main request, as before; not with a part that is not its own.
+    expect([await closes(one.id), await closes(two.id)]).toEqual([[], []]);
+    await harness().settler.settle(one.id, "approve", { stop: [], approve: [] });
+    expect(harness().findWorkspace(boss.id)).toBeTruthy();
+    expect([await closes(two.id), await closes(goal.id)]).toEqual([[], [boss.id]]);
+    harness().requests.close(goal.id, "done");
+    expect(await closes(two.id)).toEqual([boss.id]);
+    await harness().settler.settle(two.id, "approve", { stop: [], approve: [] });
+    expect(harness().findWorkspace(boss.id)).toBeUndefined();
+  });
+
   it("refuses a closed or synthetic request, a job that is being started, and bad input", async () => {
     expect((await settle("merge")).status).toBe(400);
     expect((await api(`/api/requests/${request.id}/settle`, { decision: "cancel", stop: "ws-1" })).status).toBe(400);

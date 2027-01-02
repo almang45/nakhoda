@@ -114,35 +114,38 @@ const leadGone = (main: WorkRequest, leadsOf: (main: WorkRequest) => Workspace[]
 
 /**
  * What a goal asks the user for as a whole. "Settled" is an open request whose jobs are all approved, interrupted or
- * archived; "closed" a main request that was closed while the parts of the first column are still open.
+ * archived, or whose PRs are merged, with or without a job. "Stuck" is one without a job. The main request has no job
+ * of its own but in the column that says so.
  *
- * | Lead             | p1 settled, p2 without a job | all settled    | no part, no job | main closed    |
- * |------------------|------------------------------|----------------|-----------------|----------------|
- * | working          | nothing                      | nothing        | nothing         | nothing        |
- * | blocked          | the agent's own need         | the same       | the same        | the same       |
- * | idle, never had  | close p1                     | close the goal | nothing         | close p1       |
- * | exited or closed | no Lead, close p1            | close the goal | no Lead         | close p1       |
+ * | Lead             | p1 settled, p2 stuck | all settled    | no part, no job | main closed, p1 settled, p2 stuck | main settled by its own job, p1 stuck | p1 settled, job of p2 runs or is queued |
+ * |------------------|----------------------|----------------|-----------------|-----------------------------------|---------------------------------------|-----------------------------------------|
+ * | working          | nothing              | nothing        | nothing         | nothing                           | nothing                               | nothing                                 |
+ * | blocked          | the agent's own need | the same       | the same        | the same                          | the same                              | the same                                |
+ * | idle, never had  | close p1             | close the goal | nothing         | close p1                          | nothing                               | nothing                                 |
+ * | exited or closed | no Lead, close p1    | close the goal | no Lead         | close p1                          | no Lead                               | no Lead                                 |
  *
- * Nothing is ready to close while a job of the goal runs or is queued, or an agent of it is in a turn. What a request
+ * Nothing is ready to close while a job of the goal runs or is queued, or an agent of it is in a turn. That holds also
+ * for a queued job that nobody starts, which only the API can make (`autoStart: false`): it hides "close" until it is
+ * started or archived. The main request is never ready to close before its parts are: closing it closes the Lead. What a request
  * asks for itself (`asked`) comes before closing it. The lane is "needs you" with any need, else "in progress" while a
  * request of the goal is open or a job runs, else "done". `goals.test.ts` holds the same table.
  */
 function goalNeeds(goal: Goal, gone: boolean, inTurn: boolean, asked: ReadonlySet<string | undefined>): Need[] {
   const { main, parts } = goal;
   const open = [main, ...parts].filter((g) => !g.request.synthetic && isOpenRequest(g.request));
-  const settled = (g: RequestGroup): boolean => g.jobs.length > 0 && g.jobs.every(isSettled);
+  const done = new Set(goalParts(goal).filter((p) => p.done).map((p) => p.requestId));
+  const settled = (g: RequestGroup): boolean => done.has(g.request.id) || (g.jobs.length > 0 && g.jobs.every(isSettled));
   // A main request without jobs is as far as its parts.
   const isFrame = (g: RequestGroup): boolean => g === main && main.jobs.length === 0 && parts.length > 0;
-  const done = new Set(goalParts(goal).filter((p) => p.done).map((p) => p.requestId));
-  const noLead = gone && open.includes(main) && open.some((g) => !isFrame(g) && !settled(g) && !done.has(g.request.id));
+  const noLead = gone && open.includes(main) && open.some((g) => !isFrame(g) && !settled(g));
   const needs: Need[] = noLead ? [{ kind: "no_lead", request: main.request }] : [];
 
   const queued = open.some((g) => g.jobs.some((j) => j.status === "todo" && !j.waitingReason && j.archivedAt === undefined));
   if (open.length === 0 || inTurn || queued || [main, ...parts].some((g) => g.jobs.some(isRunning))) return needs;
   const asks = (g: RequestGroup): boolean => asked.has(g.request.id) || (noLead && g === main);
-  // Asked once when the whole goal is settled; else for each settled request, as the others may be stuck.
+  // Asked once when the whole goal is settled; else for each settled part, as the others may be stuck.
   const over = open.every((g) => isFrame(g) || settled(g));
-  const closable = over ? open.slice(0, open.some(asks) ? 0 : 1) : open.filter((g) => settled(g) && !asks(g));
+  const closable = over ? open.slice(0, open.some(asks) ? 0 : 1) : open.filter((g) => g !== main && settled(g) && !asks(g));
   return [...needs, ...closable.map((g): Need => ({ kind: "close", request: g.request }))];
 }
 
