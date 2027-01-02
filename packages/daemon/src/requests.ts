@@ -256,7 +256,7 @@ function seedRound(job: CrewJob, kind: JobRoundKind): JobRound {
 function endStaleRound(job: CrewJob): boolean {
   const round = job.rounds?.at(-1);
   if (!round || round.endedAt !== undefined || job.status === "in_progress") return false;
-  round.usage ??= combineUsage(job.usage, totalUsage((job.rounds ?? []).slice(0, -1)), -1);
+  round.usage ??= combineUsage(totalUsage([job]), totalUsage((job.rounds ?? []).slice(0, -1)), -1);
   closeRound(job, { text: job.resultSummary, failed: job.status === "failed" });
   round.endedAt = job.updatedAt;
   return true;
@@ -537,7 +537,7 @@ function mergeReading(old: PullReading | undefined, next: PullReading): PullRead
 export function repairLinks(requests: WorkRequest[]): boolean {
   const all = (): RequestLink[] => requests.flatMap((r) => (r.links ?? []).filter((l) => l.kind === "pr"));
   const isSame = (a: RequestLink, b: RequestLink): boolean => a.kind === b.kind && a.ref.toLowerCase() === b.ref.toLowerCase();
-  const padded = new Set(all().filter((l) => /#0+[1-9]\d*$/.test(l.ref)));
+  const padded = new Set(all().filter((l) => GITHUB_REF.test(l.ref) && /#0+[1-9]/.test(l.ref)));
   for (const link of padded) {
     const [repo, number] = link.ref.split("#");
     Object.assign(link, pullLink(repo, Number(number)));
