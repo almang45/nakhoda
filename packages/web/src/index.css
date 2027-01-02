@@ -2,6 +2,11 @@
 @plugin "@tailwindcss/typography";
 @import "@xterm/xterm/css/xterm.css";
 
+@theme {
+  /* Sidebar and top bar fit side by side from here on; also the smallest window of the desktop app. */
+  --breakpoint-beside: 60rem;
+}
+
 @layer base {
   html,
   body,

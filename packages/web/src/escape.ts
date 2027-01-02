@@ -4,6 +4,8 @@ interface Entry {
   close: () => void;
   // A side panel: closes on Escape but does not cover the views beside it.
   passive: boolean;
+  /** Lies over the whole page: a passive view that opens later does so under it. */
+  cover: boolean;
 }
 
 // Open overlays, innermost last: Escape closes only the top one.
@@ -45,9 +47,10 @@ function isUncovered(entry: Entry | null): boolean {
 /**
  * Closes a view, form or popup on Escape while `active`. `underneath` puts it below everything already open,
  * for a page that should only go back once no popup is left. `passive` marks a view that sits beside others,
- * not over them, so opening it does not count as covering them.
+ * not over them, so opening it does not count as covering them. `cover` marks one that lies over the whole page,
+ * so passive views go below it even when they open later.
  */
-export function useEscape(active: boolean, onClose: () => void, underneath = false, passive = false): boolean {
+export function useEscape(active: boolean, onClose: () => void, underneath = false, passive = false, cover = false): boolean {
   const latest = useRef(onClose);
   const mine = useRef<Entry | null>(null);
   useEffect(() => {
@@ -55,9 +58,11 @@ export function useEscape(active: boolean, onClose: () => void, underneath = fal
   });
   useEffect(() => {
     if (!active) return;
-    const entry: Entry = { close: () => latest.current(), passive };
+    const entry: Entry = { close: () => latest.current(), passive, cover };
     if (stack.length === 0) window.addEventListener("keydown", onKeyDown);
+    const covered = passive ? stack.findIndex((e) => e.cover) : -1;
     if (underneath) stack.unshift(entry);
+    else if (covered !== -1) stack.splice(covered, 0, entry);
     else stack.push(entry);
     mine.current = entry;
     changed();
@@ -67,7 +72,7 @@ export function useEscape(active: boolean, onClose: () => void, underneath = fal
       if (stack.length === 0) window.removeEventListener("keydown", onKeyDown);
       changed();
     };
-  }, [active, underneath, passive]);
+  }, [active, underneath, passive, cover]);
   // True while nothing but passive views has been opened over this one.
   return useSyncExternalStore(subscribe, () => isUncovered(mine.current));
 }

@@ -33,6 +33,8 @@ interface Props {
   /** Parent workspace ids whose children are shown. */
   expandedTrees: ReadonlySet<string>;
   onToggleTree: (id: string) => void;
+  /** Tab reaches the rows: for a sidebar over the page, where no terminal has the cursor. */
+  tabbable?: boolean;
   selectedId: string | null;
   secondaryId: string | null;
   onSelect: (w: Workspace, asSecondary: boolean) => void;
@@ -64,6 +66,7 @@ function Row({
   onSelect,
   folded,
   onToggleTree,
+  tabbable,
   onContextMenu,
 }: Readonly<{
   row: WorkspaceTreeRow;
@@ -77,6 +80,7 @@ function Row({
   onSelect: Props["onSelect"];
   folded: boolean;
   onToggleTree: Props["onToggleTree"];
+  tabbable: boolean;
   onContextMenu: (e: MouseEvent) => void;
 }>) {
   const Chevron = folded ? ChevronRight : ChevronDown;
@@ -99,7 +103,7 @@ function Row({
           data-workspace-id={w.id}
           // Herdr-style: rows never take focus, so the terminal keeps the cursor and Tab stays in it.
           onMouseDown={(e) => e.preventDefault()}
-          tabIndex={-1}
+          tabIndex={tabbable ? 0 : -1}
           onContextMenu={onContextMenu}
           className="group flex w-full items-start gap-2.5 px-2.5 py-2 text-left"
         >
@@ -142,7 +146,7 @@ function Row({
             type="button"
             onClick={() => onToggleTree(w.id)}
             onMouseDown={(e) => e.preventDefault()}
-            tabIndex={-1}
+            tabIndex={tabbable ? 0 : -1}
             aria-expanded={!folded}
             aria-label={`${folded ? "Show" : "Hide"} children of ${workspaceLabel(w)}`}
             className="-mt-1.5 flex max-w-full items-center gap-1 pb-2 pl-[1.4rem] pr-2.5 text-[10px] text-slate-500 hover:text-slate-300"
@@ -266,6 +270,7 @@ export function WorkspaceList({
   onToggleSection,
   expandedTrees,
   onToggleTree,
+  tabbable = false,
   selectedId,
   secondaryId,
   onSelect,
@@ -295,6 +300,7 @@ export function WorkspaceList({
       onSelect={onSelect}
       folded={!expandedTrees.has(row.workspace.id)}
       onToggleTree={onToggleTree}
+      tabbable={tabbable}
       onContextMenu={(e) => {
         // Nothing to offer: keep the browser's own menu.
         const w = row.workspace;
@@ -319,7 +325,7 @@ export function WorkspaceList({
                   type="button"
                   onClick={() => onToggleSection(section.key)}
                   onMouseDown={(e) => e.preventDefault()}
-                  tabIndex={-1}
+                  tabIndex={tabbable ? 0 : -1}
                   aria-expanded={!folded}
                   title={folded ? `Expand ${name}` : `Collapse ${name}`}
                   className="flex w-full items-center gap-1.5 rounded px-2 pt-1.5 text-left text-[10px] font-semibold uppercase tracking-wider text-slate-500 hover:text-slate-300"

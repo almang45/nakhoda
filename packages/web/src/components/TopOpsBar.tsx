@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useEscape } from "../escape";
 import { workspaceLabel, type OpsSnapshot, type Space, type Workspace } from "@nakhoda/shared";
 import {
@@ -15,6 +15,8 @@ import { api } from "../api";
 import { ago } from "./BackgroundAgentsDialog";
 
 interface Props {
+  /** The button that opens the sidebar of a narrow window. */
+  menu?: ReactNode;
   ops: OpsSnapshot | null;
   splitMode: boolean;
   onToggleSplit: () => void;
@@ -41,6 +43,7 @@ export function workspaceAccount(ws: Workspace, daemonAccount: string | null): s
 const ACCOUNT_COLORS = ["text-fuchsia-300", "text-sky-300"];
 
 export function TopOpsBar({
+  menu,
   ops,
   splitMode,
   onToggleSplit,
@@ -110,6 +113,7 @@ export function TopOpsBar({
     <header data-tauri-drag-region className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
       {/* Left: Andon Lamp + Tool badges */}
       <div className="flex items-center gap-2.5 shrink-0">
+        {menu}
         {!off.has("andon") && (
           <button
             type="button"
@@ -169,8 +173,9 @@ export function TopOpsBar({
           }}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700/80 bg-slate-900/90 px-2.5 py-1 hover:bg-slate-800"
         >
+          {active.length > 0 && <UserCheck aria-hidden className="h-3.5 w-3.5 text-slate-400 md:hidden" />}
           {active.length === 0 && <UserCheck aria-label="No active account" className="h-3.5 w-3.5 text-slate-400" />}
-          <span className="font-mono text-[11px]">
+          <span className="font-mono text-[11px] max-md:sr-only">
             {accountNames.length === 0 ? (
               <span className="text-slate-400">accounts</span>
             ) : (
@@ -217,13 +222,13 @@ export function TopOpsBar({
             ) : (
               <Cloud className="h-3.5 w-3.5 text-cyan-400" />
             )}
-            <span className="max-w-[140px] truncate">
+            <span className="max-w-[140px] truncate max-md:sr-only">
               {infra?.kubeContext || "no-kube"}
             </span>
             {infra?.gcloudProject && (
               <>
-                <span className="text-slate-500">·</span>
-                <span className="max-w-[110px] truncate text-slate-300">
+                <span className="text-slate-500 max-md:hidden">·</span>
+                <span className="max-w-[110px] truncate text-slate-300 max-md:sr-only">
                   {infra.gcloudProject}
                 </span>
               </>
@@ -237,7 +242,7 @@ export function TopOpsBar({
           className={`flex items-center gap-1 rounded-lg border px-2 py-1 ${
             splitMode
               ? "border-indigo-500 bg-indigo-500/20 text-indigo-200"
-              : "border-slate-700/80 bg-slate-900/90 text-slate-300 hover:bg-slate-800"
+              : "max-md:hidden border-slate-700/80 bg-slate-900/90 text-slate-300 hover:bg-slate-800"
           }`}
         >
           <Columns2 className="h-3.5 w-3.5" />
@@ -362,7 +367,7 @@ export function TopOpsBar({
 
       {/* Infra Switcher Popup */}
       {infraOpen && !off.has("infra") && (
-        <div className="absolute right-3 top-12 z-50 w-96 rounded-xl border border-slate-700 bg-[#111622] p-3.5 shadow-2xl">
+        <div className="absolute right-3 top-12 z-50 w-96 max-w-[calc(100%-1.5rem)] rounded-xl border border-slate-700 bg-[#111622] p-3.5 shadow-2xl">
           <div className="flex items-center justify-between mb-2.5">
             <span className="font-semibold text-slate-100 flex items-center gap-1.5">
               <Cloud className="h-3.5 w-3.5 text-cyan-400" /> Infra Switcher
