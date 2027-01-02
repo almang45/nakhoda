@@ -226,6 +226,20 @@ describe("links", () => {
     expect(screen.getByText("bad")).toBeTruthy();
   });
 
+  it.each([
+    ["merged on the board", { state: "open", ci: "pending" }, { state: "MERGED", isDraft: false, ci: null }, "merged"],
+    ["closed on the board, as a draft", { state: "open", ci: "pending" }, { state: "CLOSED", isDraft: true, ci: "fail" }, "closed, CI fail"],
+    ["merged in both", { state: "merged", ci: "pass" }, { state: "MERGED", isDraft: false, ci: null }, "merged, CI pass"],
+    ["stored without its checks", { state: "open" }, { state: "OPEN", isDraft: false, ci: "pass" }, "open, CI pass"],
+    ["still open on the board", { state: "merged", ci: "pass" }, { state: "OPEN", isDraft: true, ci: "pending" }, "merged, CI pass"],
+  ])("shows the newer state of a PR that is %s", async (_, pull, pr, text) => {
+    const url = "https://example.com/acme/shop/pull/7";
+    const links = [{ kind: "pr", ref: "acme/shop#7", url, pull: { ...pull, readAt: 1 } }] as RequestCard["links"];
+    render(list([card("a", { links })], {}, [{ worktrees: [{ pr: { url, ...pr } }] }] as unknown as OpsSnapshot["worktrees"]));
+    await openCards("a");
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
   it("logs a link that failed to open without its full address", async () => {
     const url = "https://example.com/doc?sig=secret";
     const open = vi.spyOn(window, "open").mockImplementation(() => {

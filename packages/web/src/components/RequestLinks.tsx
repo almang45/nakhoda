@@ -10,11 +10,15 @@ const ICONS = { pr: GitPullRequest, branch: GitBranch, issue: null, url: null };
 
 /** As it was last read; GitHub is never asked from here. */
 function PullState({ link, pulls }: Readonly<{ link: RequestLink; pulls: PullRequests }>) {
-  const { pull } = link;
   const seen = pulls.get(link.url ?? "");
-  const state = seen?.isDraft && pull?.state !== "merged" && pull?.state !== "closed" ? "draft" : (pull?.state ?? seen?.state.toLowerCase());
+  const read = seen?.state.toLowerCase();
+  const ended = read === "merged" || read === "closed";
+  // Stored before it was merged or closed: nothing of that reading holds any more.
+  const pull = ended && link.pull?.state !== read ? undefined : link.pull;
+  const open = !ended && pull?.state !== "merged" && pull?.state !== "closed";
+  const state = seen?.isDraft && open ? "draft" : (pull?.state ?? read);
   if (!state) return null;
-  const ci = pull ? pull.ci : seen?.ci;
+  const ci = pull?.ci ?? seen?.ci;
   return (
     <span className="text-slate-400" title={pull ? `Read ${dateTime(pull.readAt)}` : "Read by the Worktrees board"}>
       {state}
