@@ -558,6 +558,10 @@ export class RequestService {
     return isOpenRequest(request) ? request : undefined;
   }
 
+  takesWork(r: WorkRequest): boolean {
+    return !r.synthetic && isOpenRequest(r) && !this.host.isSettling(r.id);
+  }
+
   /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
   ownerOf(job: Pick<CrewJob, "requestId">): WorkRequest | undefined {
     const request = this.find(job.requestId);

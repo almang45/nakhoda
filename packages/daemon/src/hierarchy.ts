@@ -274,8 +274,8 @@ export interface HierarchyHost {
   record(parent: Workspace, text: string, notes: ChildNote[]): void;
   /** These did not arrive, or nobody knows, so the user has to look. `waits`: they stay queued; else they are not typed again. */
   undelivered(parentId: string, notes: Array<{ fromName: string; card: NoteCard }>, waits?: boolean): void;
-  /** Answers to decisions that nobody will get. */
-  dropped(decisionIds: string[]): void;
+  /** Answers to decisions that `goneId` will not get. */
+  dropped(decisionIds: string[], goneId: string): void;
   agentGone(ws: Workspace): Promise<boolean>;
   /** Who gets the job results that `gone` can no longer take, and the sentence that says so. */
   heirOf(gone: Workspace): Promise<Heir | undefined>;
@@ -302,10 +302,19 @@ export function sliceCodePoints(text: string, n: number): string {
   return text.slice(0, end);
 }
 
+/** The message surely did not reach the agent. Thrown only for one with an answer: the other notes in it count as sent. */
+export class AnswerNotSentError extends Error {}
+
 const isJobResult = ({ card }: QueuedNote): boolean => card.kind === "review" || card.kind === "failed";
 
 /** The user's answer to a decision. It is stored, so it may wait for another try, but it is never typed twice. */
 const isAnswer = ({ card }: QueuedNote): boolean => card.decisionId !== undefined;
+
+/** What of `notes` is tried again after `err`. After Stop an answer waits like any note: on its own it would start the agent again. */
+function triedAgain(notes: QueuedNote[], err: unknown): QueuedNote[] {
+  if (err instanceof TmuxDeliveryUnknownError) return notes.filter((n) => !isAnswer(n));
+  return err instanceof AnswerNotSentError ? notes.filter(isAnswer).map((n) => ({ ...n, fromUser: undefined })) : notes;
+}
 
 /** The text of a report, trimmed. */
 export function reportText(message: string): string {
@@ -774,7 +783,7 @@ export class AgentHierarchy {
         throw new TmuxDeliveryUnknownError(`${errorMessage(err)}. It may have arrived${told}: do not send it again`, { cause: err });
       }
       // In front: what was queued meanwhile came after it.
-      this.enqueue(receiver, [note], true);
+      this.enqueue(receiver, doubtful ? [note] : triedAgain([note], err), true);
       if (receiver !== parentId) this.flushParent(receiver);
       return true;
     }
@@ -822,7 +831,7 @@ export class AgentHierarchy {
       if (dropped > 0) logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId: gone.id, dropped, reason: why });
     };
     drop(notes.length - results.length, reason);
-    this.dropAnswers(notes);
+    this.dropAnswers(notes, gone.id);
     if (results.length === 0) return;
     this.host.heirOf(gone).then(
       (heir) => {
@@ -833,9 +842,9 @@ export class AgentHierarchy {
     );
   }
 
-  private dropAnswers(notes: QueuedNote[]): void {
+  private dropAnswers(notes: QueuedNote[], goneId: string): void {
     const ids = notes.flatMap((n) => n.card.decisionId ?? []);
-    if (ids.length > 0) this.host.dropped(ids);
+    if (ids.length > 0) this.host.dropped(ids, goneId);
   }
 
   private passTo(gone: Workspace, { to, why }: Heir, results: QueuedNote[]): void {
@@ -871,7 +880,7 @@ export class AgentHierarchy {
       if (rest.length > 0) this.outbox.set(id, rest);
       else this.outbox.delete(id);
       this.stuck.delete(id);
-      this.dropAnswers(queue);
+      this.dropAnswers(queue, id);
       if (heir && results.length > 0) this.passTo(ws, heir, results);
     }
   }
@@ -881,13 +890,13 @@ export class AgentHierarchy {
     // Closed while they were in flight: nothing would ever send or drop them.
     if (!parent) {
       logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId, dropped: added.length, reason: "removed" });
-      this.dropAnswers(added);
+      this.dropAnswers(added, parentId);
       return;
     }
     // The user's own words are never cut, and a terminal that took over from a chat cannot take all of them.
     const refused = added.filter((n) => n.fromUser && tooLong(parent, n));
     if (refused.length > 0) this.host.undelivered(parentId, refused);
-    this.dropAnswers(refused);
+    this.dropAnswers(refused, parentId);
     const notes = added.filter((n) => !refused.includes(n));
     if (notes.length === 0) return;
     const before = this.outbox.get(parentId) ?? [];
@@ -971,9 +980,10 @@ export class AgentHierarchy {
           // Kept for the next transition, ahead of anything queued meanwhile, unless it may have arrived.
           const doubtful = err instanceof TmuxDeliveryUnknownError;
           const kept = !doubtful || receiver !== parent.id;
-          if (kept) this.enqueue(receiver, doubtful ? batch.filter((n) => !isAnswer(n)) : batch, true);
+          const again = triedAgain(batch, err);
+          if (kept) this.enqueue(receiver, again, true);
           if (err instanceof ChatBusyError) return false;
-          if (kept && receiver === parent.id) this.tellStuck(parent.id, batch);
+          if (kept && receiver === parent.id) this.tellStuck(parent.id, again);
           else this.stuck.delete(parent.id);
           if (!kept) this.host.undelivered(parent.id, batch);
           logEvent("error", "hierarchy", "queued_notes_failed", {
@@ -1179,7 +1189,7 @@ export class AgentHierarchy {
     if (queued) {
       this.outbox.delete(id);
       logEvent("warn", "hierarchy", "parent_notes_dropped", { parentId: id, dropped: queued.length, reason: "removed" });
-      this.dropAnswers(queued);
+      this.dropAnswers(queued, id);
     }
   }
 

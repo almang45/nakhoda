@@ -326,13 +326,15 @@ describe("the answer in a terminal", () => {
     const lead = await terminal();
     const d = ask(lead);
     const flush = h().store.flush.bind(h().store);
+    let began = false;
     vi.spyOn(h().store, "flush").mockImplementation(async () => {
       await flush();
-      if (d.delivery === "sending") lead.status = "working";
+      if (began || d.delivery !== "sending") return;
+      began = true;
+      lead.status = "working";
     });
     await answer(d);
     expect([d.delivery, typed()]).toEqual(["waiting", 0]);
-    vi.mocked(h().store.flush).mockImplementation(flush);
     turnEnds(lead);
     await vi.waitFor(() => expect([d.delivery, typed()]).toEqual(["sent", 1]));
   });
@@ -350,15 +352,172 @@ describe("the answer in a terminal", () => {
   });
 });
 
-describe("a restart", () => {
-  /** The next daemon on the same folder. */
-  const restart = async (): Promise<void> => {
-    h().stop();
-    await h().store.flush();
-    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
-    await next.init();
-    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+/** The next daemon on the same folder. */
+const restart = async (): Promise<void> => {
+  h().stop();
+  await h().store.flush();
+  const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+  await next.init();
+  (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+};
+
+// The table on GoalService. `sends` counts what was handed to tmux or Claude, before and after the next chance to send.
+describe("what became of an answer", () => {
+  interface Case {
+    /** What the Lead's terminal or Claude does with the first try. */
+    first: () => void;
+    chat?: boolean;
+    /** Another Lead of the goal is open. */
+    second?: boolean;
+    delivery: GoalDecision["delivery"];
+    /** After the next turn of the Lead has ended, and after a restart instead of it. */
+    later: GoalDecision["delivery"];
+    restarted: GoalDecision["delivery"];
+    /** Tries at the Lead that asked, and at the second one. */
+    sends: [number, number];
+  }
+  const text = () => vi.mocked(h().tmux.sendText);
+  const notStarted = (): void => {
+    vi.mocked(h().chat.runTurn).mockImplementationOnce((_ws, _prompt, _opts, cb) => {
+      cb.onUpdateWorkspace({ status: "error", activity: "Failed to start claude" });
+      queueMicrotask(() => cb.onError("Could not spawn claude: ENOENT"));
+    });
   };
+  const exits = (): void => void text().mockResolvedValueOnce(false);
+  const cases: Array<[string, Case]> = [
+    ["typed with Enter", { first: () => undefined, delivery: "sent", later: "sent", restarted: "sent", sends: [1, 0] }],
+    ["Stop before the Enter, text cleared", { first: () => void text().mockResolvedValueOnce("dropped"), delivery: "waiting", later: "sent", restarted: "sent", sends: [2, 0] }],
+    ["Stop before the Enter, text not cleared", { first: () => void text().mockResolvedValueOnce("left"), second: true, delivery: "unknown", later: "unknown", restarted: "unknown", sends: [1, 0] }],
+    ["in doubt, with another Lead", { first: () => void text().mockRejectedValueOnce(new TmuxDeliveryUnknownError("cut off")), second: true, delivery: "unknown", later: "unknown", restarted: "unknown", sends: [1, 0] }],
+    ["failed before the paste", { first: () => void text().mockRejectedValueOnce(new Error("tmux failed")), delivery: "waiting", later: "sent", restarted: "sent", sends: [2, 0] }],
+    ["Claude started", { chat: true, first: () => undefined, delivery: "sent", later: "sent", restarted: "sent", sends: [1, 0] }],
+    ["Claude never started", { chat: true, first: notStarted, delivery: "waiting", later: "sent", restarted: "sent", sends: [2, 0] }],
+    ["receiver gone", { first: exits, delivery: "nobody", later: "nobody", restarted: "nobody", sends: [1, 0] }],
+    ["receiver gone, another Lead is there", { first: exits, second: true, delivery: "sent", later: "sent", restarted: "sent", sends: [1, 1] }],
+  ];
+
+  const begin = async ({ first, chat, second }: Case) => {
+    const lead = await openLead();
+    const other = second ? await openLead() : undefined;
+    if (!chat) Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    const d = ask(lead);
+    first();
+    await answer(d);
+    return { lead, other, d };
+  };
+  const sends = (lead: Workspace, other: Workspace | undefined): [number, number] => {
+    const count = (ws: Workspace | undefined) =>
+      ws === undefined ? 0 : vi.mocked(h().chat.runTurn).mock.calls.filter(([w, prompt]) => w.id === ws.id && prompt.includes("Decision on ")).length;
+    return [count(lead) + text().mock.calls.filter(([, t]) => t.includes("Decision on ")).length, count(other)];
+  };
+  const copies = (id: string) => state().workspaces.find((w) => w.id === id)!.messages.filter((m) => m.role === "user" && m.content.includes("Decision on ")).length;
+
+  it.each(cases)("%s", async (_what, c) => {
+    const { lead, other, d } = await begin(c);
+    expect(d.delivery).toBe(c.delivery);
+    lead.status = "done";
+    for (let i = 0; i < 3; i++) {
+      h().hierarchy.flushQueued();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect([d.delivery, sends(lead, other)]).toEqual([c.later, c.sends]);
+    expect(copies(lead.id)).toBe(1);
+  });
+
+  it.each(cases)("%s, then a restart", async (_what, c) => {
+    const { lead, d } = await begin(c);
+    expect(d.delivery).toBe(c.delivery);
+    Object.assign(lead, { backend: "chat", externalRef: undefined });
+    await restart();
+    const now = () => state().requests.find((r) => r.id === goal.id)!.record!.decisions![0].delivery;
+    await vi.waitFor(() => expect(now()).toBe(c.restarted));
+    await new Promise((r) => setTimeout(r, 20));
+    expect([now(), copies(lead.id)]).toEqual([c.restarted, 1]);
+  });
+
+  it("does not start a Lead again that was just stopped, and goes out once it has worked", async () => {
+    const lead = await openLead();
+    Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    const d = ask(lead);
+    text().mockImplementationOnce(async () => {
+      await h().interruptWorkspace(lead.id);
+      return "dropped";
+    });
+    await answer(d);
+    h().hierarchy.flushQueued();
+    await new Promise((r) => setTimeout(r, 20));
+    expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["waiting", 1]);
+    await h().sendMessage(lead.id, "go on");
+    h().agentStatus.runtimeTransition(lead, { status: "done", activity: "Done" }, "test");
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["sent", 2]));
+  });
+
+  it("does not try a Claude that cannot start again and again by itself", async () => {
+    const lead = await openLead();
+    const d = ask(lead);
+    notStarted();
+    await answer(d);
+    await new Promise((r) => setTimeout(r, 50));
+    expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["waiting", 1]);
+  });
+
+  it("is the only one tried again of a message that Stop cut off: other notes in it stay in the chat", async () => {
+    const lead = await openLead();
+    const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "working" });
+    const d = ask(lead);
+    await h().report(child.id, "CHILDTEXT");
+    await answer(d);
+    text().mockResolvedValueOnce("dropped");
+    lead.status = "done";
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect(text()).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(d.delivery).toBe("waiting"));
+    lead.status = "done";
+    await vi.waitFor(() => {
+      h().hierarchy.flushQueued();
+      expect(d.delivery).toBe("sent");
+    });
+    const typed = text().mock.calls.map(([, t]) => [t.includes("CHILDTEXT"), t.includes("Decision on ")]);
+    expect(typed).toEqual([[true, true], [false, true]]);
+    expect(lead.messages.some((m) => m.content.includes("CHILDTEXT"))).toBe(true);
+  });
+
+  it("waits, not lost, when the receiver exits while another one takes over", async () => {
+    const lead = await openLead();
+    const next = await openLead();
+    Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    await h().sendMessage(next.id, "work");
+    const d = ask(lead);
+    text().mockImplementationOnce(async () => {
+      h().hierarchy.moveNotes(lead.id, next.id);
+      return false;
+    });
+    await answer(d);
+    expect([d.delivery, told(next).length]).toEqual(["waiting", 0]);
+    await rt.finish(next, "done");
+    await vi.waitFor(() => expect([d.delivery, told(next).length]).toEqual(["sent", 1]));
+  });
+
+  it("goes to another Lead when the one it waits for closes, but not for a closed goal", async () => {
+    const [lead, next] = [await openLead(), await openLead()];
+    await h().sendMessage(lead.id, "work");
+    const [a, b] = [ask(lead), ask(lead, "And B?")];
+    await answer(a);
+    await h().removeWorkspace(lead.id);
+    await vi.waitFor(() => expect([a.delivery, told(next).length]).toEqual(["sent", 1]));
+    await answer(b);
+    expect(b.delivery).toBe("waiting");
+    const third = await openLead();
+    h().requests.close(goal.id, "done");
+    await h().removeWorkspace(next.id);
+    await new Promise((r) => setTimeout(r, 20));
+    expect([b.delivery, told(third).length]).toEqual(["nobody", 0]);
+  });
+});
+
+describe("a restart", () => {
   const decision = () => state().requests.find((r) => r.id === goal.id)!.record!.decisions![0];
   const leadNow = (id: string) => state().workspaces.find((w) => w.id === id)!;
 

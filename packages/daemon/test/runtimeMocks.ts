@@ -75,6 +75,7 @@ export class MockChatRunner {
       });
       // The real runner flips the workspace to working before spawning.
       cb.onUpdateWorkspace({ status: "working", activity: "Running claude…" });
+      cb.onStarted?.();
     }
   );
 }

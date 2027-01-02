@@ -19,7 +19,6 @@ import { NotFoundError } from "./knowledgeRoutes.js";
 import { errorMessage, logEvent } from "./log.js";
 import { capText, goalLeads, groupGoals, groupJobs, leadOf, parseLine, parsePerson, parseSource, type GoalState, type RequestService } from "./requests.js";
 import { ValidationError } from "./runtime/engines.js";
-import { AgentExitedError } from "./runtime/paneLifecycle.js";
 import { TmuxDeliveryUnknownError } from "./runtime/tmux.js";
 
 const MAX_GOAL_CHARS = 4000;
@@ -82,6 +81,18 @@ export interface GoalHost {
  *
  * An answer is stored first and then goes to the Lead as a note of `AgentHierarchy`, by its rules. `delivery` follows
  * it: each step is on disk before the text is typed, so that no restart types it twice.
+ *
+ * | What happened                                              | `delivery` | Then                                              |
+ * | ---------------------------------------------------------- | ---------- | ------------------------------------------------- |
+ * | Lead busy, turn began meanwhile, failed before the paste   | waiting    | queued, goes out at a later turn end              |
+ * | Stop before the Enter, text cleared                        | waiting    | queued until the Lead works again and ends a turn |
+ * | Chat process never started                                 | waiting    | queued, tried at the Lead's next change           |
+ * | Typed with Enter, or the chat process started              | sent       | never typed again                                 |
+ * | Paste or Enter in doubt, or Stop and the text not cleared  | unknown    | never typed again, also not for another Lead      |
+ * | Receiver exited, closed or replaced, another Lead is there | waiting    | queued for that Lead, or typed there              |
+ * | Receiver gone and no other Lead, or the goal is closed     | nobody     | a new Lead reads it in `request show`             |
+ * | Restart while waiting                                      | waiting    | sent at the start                                 |
+ * | Restart while sending                                      | unknown    | never typed again                                 |
  */
 export class GoalService {
   /** Answers given to the hierarchy since the start: it holds them until they are typed or dropped. */
@@ -186,17 +197,21 @@ export class GoalService {
       await this.host.flush();
       await type();
     } catch (err) {
-      if (err instanceof TmuxDeliveryUnknownError) this.mark(answers, "unknown");
-      else this.mark(answers, err instanceof AgentExitedError ? "nobody" : "waiting");
+      this.mark(answers, err instanceof TmuxDeliveryUnknownError ? "unknown" : "waiting");
+      this.host.saveNow();
       throw err;
     }
     this.mark(answers, "sent");
     this.host.saveNow();
   }
 
-  /** The hierarchy let go of these without typing them. */
-  dropped(decisionIds: readonly string[]): void {
-    this.mark(this.decisions().filter(({ decision }) => decision.delivery === "waiting" && decisionIds.includes(decision.id)), "nobody");
+  /** The hierarchy let go of these without typing them: `goneId` takes them no more, another Lead of an open goal may. */
+  dropped(decisionIds: readonly string[], goneId: string): void {
+    for (const { main, decision } of this.decisions()) {
+      if (!decisionIds.includes(decision.id)) continue;
+      if (this.requests.takesWork(main)) void this.offer(main, decision, new Set([goneId]));
+      else if (decision.delivery === "waiting") this.mark([{ main, decision }], "nobody");
+    }
   }
 
   page(id: string): GoalPage {
@@ -239,25 +254,35 @@ export class GoalService {
   private async handOver(main: WorkRequest, decision: GoalDecision): Promise<void> {
     if (decision.delivery !== "waiting" || this.handedOver.has(decision.id)) return;
     this.handedOver.add(decision.id);
-    try {
-      const to = await this.receiver(main, decision);
-      if (!to) return this.dropped([decision.id]);
-      // While it is queued there, it keeps waiting.
-      await this.host.tell(to.id, answerText(main, decision), "user", { kind: "report", decision: true, decisionId: decision.id, head: 0 }, true);
-    } catch (err) {
-      logEvent("warn", "goals", "answer_not_delivered", { requestId: main.id, decisionId: decision.id, error: errorMessage(err) });
-      this.dropped([decision.id]);
+    await this.offer(main, decision, new Set());
+  }
+
+  /** Tries the Leads of the goal in turn, without those in `gone`. While it is queued for one, it keeps waiting. */
+  private async offer(main: WorkRequest, decision: GoalDecision, gone: Set<string>): Promise<void> {
+    while (decision.delivery === "waiting") {
+      let to: Workspace | undefined;
+      try {
+        to = await this.receiver(main, decision, gone);
+        if (!to) break;
+        await this.host.tell(to.id, answerText(main, decision), "user", { kind: "report", decision: true, decisionId: decision.id, head: 0 }, true);
+        return;
+      } catch (err) {
+        logEvent("warn", "goals", "answer_not_delivered", { requestId: main.id, decisionId: decision.id, error: errorMessage(err) });
+        if (!to) break;
+        gone.add(to.id);
+      }
     }
+    if (decision.delivery === "waiting") this.mark([{ main, decision }], "nobody");
   }
 
   /** Who asked, while it still leads the goal; else another Lead of it. */
-  private async receiver(main: WorkRequest, { askedBy }: GoalDecision): Promise<Workspace | undefined> {
+  private async receiver(main: WorkRequest, { askedBy }: GoalDecision, gone: ReadonlySet<string>): Promise<Workspace | undefined> {
     const state = this.host.state();
     const orchestrator = state.workspaces.filter((w) => w.id === state.settings.orchestrator?.workspaceId && w.id === askedBy.workspaceId);
     const rank = (w: Workspace): number => [askedBy.workspaceId, main.lead?.workspaceId].indexOf(w.id);
     const order = (w: Workspace): number => (rank(w) < 0 ? 2 : rank(w));
     const candidates = [...orchestrator, ...goalLeads(state)(main)].sort((a, b) => order(a) - order(b));
-    for (const ws of candidates) if (await this.host.takesMessages(ws)) return ws;
+    for (const ws of candidates) if (!gone.has(ws.id) && (await this.host.takesMessages(ws))) return ws;
     return undefined;
   }
 }

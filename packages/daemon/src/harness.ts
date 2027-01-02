@@ -75,7 +75,7 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
-import { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
+import { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes, type ExitMark, type SendOutcome, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, AgentPaneError, PaneMarkers, PaneRefusedError, paneCommand } from "./runtime/paneLifecycle.js";
 import { ChatBusyError, ChatRunner, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
@@ -91,7 +91,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, reportText, sliceCodePoints, tmuxCannotTakeNotes, type ChildRole, type NoteCard } from "./hierarchy.js";
+import { AgentHierarchy, AnswerNotSentError, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, reportText, sliceCodePoints, tmuxCannotTakeNotes, type ChildRole, type NoteCard } from "./hierarchy.js";
 import { GoalService } from "./goals.js";
 import { OpsManager } from "./ops/index.js";
 import { ENGINE_ADAPTERS, type LaunchPart, adapterFor, type EngineFamily } from "./engines/index.js";
@@ -629,7 +629,7 @@ export class NakhodaHarness {
           await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
         });
       },
-      dropped: (decisionIds) => this.goals.dropped(decisionIds),
+      dropped: (decisionIds, goneId) => this.goals.dropped(decisionIds, goneId),
       agentGone: (ws) => this.agentGone(ws),
       heirOf: async (gone) => {
         const to = await this.resultReceiver(this.parentOf(gone));
@@ -2647,6 +2647,12 @@ export class NakhodaHarness {
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
+    const withAnswer = opts?.notes?.some((n) => n.decisionId) === true;
+    const notSent = (reason: string): AnswerNotSentError => {
+      // It is sent again: each try would leave a copy. Other notes in it are not, so they stay to be read here.
+      if (opts?.notes?.every((n) => n.decisionId)) ws.messages = ws.messages.filter((m) => m !== userMsg);
+      return new AnswerNotSentError(reason);
+    };
     if (opts?.images && images.length > 0) {
       // The chat names them now. Not only at the end: a caller may wait for the whole turn.
       this.chatImages.sending.delete(opts.images);
@@ -2676,7 +2682,7 @@ export class NakhodaHarness {
         if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
         this.emit({ type: "workspace_updated", workspace: ws });
       };
-      let sent: boolean;
+      let sent: SendOutcome;
       try {
         sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
       } catch (err) {
@@ -2688,6 +2694,12 @@ export class NakhodaHarness {
       if (sent === false) {
         restore();
         throw new AgentExitedError(workspaceLabel(ws));
+      }
+      if (withAnswer && sent === "left") throw new TmuxDeliveryUnknownError("stopped before the Enter, and the text could not be cleared");
+      if (withAnswer && sent === "dropped") {
+        const err = notSent("stopped before the Enter");
+        restore();
+        throw err;
       }
       this.emit({ type: "workspace_updated", workspace: ws });
       return { workspace: ws };
@@ -2716,6 +2728,14 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
       this.store.scheduleSave();
     };
+    let started = false;
+    let onStarted = (): void => undefined;
+    const start = new Promise<void>((resolve) => {
+      onStarted = () => {
+        started = true;
+        resolve();
+      };
+    });
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -2737,6 +2757,7 @@ export class NakhodaHarness {
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
+          onStarted,
           onUsage: (u) => {
             // The session's new total, also of a closed workspace; lost in a crash, the next turn would count this one again.
             this.store.saveNow();
@@ -2809,6 +2830,11 @@ export class NakhodaHarness {
       this.hierarchy.noteAccepted(ws, sender);
     });
 
+    if (withAnswer) {
+      // A turn that ends without a start is a process that never ran.
+      await Promise.race([start, turnPromise]);
+      if (!started) throw notSent("the agent could not start");
+    }
     if (opts?.wait) {
       const reply = await turnPromise;
       return { workspace: ws, reply };
@@ -4441,7 +4467,7 @@ export class NakhodaHarness {
    * the session knows, and by a note when it got a parent since it started. One at a time, so messages keep their order and only one carries the pointer.
    * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
    */
-  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
+  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<SendOutcome> {
     const target = this.findWorkspace(id);
     if (!this.sessionBriefs.has(id) && !target?.parentUntold && !target?.messages.some((m) => m.quiet === "untold")) return this.tmux.sendText(sessionName, text, true);
     return serialized(`send:${id}`, async () => {

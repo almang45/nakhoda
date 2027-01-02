@@ -52,6 +52,8 @@ export type PermissionRequestHandler = (
 ) => Promise<PermissionReply>;
 
 export interface ChatTurnCallbacks {
+  /** The process runs. An onError without it means that it never started. */
+  onStarted?: () => void;
   onMessage: (msg: ChatMessage) => void;
   onUpdateWorkspace: (patch: Partial<Workspace>) => void;
   onComplete: (finalText: string) => void;
@@ -318,6 +320,7 @@ export class ChatRunner {
       // Own process group, so signalTurn reaches the whole tree.
       detached: true,
     });
+    child.once("spawn", () => cb.onStarted?.());
     const turn: ActiveTurn = { child, interrupted: false };
     this.active.set(workspace.id, turn);
     // Open permission prompts by request id; all are aborted once the process is gone.

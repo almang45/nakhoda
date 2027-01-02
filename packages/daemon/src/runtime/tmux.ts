@@ -20,6 +20,9 @@ export class TmuxUnsupportedError extends Error {}
 /** The paste was cut off or its Enter failed: the text may or may not have arrived, so it must not be typed again. With any other error nothing was typed. */
 export class TmuxDeliveryUnknownError extends Error {}
 
+/** False: the agent has exited. "dropped": Stop came before the Enter and the text was cleared; "left": it may still be in the input. */
+export type SendOutcome = boolean | "dropped" | "left";
+
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
 export function parseTmuxVersion(output: string): [number, number] | null {
   const match = output.match(/(\d+)\.(\d+)/);
@@ -339,7 +342,7 @@ export class TmuxBackend {
   }
 
   /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
-  async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
+  async sendText(sessionName: string, text: string, pressEnter = true): Promise<SendOutcome> {
     return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter));
   }
 
@@ -407,7 +410,7 @@ export class TmuxBackend {
     return !out.includes(SEND_REFUSED);
   }
 
-  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
+  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<SendOutcome> {
     const interruptsBefore = this.interrupts.get(sessionName);
     // Looked up once: the Enter must reach the pane that got the text, or none.
     const target = await this.agentTarget(sessionName);
@@ -442,11 +445,10 @@ export class TmuxBackend {
   }
 
   /** Stop came between the paste and its Enter (a C-c can even reach tmux before the paste): submit nothing, clear the text. */
-  // Returns true on purpose: losing the note after Stop is accepted (it is in the transcript and send_enter_dropped is logged).
-  private async dropEnter(sessionName: string, target: string, text: string, reason: string): Promise<true> {
+  // No error on purpose: losing a note after Stop is accepted (it is in the transcript and send_enter_dropped is logged), except an answer.
+  private async dropEnter(sessionName: string, target: string, text: string, reason: string): Promise<SendOutcome> {
     logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason });
-    await this.clearTyped(sessionName, target, text);
-    return true;
+    return (await this.clearTyped(sessionName, target, text)) ? "dropped" : "left";
   }
 
   private async failEnter(sessionName: string, target: string, text: string, err: unknown): Promise<never> {
@@ -465,11 +467,13 @@ export class TmuxBackend {
    * "[Pasted text]" tokens (one backspace each; which chunks fold varies), so a long note can also eat the user's draft;
    * upgrade by pasting with tmux paste-buffer -p (one fold per note, one backspace) or a safe clear-input key.
    */
-  private async clearTyped(sessionName: string, target: string, text: string): Promise<void> {
+  private async clearTyped(sessionName: string, target: string, text: string): Promise<boolean> {
     try {
       await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -N ${[...GRAPHEMES.segment(text)].length} BSpace`);
+      return true;
     } catch (err) {
       logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(err) });
+      return false;
     }
   }
 

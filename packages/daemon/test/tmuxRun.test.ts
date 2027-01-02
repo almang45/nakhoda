@@ -103,7 +103,7 @@ describe("TmuxBackend.sendText guards", () => {
     await vi.advanceTimersByTimeAsync(50);
     await b.interrupt("s1");
     await vi.advanceTimersByTimeAsync(500);
-    await expect(done).resolves.toBe(true);
+    await expect(done).resolves.toBe("dropped");
     const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
     expect(cmds).toHaveLength(3);
     expect(cmds[1]).toContain("C-c");
@@ -131,7 +131,7 @@ describe("TmuxBackend.sendText guards", () => {
     });
     const done = b.sendText("s1", "a\nb", true);
     await vi.advanceTimersByTimeAsync(500);
-    await expect(done).resolves.toBe(true);
+    await expect(done).resolves.toBe("dropped");
     const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
     expect(cmds.some(isEnter)).toBe(false);
     expect(isClear(cmds.at(-1) ?? "", 3)).toBe(true);
@@ -217,7 +217,7 @@ describe("TmuxBackend.sendText guards", () => {
     await vi.advanceTimersByTimeAsync(50);
     await b.interrupt("s1");
     await vi.advanceTimersByTimeAsync(500);
-    await expect(done).resolves.toBe(true);
+    await expect(done).resolves.toBe("dropped");
     expect(isClear(execFile.mock.calls.at(-1)?.[1].join(" ") ?? "", 4)).toBe(true);
     vi.useRealTimers();
   });
@@ -232,11 +232,24 @@ describe("TmuxBackend.sendText guards", () => {
     });
     const done = b.sendText("s1", "one line", true);
     await vi.advanceTimersByTimeAsync(500);
-    await expect(done).resolves.toBe(true);
+    await expect(done).resolves.toBe("dropped");
     const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
     expect(cmds.filter(isEnter)).toHaveLength(1);
     expect(cmds.some((c) => c.includes("C-c"))).toBe(true);
     expect(isClear(cmds.at(-1) ?? "", 8)).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("says so when Stop dropped the Enter and the text could not be cleared", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const b = backend();
+    const done = b.sendText("s1", "one line", true);
+    await vi.advanceTimersByTimeAsync(50);
+    await b.interrupt("s1");
+    execFile.mockImplementationOnce(fail);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe("left");
     vi.useRealTimers();
   });
 
