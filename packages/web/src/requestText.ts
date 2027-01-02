@@ -1,11 +1,31 @@
-import type { NeedsYouKind, RequestsView } from "@nakhoda/shared";
+import type { NeedsYouKind, PartState, RequestCard, RequestGoal, RequestsView } from "@nakhoda/shared";
+
+/** One card of the board: a main request with its parts, or a request that stands for itself. */
+export interface BoardCard {
+  card: RequestCard;
+  /** Absent from a daemon that knows no goals. */
+  goal?: RequestGoal;
+  /** The requests of its parts, without the main request. */
+  parts: RequestCard[];
+  lane: RequestCard["lane"];
+}
+
+/** The cards of parts are shown in the card of their goal. */
+export function boardCards({ cards }: RequestsView): BoardCard[] {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const isPart = new Set(cards.flatMap((c) => c.goal?.parts.flatMap((p) => (p.requestId === c.id ? [] : p.requestId)) ?? []));
+  return cards
+    .filter((c) => !isPart.has(c.id))
+    .map((card) => {
+      const { goal } = card;
+      const parts = (goal?.parts ?? []).flatMap((p) => (p.requestId === card.id ? [] : (byId.get(p.requestId) ?? [])));
+      return { card, goal, parts, lane: (goal ?? card).lane };
+    });
+}
 
 /** The one number of what waits for the user, wherever it is shown: goals, each counted once with all its parts, and what is outside any request. */
 export function waitingCount(view: RequestsView | null): number {
-  if (!view) return 0;
-  const goals = view.cards.flatMap((c) => c.goal ?? []);
-  // A daemon that knows no goals sends only cards.
-  return (goals.length > 0 ? goals : view.cards).filter((c) => c.lane === "needs_you").length + view.other.length;
+  return view ? boardCards(view).filter((c) => c.lane === "needs_you").length + view.other.length : 0;
 }
 export const needYou = (count: number): string => `${count} ${count === 1 ? "needs" : "need"} you`;
 
@@ -32,6 +52,20 @@ export const NEED_LABELS: Record<NeedsYouKind, string> = {
   close: "Ready to close",
 };
 
+/** `step`: how far it is, for the order in the bar. */
+export const PART_STATES: Record<PartState, { label: string; text: string; bar: string; step: number }> = {
+  not_started: { label: "Not started", text: "text-slate-400", bar: "bg-slate-700", step: 0 },
+  cancelled: { label: "Cancelled", text: "text-slate-400", bar: "bg-slate-700", step: 0 },
+  in_work: { label: "In work", text: "text-amber-300", bar: "bg-amber-400", step: 1 },
+  failed: { label: "Failed", text: "text-rose-300", bar: "bg-rose-500", step: 1 },
+  review: { label: "Review", text: "text-indigo-300", bar: "bg-indigo-400", step: 2 },
+  pr: { label: "PR", text: "text-sky-300", bar: "bg-sky-500", step: 3 },
+  merged: { label: "Merged", text: "text-emerald-300", bar: "bg-emerald-500", step: 4 },
+  done: { label: "Done, no PR", text: "text-emerald-300", bar: "bg-emerald-500", step: 4 },
+};
+
+export const FOCUS_RING = "rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400";
+export const LINK_BUTTON = `text-indigo-300 hover:underline ${FOCUS_RING}`;
 export const ACTION_BUTTON = "flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium disabled:opacity-40";
 export const SEND_BACK_BUTTON = `${ACTION_BUTTON} border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20`;
 export const APPROVE_BUTTON = `${ACTION_BUTTON} border-emerald-600 bg-emerald-600/90 text-white hover:bg-emerald-500`;

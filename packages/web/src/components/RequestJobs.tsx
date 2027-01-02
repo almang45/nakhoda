@@ -4,17 +4,20 @@ import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucid
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
 import { useKept } from "../kept";
-import { ACTION_BUTTON, APPROVE_BUTTON, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
+import { ACTION_BUTTON, APPROVE_BUTTON, FOCUS_RING, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { CrewAvatar } from "./CrewAvatar";
 import { FeedbackForm } from "./FeedbackForm";
 import { openLink } from "./SafeLink";
 
 const PAGE = 20;
+/** Texts up to this length are open from the start. */
+const SHORT_TEXT = 600;
+const isShort = (...texts: Array<string | undefined>): boolean => texts.reduce((n, t) => n + (t?.length ?? 0), 0) <= SHORT_TEXT;
 const STATUS_COLOR: Record<CrewJob["status"], string> = {
   todo: "text-slate-300",
   in_progress: "text-amber-300",
-  review: "text-orange-300",
+  review: "text-indigo-300",
   done: "text-emerald-300",
   failed: "text-rose-300",
 };
@@ -42,16 +45,17 @@ interface ToggleProps {
   /** Keeps it open when its card moves. */
   id: string;
   title: string;
+  initial: boolean;
   failed?: boolean;
   facts?: string;
   children: ReactNode;
 }
 
-function Toggle({ id, title, failed, facts, children }: Readonly<ToggleProps>) {
-  const [open, setOpen] = useKept(`open:${id}`, false);
+function Toggle({ id, title, initial, failed, facts, children }: Readonly<ToggleProps>) {
+  const [open, setOpen] = useKept(`open:${id}`, initial);
   return (
     <>
-      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full items-center gap-2 py-1 text-left text-[11px] text-slate-300 hover:text-slate-100">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className={`${FOCUS_RING} flex w-full items-center gap-2 py-1 text-left text-[11px] text-slate-300 hover:text-slate-100`}>
         <ChevronDown className={`h-3 w-3 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
         <span className="shrink-0 font-medium">{title}</span>
         {failed && <span className="text-rose-300">failed</span>}
@@ -70,7 +74,7 @@ function Round({ id, round }: Readonly<{ id: string; round: JobRound }>) {
   ];
   return (
     <li className="border-l-2 border-slate-700 pl-3">
-      <Toggle id={id} title={`${round.round}. ${words(round.kind)}`} failed={round.failed} facts={facts.join(" · ")}>
+      <Toggle id={id} title={`${round.round}. ${words(round.kind)}`} initial={isShort(round.feedback, round.resultText)} failed={round.failed} facts={facts.join(" · ")}>
         <RoundBody round={round} />
       </Toggle>
     </li>
@@ -297,7 +301,7 @@ function Job({ onOpenWorkspace, onChanged, shownRef, ...props }: Readonly<JobPro
         <p className="break-words text-amber-300">A round waits to be started{pendingRound.feedback ? `: ${pendingRound.feedback}` : "."}</p>
       )}
       {rounds.length > 0 && job.instructions.trim() && (
-        <Toggle id={`task:${job.id}`} title="Task">
+        <Toggle id={`task:${job.id}`} title="Task" initial={isShort(job.instructions)}>
           <AgentMarkdown source={job.instructions} />
         </Toggle>
       )}
@@ -325,7 +329,8 @@ function Timeline({ jobs, crew }: Readonly<{ jobs: CrewJob[]; crew: CrewMember[]
   const steps = jobs
     .flatMap((job) => (job.rounds ?? []).map((round) => ({ job, round })))
     .sort((a, b) => a.round.startedAt - b.round.startedAt);
-  if (steps.length < 2) return null;
+  // The rounds of one job stand below each other already.
+  if (new Set(steps.map((s) => s.job.id)).size < 2) return null;
   return (
     <ol aria-label="Timeline" className="flex flex-wrap gap-1 text-[11px] text-slate-400">
       {steps.map(({ job, round }, i) => {
@@ -351,19 +356,27 @@ interface Props {
   /** Comes first, also when archived. */
   shownJob?: ShownJob;
   crew: CrewMember[];
-  workspaceIds: ReadonlySet<string>;
+  agents: ReadonlyMap<string, unknown>;
   onOpenWorkspace: (id: string) => void;
 }
 
 /** The jobs of an open card with every round. Their texts are large, so they are only read here. */
-export function RequestJobs({ card, shownJob, crew, workspaceIds, onOpenWorkspace }: Readonly<Props>) {
-  const [detail, setDetail] = useState<RequestDetail | null>(null);
+export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: Readonly<Props>) {
+  // Kept, so that a card that moves to another lane shows its jobs at once.
+  const [detail, setDetail] = useKept<RequestDetail | null>(`detail:${card.id}`, null);
   const [error, setError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [changes, setChanges] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const reads = useRef({ asked: 0, shown: 0 });
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useAgentLinks(container, openLink);
 
   // By value: the card is a new object after every event of any request. Archiving a job sends none, so an action here reads again too.
@@ -372,7 +385,7 @@ export function RequestJobs({ card, shownJob, crew, workspaceIds, onOpenWorkspac
     const read = ++reads.current.asked;
     // Shown even when a newer read is under way, or steady events would show nothing at all.
     const isNewest = (): boolean => {
-      if (read < reads.current.shown) return false;
+      if (!mounted.current || read < reads.current.shown) return false;
       reads.current.shown = read;
       return true;
     };
@@ -386,7 +399,7 @@ export function RequestJobs({ card, shownJob, crew, workspaceIds, onOpenWorkspac
         if (isNewest()) setError(err instanceof Error ? err.message : String(err));
       }
     );
-  }, [card.id, version, changes]);
+  }, [card.id, version, changes, setDetail]);
 
   const all = detail?.jobs ?? [];
   const archived = all.filter((j) => j.archivedAt !== undefined).length;
@@ -397,7 +410,7 @@ export function RequestJobs({ card, shownJob, crew, workspaceIds, onOpenWorkspac
   const rank = (j: CrewJob): number => (j.id === shownJob?.id ? 0 : asks(j) ? 1 : 2);
   const jobs = [...ordered].sort((a, b) => rank(a) - rank(b));
   return (
-    <div ref={container} className="space-y-3 border-t border-slate-800 pt-3">
+    <div ref={container} className="space-y-3">
       {error && (
         <p role="alert" className="break-words text-xs text-rose-300">
           Could not read the jobs: {error}
@@ -419,7 +432,7 @@ export function RequestJobs({ card, shownJob, crew, workspaceIds, onOpenWorkspac
             job={job}
             shownRef={job.id === shownJob?.id ? shownJob.ref : undefined}
             owner={crew.find((c) => c.id === job.crewId)}
-            live={workspaceIds.has(job.workspaceId ?? "")}
+            live={agents.has(job.workspaceId ?? "")}
             resumable={!card.synthetic}
             onOpenWorkspace={onOpenWorkspace}
             onChanged={() => setChanges((n) => n + 1)}
