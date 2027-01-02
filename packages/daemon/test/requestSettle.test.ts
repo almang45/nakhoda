@@ -160,8 +160,21 @@ describe("settling a request", { timeout: 30_000 }, () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     drain();
     expect(heard().map((n) => n.jobTitle ?? "decision").sort()).toEqual(["decision", "queued", "running"]);
-    // Only the queue needs it.
-    expect(heard().every((n) => !("jobId" in n))).toBe(true);
+    expect(heard().map((n) => n.jobId).sort()).toEqual([queued.job.id, running.job.id, undefined].sort());
+  });
+
+  it("still delivers a report that waits for the Orchestrator when its request is settled", async () => {
+    const asking = await job("asking");
+    await harness().sendMessage(lead.id, "plan");
+    expect(await harness().hierarchy.report(asking.ws.id, "which branch?")).toMatchObject({ queued: true });
+    expect((await settle("cancel", [asking.ws.id])).status).toBe(200);
+    expect(harness().findWorkspace(asking.ws.id)).toBeUndefined();
+    const reports = () => lead.messages.flatMap((m) => (m.notes ?? []).filter((n) => n.kind === "report" && !n.decision).map((n) => [m.content.slice(n.start, n.end), n.jobId]));
+    await vi.waitFor(() => {
+      if (harness().chat.isRunning(lead.id)) finish(lead);
+      harness().hierarchy.flushQueued();
+      expect(reports()).toEqual([["which branch?", asking.job.id]]);
+    });
   });
 
   it("approve leaves a job with a waiting round alone, and accepts it only when the user agreed to drop that round", async () => {

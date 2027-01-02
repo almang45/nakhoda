@@ -37,7 +37,7 @@ import { HerdrUnavailableError } from "./herdr.js";
 import { handleAdopt } from "./adoptRoutes.js";
 import { handleSpaceRoute, handleSpaceSocketCommand, isSpaceCommandHandled, jobSpaceRef, optionalSpaceRef } from "./spaceRoutes.js";
 import { handleRequestRoute, handleRequestSocketCommand, isRequestCommandHandled, optionalRequestId } from "./requestRoutes.js";
-import { parseSource, withoutRounds } from "./requests.js";
+import { parseSource, requestIdOf, withoutRounds } from "./requests.js";
 import { parseSchedulePatch } from "./scheduleEdit.js";
 import { parseWatchRequest } from "./watch.js";
 import { parseUsageRange } from "./usage.js";
@@ -687,7 +687,8 @@ export async function startServer(options: {
       }
 
       if (pathname === "/api/jobs" && req.method === "GET") {
-        sendJson(res, 200, harness.store.getState().jobs.map(withoutRounds));
+        // Also for a job without a request: the id of the group that lists it.
+        sendJson(res, 200, harness.store.getState().jobs.map((j) => ({ ...withoutRounds(j), requestId: requestIdOf(j) })));
         return;
       }
 

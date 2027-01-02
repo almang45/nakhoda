@@ -131,6 +131,17 @@ describe.each(matrix)("a child on %s under a parent on %s", (kidOn, bossOn) => {
     expect(quiet()).toEqual(containing("status: exited · killed"));
   });
 
+  it("keeps the job of a waiting note whose child was closed before it was delivered", async () => {
+    const { job, kid } = await addJob();
+    setStatus(boss, "working");
+    await rt.harness.hierarchy.report(kid.id, "half way");
+    await rt.harness.removeWorkspace(kid.id);
+    await settle();
+    const notes = boss.messages.flatMap((m) => m.notes ?? []);
+    expect(notes.find((n) => n.kind === "report")).toMatchObject({ from: kid.name, jobId: job.id });
+    expect(notes.map((n) => n.jobId)).toEqual(notes.map(() => job.id));
+  });
+
   it("shows the exit of a child that the parent closed without a turn, and hands it over once, also after a reload", async () => {
     const kid = await child();
     await rt.harness.removeWorkspace(kid.id, undefined, boss.id);
@@ -326,6 +337,10 @@ describe("the end of a job round in a terminal", () => {
     expect(at).not.toContain(-1);
     expect(at).toEqual([...at].sort((a, b) => a - b));
     expect(all.split("which branch?")).toHaveLength(2);
+    // Every part says where its notes are.
+    const shown = boss.messages.flatMap((m) => (m.notes ?? []).map((n) => m.content.slice(n.start, n.end).trim()));
+    expect(shown.slice(0, 5)).toEqual([...reports.map((r) => r.trim()), "which branch?"]);
+    expect(shown).toHaveLength(6);
   });
 
   it.each(["at once", "from the queue"])("cuts a report and a result that are too long for tmux, %s, and points to all of it", async (how) => {
@@ -342,6 +357,10 @@ describe("the end of a job round in a terminal", () => {
       const text = turns().at(-1)!;
       expect(text.startsWith("[from kid] it's 🚢\nit's")).toBe(true);
       expect(text.endsWith(pointer)).toBe(true);
+      // The chat shows the note as far as it was sent, with the pointer.
+      const shown = boss.messages.at(-1)!;
+      expect(shown.notes).toHaveLength(1);
+      expect(`[from kid] ${shown.content.slice(shown.notes![0].start, shown.notes![0].end)}`).toBe(text);
       expect(text).not.toContain("\ufffd");
       expect(tmuxBytes(text)).toBeLessThanOrEqual(MAX_TMUX_TEXT_BYTES);
       expect(tmuxBytes(text)).toBeGreaterThan(14_000);

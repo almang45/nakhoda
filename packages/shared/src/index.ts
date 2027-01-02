@@ -91,9 +91,13 @@ export interface ChildNote {
   from: string;
   /** Absent for a job that was lost before it had a workspace. */
   workspaceId?: string;
+  /** The job it is about, or that the child works on. Absent in notes of older daemons. */
+  jobId?: string;
   jobTitle?: string;
   /** The user's word on a request, not a child's. Its kind stays "report": clients up to 0.3.12 fail on one they do not know. */
   decision?: true;
+  /** The child's state cannot be read. Its kind is "report" for the same reason. */
+  unknown?: true;
   /** Where the note's own words are in the message's `content`. */
   start: number;
   end: number;

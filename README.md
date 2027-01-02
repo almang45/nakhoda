@@ -191,7 +191,7 @@ nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]    # a crew m
 - When several approvals wait, they scroll in an area of their own above the message box.
 - Every code block an agent writes has a **Copy** button for its exact text, also on plain http.
 - Every chat shows the local time of its messages and a line between days; the full date is in the tooltip.
-- Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as compact cards with a link to the child's workspace. Claude still gets the same text, and other chats still show that text.
+- Notes from children (a job ready for review or failed, `nakhoda report`, a status change) appear in its chat as one line each: crew member or workspace, job, kind and time. Click it, or press Enter or Space on it, for the full text. Blocked, failed and error notes, a child whose state cannot be read, and your own decisions are open from the start. **Job** shows the job on the Requests page, **Open** the child's workspace. A copied selection includes the text of closed notes; the browser's find opens them where it supports that (older browsers do not). Claude still gets the same text, and other chats still show that text.
 - A status that needs no action (see [Agent trees](#agent-trees)) is one small line in the parent's chat and starts no turn. Claude gets it together with its next message.
 
 ### Requests and job rounds

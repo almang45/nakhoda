@@ -3,6 +3,7 @@ import { CHAT_IMAGE_TYPES, CHAT_PERMISSION_MODES, MAX_CHAT_IMAGES, parseOrchestr
 import {
   ArrowDown,
   Bot,
+  ChevronRight,
   ImagePlus,
   Send,
   Square,
@@ -30,14 +31,14 @@ import { CommandButtons, useCommandList } from "./CommandList";
 import { DayLine, MessageTime } from "./MessageTime";
 import { OrchestratorHeader } from "./OrchestratorHeader";
 import { WorkingLine, turnState } from "./WorkingLine";
-import { ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
+import { SUMMARY, ToolCalls, groupToolCalls, lastOfTurn, toolGroupKey } from "./ToolCalls";
 import { useStickToEnd } from "../stickToEnd";
 import { useSuggestion } from "../suggestion";
 import { dayOf, isTime, useToday } from "../time";
 
 interface Props {
   workspace: Workspace;
-  /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are cards. */
+  /** The pinned Orchestrator: the daemon answers its commands, also during a turn, and notes from children are lines that open. */
   orchestrator?: boolean;
   /** The crew member the Orchestrator is a chat of. */
   member?: CrewMember;
@@ -45,9 +46,11 @@ interface Props {
   overCap?: OpsSnapshot["orchestratorOverCap"];
   /** Why this chat takes no images; absent when it does. */
   noImages?: string;
-  /** The open workspaces, for the links on those cards. */
+  /** The open workspaces, for the links beside those lines. */
   workspaces?: Workspace[];
   onOpenWorkspace?: (id: string) => void;
+  /** Shows a job on the Requests page. */
+  onOpenJob?: (jobId: string) => void;
   onDelete?: () => void;
   /** The Requests view beside the Orchestrator's chat. */
   requests?: RequestsPanel;
@@ -79,28 +82,71 @@ const NOTE_LABELS: Record<ChildNoteKind, [label: string, color: string]> = {
 /** The notes a child writes as markdown. The others carry error or status text, which markdown would change. */
 const MARKDOWN_NOTES: ReadonlySet<ChildNoteKind> = new Set(["review", "report"]);
 
-/** One note from a child. Label, child and link come from the daemon; `text` is what the child wrote. */
-function NoteCard({ note, text, onOpen }: { note: ChildNote; text: string; onOpen?: () => void }) {
-  const [label, color] = note.decision ? ["Your decision", "text-emerald-300"] : NOTE_LABELS[note.kind];
+/** Shared with the quiet status lines, which ask nothing of the user: they get no colour and nothing to press. */
+const NOTE_BOX = "rounded-lg border px-3 py-2 text-xs";
+
+/** Open until the reader closes them: they need the user. */
+const URGENT_NOTES: ReadonlySet<ChildNoteKind> = new Set(["blocked", "failed", "error"]);
+
+/** The child's name without the job title that the daemon puts behind the crew member's, cut with "…" when long. */
+function whoOf({ from, jobTitle }: ChildNote): string {
+  const at = from.indexOf(": ");
+  if (!jobTitle || at < 0) return from;
+  const title = from.slice(at + 2);
+  return title === jobTitle || (title.endsWith("…") && jobTitle.startsWith(title.slice(0, -1))) ? from.slice(0, at) : from;
+}
+
+function labelOf(note: ChildNote): [label: string, color: string] {
+  if (note.decision) return ["Your decision", "text-emerald-300"];
+  return note.unknown ? ["State unknown", "text-orange-300"] : NOTE_LABELS[note.kind];
+}
+
+/** One note from a child, as a line that opens to `text`, what the child wrote. The line comes from the daemon. */
+function NoteCard({ id, note, text }: Readonly<{ id: string; note: ChildNote; text: string }>) {
+  const urgent = URGENT_NOTES.has(note.kind) || note.unknown === true;
+  // Kept: the link to the job takes the reader away from this chat.
+  const [open, setOpen] = useKept(`note:${id}`, urgent || note.decision === true);
+  const [label, color] = labelOf(note);
+  const who = whoOf(note);
+  const title = note.jobTitle === who ? undefined : note.jobTitle;
+  const line = (
+    <>
+      <span title={who} className={`truncate text-slate-100 ${title ? "max-w-[30%] shrink-0" : "min-w-0"}`}>{who}</span>
+      {title && <span title={title} className="min-w-0 truncate text-slate-400">· {title}</span>}
+      <span className={`shrink-0 font-semibold ${color}`}>· {label}</span>
+    </>
+  );
   return (
-    <section aria-label={`${label}: ${note.from}`} className="w-[85%] min-w-0 rounded-lg border border-slate-700/80 bg-slate-900/60 px-3 py-2 text-xs text-slate-300">
-      <div className="flex items-center gap-2">
-        <span className={`shrink-0 font-semibold ${color}`}>{label}</span>
-        <span className="truncate text-slate-100">{note.jobTitle ?? note.from}</span>
-        {note.jobTitle && note.jobTitle !== note.from && <span className="truncate text-slate-500">{note.from}</span>}
-        {onOpen && (
-          <button onClick={onOpen} aria-label={`Open ${note.from}`} className="ml-auto shrink-0 text-indigo-300 hover:underline">
-            Open
-          </button>
-        )}
-      </div>
-      {text.trim() && (
-        <div className="mt-1 max-h-40 overflow-y-auto [--code-top:0px]">
-          {MARKDOWN_NOTES.has(note.kind) && !note.decision ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
-        </div>
+    <section
+      aria-label={`${label}: ${note.from}`}
+      className={`w-full min-w-0 ${NOTE_BOX} text-slate-300 @lg:w-auto @lg:max-w-[85%] @lg:flex-1 ${urgent ? "border-rose-500/40 bg-rose-500/5" : "border-slate-700/80 bg-slate-900/60"}`}
+    >
+      {text.trim() ? (
+        <details data-note open={open} onToggle={(e) => setOpen(e.currentTarget.open)} className="group">
+          <summary className={SUMMARY}>
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform group-open:rotate-90" />
+            {line}
+          </summary>
+          <div className="mt-2">
+            {MARKDOWN_NOTES.has(note.kind) && !note.decision && !note.unknown ? <AgentMarkdown source={text} /> : <div className="whitespace-pre-wrap break-words">{text.trim()}</div>}
+          </div>
+        </details>
+      ) : (
+        <div className="flex items-center gap-2">{line}</div>
       )}
     </section>
   );
+}
+
+/** Browsers leave the text of a closed <details> out of a copied selection: the selected notes are open while they copy. */
+function copyClosedNotes(e: ClipboardEvent, transcript: HTMLElement | null): void {
+  const selection = document.getSelection();
+  // A text field copies its own selection.
+  if (!transcript || !selection?.rangeCount || e.defaultPrevented || (e.target instanceof Element && e.target.matches("input, textarea"))) return;
+  const range = selection.getRangeAt(0);
+  const closed = [...transcript.querySelectorAll<HTMLDetailsElement>("details[data-note]:not([open])")].filter((d) => range.intersectsNode(d));
+  for (const d of closed) d.open = true;
+  if (closed.length > 0) window.setTimeout(() => closed.forEach((d) => (d.open = false)));
 }
 
 /** Text at the cursor as if it was typed: the browser's undo keeps it, and React hears its input event. */
@@ -140,7 +186,7 @@ function dayStarts(items: Array<ChatMessage | ChatMessage[]>): Map<number, numbe
   return starts;
 }
 
-export function ChatPane({ workspace, orchestrator = false, member, overCap, noImages, workspaces = [], onOpenWorkspace, onDelete, requests }: Props) {
+export function ChatPane({ workspace, orchestrator = false, member, overCap, noImages, workspaces = [], onOpenWorkspace, onOpenJob, onDelete, requests }: Props) {
   const pane = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   useEffect(() => {
@@ -174,6 +220,13 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     }
   };
   const { ref: transcriptRef, measure, toEnd, hasNew } = useStickToEnd(workspace.messages, workspace);
+  // On the document: a selection that starts above the transcript, as with Select all, sends its copy event there.
+  useEffect(() => {
+    if (!orchestrator) return;
+    const onCopy = (e: ClipboardEvent) => copyClosedNotes(e, transcriptRef.current);
+    document.addEventListener("copy", onCopy);
+    return () => document.removeEventListener("copy", onCopy);
+  }, [orchestrator, transcriptRef]);
   const items = groupToolCalls(workspace.messages);
   const days = dayStarts(items);
   const today = useToday();
@@ -326,7 +379,7 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     if (m.quiet) {
       return (
         <div className="flex items-center gap-2 text-[11px] text-slate-500">
-          <span className="min-w-0 truncate" title={m.content}>{m.content}</span>
+          <span className={`min-w-0 ${orchestrator ? `${NOTE_BOX} break-words border-slate-800/60` : "truncate"}`} title={m.content}>{m.content}</span>
           <MessageTime at={m.timestamp} />
         </div>
       );
@@ -335,10 +388,26 @@ export function ChatPane({ workspace, orchestrator = false, member, overCap, noI
     if (orchestrator && m.notes) {
       return m.notes.map((n) => {
         const child = workspaces.find((w) => w.id === n.workspaceId);
+        const { jobId } = n;
         return (
-          <div key={n.start} className="flex items-end gap-2">
-            <NoteCard note={n} text={m.content.slice(n.start, n.end)} onOpen={child && onOpenWorkspace && (() => onOpenWorkspace(child.id))} />
-            <MessageTime at={m.timestamp} />
+          <div key={n.start} className="@container">
+            <div className="flex flex-wrap items-start justify-end gap-x-2 gap-y-1 @lg:flex-nowrap @lg:justify-start">
+              <NoteCard id={`${m.id}:${n.start}`} note={n} text={m.content.slice(n.start, n.end)} />
+              {/* Beside the line, not in its <summary>: that is a button itself. */}
+              <div className="flex shrink-0 items-center gap-2 text-xs @lg:py-2">
+                {jobId && onOpenJob && (
+                  <button onClick={() => onOpenJob(jobId)} aria-label={`Show the job of ${n.from} in Requests`} className="text-indigo-300 hover:underline">
+                    Job
+                  </button>
+                )}
+                {child && onOpenWorkspace && (
+                  <button onClick={() => onOpenWorkspace(child.id)} aria-label={`Open ${n.from}`} className="text-indigo-300 hover:underline">
+                    Open
+                  </button>
+                )}
+                <MessageTime at={m.timestamp} />
+              </div>
+            </div>
           </div>
         );
       });

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CrewMember, NeedsYouItem, OpsSnapshot, RequestCard, RequestsView, SettleDecision, WorktreeItem } from "@nakhoda/shared";
 import { CheckCircle2, ChevronDown, CircleX, GitPullRequest, RotateCcw, Search } from "lucide-react";
 import { api } from "../api";
@@ -6,7 +6,7 @@ import { useKept } from "../kept";
 import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, words } from "../requestText";
 import { ago } from "./BackgroundAgentsDialog";
 import { FeedbackForm } from "./FeedbackForm";
-import { RequestJobs } from "./RequestJobs";
+import { RequestJobs, type ShownJob } from "./RequestJobs";
 import { SafeLink } from "./SafeLink";
 import { SettleDialog } from "./SettleDialog";
 
@@ -152,7 +152,7 @@ function Links({ card, pulls }: Readonly<{ card: RequestCard; pulls: PullRequest
   );
 }
 
-function Card({ card, pulls, onDecide, ...shared }: Readonly<{ card: RequestCard; pulls: PullRequests; onDecide: Decide } & Shared>) {
+function Card({ card, pulls, onDecide, shownJob, ...shared }: Readonly<{ card: RequestCard; pulls: PullRequests; onDecide: Decide; shownJob?: ShownJob } & Shared>) {
   const [open, setOpen] = useKept(`open:${card.id}`, false);
   const { source, synthetic, status, usage } = card;
   const facts = [
@@ -189,7 +189,7 @@ function Card({ card, pulls, onDecide, ...shared }: Readonly<{ card: RequestCard
           Decide on its jobs
         </button>
       )}
-      {open && <RequestJobs card={card} {...shared} />}
+      {open && <RequestJobs card={card} shownJob={shownJob} {...shared} />}
     </li>
   );
 }
@@ -203,16 +203,42 @@ const HEADING = "flex items-center gap-2 text-xs font-semibold text-slate-200";
 const Count = ({ n }: Readonly<{ n: number }>) => <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] text-slate-400">{n}</span>;
 const Empty = ({ text }: Readonly<{ text: string }>) => <p className="text-xs text-slate-500">{text}</p>;
 
+export interface JobTarget {
+  jobId: string;
+  requestId: string;
+}
+
 interface Props extends Shared {
+  /** The job a link led here for: its card is open and it comes first, whatever its lane and page. */
+  target?: JobTarget | null;
   /** null when the daemon is older than this view. */
   view: RequestsView | null;
   worktrees?: OpsSnapshot["worktrees"];
 }
 
 /** Every request in three lanes. Memoized: the app renders again with every streamed message. */
-export const RequestList = memo(function RequestList({ view, worktrees, ...shared }: Readonly<Props>) {
+export const RequestList = memo(function RequestList({ view, worktrees, target, ...shared }: Readonly<Props>) {
   const [search, setSearch] = useState("");
   const [showDone, setShowDone] = useState(false);
+  const [doneFor, setDoneFor] = useState<JobTarget | null>(null);
+  if (view && target && target !== doneFor) {
+    setDoneFor(target);
+    if (view.cards.some((c) => c.id === target.requestId && c.lane === "done")) setShowDone(true);
+  }
+  // Here and not in the card, which is drawn anew in each lane: one that the reader closed stays closed.
+  const [, setTargetOpen] = useKept(`open:${target?.requestId}`, false);
+  useEffect(() => {
+    if (target) setTargetOpen(true);
+  }, [target, setTargetOpen]);
+  const arrived = useRef<JobTarget | null>(null);
+  /** Once: the job is drawn anew when its card changes lanes, and must not take the focus again. */
+  const arrive = useCallback((job: HTMLElement | null) => {
+    if (!job || !target || arrived.current === target) return;
+    arrived.current = target;
+    // jsdom has no scrollIntoView.
+    job.scrollIntoView?.({ block: "center" });
+    job.focus({ preventScroll: true });
+  }, [target]);
   const [doneLimit, setDoneLimit] = useState(PAGE);
   // Above the lanes: the card moves, and may go, while the decision is carried out.
   const [deciding, setDeciding] = useState<{ card: RequestCard; decision: SettleDecision } | null>(null);
@@ -226,9 +252,10 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
 
   const query = search.trim().toLowerCase();
   const found = query ? view.cards.filter((c) => matches(c, query)) : view.cards;
+  const isTarget = (c: RequestCard): boolean => c.id === target?.requestId;
   // Real requests first: the groups of older jobs are many and seldom matter.
   const lane = (key: RequestCard["lane"]): RequestCard[] =>
-    found.filter((c) => c.lane === key).sort((a, b) => Number(a.synthetic ?? false) - Number(b.synthetic ?? false));
+    found.filter((c) => c.lane === key).sort((a, b) => Number(isTarget(b)) - Number(isTarget(a)) || Number(a.synthetic ?? false) - Number(b.synthetic ?? false));
   const waiting = lane("needs_you");
   const running = lane("in_progress");
   const done = lane("done");
@@ -237,7 +264,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, ...share
   const list = (cards: RequestCard[]) => (
     <ul className="space-y-2">
       {cards.map((card) => (
-        <Card key={card.id} card={card} pulls={pulls} onDecide={(of, decision) => setDeciding({ card: of, decision })} {...shared} />
+        <Card key={card.id} card={card} pulls={pulls} shownJob={target && isTarget(card) ? { id: target.jobId, ref: arrive } : undefined} onDecide={(of, decision) => setDeciding({ card: of, decision })} {...shared} />
       ))}
     </ul>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefCallback } from "react";
 import { onlyStartFailed, type CrewJob, type CrewMember, type JobRound, type RequestCard, type RequestDetail } from "@nakhoda/shared";
 import { Archive, CheckCircle2, ChevronDown, Play, Plus, RotateCcw } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
@@ -77,8 +77,15 @@ function Round({ id, round }: Readonly<{ id: string; round: JobRound }>) {
   );
 }
 
+/** The job that the reader came for. */
+export interface ShownJob {
+  id: string;
+  ref: RefCallback<HTMLElement>;
+}
+
 interface JobProps {
   job: CrewJob;
+  shownRef?: ShownJob["ref"];
   owner?: CrewMember;
   /** Its workspace still exists. */
   live: boolean;
@@ -240,7 +247,7 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
   );
 }
 
-function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
+function Job({ onOpenWorkspace, onChanged, shownRef, ...props }: Readonly<JobProps>) {
   const { job, owner, live } = props;
   const [error, setError] = useKept(`error:job:${job.id}`, "");
   const [busy, setBusy] = useState(false);
@@ -260,7 +267,7 @@ function Job({ onOpenWorkspace, onChanged, ...props }: Readonly<JobProps>) {
   };
   const { workspaceId, pendingRound, rounds = [] } = job;
   return (
-    <li tabIndex={-1} className="space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500">
+    <li ref={shownRef} tabIndex={-1} className={`space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500${shownRef ? " focus:border-indigo-500" : ""}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {owner && <CrewAvatar member={owner} size={24} />}
         <span className="min-w-0 break-words font-semibold text-slate-100">{job.title}</span>
@@ -341,13 +348,15 @@ function Timeline({ jobs, crew }: Readonly<{ jobs: CrewJob[]; crew: CrewMember[]
 
 interface Props {
   card: RequestCard;
+  /** Comes first, also when archived. */
+  shownJob?: ShownJob;
   crew: CrewMember[];
   workspaceIds: ReadonlySet<string>;
   onOpenWorkspace: (id: string) => void;
 }
 
 /** The jobs of an open card with every round. Their texts are large, so they are only read here. */
-export function RequestJobs({ card, crew, workspaceIds, onOpenWorkspace }: Readonly<Props>) {
+export function RequestJobs({ card, shownJob, crew, workspaceIds, onOpenWorkspace }: Readonly<Props>) {
   const [detail, setDetail] = useState<RequestDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
@@ -381,11 +390,12 @@ export function RequestJobs({ card, crew, workspaceIds, onOpenWorkspace }: Reado
 
   const all = detail?.jobs ?? [];
   const archived = all.filter((j) => j.archivedAt !== undefined).length;
-  const shown = all.filter((j) => showArchived || j.archivedAt === undefined);
+  const shown = all.filter((j) => showArchived || j.archivedAt === undefined || j.id === shownJob?.id);
   // A real request reads as a story; in a group of unrelated jobs the newest matter.
   const ordered = card.synthetic ? [...shown].reverse() : shown;
   const asks = (j: CrewJob): boolean => card.needs.some((n) => (n.jobId ? n.jobId === j.id : n.workspaceId !== undefined && n.workspaceId === j.workspaceId));
-  const jobs = [...ordered.filter((j) => asks(j)), ...ordered.filter((j) => !asks(j))];
+  const rank = (j: CrewJob): number => (j.id === shownJob?.id ? 0 : asks(j) ? 1 : 2);
+  const jobs = [...ordered].sort((a, b) => rank(a) - rank(b));
   return (
     <div ref={container} className="space-y-3 border-t border-slate-800 pt-3">
       {error && (
@@ -407,6 +417,7 @@ export function RequestJobs({ card, crew, workspaceIds, onOpenWorkspace }: Reado
           <Job
             key={job.id}
             job={job}
+            shownRef={job.id === shownJob?.id ? shownJob.ref : undefined}
             owner={crew.find((c) => c.id === job.crewId)}
             live={workspaceIds.has(job.workspaceId ?? "")}
             resumable={!card.synthetic}

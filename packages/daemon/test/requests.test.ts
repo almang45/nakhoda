@@ -377,6 +377,13 @@ describe("request API", () => {
     expect(job.body.requestId).toBe(id);
     expect(job.body.rounds).toBeUndefined();
     expect((await api<CrewJob[]>("/api/jobs")).body[0].rounds).toBeUndefined();
+
+    // Without a request, a job is listed under the group that shows it.
+    const loose = await api<CrewJob>("/api/jobs", { title: "Loose", instructions: "I", crewId: "crew-concierge", autoStart: false });
+    expect(loose.body.requestId).toBeUndefined();
+    const listed = (await api<CrewJob[]>("/api/jobs")).body.find((j) => j.id === loose.body.id);
+    const group = await api<{ jobs: CrewJob[] }>(`/api/requests/${listed?.requestId}`);
+    expect(group.body.jobs.map((j) => j.id)).toEqual([loose.body.id]);
     const ws = await api<Workspace>("/api/workspaces", { engine: "claude", backend: "chat", cwd: dir, request: id });
     expect(ws.body.requestId).toBe(id);
 

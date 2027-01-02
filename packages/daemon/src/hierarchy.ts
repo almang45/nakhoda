@@ -281,8 +281,8 @@ export interface HierarchyHost {
   touch(ws: Workspace): void;
 }
 
-/** What the chat shows of a note; `head` is how much of its text only repeats the other fields, `jobId` is for the queue only. */
-export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobTitle" | "decision"> & { head: number; jobId?: string };
+/** What the chat shows of a note; `head` is how much of its text only repeats the other fields. */
+export type NoteCard = Pick<ChildNote, "kind" | "workspaceId" | "jobId" | "jobTitle" | "decision" | "unknown"> & { head: number };
 
 const REPORT_CARD: NoteCard = { kind: "report", head: 0 };
 
@@ -335,7 +335,7 @@ function fitted(parent: Workspace | undefined, note: QueuedNote): QueuedNote {
 /** Finds each note in the message they are delivered as: one per line block, each behind its sender. */
 function childNotes(queue: QueuedNote[]): ChildNote[] {
   let at = 0;
-  return queue.map(({ text, fromName, card: { head, jobId: _queueOnly, ...card } }) => {
+  return queue.map(({ text, fromName, card: { head, ...card } }) => {
     const start = at + senderPrefix(fromName).length;
     const end = start + text.length;
     at = end + 1;
@@ -494,7 +494,7 @@ export class AgentHierarchy {
       );
     }
     // An explicit report ignores --no-notify: that flag only silences automatic notes.
-    const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { ...card, workspaceId: child.id } });
+    const queued = await this.deliverTo(parent.id, { text, fromName: child.name, card: { jobId: child.jobId, ...card, workspaceId: child.id } });
     logEvent("info", "hierarchy", "report_sent", { childId: child.id, parentId: parent.id, queued });
     return { parentId: parent.id, queued };
   }
@@ -710,7 +710,8 @@ export class AgentHierarchy {
     const words = kind === "unknown" ? UNKNOWN_DETAIL : detail;
     const head = `status: ${kind}${words ? " · " : ""}`;
     // "report": clients up to 0.3.12 fail on a kind they do not know.
-    const card: NoteCard = { kind: kind === "unknown" ? "report" : kind, workspaceId: child.id, head: kind === "unknown" ? 0 : head.length };
+    const shown = kind === "unknown" ? { kind: "report" as const, unknown: true as const, head: 0 } : { kind, head: head.length };
+    const card: NoteCard = { ...shown, workspaceId: child.id, jobId: child.jobId };
     const note: QueuedNote = { text: head + words, fromName: child.name, card };
     if (quiet) return this.host.record(parent, senderPrefix(note.fromName) + note.text, childNotes([note]));
     this.deliverTo(parentId, note).then(

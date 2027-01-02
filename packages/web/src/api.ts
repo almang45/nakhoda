@@ -364,6 +364,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  listJobs: () => req<CrewJob[]>("/api/jobs"),
+
   startJob: (id: string, fresh = false) =>
     req<CrewJob>(`/api/jobs/${encodeURIComponent(id)}/start`, {
       method: "POST",

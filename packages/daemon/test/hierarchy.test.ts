@@ -326,6 +326,7 @@ describe("agent hierarchy", () => {
       await settle();
       const unknown = "[from kid] status: unknown · its pane cannot be read, it may still be working";
       expect(sentTo(parent)).toEqual([unknown]);
+      expect(parent.messages.flatMap((m) => m.notes ?? [])).toMatchObject([{ kind: "report", unknown: true }]);
       // The note started a turn there, which ends.
       setStatus(parent, "idle");
       // Closed since: that one is over.
@@ -665,13 +666,16 @@ describe("agent hierarchy", () => {
       ok.turn.cb.onComplete("All **fine**");
       await vi.waitFor(() => expect(parent.messages).toHaveLength(1));
       expect(chat().turns.at(-1)?.prompt).toMatch(new RegExp(`^\\[from .+\\] Job ready for review: Good \\(${ok.job.id}\\)\n\nAll \\*\\*fine\\*\\*$`));
-      expect(cards(parent)).toMatchObject([{ kind: "review", jobTitle: "Good", workspaceId: ok.job.workspaceId, text: "All **fine**" }]);
+      expect(cards(parent)).toMatchObject([{ kind: "review", jobId: ok.job.id, jobTitle: "Good", workspaceId: ok.job.workspaceId, text: "All **fine**" }]);
       chat().turns.at(-1)!.cb.onComplete("ok");
 
       const bad = await run("Bad");
       bad.turn.cb.onError("boom");
       await vi.waitFor(() => expect(parent.messages.filter((m) => m.notes)).toHaveLength(2));
-      expect(cards(parent)).toMatchObject([{ kind: "failed", jobTitle: "Bad", workspaceId: bad.job.workspaceId, text: "Error: boom" }]);
+      expect(cards(parent)).toMatchObject([{ kind: "failed", jobId: bad.job.id, jobTitle: "Bad", workspaceId: bad.job.workspaceId, text: "Error: boom" }]);
+      chat().turns.at(-1)!.cb.onComplete("ok");
+      await harness.hierarchy.report(bad.job.workspaceId!, "still here");
+      expect(cards(parent)).toMatchObject([{ kind: "report", jobId: bad.job.id, text: "still here" }]);
     });
 
     it("keeps holding notes after a Stop that timed out, as the key may have got there", async () => {
