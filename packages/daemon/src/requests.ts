@@ -316,7 +316,9 @@ export function goalParts({ main, parts }: Goal, crew: CrewMember[] = []): Reque
   const own = main.jobs.length > 0 && !main.request.synthetic ? [main] : [];
   return [...own, ...parts].map(({ request, jobs }) => {
     const state = partState(request, jobs);
-    const built = jobs.find((j) => !isReviewJob(j, crew)) ?? jobs.at(0);
+    const listed = jobs.filter((j) => j.archivedAt === undefined);
+    const current = listed.length > 0 ? listed : jobs;
+    const built = current.find((j) => !isReviewJob(j, crew)) ?? current.at(0);
     return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done", ...(built ? { crewId: built.crewId } : {}) };
   });
 }

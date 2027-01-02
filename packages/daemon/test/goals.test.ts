@@ -120,6 +120,19 @@ describe("the card of a goal", () => {
     expect(goal.parts.map((p) => p.crewId)).toEqual(["builder", "reviewer", undefined]);
   });
 
+  it("names the builder of an archived job only when a part has no other job", () => {
+    const review = { rounds: [{ round: 1, kind: "review", startedAt: 1 }] } as Partial<CrewJob>;
+    const jobs = [
+      job("a3", "p1", { crewId: "dropped", archivedAt: 1 }),
+      job("a2", "p1", { crewId: "builder" }),
+      job("b2", "p2", { crewId: "dropped", archivedAt: 1 }),
+      job("b1", "p2", { crewId: "reviewer", ...review }),
+      job("c1", "p3", { crewId: "dropped", archivedAt: 1 }),
+    ];
+    const goal = goalOf({ requests: [part("p3"), part("p2"), part("p1"), main], jobs, workspaces: [lead()] });
+    expect(goal.parts.map((p) => p.crewId)).toEqual(["builder", "reviewer", "dropped"]);
+  });
+
   it("says how far each job is, but not for a group of old jobs", () => {
     const jobs = [job("j3", "p1", { status: "review", crewId: "c3", updatedAt: 7 }), job("j2", "p1", { status: "done", crewId: "c2", updatedAt: 9 }), job("j1", "p1", { archivedAt: 1, crewId: "c1" })];
     const goal = goalOf({ requests: [part("p2"), part("p1"), main], jobs, workspaces: [lead()] });
