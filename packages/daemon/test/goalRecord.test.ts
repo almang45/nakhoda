@@ -1070,10 +1070,14 @@ describe("a damaged state file", () => {
       [{ answer: SECRET }, { answerReason: { a: SECRET } }].map((bad): (typeof cases)[number] => [
         `${Object.keys(bad)[0]} of an answer that is ${delivery}: open again`,
         { record: { ...good, decisions: [{ ...done, delivery, ...bad }] } },
-        { record: { ...good, decisions: [{ ...open, id: "d2", ...(delivery === "waiting" || delivery === "nobody" ? {} : { earlierAnswer: true }) }] } },
+        { record: { ...good, decisions: [{ ...open, id: "d2", ...(delivery === "waiting" ? {} : { earlierAnswer: true }) }] } },
         ["decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", ...(delivery ? ["decisions[].delivery"] : [])],
       ])
     ),
+    ["when an answer moved", { record: { ...good, decisions: [{ ...done, deliveryAt: SECRET }] } }, { record: { ...good, decisions: [done] } }, ["decisions[].deliveryAt"]],
+    ["an answer that is none, with when it moved", { record: { ...good, decisions: [{ ...done, answer: SECRET, deliveryAt: 3 }] } }, { record: { ...good, decisions: [{ ...open, id: "d2", earlierAnswer: true }] } }, [
+      "decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", "decisions[].delivery", "decisions[].deliveryAt",
+    ]],
     ["the mark of an earlier answer", { record: { ...good, decisions: [{ ...open, earlierAnswer: SECRET }] } }, { record: { ...good, decisions: [{ ...open, earlierAnswer: true }] } }, ["decisions[].earlierAnswer"]],
     ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
     ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],

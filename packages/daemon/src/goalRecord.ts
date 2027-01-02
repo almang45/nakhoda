@@ -86,11 +86,12 @@ function repairDecision(item: unknown, at: number, lost: Lost): boolean {
   need(item, "askedAt", isTime, at, lost, name);
   // Damaged or not, it says that there was one.
   if (item.earlierAnswer !== undefined) need(item, "earlierAnswer", (v) => v === true, true, lost, name);
-  const parts = ["answer", "answerReason", "answeredAt", "delivery"] satisfies Array<keyof GoalDecision>;
+  keepIf(item, "deliveryAt", isTime, lost, name);
+  const parts = ["answer", "answerReason", "answeredAt", "delivery", "deliveryAt"] satisfies Array<keyof GoalDecision>;
   const reasonReads = item.answerReason === undefined || isText(item.answerReason);
   if (!isOneOf(["approve", "refuse"])(item.answer) || !reasonReads) {
-    // Open again: without its reason an answer can lose a condition. What is left of it must not be sent.
-    if (parts.some((key) => item[key] !== undefined) && !isOneOf(["waiting", "nobody"])(item.delivery)) item.earlierAnswer = true;
+    // Open again: without its reason an answer can lose a condition. What is left of it must not be sent. Only one that waits was surely read by no Lead.
+    if (parts.some((key) => item[key] !== undefined) && item.delivery !== ("waiting" satisfies AnswerDelivery)) item.earlierAnswer = true;
     for (const key of parts) keepIf(item, key, () => false, lost, name);
   } else {
     need(item, "answeredAt", isTime, at, lost, name);
