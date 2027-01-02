@@ -107,6 +107,13 @@ describe("a closed card", () => {
     await click("Decide: Title g");
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Decide on Title g" }));
   });
+
+  it("shows the question of each open decision", () => {
+    const needs: NeedsYouItem[] = ["Shall we do A?", "And B?"].map((text, i) => ({ kind: "decision", title: "Title g", text, decisionId: `dec-${i}`, requestId: "g" }));
+    render(page(goalCards({ lane: "needs_you", needs })));
+    expect(screen.getByText("Shall we do A?")).toBeTruthy();
+    expect(screen.getByText("And B?")).toBeTruthy();
+  });
 });
 
 describe("an opened card", () => {

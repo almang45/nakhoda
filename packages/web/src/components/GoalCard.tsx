@@ -84,7 +84,7 @@ export function Needs({ lines, children, ...shared }: Readonly<{ lines: NeedLine
   return (
     <ul className="text-[11px]">
       {(all ? lines : lines.slice(0, MAX_NEEDS)).map((line) => (
-        <Need key={`${line.item.kind}-${line.item.requestId ?? ""}-${line.item.jobId ?? line.item.workspaceId ?? ""}`} {...line} {...shared} />
+        <Need key={`${line.item.kind}-${line.item.requestId ?? ""}-${line.item.jobId ?? line.item.workspaceId ?? line.item.decisionId ?? ""}`} {...line} {...shared} />
       ))}
       {!all && lines.length > MAX_NEEDS && (
         <li>
