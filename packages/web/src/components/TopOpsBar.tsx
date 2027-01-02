@@ -12,7 +12,6 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import { hasOverlayTitleBar } from "../updater";
 import { ago } from "./BackgroundAgentsDialog";
 
 interface Props {
@@ -113,7 +112,7 @@ export function TopOpsBar({
   return (
     <header data-tauri-drag-region className="relative flex h-11 shrink-0 items-center justify-between border-b border-slate-800/90 bg-[#0c1018] px-3 text-xs">
       {/* Left: Andon Lamp + Tool badges */}
-      <div className={`flex items-center gap-2.5 shrink-0 ${hasOverlayTitleBar() ? "max-beside:pl-[66px]" : ""}`}>
+      <div className="flex items-center gap-2.5 shrink-0">
         {menu}
         {!off.has("andon") && (
           <button
