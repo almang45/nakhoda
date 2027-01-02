@@ -5857,6 +5857,10 @@ export class NakhodaHarness {
       // The turn would keep it open; its next run finds another workspace.
       this.settler.assertMayStart(workspace);
       await this.sendMessage(workspace.id, text, { onTurnEnd: (outcome) => run.finish(outcome) });
+      // Any message to an open dialog answers it, and nobody meant this one to.
+      if (workspace.backend === "tmux" && workspace.status === "blocked") {
+        throw new ChatBusyError(workspace.id, `${workspaceLabel(workspace)} has an open dialog and the scheduled prompt was not sent; answer the dialog, then run the schedule again`);
+      }
       run.dispatched();
     } catch (err) {
       run.finish({ status: "error", text: errorMessage(err) });

@@ -2479,6 +2479,30 @@ describe("NakhodaHarness", () => {
       expect(sched).toMatchObject({ lastStatus: "error", lastOutput: "pane gone" });
     });
 
+    it("trigger types nothing into an open dialog, says so, and the next run goes out", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "tmux" });
+      const sched = harness.addSchedule({ ...base, cron: "*/5 * * * *", targetWorkspaceId: ws.id });
+      for (const refused of [1, 2]) {
+        ws.status = "blocked";
+        await harness.triggerSchedule(sched.id);
+        expect([refused, vi.mocked(harness.tmux.sendText).mock.calls.length, ws.status]).toEqual([refused, 0, "blocked"]);
+        expect(sched).toMatchObject({ lastStatus: "error", lastError: expect.stringMatching(/has an open dialog and the scheduled prompt was not sent/) });
+      }
+      ws.status = "done";
+      await harness.triggerSchedule(sched.id);
+      expect(harness.tmux.sendText).toHaveBeenCalledOnce();
+      expect(sched).toMatchObject({ lastStatus: "running", lastError: undefined });
+    });
+
+    it("trigger still starts a turn in a chat that waits for an answer but runs none", async () => {
+      const ws = await harness.createWorkspace({ engine: "claude", backend: "chat" });
+      ws.status = "blocked";
+      const sched = harness.addSchedule({ ...base, cron: "*/5 * * * *", targetWorkspaceId: ws.id });
+      await harness.triggerSchedule(sched.id);
+      expect(lastTurn().prompt).toContain("[scheduled: nightly] summarize");
+      expect(sched.lastStatus).toBe("running");
+    });
+
     it("trigger rejects unknown schedules", async () => {
       await expect(harness.triggerSchedule("sched-missing")).rejects.toThrow("Schedule not found");
     });
