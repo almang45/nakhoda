@@ -65,10 +65,10 @@ function jobRowWithResult(job: CrewJob, crew: CrewMember[]): string {
   return jobRow(job, crew) + result;
 }
 
-function needRow({ kind, request, job, workspace }: Need, crew: CrewMember[]): string {
+function needRow({ kind, request, job, workspace, decision }: Need, crew: CrewMember[]): string {
   if (workspace) return `${named(workspaceLabel(workspace), workspace.id)}, ${workspace.status}: ${literal(workspace.activity)}`;
   if (kind === "no_lead") return `${named(request.title, request.id)}: No Lead works on this`;
-  if (!job) return `${named(request.title, request.id)} ${kind === "close" ? "is ready to close" : "needs a decision"}`;
+  if (!job) return `${named(request.title, request.id)} ${kind === "close" ? "is ready to close" : "needs a decision"}${decision ? `: ${literal(decision.question)}` : ""}`;
   if (kind === "failed") return jobRowWithResult(job, crew);
   const round = kind === "waiting" && job.pendingRound ? "; its next round waits to be started" : "";
   return `${jobRow(job, crew)}${round}${kind === "rounds" ? `; ${MAX_REVIEW_ROUNDS} review rounds or more without an approval` : ""}`;

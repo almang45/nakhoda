@@ -3,6 +3,7 @@ import {
   partState,
   workspaceLabel,
   type CrewJob,
+  type GoalDecision,
   type NeedsYouItem,
   type NeedsYouKind,
   type RequestCard,
@@ -13,6 +14,7 @@ import {
   type Workspace,
 } from "@nakhoda/shared";
 import { agentEnded, mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { openDecisions } from "./goalRecord.js";
 import { acceptsNotes } from "./hierarchy.js";
 import { andonLamp } from "./ops/andon.js";
 import { goalLeads, goalParts, groupGoals, groupJobs, isOpenRequest, isSettled, leadOf, requestIdOf, totalUsage, type Goal, type GoalState, type RequestGroup } from "./requests.js";
@@ -31,7 +33,7 @@ export type LaneState = GoalState;
 
 type NeedSubject = { job?: undefined; workspace?: undefined } | { job: CrewJob; workspace?: undefined } | { job?: undefined; workspace: Workspace };
 /** Only a workspace can wait for the user outside any request. */
-export type Need = { kind: NeedsYouKind } & (({ request: WorkRequest } & NeedSubject) | { request?: undefined; job?: undefined; workspace: Workspace });
+export type Need = { kind: NeedsYouKind; /** What is asked; none when only the status says so. */ decision?: GoalDecision } & (({ request: WorkRequest } & NeedSubject) | { request?: undefined; job?: undefined; workspace: Workspace });
 
 /** The request a workspace works for: that of its job, else its own. */
 function requestFinder(state: LaneState, groups: Map<string, RequestGroup>): (ws: Workspace) => WorkRequest | undefined {
@@ -81,7 +83,9 @@ export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
     if (andonLamp(workspace) === "red") needs.push({ kind: "workspace", request: requestOf(workspace), workspace });
   }
   for (const { request, jobs } of groups.values()) {
-    if (request.status === "needs_decision") needs.push({ kind: "decision", request });
+    const asks = isOpenRequest(request) ? openDecisions(request) : [];
+    needs.push(...asks.map((decision): Need => ({ kind: "decision", request, decision })));
+    if (request.status === "needs_decision" && asks.length === 0) needs.push({ kind: "decision", request });
     // Closing a request settles its jobs as they are then. A synthetic one closes by itself, also when its last job failed.
     const settledAt = !request.synthetic && (request.status === "done" || request.status === "cancelled") ? request.updatedAt : -1;
     // The jobs of a synthetic request have nothing to do with each other.
@@ -163,12 +167,12 @@ function laneOf({ request, jobs }: RequestGroup, needs: Need[]): RequestLane {
   return open ? "in_progress" : "done";
 }
 
-function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
+function needItem({ kind, request, job, workspace, decision }: Need): NeedsYouItem {
   // With its text, as web UIs from before this kind have no label for it.
   if (kind === "no_lead") return { kind, title: request?.title ?? "", text: `${request?.lead?.name ?? "Its Lead"} is gone and the work is not done` };
   const cut = (text: string | undefined): { text?: string } => (text ? { text: text.slice(0, MAX_TEXT_CHARS) } : {});
   if (workspace) return { kind, title: workspaceLabel(workspace), workspaceId: workspace.id, ...cut(workspace.activity) };
-  if (!job) return { kind, title: request.title };
+  if (!job) return { kind, title: request.title, ...cut(decision?.question), ...(decision ? { decisionId: decision.id } : {}) };
   return {
     kind,
     title: job.title,
@@ -231,7 +235,7 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
   );
   const receivers = new Map(state.workspaces.filter((w) => acceptsNotes(w)).map((w) => [w.id, workspaceLabel(w)]));
   const cards = [...groups.values()].map((group): RequestCard => {
-    const { summary: _summary, crewSessions: _sessions, ...request } = group.request;
+    const { summary: _summary, crewSessions: _sessions, record: _record, ...request } = group.request;
     const needs = needsOf(request.id);
     const goal = goals.get(request.id);
     // The record is of the Lead that was opened last; another one may have outlived it.

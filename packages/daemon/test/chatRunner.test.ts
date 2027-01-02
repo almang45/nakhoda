@@ -167,8 +167,10 @@ describe("ChatRunner turns ended by a signal", () => {
   };
   const start = () => {
     const patches: Array<Partial<Workspace>> = [];
+    const onStarted = vi.fn();
     const ended = new Promise<string>((resolve) =>
       runner.runTurn({ ...workspace(), engine: "shell" }, "x", { socketPath: "/tmp/x.sock", serverUrl: "http://127.0.0.1:1" }, {
+        onStarted,
         onMessage: () => undefined,
         onUpdateWorkspace: (patch) => patches.push(patch),
         onComplete: () => resolve("complete"),
@@ -176,12 +178,13 @@ describe("ChatRunner turns ended by a signal", () => {
         onError: (err) => resolve(err),
       })
     );
-    return { ended, patches };
+    return { ended, patches, onStarted };
   };
 
   it("reports a signal Nakhoda did not send as an error", async () => {
-    const { ended, patches } = await run("kill -KILL $$");
+    const { ended, patches, onStarted } = await run("kill -KILL $$");
     expect(await ended).toMatch(/agent was stopped by SIGKILL$/);
+    expect(onStarted).toHaveBeenCalledOnce();
     expect(patches.at(-1)).toMatchObject({ status: "error", activity: "Exited (SIGKILL)", needsAttention: true });
   });
 
@@ -305,7 +308,9 @@ describe("ChatRunner turns ended by a signal", () => {
   it("reports a command that cannot start and frees the chat", async () => {
     const missing = path.join(dir, "missing");
     vi.stubEnv("SHELL", missing);
-    expect(await start().ended).toMatch(`Could not spawn ${missing}`);
+    const { ended, onStarted } = start();
+    expect(await ended).toMatch(`Could not spawn ${missing}`);
+    expect(onStarted).not.toHaveBeenCalled();
     expect(runner.isRunning("ws-0000dddd")).toBe(false);
   });
 });

@@ -11,6 +11,7 @@ import {
   type WorkspaceRemovalResult,
   type WorkspaceWorktree,
 } from "@nakhoda/shared";
+import { isOpenDecision } from "./goalRecord.js";
 import { isInside, worktreeKeepReason } from "./git/worktree.js";
 import { serialized } from "./git/repoLock.js";
 import { MAX_REPORT_CHARS, acceptsNotes, closingTree, messageCommand, type NoteCard } from "./hierarchy.js";
@@ -61,6 +62,7 @@ interface Listed {
   title?: string;
   name?: string;
   keep?: string;
+  answered?: boolean;
 }
 
 /** Every list of a plan, with what to say of an entry the user was not shown; the type makes a later list appear here. */
@@ -70,6 +72,7 @@ const NEW_IN: Record<ListName, string> = {
   unfinished: "Also unfinished now",
   waiting: "Another round waits now",
   running: "Also running now",
+  decisions: "Also a question or an answer that ends with this",
   closing: "Also closed by this",
   worktrees: "Worktree also removed by this",
 };
@@ -77,7 +80,7 @@ const LIST_NAMES = Object.keys(NEW_IN) as ListName[];
 
 /** What `now` does that `shown` did not say. Something that went away is no news. */
 function newSince(shown: NonNullable<Confirmation["shown"]>, now: Pick<SettlePlan, ListName>): string[] {
-  const keyOf = (item: Listed): string => JSON.stringify([item.id ?? item.path ?? item, item.round]);
+  const keyOf = (item: Listed): string => JSON.stringify([item.id ?? item.path ?? item, item.round, item.answered]);
   return LIST_NAMES.flatMap((list) => {
     // Nothing happens to a worktree that is kept.
     const entries = (plan: NonNullable<Confirmation["shown"]>): Listed[] => (plan[list] ?? []).filter((item: Listed) => !item.keep);
@@ -136,6 +139,8 @@ export interface SettleHost {
   roundStarting(jobId: string): boolean;
   close(id: string, how: SettledClose): Promise<WorkspaceRemovalResult>;
   tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean>;
+  /** Sends what waited for these while they were to be closed, to those that stay. */
+  sendQueued(ids: string[]): void;
 }
 
 /**
@@ -165,6 +170,11 @@ export class RequestSettler {
   /** Whether this workspace is closing, or closed just now, by a decision on its request. */
   closes(workspaceId: string): boolean {
     return this.claimed.has(workspaceId);
+  }
+
+  /** Whether a decision at work is to close this workspace, also when it stays open in the end. */
+  ends(workspaceId: string): boolean {
+    return this.ending.has(workspaceId);
   }
 
   isSettling(requestId: string): boolean {
@@ -227,6 +237,7 @@ export class RequestSettler {
     const closing = this.closing(scope);
     const jobs = this.jobsOf(scope, closing);
     const approving = decision === "approve" ? this.inReview(scope) : [];
+    const decisions = this.endingDecisions(scope);
     const named = (ws: Workspace) => ({ id: ws.id, name: workspaceLabel(ws) });
     return {
       ...(goal ? { requests: scope.open.map((r) => ({ id: r.id, title: r.title, state: partState(r, this.jobsIn([r])) })) } : {}),
@@ -234,6 +245,7 @@ export class RequestSettler {
       waiting: decision === "approve" ? this.waiting(scope) : [],
       unfinished: jobs.filter((j) => j.status !== "done" && !approving.includes(j)).map(({ id: jobId, title, status }) => ({ id: jobId, title, status })),
       running: closing.filter((ws) => this.host.isRunning(ws)).map(named),
+      ...(decisions.length > 0 ? { decisions } : {}),
       closing: closing.map(named),
     };
   }
@@ -311,6 +323,7 @@ export class RequestSettler {
       for (const ws of planned) this.ending.delete(ws.id);
       // Not while another request is still closing its own.
       if (this.settling.size === 0) this.claimed.clear();
+      this.host.sendQueued(planned.map((ws) => ws.id));
     }
   }
 
@@ -377,6 +390,15 @@ export class RequestSettler {
     const closes = new Set(closing.map((w) => w.jobId));
     const current = this.jobsIn(open);
     return this.host.jobs().filter((j) => current.includes(j) || (ids.has(j.requestId ?? "") && closes.has(j.id)));
+  }
+
+  /** Only an open request has questions to answer, but an answer can still wait for the Lead of a closed one. */
+  private endingDecisions({ ids }: Scope): NonNullable<SettlePlan["decisions"]> {
+    return [...ids].flatMap((id) => {
+      const request = this.requests.require(id);
+      const ends = (request.record?.decisions ?? []).filter((d) => d.delivery === "waiting" || d.delivery === "sending" || (isOpenDecision(d) && isOpenRequest(request)));
+      return ends.map((d) => ({ id: d.id, title: d.question, answered: !isOpenDecision(d) }));
+    });
   }
 
   private inReview({ open }: Scope): CrewJob[] {

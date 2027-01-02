@@ -32,7 +32,7 @@ Usage:
   nakhoda list
   nakhoda new [--name NAME] [--template SLUG | --crew ID] [--engine claude|claude:<profile>|agy|shell] [--backend tmux|chat] [--cwd DIR] [--worktree]
              [--space SPACE] [--parent TARGET | --no-parent] [--no-notify] [--outlive-parent]
-             [--request ID] [--source jira:PROJ-1] [--source-url URL] [prompt]
+             [--request ID] [--source jira:PROJ-1] [--source-url URL] [--requested-by NAME] [prompt]
                             --crew opens that crew member (ids from \`nakhoda crew\`) without a job: its name, role,
                             personality, memory and engines; one with the role \`lead\` opens on tmux
                             inside a workspace the new agent is its child (and joins its space) unless --no-parent;
@@ -50,7 +50,12 @@ Usage:
                             continues a copy, --force stops a background one that is busy;
                             as with a moved one, the parent gets a done note only for a turn that it started with
                             \`send\` (not from a Lead), and \`wait --children\` waits only for such a turn
-  nakhoda report <message>   send a message to this workspace's parent, tagged [from <name>]
+  nakhoda report <message> [--missing "<item>"]... [--request ID]
+                            send a message to this workspace's parent, tagged [from <name>]; a Lead's is kept with its goal.
+                            --missing (a Lead only) says what the goal still lacks, each item with critical:, high:,
+                            medium:, low:, finding:, test: or other: in front; \`--missing none\`, or \`--missing -\`
+                            for one item per line on stdin. --request names the goal when the Lead leads more than
+                            one; it needs no --missing
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout);
                             one whose pane cannot be read ends it too, as "unknown" (exit 0), and may still work
@@ -74,7 +79,7 @@ Usage:
   nakhoda notify <message>
   nakhoda crew [--all]       crew members and their jobs (--all: archived jobs too)
   nakhoda job add <title> [instructions] [--crew ID] [--cwd DIR] [--worktree] [--parent TARGET | --no-parent]
-             [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL]  (exit 75: created but not running: over cap, or refused for its space)
+             [--space SPACE] [--request ID] [--source jira:PROJ-1] [--source-url URL] [--requested-by NAME]  (exit 75: created but not running: over cap, or refused for its space)
   nakhoda job start <job-id> [--fresh]
   nakhoda job send-back <job-id> <feedback>
                             follow-up work in the job's existing workspace (ids from \`nakhoda crew\`)
@@ -82,11 +87,16 @@ Usage:
                             accept the result of a job in review; before \`request done\`, which only lists open jobs
   nakhoda job rm <job-id>... [--discard-round] | job prune [--older-than 30d] [--dry-run]
                             archive done or failed jobs (hidden, not deleted); workspaces are left alone
-  nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL] [--parent <request-id> | --no-parent]
+  nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL] [--requested-by NAME] [--parent <request-id> | --no-parent]
                             track one piece of work; jobs and agents started from this workspace join its newest
                             open request unless --request names another; what a Lead makes is a part of its own request
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
-                            show lists every round of every job (--json: with the full results)
+                            show lists the goal, what is missing, the decisions and every round of every job (--json: with the full results);
+                            show and ask with the id of a part go to its main request and say so; set refuses it
+  nakhoda request set <id> [--goal TEXT] [--accept TEXT]... [--requested-by NAME] [--source S] [--source-url URL]
+                            what the goal is for and when it is reached (who leads it, or the user)
+  nakhoda request ask <id> "<yes or no question>" --reason "<why>"
+                            ask the user for a decision; only the user answers, in the web UI
   nakhoda orchestrator [show] | pin <workspace> | unpin
   nakhoda orchestrator start --crew <id> [--space SPACE] [--replace]
                             open a crew member (role template \`orchestrator\`) as the Orchestrator; --replace: it takes

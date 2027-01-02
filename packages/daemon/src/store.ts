@@ -11,6 +11,7 @@ import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { normalizeClosed, normalizeClosedOrchestrators, type ClosedOrchestrator } from "./closedWorkspaces.js";
+import { repairRecords } from "./goalRecord.js";
 import { linkGoals, migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSessionCosts, type SessionCost } from "./sessionCosts.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
@@ -119,6 +120,8 @@ export class DataStore {
       if (moved && moved.rewritten > 0) this.state = moved.value;
       // Persist right away so the migration (and its warning) runs once, not on every start.
       const legacyChanged = migrationChanged(migrateLegacyState(this.state));
+      // Before anything reads them.
+      const recordsRepaired = repairRecords(this.state.requests);
       const requestsChanged = requestsMigrated(migrateRequests(this.state));
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
@@ -127,7 +130,7 @@ export class DataStore {
       // After both: it goes by the children's ids and by who is the Orchestrator.
       const goalsLinked = linkGoals(this.state);
       const errorsSeen = settleOldErrors(this.state);
-      if (goalsLinked || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      if (goalsLinked || recordsRepaired || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";

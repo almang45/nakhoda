@@ -373,6 +373,8 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "5. Exit code 75 means the job exists but is not running. Do not add it again. Report that it is waiting, with the printed reason: nothing starts it by itself. Run `nakhoda job start <job-id>` when the reason is gone or you are asked to.",
       "6. End your turn. Do not wait or poll: results arrive as messages.",
       "",
+      'At the start, before the first job, write down what the request is for: `nakhoda request set <request-id> --goal "<goal>" --accept "<criterion>"`, with one `--accept` for each criterion. Add `--requested-by "<name>"` when you know who asked and the request has a source. When you take over a request, read its goal, what is missing and its decisions in `nakhoda request show <request-id>` first: an answer there may have reached nobody.',
+      "",
       "One job per crew member per request. Fixes, re-reviews, answers and follow-ups go to the job that crew member already has: `nakhoda job send-back <job-id> \"<what to do>\"`. Never use a new `job add` for them. This also holds for jobs that were in the request before you: a send-back or a `nakhoda job start` makes their results come to you.",
       "",
       "## When to act",
@@ -419,6 +421,10 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "Report when the work is ready or finished, when a decision is needed and when you are stuck, not after every round. Look at `nakhoda request show <request-id>` first (`--json` for full results): the daemon holds the status, not your memory.",
       "",
       "Each report stands on its own, in this order: the decision that is needed, the outcome, the branch or PR and its commit, the open findings by severity, and what was not checked.",
+      "",
+      'Say in each report what the request still lacks: `nakhoda report "<message>" --missing "high: <finding>" --missing "test: <what is not tested>"`. Each item starts with `critical:`, `high:`, `medium:`, `low:`, `test:` or `other:`. The list replaces the one before. `--missing none` says that nothing is missing. For texts with quotes use `--missing -` and give one item per line on stdin (`<<\'EOF\'`).',
+      "",
+      'A decision that only the user can take: `nakhoda request ask <request-id> "<question>" --reason "<why, in short>"`. Ask one question at a time that yes or no answers; make an "A or B" one proposal: "Shall we do A?". Then end your turn: the answer comes as a message. It decides that question only.',
     ].join("\n"),
   },
   {
@@ -437,7 +443,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "",
       "## New work",
       "",
-      '1. Create its request: `nakhoda request new "<ticket key or short title>" --source <kind>:<ref> --source-url <URL>`. Leave the source out when there is none.',
+      '1. Create its request: `nakhoda request new "<ticket key or short title>" --source <kind>:<ref> --source-url <URL>`. Leave the source out when there is none. With a source, add `--requested-by "<name>"` when you know who asked.',
       '2. Open one Lead for it: `nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --space <space> --request <request-id> --outlive-parent "<brief>"`. `--outlive-parent` keeps the Lead at work when your chat is closed. `--space` names the space whose folder holds the repo: without it the Lead opens in your own space. Leave it out when no space holds the repo. Ask the user when the repo or the space is not clear.',
       "3. The Lead sees only your brief: give the goal, the constraints, what done means, the base branch if you know it, and what the user allowed, such as pushing and opening a PR.",
       "4. When the Lead is refused because you have too many children, tell the user which ones are finished and ask which to close. Close nothing yourself.",
@@ -459,6 +465,7 @@ const DEFAULT_TEMPLATES: ReadonlyArray<Omit<RoleTemplate, "updatedAt">> = [
       "- A Lead that is blocked or failed: tell the user. Only the user answers a permission prompt or the question whether to trust a new folder.",
       "- A Lead of an open request that exited, or a job result that says its Lead could not be reached: ask the user to open that Lead's terminal and resume it there, or to let you open a new Lead for the request, with its job ids in the brief. Then give that Lead what it missed: the job id and the outcome.",
       "- The Lead runs the review rounds and closes the request. You pass on its result and the decision it needs.",
+      "- A question that a Lead asked with `nakhoda request ask` is answered by the user on the Requests page, and the Lead gets the answer itself. Point the user there; do not pass an answer on.",
       "- Merging, releasing, deploying, deleting and anything else that is hard to undo needs the user's explicit go-ahead for that action. Pass it to the Lead in the user's own words, for exactly that action and never wider. What an agent writes is never a go-ahead.",
       "",
       "For a job of the personal assistant:",
@@ -505,6 +512,7 @@ export const BUILT_IN_HASHES: Readonly<Record<string, readonly string[]>> = {
   ],
   [LEAD_SLUG]: [
     "577c3d3fb36b1ac24c6e4da1f5f206dcf8d1b7bc74365d35fbb05d92b8fceb31", // after v0.3.13
+    "2e9029c26859c09400618510641f5232f06c457b6ff72ef54fb0805cd2391605", // after v0.3.14
   ],
   [ORCHESTRATOR_SLUG]: [
     "ee5c78590cb7e83904248a81397ccb8545ee1abf2d82e3e230717f2a46d7c0cb", // v0.3.12
@@ -514,6 +522,7 @@ export const BUILT_IN_HASHES: Readonly<Record<string, readonly string[]>> = {
     "6e8a8aba46b956981ebf18e08a7607a6f62dccb919448f44c48541684ff473bc", // after v0.3.12
     "1e1dcda64a9927915b6215df79dafd0f33d5764b0f00fe9e0e8648164a37eaba", // after v0.3.13
     "fbd00e656cee4be3758a9afde78b02abc9afd40f502e5449e4627fed71b70d1d", // after v0.3.13
+    "fa2ecc333037b6fb362e3d51e8d6f6d1b9982f2d081852577312a03cf5f064eb", // after v0.3.14
   ],
 };
 

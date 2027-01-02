@@ -507,6 +507,13 @@ describe("decisions on a request", () => {
     expect(api.settleRequest).not.toHaveBeenCalled();
   });
 
+  it("names the questions and answers that end with a request", async () => {
+    const decisions = [{ id: "d1", title: "Drop the old API?", answered: false }, { id: "d2", title: "Add an index?", answered: true }];
+    const dialog = await openDialog("Cancel request Request a", plan({ decision: "cancel", decisions }));
+    expect(dialog.getByText("Questions that stay without an answer").nextElementSibling?.textContent).toBe("Drop the old API?");
+    expect(dialog.getByText("Your answers that have not reached the Lead yet").nextElementSibling?.textContent).toBe("Add an index?");
+  });
+
   it("stops only the agents it named, and asks again when another one runs", async () => {
     const dialog = await openDialog("Cancel request Request a", plan({ decision: "cancel", running: [{ id: "ws-1", name: "Builder" }], unfinished: [{ id: "j", title: "Index", status: "in_progress" }] }));
     // A stopped job ends as failed: the dialog must not say that it stays as it is.

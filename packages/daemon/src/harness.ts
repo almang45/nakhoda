@@ -32,6 +32,7 @@ import {
   type ChatPermissionMode,
   type NotificationToast,
   type OpsSnapshot,
+  type ReportResult,
   type RequestsView,
   type RuntimeBackend,
   type ScheduleNotifyOn,
@@ -74,9 +75,9 @@ import {
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
-import { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes, type ExitMark, type TmuxSessionInfo } from "./runtime/tmux.js";
+import { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes, type ExitMark, type SendOutcome, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, AgentPaneError, PaneMarkers, PaneRefusedError, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, ReceiverClosingError, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
@@ -90,7 +91,8 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, sliceCodePoints, type ChildRole, type NoteCard } from "./hierarchy.js";
+import { AgentHierarchy, AgentNotStartedError, AnswerNotSentError, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, reportText, sliceCodePoints, tmuxCannotTakeNotes, type ChildRole, type NoteCard } from "./hierarchy.js";
+import { GoalService } from "./goals.js";
 import { OpsManager } from "./ops/index.js";
 import { ENGINE_ADAPTERS, type LaunchPart, adapterFor, type EngineFamily } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
@@ -346,6 +348,7 @@ interface TerminalSession {
 }
 
 const TRUNCATED_MARK = "\n[truncated]";
+const REPORT_CUT = "\n[cut here: with its missing items this report is too long for one message]";
 const JOB_NAME_TITLE_CHARS = 24;
 
 const MAX_JOB_TITLE_CHARS = 200;
@@ -476,6 +479,7 @@ export class NakhodaHarness {
   readonly spaces: SpaceService;
   readonly requests: RequestService;
   readonly settler: RequestSettler;
+  readonly goals: GoalService;
   private scheduler: PromptScheduler;
   readonly delivery: ScheduleDelivery;
   private readonly scheduleRuns: ScheduleRunTracker;
@@ -613,14 +617,21 @@ export class NakhodaHarness {
         this.appendMessage(parent, { id: crypto.randomUUID(), role: "system", content: text, notes, quiet: "untold", timestamp: Date.now() });
         this.touch(parent);
       },
+      isEnding: (id) => this.settler.ends(id),
       undelivered: (parentId, notes, waits) => this.undelivered(parentId, notes, waits),
       isFinished: (ws) => {
         const request = this.requests.ownerOf(ws);
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
       },
       deliver: async (parentId, text, fromName, notes) => {
-        await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
+        await this.goals.deliver(notes, async () => {
+          const parent = this.findWorkspace(parentId);
+          // Its turn may have begun while the state was saved.
+          if (parent && tmuxCannotTakeNotes(parent)) throw new ChatBusyError(parentId);
+          await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
+        });
       },
+      dropped: (decisionIds, goneId) => this.goals.dropped(decisionIds, goneId),
       agentGone: (ws) => this.agentGone(ws),
       heirOf: async (gone) => {
         const to = await this.resultReceiver(this.parentOf(gone));
@@ -664,6 +675,16 @@ export class NakhodaHarness {
       isSettling: (requestId) => this.settler.isSettling(requestId),
       assertMayStart: (ws) => this.settler.assertMayStart(ws),
     });
+    this.goals = new GoalService(this.requests, {
+      state: () => this.store.getState(),
+      view: () => this.requestsView(),
+      flush: () => this.store.flush(),
+      saveNow: () => this.store.saveNow(),
+      callingAgent: (ref) => this.callingAgent(ref),
+      takesMessages: async (ws) =>
+        acceptsNotes(ws) && !agentEnded(ws) && !this.hierarchy.isRemoving(ws.id) && !(this.hierarchy.sessionLost(ws) && (await this.agentGone(ws))),
+      tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
+    });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
       workspaces: () => this.store.getState().workspaces,
@@ -674,6 +695,7 @@ export class NakhodaHarness {
       approve: (jobId, discard) => this.reviewJob(jobId, "approve", undefined, undefined, discard),
       roundStarting: (jobId) => this.startingRounds.has(jobId),
       close: (id, how) => this.removeWorkspace(id, how),
+      sendQueued: (ids) => this.hierarchy.flushQueued(ids),
       tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
     });
     this.delivery = new ScheduleDelivery(new ChannelRegistry(this.store.dataDir));
@@ -725,6 +747,32 @@ export class NakhodaHarness {
       const { first, receiver } = await this.resultReceivers(ws, job);
       if ([first, receiver].some((parent) => parent && lostItsJob(parent))) continue;
       this.reportFailure(ws, job);
+    }
+    // Not awaited: `listening` resolves only after this.
+    void (this.listening ?? Promise.resolve()).then(() => this.goals.resume());
+  }
+
+  /** `nakhoda report`: a Lead's is kept with its goal first, so it is there also when it waits or gets lost on the way. */
+  async report(from: string, message: string, opts: { missing?: unknown; request?: string } = {}): Promise<ReportResult> {
+    const ws = this.findWorkspace(from);
+    const { kept, notKept } = (ws && this.goals.keepReport(ws, reportText(message), opts.missing ?? undefined, opts.request)) ?? {};
+    if (notKept) {
+      try {
+        // The parent is the only one who gets the list then; `keepReport` has checked it.
+        const list = Array.isArray(opts.missing) && opts.missing.length > 0 ? `\n\nMissing:\n${opts.missing.map((m) => `- ${m}`).join("\n")}` : "";
+        const full = `${reportText(message)}${list}`;
+        const fits = full.length <= MAX_REPORT_CHARS;
+        return { ...(await this.hierarchy.report(from, fits ? full : sliceCodePoints(full, MAX_REPORT_CHARS - REPORT_CUT.length) + REPORT_CUT)), notKept };
+      } catch (err) {
+        throw new ValidationError(`The report was not stored (${notKept}) and not sent: ${errorMessage(err)}`, { cause: err });
+      }
+    }
+    if (!ws || !kept) return this.hierarchy.report(from, message);
+    if (!ws.parentId) return { parentId: null, queued: false, requestId: kept.id };
+    try {
+      return { ...(await this.hierarchy.report(from, message)), requestId: kept.id };
+    } catch (err) {
+      throw new ValidationError(`The report is stored with ${kept.id}, where the user reads it, so do not repeat it. It did not reach a parent: ${errorMessage(err)}`, { cause: err });
     }
   }
 
@@ -2548,6 +2596,8 @@ export class NakhodaHarness {
   private async deliverMessage(idOrName: string, text: string, opts: Parameters<NakhodaHarness["sendMessage"]>[2]): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    // Before any await: only a dialog that was open by now can be meant. Notes never get here with one open (`deliver`).
+    const meantForDialog = ws.status === "blocked";
     // Notes name their child in fromWorkspace; the text a user types in a plain shell is the user's own, that of a Claude started there is not.
     const sender = opts?.notes ? undefined : this.callingAgent(opts?.fromWorkspace);
     this.assertRoute(sender?.id, this.messageTarget(ws));
@@ -2594,10 +2644,20 @@ export class NakhodaHarness {
     if (!frozen && systemChat && contextSnapshotEnabled()) {
       this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief: read.noFullBuild ? undefined : brief });
     }
+    const withAnswer = opts?.notes?.some((n) => n.decisionId) === true;
+    // For a terminal again right before the text: no await separates this one only from the turn of a chat.
+    const assertMayType = (answersDialog: boolean): void => {
+      // First: with a dialog open, the text of one that is closing must not be cleared either.
+      if (ws.backend === "tmux" && ws.status === "blocked" && !answersDialog) {
+        throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} has opened a dialog and the message was not sent; answer the dialog first, then send it again`);
+      }
+      if (withAnswer && this.settler.ends(ws.id)) throw new ReceiverClosingError(ws.id, `${workspaceLabel(ws)} is being closed and the message was not sent`);
+    };
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && adapterFor(ws.engine).agent && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
     }
+    assertMayType(meantForDialog);
 
     const formatted = opts?.fromWorkspace
       ? `[from ${opts.fromWorkspace}] ${text}`
@@ -2613,6 +2673,11 @@ export class NakhodaHarness {
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
+    const notSent = (err: AnswerNotSentError): AnswerNotSentError => {
+      // It is sent again: each try would leave a copy. Other notes in it are not, so they stay to be read here.
+      if (opts?.notes?.every((n) => n.decisionId)) ws.messages = ws.messages.filter((m) => m !== userMsg);
+      return err;
+    };
     if (opts?.images && images.length > 0) {
       // The chat names them now. Not only at the end: a caller may wait for the whole turn.
       this.chatImages.sending.delete(opts.images);
@@ -2628,7 +2693,8 @@ export class NakhodaHarness {
       // Marked working before the paste + settle await, so a second note in that window sees a busy parent.
       const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource, needsAttention: ws.needsAttention, updatedAt: ws.updatedAt };
       // Not by needsAttention: a message that the parent missed sets that as well.
-      const answersDialog = before.status === "blocked";
+      const answersDialog = meantForDialog && before.status === "blocked";
+      this.hierarchy.noteTry(ws.id, opts?.notes !== undefined);
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
       // Before the paste: the turn may end while it is awaited.
@@ -2642,18 +2708,24 @@ export class NakhodaHarness {
         if (ws.status === "working" && ws.statusSource === mine) Object.assign(ws, before);
         this.emit({ type: "workspace_updated", workspace: ws });
       };
-      let sent: boolean;
+      let sent: SendOutcome;
       try {
-        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
+        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog, () => assertMayType(answersDialog));
       } catch (err) {
         // Not typed, and the queue may try again: each try would leave a copy.
-        if (opts?.notes && !(err instanceof TmuxDeliveryUnknownError)) ws.messages = ws.messages.filter((m) => m !== userMsg);
+        if ((opts?.notes || err instanceof ChatBusyError) && !(err instanceof TmuxDeliveryUnknownError)) ws.messages = ws.messages.filter((m) => m !== userMsg);
         restore();
         throw await this.paneRefusal(ws, ws.externalRef, err);
       }
       if (sent === false) {
         restore();
         throw new AgentExitedError(workspaceLabel(ws));
+      }
+      if (withAnswer && sent === "left") throw new TmuxDeliveryUnknownError("stopped before the Enter, and the text could not be cleared");
+      if (withAnswer && sent === "dropped") {
+        const err = notSent(new AnswerNotSentError("stopped before the Enter"));
+        restore();
+        throw err;
       }
       this.emit({ type: "workspace_updated", workspace: ws });
       return { workspace: ws };
@@ -2682,6 +2754,15 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
       this.store.scheduleSave();
     };
+    this.hierarchy.noteTry(ws.id, opts?.notes !== undefined);
+    let started = false;
+    let onStarted = (): void => undefined;
+    const start = new Promise<void>((resolve) => {
+      onStarted = () => {
+        started = true;
+        resolve();
+      };
+    });
     const turnPromise = new Promise<string>((resolve) => {
       this.chat.runTurn(
         ws,
@@ -2703,6 +2784,7 @@ export class NakhodaHarness {
           onPermissionRequest: (toolName, input, signal) => this.answerChatPrompt(ws, toolName, input, signal),
         },
         {
+          onStarted,
           onUsage: (u) => {
             // The session's new total, also of a closed workspace; lost in a crash, the next turn would count this one again.
             this.store.saveNow();
@@ -2775,6 +2857,11 @@ export class NakhodaHarness {
       this.hierarchy.noteAccepted(ws, sender);
     });
 
+    if (withAnswer) {
+      // A turn that ends without a start is a process that never ran.
+      await Promise.race([start, turnPromise]);
+      if (!started) throw notSent(new AgentNotStartedError("the agent could not start"));
+    }
     if (opts?.wait) {
       const reply = await turnPromise;
       return { workspace: ws, reply };
@@ -3942,6 +4029,7 @@ export class NakhodaHarness {
     for (const r of requests) {
       if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
       if (r.lead?.workspaceId === old.id) r.lead.workspaceId = ws.id;
+      for (const { askedBy } of r.record?.decisions ?? []) if (askedBy.workspaceId === old.id) askedBy.workspaceId = ws.id;
     }
     for (const above of this.startingUnder) if (above.parent?.id === old.id) above.parent = ws;
     for (const c of closed) if (c.parentId === old.id) c.parentId = ws.id;
@@ -4406,9 +4494,9 @@ export class NakhodaHarness {
    * the session knows, and by a note when it got a parent since it started. One at a time, so messages keep their order and only one carries the pointer.
    * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
    */
-  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<boolean> {
+  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean, assertMayType: () => void): Promise<SendOutcome> {
     const target = this.findWorkspace(id);
-    if (!this.sessionBriefs.has(id) && !target?.parentUntold && !target?.messages.some((m) => m.quiet === "untold")) return this.tmux.sendText(sessionName, text, true);
+    if (!this.sessionBriefs.has(id) && !target?.parentUntold && !target?.messages.some((m) => m.quiet === "untold")) return this.tmux.sendText(sessionName, text, true, assertMayType);
     return serialized(`send:${id}`, async () => {
       const known = this.sessionBriefs.get(id);
       // The pointer waits for the next plain message: Claude Code runs /, ! and # only at the start of a line, and in
@@ -4423,7 +4511,7 @@ export class NakhodaHarness {
       const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
       const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.childRole(ws))} ` : ""}`;
       const notes = plain && !blocked && ws ? untoldNotes(ws, lead + text) : [];
-      const sent = await this.tmux.sendText(sessionName, withNotes(notes, lead + text), true);
+      const sent = await this.tmux.sendText(sessionName, withNotes(notes, lead + text), true, assertMayType);
       if (sent !== false && notes.length > 0) {
         for (const n of notes) n.quiet = "told";
         this.store.scheduleSave();
@@ -5769,6 +5857,10 @@ export class NakhodaHarness {
       run.attach(workspace.id);
       // The turn would keep it open; its next run finds another workspace.
       this.settler.assertMayStart(workspace);
+      // Any message to an open dialog answers it, and nobody meant this one to.
+      if (workspace.backend === "tmux" && workspace.status === "blocked") {
+        throw new ChatBusyError(workspace.id, `${workspaceLabel(workspace)} has an open dialog and the scheduled prompt was not sent; answer the dialog, then run the schedule again`);
+      }
       await this.sendMessage(workspace.id, text, { onTurnEnd: (outcome) => run.finish(outcome) });
       run.dispatched();
     } catch (err) {

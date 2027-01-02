@@ -27,7 +27,7 @@ export class MockTmuxBackend {
   ensureSupported = vi.fn(async (): Promise<string> => "tmux");
   hasSession = vi.fn(async (_name: string): Promise<boolean> => false);
   sessionGone = vi.fn(async (_name: string): Promise<boolean> => false);
-  sendText = vi.fn(async (_name: string, _text: string, _enter?: boolean): Promise<void> => undefined);
+  sendText = vi.fn(async (_name: string, _text: string, _enter?: boolean, assertMayType?: () => void): Promise<void> => assertMayType?.());
   agentTarget = vi.fn(async (name: string): Promise<string> => name);
   exitMark = vi.fn(async (_name: string) => ({ panePid: 1, value: "" }));
   interrupt = vi.fn(async (_name: string): Promise<void> => undefined);
@@ -75,6 +75,7 @@ export class MockChatRunner {
       });
       // The real runner flips the workspace to working before spawning.
       cb.onUpdateWorkspace({ status: "working", activity: "Running claude…" });
+      cb.onStarted?.();
     }
   );
 }

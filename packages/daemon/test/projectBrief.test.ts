@@ -338,7 +338,7 @@ describe("project brief in the agent context", () => {
       expect(sent()).toEqual(["3", expect.stringMatching(pointer)]);
     });
 
-    it("sends no pointer into a dialog that opened while the brief was read", async () => {
+    it("types nothing into a dialog that opened while the brief was read, and sends the pointer later", async () => {
       const tmuxWs = await launch();
       await Promise.all(builds());
       const files = (harness as unknown as { contextFiles: { write: (id: string, context: string) => Promise<string> } }).contextFiles;
@@ -347,9 +347,10 @@ describe("project brief in the agent context", () => {
         harness.findWorkspace(id)!.status = "blocked";
         return write(id, context);
       });
-      await harness.sendMessage(tmuxWs.id, "one");
+      await expect(harness.sendMessage(tmuxWs.id, "one")).rejects.toThrow(/has opened a dialog and the message was not sent/);
       harness.findWorkspace(tmuxWs.id)!.status = "working";
       await harness.sendMessage(tmuxWs.id, "two");
+      // The first is what the terminal was asked to type and refused.
       expect(sent()).toEqual(["one", expect.stringMatching(pointer)]);
     });
 

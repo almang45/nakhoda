@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { ReceiverClosingError } from "./chatRunner.js";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
 import { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentPaneError, type NoAgentPane } from "./paneLifecycle.js";
 import { foregroundProgram } from "./paneTitle.js";
@@ -19,6 +20,9 @@ export class TmuxUnsupportedError extends Error {}
 
 /** The paste was cut off or its Enter failed: the text may or may not have arrived, so it must not be typed again. With any other error nothing was typed. */
 export class TmuxDeliveryUnknownError extends Error {}
+
+/** False: the agent has exited. "dropped": Stop, or the closing of the receiver, came before the Enter and the text was cleared; "left": it may still be in the input. */
+export type SendOutcome = boolean | "dropped" | "left";
 
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
 export function parseTmuxVersion(output: string): [number, number] | null {
@@ -338,9 +342,12 @@ export class TmuxBackend {
     return paneTarget(sessionName, (await this.agentPane(sessionName)).id);
   }
 
-  /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
-  async sendText(sessionName: string, text: string, pressEnter = true): Promise<boolean> {
-    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter));
+  /**
+   * False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text.
+   * `assertMayType` is asked right before the text and again before its Enter, as either may have waited.
+   */
+  async sendText(sessionName: string, text: string, pressEnter = true, assertMayType?: () => void): Promise<SendOutcome> {
+    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter, assertMayType));
   }
 
   /** The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them. */
@@ -407,10 +414,11 @@ export class TmuxBackend {
     return !out.includes(SEND_REFUSED);
   }
 
-  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<boolean> {
+  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean, assertMayType?: () => void): Promise<SendOutcome> {
     const interruptsBefore = this.interrupts.get(sessionName);
     // Looked up once: the Enter must reach the pane that got the text, or none.
     const target = await this.agentTarget(sessionName);
+    assertMayType?.();
     try {
       if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
     } catch (err) {
@@ -424,6 +432,19 @@ export class TmuxBackend {
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
     const interrupted = () => this.interrupts.get(sessionName) !== interruptsBefore;
     if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
+    const refusal = async (): Promise<SendOutcome | undefined> => {
+      try {
+        assertMayType?.();
+        return undefined;
+      } catch (err) {
+        if (err instanceof ReceiverClosingError) return this.dropEnter(sessionName, target, text, "closing");
+        logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason: "refused" });
+        // Not cleared: backspaces would go to the dialog.
+        throw new TmuxDeliveryUnknownError(`The text was typed but not submitted, and may still be in the input: ${errorMessage(err)}`, { cause: err });
+      }
+    };
+    const refused = await refusal();
+    if (refused) return refused;
     // The agent may have exited during the settle; Enter must not reach the shell either.
     const enter = `send-keys -t ${tmuxQuote(target)} Enter`;
     try {
@@ -434,6 +455,8 @@ export class TmuxBackend {
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
     if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
+    const refusedAgain = await refusal();
+    if (refusedAgain) return refusedAgain;
     try {
       return await this.guardedSend(sessionName, target, enter);
     } catch (err) {
@@ -442,11 +465,10 @@ export class TmuxBackend {
   }
 
   /** Stop came between the paste and its Enter (a C-c can even reach tmux before the paste): submit nothing, clear the text. */
-  // Returns true on purpose: losing the note after Stop is accepted (it is in the transcript and send_enter_dropped is logged).
-  private async dropEnter(sessionName: string, target: string, text: string, reason: string): Promise<true> {
+  // No error on purpose: losing a note after Stop is accepted (it is in the transcript and send_enter_dropped is logged), except an answer.
+  private async dropEnter(sessionName: string, target: string, text: string, reason: string): Promise<SendOutcome> {
     logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason });
-    await this.clearTyped(sessionName, target, text);
-    return true;
+    return (await this.clearTyped(sessionName, target, text)) ? "dropped" : "left";
   }
 
   private async failEnter(sessionName: string, target: string, text: string, err: unknown): Promise<never> {
@@ -465,11 +487,13 @@ export class TmuxBackend {
    * "[Pasted text]" tokens (one backspace each; which chunks fold varies), so a long note can also eat the user's draft;
    * upgrade by pasting with tmux paste-buffer -p (one fold per note, one backspace) or a safe clear-input key.
    */
-  private async clearTyped(sessionName: string, target: string, text: string): Promise<void> {
+  private async clearTyped(sessionName: string, target: string, text: string): Promise<boolean> {
     try {
       await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -N ${[...GRAPHEMES.segment(text)].length} BSpace`);
+      return true;
     } catch (err) {
       logEvent("warn", "tmux", "send_clear_failed", { session: sessionName, error: errorMessage(err) });
+      return false;
     }
   }
 

@@ -1,4 +1,5 @@
 import type { NakhodaHarness } from "./harness.js";
+import { withoutRecord } from "./goalRecord.js";
 import type { RouteResult } from "./knowledgeRoutes.js";
 import { parseRequestStatus, parseSource } from "./requests.js";
 import { parseDecision, parseDiscards, parseShown } from "./requestSettle.js";
@@ -29,18 +30,28 @@ export async function handleRequestRoute(
 ): Promise<RouteResult | null> {
   const { requests } = harness;
   if (url.pathname === "/api/requests") {
-    if (method === "GET") return { status: 200, data: requests.list(parseRequestStatus(url.searchParams.get("status"))) };
+    if (method === "GET") return { status: 200, data: requests.list(parseRequestStatus(url.searchParams.get("status"))).map(withoutRecord) };
     if (method !== "POST") return null;
     const body = await readBody();
     const fromWorkspace = textOf(body.fromWorkspace) || undefined;
     return { status: 201, data: requests.create({ title: body.title, source: parseSource(body), fromWorkspace, parentRequestId: parentOf(body.parentRequestId) }) };
   }
 
-  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back))?$/.exec(url.pathname);
+  const decision = /^\/api\/requests\/([^/]+)\/decisions\/([^/]+)$/.exec(url.pathname);
+  // Only here, for the web UI: agents use the socket, which refuses it. A guard against mistakes, as for approvals.
+  if (decision) {
+    if (method !== "POST") return null;
+    const asked = decodeURIComponent(decision[1]);
+    const data = await harness.goals.answer(asked, decodeURIComponent(decision[2]), await readBody());
+    return { status: 200, data: { ...data, requestId: requests.mainIdOf(asked) } };
+  }
+
+  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back|goal))?$/.exec(url.pathname);
   if (!match) return null;
   const id = decodeURIComponent(match[1]);
   const action = match[2];
   if (!action) return method === "GET" ? { status: 200, data: requests.detail(id) } : null;
+  if (action === "goal") return method === "GET" ? { status: 200, data: harness.goals.page(id) } : null;
   if (action === "settle" && method === "GET") {
     return { status: 200, data: await harness.settler.plan(id, parseDecision(url.searchParams.get("decision")), url.searchParams.get("goal") === "true") };
   }
@@ -51,8 +62,8 @@ export async function handleRequestRoute(
     return { status: 200, data: await harness.settler.settle(id, parseDecision(body.decision), confirmed) };
   }
   if (action === "send-back") return { status: 200, data: await harness.settler.sendBack(id, body.message) };
-  if (action === "links") return { status: 200, data: requests.link(id, body.link) };
-  return { status: 200, data: requests.close(id, action === "done" ? "done" : "cancelled", body.summary) };
+  if (action === "links") return { status: 200, data: withoutRecord(requests.link(id, body.link)) };
+  return { status: 200, data: withoutRecord(requests.close(id, action === "done" ? "done" : "cancelled", body.summary)) };
 }
 
 const NOT_HANDLED = Symbol("not-handled");
@@ -69,15 +80,24 @@ export function handleRequestSocketCommand(harness: NakhodaHarness, cmd: string,
         parentRequestId: parentOf(args.parentRequestId),
       });
     case "request.list":
-      return requests.list(parseRequestStatus(args.status));
+      return requests.list(parseRequestStatus(args.status)).map(withoutRecord);
     case "request.show":
       return requests.detail(textOf(args.id));
     case "request.done":
-      return requests.close(textOf(args.id), "done", args.summary);
+      return withoutRecord(requests.close(textOf(args.id), "done", args.summary));
     case "request.cancel":
-      return requests.close(textOf(args.id), "cancelled", args.summary);
+      return withoutRecord(requests.close(textOf(args.id), "cancelled", args.summary));
     case "request.link":
-      return requests.link(textOf(args.id), args.link);
+      return withoutRecord(requests.link(textOf(args.id), args.link));
+    case "request.set":
+      return withoutRecord(harness.goals.set(textOf(args.id), args, textOf(args.fromWorkspace) || undefined));
+    case "request.ask":
+      return {
+        ...harness.goals.ask(textOf(args.id), args.question, args.reason, textOf(args.fromWorkspace) || undefined),
+        requestId: requests.mainIdOf(textOf(args.id)),
+      };
+    case "request.answer":
+      throw new ValidationError("Only the user answers a decision, in the web UI (Requests). Nothing was changed.");
     default:
       return NOT_HANDLED;
   }

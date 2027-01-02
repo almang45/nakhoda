@@ -35,7 +35,7 @@ function Facts({ title, items, tone = "text-slate-200", note }: Readonly<{ title
 
 function Plan({ cardId, plan, drop, onDrop }: Readonly<{ cardId: string; plan: SettlePlan; drop: boolean; onDrop: (drop: boolean) => void }>) {
   const waits = (id: string): boolean => plan.waiting.some((w) => w.id === id);
-  const requests = plan.requests ?? [];
+  const { requests = [], decisions = [] } = plan;
   return (
     <>
       {/* The title above names the request itself. */}
@@ -60,6 +60,8 @@ function Plan({ cardId, plan, drop, onDrop }: Readonly<{ cardId: string; plan: S
           </label>
         </div>
       )}
+      <Facts title="Questions that stay without an answer" items={decisions.filter((d) => !d.answered).map((d) => d.title)} tone="text-amber-300" />
+      <Facts title="Your answers that have not reached the Lead yet" items={decisions.filter((d) => d.answered).map((d) => d.title)} tone="text-amber-300" />
       <Facts title="Workspaces that close" items={plan.closing.map((w) => w.name)} />
       <Facts title="Worktrees that are removed" items={plan.worktrees.filter((w) => !w.keep).map((w) => `${w.path} (${w.branch})`)} note="With the files git ignores there, such as .env." />
       <Facts
