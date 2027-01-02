@@ -144,6 +144,18 @@ describe("what is missing", () => {
     expect(goal.record).toMatchObject({ missing: { items: [] }, reports: [{}, {}, {}, {}] });
     const alone = await openLead(h().requests.create({ title: "other" }).id);
     await expect(h().report(alone.id, "x", { request: goal.id })).rejects.toThrow(/not stored \(Only the Lead of[\s\S]*not sent: .*no parent/);
+  it("goes up cut, and says so, when a list that is not kept makes the report too long", async () => {
+    const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
+    const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: boss.id });
+    await expect(h().report(child.id, "x".repeat(16_380), { missing: ["high: a bug"] })).resolves.toMatchObject({ parentId: boss.id, notKept: expect.any(String) });
+    expect(rt.turnsOf(boss).at(-1)?.prompt).toMatch(/x{16000,}\n\[cut here: with its missing items this report is too long for one message\]$/);
+    // Where the goal keeps them, nothing is cut.
+    const lead = await openLead(goal.id, { parent: boss.id });
+    await rt.finish(boss, "ok");
+    await h().report(lead.id, "x".repeat(16_380), { missing: ["high:   a bug  "] });
+    expect(goal.record).toMatchObject({ reports: [{ text: "x".repeat(16_380) }], missing: { items: [{ severity: "high", text: "a bug" }] } });
+  });
+
   });
 
   it("is old once parts changed after it, counted by part", async () => {

@@ -348,6 +348,7 @@ interface TerminalSession {
 }
 
 const TRUNCATED_MARK = "\n[truncated]";
+const REPORT_CUT = "\n[cut here: with its missing items this report is too long for one message]";
 const JOB_NAME_TITLE_CHARS = 24;
 
 const MAX_JOB_TITLE_CHARS = 200;
@@ -759,7 +760,9 @@ export class NakhodaHarness {
       try {
         // The parent is the only one who gets the list then; `keepReport` has checked it.
         const list = Array.isArray(opts.missing) && opts.missing.length > 0 ? `\n\nMissing:\n${opts.missing.map((m) => `- ${m}`).join("\n")}` : "";
-        return { ...(await this.hierarchy.report(from, `${message}${list}`)), notKept };
+        const full = `${reportText(message)}${list}`;
+        const fits = full.length <= MAX_REPORT_CHARS;
+        return { ...(await this.hierarchy.report(from, fits ? full : sliceCodePoints(full, MAX_REPORT_CHARS - REPORT_CUT.length) + REPORT_CUT)), notKept };
       } catch (err) {
         throw new ValidationError(`The report was not stored (${notKept}) and not sent: ${errorMessage(err)}`, { cause: err });
       }
