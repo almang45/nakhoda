@@ -92,7 +92,7 @@ Usage:
                             open request unless --request names another; what a Lead makes is a part of its own request
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
                             show lists the goal, what is missing, the decisions and every round of every job (--json: with the full results);
-                            show, set and ask with the id of a part go to its main request and say so
+                            show and ask with the id of a part go to its main request and say so; set refuses it
   nakhoda request set <id> [--goal TEXT] [--accept TEXT]... [--requested-by NAME] [--source S] [--source-url URL]
                             what the goal is for and when it is reached (who leads it, or the user)
   nakhoda request ask <id> "<yes or no question>" --reason "<why>"

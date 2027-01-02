@@ -198,8 +198,6 @@ describe("the record of a goal", () => {
       await done;
       return lines.join("\n");
     };
-    expect(await said(["set", "req-2", "--goal", "x"], REQ)).toContain("(recorded on req-1, the main request of req-2)");
-    expect(await said(["set", "req-1", "--goal", "x"], REQ)).not.toContain("recorded on");
     expect(await said(["ask", "req-2", "q?", "--reason", "r"], { id: "dec-1", requestId: "req-1" })).toContain("(recorded on req-1, the main request of req-2)");
     expect(await said(["show", "req-2"], { ...REQ, id: "req-2", parentRequestId: "req-1", jobs: [], record: { goal: "Ship" } })).toMatch(/recorded on req-1, its main request:\n {2}goal: Ship/);
   });

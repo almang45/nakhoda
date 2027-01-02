@@ -104,6 +104,9 @@ export class GoalService {
   ) {}
 
   set(id: string, args: Record<string, unknown>, fromWorkspace: string | undefined): WorkRequest {
+    const mainId = this.requests.mainIdOf(id);
+    // It replaces what is there, so a Lead that means only its part must not do that by the way.
+    if (mainId !== id) throw new ValidationError(`${id} is a part of ${mainId}, which holds the goal of all its parts. To replace that one, use ${mainId}. Nothing was changed.`);
     const main = this.writable(id, fromWorkspace);
     const given = (key: string): boolean => args[key] !== undefined && args[key] !== null;
     if (!["goal", "acceptance", "source", "sourceUrl", "requestedBy"].some(given)) throw new ValidationError("nothing to set: give a goal, acceptance criteria, a source or who asked");

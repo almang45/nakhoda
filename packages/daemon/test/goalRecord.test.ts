@@ -80,10 +80,11 @@ describe("goal and acceptance", () => {
     expect(goal.record).toBeUndefined();
   });
 
-  it("go to the main request, also when a part is named, while it is open", () => {
+  it("go to the main request only, while it is open: a part is refused, as it would replace the goal of the whole", () => {
     const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
-    expect(h().goals.set(piece.id, { goal: "x" }, undefined)).toBe(goal);
-    expect(piece.record).toBeUndefined();
+    h().goals.set(goal.id, { goal: "Ship v2", acceptance: ["a"] }, undefined);
+    expect(() => h().goals.set(piece.id, { goal: "x" }, undefined)).toThrow(new RegExp(`is a part of ${goal.id}.*use ${goal.id}\\. Nothing was changed`));
+    expect([goal.record, piece.record]).toEqual([{ goal: "Ship v2", acceptance: ["a"] }, undefined]);
     h().requests.close(goal.id, "done");
     expect(() => h().goals.set(goal.id, { goal: "x" }, undefined)).toThrow();
   });
@@ -556,11 +557,11 @@ describe("a goal with a record", () => {
 });
 
 describe("a part that is named", () => {
-  it("stands for its goal in show, set and ask, which say the goal", async () => {
+  it("stands for its goal in show, ask and report, which say the goal", async () => {
     const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
     const lead = await openLead(piece.id);
     const socket = (cmd: string, args: object) => handleRequestSocketCommand(h(), cmd, { id: piece.id, fromWorkspace: lead.id, ...args });
-    expect(socket("request.set", { goal: "Ship it" })).toMatchObject({ id: goal.id });
+    h().goals.set(goal.id, { goal: "Ship it" }, undefined);
     expect(socket("request.ask", { question: "Shall we?", reason: "r" })).toMatchObject({ requestId: goal.id });
     await h().report(lead.id, "m", { missing: ["high: a"], request: piece.id });
     expect(socket("request.show", {})).toMatchObject({

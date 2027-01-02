@@ -152,8 +152,7 @@ async function setGoal(id: string, args: string[], call: SocketCall, io: Command
   }
   if (acceptance.length > 0) fields.acceptance = acceptance;
   if (Object.keys(fields).length === 0) throw new Error(`Nothing to set\n${REQUEST_USAGE}`);
-  const main = (await call("request.set", { id, ...fields, fromWorkspace })) as WorkRequest;
-  io.log(`${describe(main)}${recordedOn(id, main.id)}`);
+  io.log(describe((await call("request.set", { id, ...fields, fromWorkspace })) as WorkRequest));
 }
 
 async function ask(id: string, args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<void> {
