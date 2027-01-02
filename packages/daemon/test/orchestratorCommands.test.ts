@@ -34,7 +34,7 @@ describe("answerCommand", () => {
   const used: UsageTotals = { turns: 3, inputTokens: 1200, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 5, costUsd: 1.5, unpricedTurns: 1 };
   const usage = vi.fn(async () => ({ used }) as never);
   const source = (state: Partial<CommandSource["state"]> = {}): CommandSource => ({
-    state: { requests: [], jobs: [], workspaces: [], crew: [{ id: "c1", name: "Ada" } as never], ...state },
+    state: { requests: [], jobs: [], workspaces: [], crew: [{ id: "c1", name: "Ada" } as never], settings: {}, ...state },
     usage,
   });
   const ask = (text: string, state?: Partial<CommandSource["state"]>): Promise<string> => answerCommand(parseOrchestratorCommand(text)!, source(state));
@@ -62,6 +62,20 @@ describe("answerCommand", () => {
     const empty = await ask("/status");
     expect(empty).toMatch(/Nothing\.[^]*None\./);
     expect(empty).not.toContain("In review");
+  });
+
+  it("/status lists a goal once with its parts, and says which part needs the user", async () => {
+    const part = (id: string, over: Partial<WorkRequest> = {}) => request({ id, title: `Part ${id}`, parentRequestId: "req-1", ...over });
+    const requests = [part("p3", { status: "cancelled" }), part("p2", { status: "needs_decision" }), part("p1", { status: "done" }), request({ lead: { workspaceId: "ws-gone", name: "Bima" } })];
+    const text = await ask("/status", { requests, jobs: [job({ requestId: "p2" })] });
+    expect(text.trim().split("\n").filter(Boolean)).toEqual([
+      "**Needs you**",
+      "- **Part p2** (`p2`) needs a decision (part of **Login** (`req-1`))",
+      "- **Login** (`req-1`): No Lead works on this",
+      "**Open requests**",
+      "- **Login** (`req-1`), active; 1 of 2 parts done; jobs: 1 in progress",
+      "Closed: 1 done, 1 cancelled.",
+    ]);
   });
 
   it("/status asks for jobs with a waiting round, and failed ones the user has not seen", async () => {
@@ -182,6 +196,12 @@ describe("answerCommand", () => {
     expect(await ask("/request req-1", { requests: [request({})] })).toContain("None.");
     expect(await ask("/request")).toContain("Usage:");
     expect(await ask("/request nope")).toBe('No request "nope".');
+  });
+
+  it("/request lists the parts of a goal with id and state, and none for a part", async () => {
+    const requests = [request({ id: "p1", title: "Part one", parentRequestId: "req-1", status: "done" }), request({})];
+    expect(await ask("/request req-1", { requests })).toContain("**Parts**\n\n- **Part one** (`p1`), done");
+    expect(await ask("/request p1", { requests })).not.toContain("**Parts**");
   });
 
   it("/usage reports today or this month", async () => {

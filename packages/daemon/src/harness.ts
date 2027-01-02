@@ -70,6 +70,7 @@ import {
   ORCHESTRATOR_SLUG,
   PERSONAL_ASSISTANT_SLUG,
   parseOrchestratorCommand,
+  INTERRUPTED,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
@@ -98,7 +99,7 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
-import { JOB_LOST, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { JOB_LOST, SESSION_LOST, agentEnded, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { forgetSessionCost } from "./sessionCosts.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
@@ -114,13 +115,14 @@ import { gitTopLevel, isRegisteredWorktree, mainWorktreeOf, removeNakhodaWorktre
 import { UsageLog, avoidedTurn, summarizeUsage } from "./usage.js";
 import { WatchService, type RunCheck, type WatchRequest } from "./watch.js";
 import { fileDiff, listChanges } from "./git/changes.js";
-import { serialized } from "./git/repoLock.js";
+import { isSerializing, serialized } from "./git/repoLock.js";
 import { remoteControlConnected } from "./agentStatus/remoteControl.js";
 import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint } from "./git/checkpoints.js";
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
 import { answerCommand } from "./orchestratorCommands.js";
-import { INTERRUPTED, START_FAILED, requestsView } from "./requestLanes.js";
+import { START_FAILED, requestsView } from "./requestLanes.js";
+import { pullOfWatch } from "./github/pullRequest.js";
 import { RequestSettler, worktreeInUse, type SettledClose } from "./requestSettle.js";
 import { MemoryStore } from "./memory.js";
 import {
@@ -159,9 +161,6 @@ const STATUS_POLL_MS = 3_000;
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
 const REMOTE_CONNECT_MS = 30_000;
-
-/** Status source of a workspace whose tmux session is gone. */
-const SESSION_LOST = "tmux session not found";
 
 const DEFAULT_MAX_MESSAGES = 500;
 
@@ -561,6 +560,10 @@ export class NakhodaHarness {
       wake: async (id, text) => {
         await this.sendMessage(id, text);
       },
+      checked: (watch, output) => {
+        const read = pullOfWatch(watch.command, output);
+        if (read) this.requests.recordPull(read.ref, read.pull);
+      },
       avoided: (watch) => this.trackUsage(this.recordAvoided(watch)),
       context: (id) => {
         const ws = this.store.getState().workspaces.find((w) => w.id === id);
@@ -657,6 +660,7 @@ export class NakhodaHarness {
         this.scheduleRequests();
       },
       findWorkspace: (ref) => this.findWorkspace(ref),
+      callingAgent: (ref) => this.callingAgent(ref),
     });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
@@ -704,6 +708,8 @@ export class NakhodaHarness {
     // The session of a job is reported with the job.
     const leads = this.store.getState().workspaces.filter((w) => this.isLead(w) && !w.jobId && !w.agentExited && w.statusSource?.detail !== SESSION_LOST);
     await this.syncExternalTerminals();
+    // Directly after: the next start skips those marked now, so a stop in between would lose the note.
+    await this.noteLostLeads(leads);
     this.opsCache = await this.opsSnapshot();
     this.watches.resume();
     this.scheduler.start();
@@ -711,7 +717,6 @@ export class NakhodaHarness {
     this.scheduleStatusPoll();
     this.scheduleListingPoll();
     // Last, as a report can start a turn in the parent.
-    await this.noteLostLeads(leads);
     for (const job of lostJobs) {
       // A parent that lost its own job too is not woken: a turn there would hide that it needs a restart.
       const ws = job.workspaceId ? this.findWorkspace(job.workspaceId) : undefined;
@@ -1358,6 +1363,7 @@ export class NakhodaHarness {
     const tmuxByName = new Map(tmuxSessions.map((s) => [s.name, s]));
     const touched = new Set<Workspace>();
     const lost: Workspace[] = [];
+    const missedLeads: Workspace[] = [];
     for (const w of state.workspaces) {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
@@ -1375,6 +1381,8 @@ export class NakhodaHarness {
             w.activity = nextActivity;
             touched.add(w);
           }
+        } else if (this.leadsRequest(w)) {
+          if (!agentEnded(w) || w.status !== "idle") missedLeads.push(w);
         } else if (w.status !== "idle" && !lostItsJob(w)) {
           this.hierarchy.parentTurnExited(w.id);
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
@@ -1382,6 +1390,19 @@ export class NakhodaHarness {
           touched.add(w);
         }
       }
+    }
+
+    // Their goals then ask the user for a new Lead, so tmux has to confirm: an empty list can be a slow or failed call.
+    // One that is being reopened or relaunched is listed before its session exists.
+    for (const w of missedLeads) {
+      const key = `terminal:${w.id}`;
+      if (isSerializing(key) || !(await this.tmux.sessionGone(w.externalRef!)) || isSerializing(key) || !state.workspaces.includes(w)) continue;
+      if (w.status !== "idle") {
+        this.hierarchy.parentTurnExited(w.id);
+        lost.push(w);
+      }
+      this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
+      touched.add(w);
     }
 
     for (const w of touched) {
@@ -2456,6 +2477,7 @@ export class NakhodaHarness {
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Started on its prompt" }, "launched with a prompt");
     }
     this.store.getState().workspaces.unshift(ws);
+    this.requests.leadOpened(ws);
     // The first one made from the role becomes the Orchestrator; a pinned one is never replaced.
     const { settings } = this.store.getState();
     if (template?.slug === ORCHESTRATOR_SLUG && !settings.orchestrator && !ws.parentId && !ws.jobId && adapterFor(engine).agent) {
@@ -3839,6 +3861,7 @@ export class NakhodaHarness {
     // First: only the pinned one takes its children in other spaces back.
     if (pin) state.settings.orchestrator = { workspaceId: ws.id };
     this.moveReferences(record, ws);
+    this.requests.leadOpened(ws);
     if (pin) {
       this.emitOrchestrator();
     } else if (record.pinned) {
@@ -3905,7 +3928,10 @@ export class NakhodaHarness {
       if (!newChat) this.hierarchy.moveRefused(child, old.id);
       this.emit({ type: "workspace_updated", workspace: child });
     }
-    for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
+    for (const r of requests) {
+      if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
+      if (r.lead?.workspaceId === old.id) r.lead.workspaceId = ws.id;
+    }
     for (const above of this.startingUnder) if (above.parent?.id === old.id) above.parent = ws;
     for (const c of closed) if (c.parentId === old.id) c.parentId = ws.id;
     for (const j of jobs) {
@@ -3964,6 +3990,7 @@ export class NakhodaHarness {
       if (request) {
         ws.requestId = request.id;
         ws.source ??= request.source;
+        this.requests.leadOpened(ws);
       }
       logEvent("info", "hierarchy", "workspace_adopted", { workspaceId: ws.id, parentId: parent.id, requestId: request?.id });
       this.touch(ws);

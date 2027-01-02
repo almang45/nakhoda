@@ -40,6 +40,7 @@ describe("agent text in a command answer", () => {
       jobs: [{ ...job, status: "review" }, { ...job, id: "job-2", status: "todo", waitingReason: text }, { ...job, id: "job-3", status: "failed" }] as CrewJob[],
       workspaces: [{ id: "ws-1", name: text, status: "blocked", activity: text }] as Workspace[],
       crew: [{ id: "c1", name: text }] as never[],
+      settings: {},
     };
     const source = { state, usage: () => Promise.reject(new Error("not used")) };
     const asked = [["status", ""], ["reviews", ""], ["jobs", ""], ["jobs", text], ["request", "req-1"], ["request", text]] as const;

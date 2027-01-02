@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { PullRequestDiff, PullRequestRef } from "@nakhoda/shared";
+import { parsePullRequestUrl, type PullReading, type PullRequestDiff, type PullRequestRef } from "@nakhoda/shared";
 import { logEvent } from "../log.js";
 import { whichBin } from "../runtime/engines.js";
 
@@ -63,6 +63,34 @@ function gh(bin: string, endpoint: string, args: readonly string[]): Promise<str
       }
     );
   });
+}
+
+type Check = { status?: string; conclusion?: string; state?: string };
+
+/** One result of `statusCheckRollup`, which mixes check runs (`status`, `conclusion`) with commit statuses (`state`). */
+function ciOf(checks: Check[]): PullReading["ci"] {
+  const results = checks.map((c) => (c.status !== undefined && c.status !== "COMPLETED" ? "PENDING" : (c.conclusion ?? c.state ?? "")));
+  if (results.length === 0) return null;
+  const isPending = (r: string): boolean => r === "PENDING" || r === "EXPECTED";
+  if (results.some((r) => !isPending(r) && !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(r))) return "fail";
+  return results.some(isPending) ? "pending" : "pass";
+}
+
+/** What a watch that runs `gh pr view <url> --json state,…` read of its pull request; undefined for any other command or output. */
+export function pullOfWatch([bin, sub, action, url = ""]: string[], output: string): { ref: PullRequestRef; pull: Omit<PullReading, "readAt"> } | undefined {
+  const ref = bin === "gh" && sub === "pr" && action === "view" ? parsePullRequestUrl(url) : null;
+  if (!ref) return undefined;
+  let read: { state?: unknown; statusCheckRollup?: unknown } | null;
+  try {
+    read = JSON.parse(output) as typeof read;
+  } catch {
+    // Cut at the size limit, or made by --jq: it says nothing of the state.
+    return undefined;
+  }
+  const state = (["open", "closed", "merged"] as const).find((s) => s.toUpperCase() === read?.state);
+  if (!state) return undefined;
+  const checks = read?.statusCheckRollup;
+  return { ref, pull: { state, ...(Array.isArray(checks) ? { ci: ciOf(checks as Check[]) } : {}) } };
 }
 
 /** PR metadata and full diff through `gh api`, so private repos work with the user's gh login. */

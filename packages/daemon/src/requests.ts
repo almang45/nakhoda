@@ -1,15 +1,24 @@
 import crypto from "node:crypto";
 import {
+  INTERRUPTED,
+  LEAD_SLUG,
   MAX_ROUND_TEXT_BYTES,
   REQUEST_LINK_KINDS,
   REQUEST_STATUSES,
   SOURCE_KINDS,
+  partState,
+  workspaceLabel,
   type CrewJob,
   type CrewMember,
   type JobRound,
   type JobRoundKind,
+  type NakhodaSettings,
+  type PullReading,
+  type PullRequestRef,
   type RequestDetail,
+  type RequestLead,
   type RequestLink,
+  type RequestPart,
   type RequestStatus,
   type TokenUsage,
   type WorkRequest,
@@ -282,6 +291,62 @@ export function groupJobs({ requests, jobs, workspaces }: { requests: WorkReques
   return groups;
 }
 
+/** A main request with its parts, oldest first. A request that is in no goal is one of its own. */
+export interface Goal {
+  main: RequestGroup;
+  parts: RequestGroup[];
+}
+
+export function groupGoals(groups: Map<string, RequestGroup>): Goal[] {
+  const goals = new Map<string, Goal>();
+  const isPart = ({ request }: RequestGroup): boolean => groups.has(request.parentRequestId ?? "");
+  for (const [id, main] of groups) if (!isPart(main)) goals.set(id, { main, parts: [] });
+  for (const group of groups.values()) if (isPart(group)) goals.get(group.request.parentRequestId ?? "")?.parts.unshift(group);
+  return [...goals.values()];
+}
+
+/** The main request is a part as well when it has jobs of its own. */
+export function goalParts({ main, parts }: Goal): RequestPart[] {
+  const own = main.jobs.length > 0 && !main.request.synthetic ? [main] : [];
+  return [...own, ...parts].map(({ request, jobs }) => {
+    const state = partState(request, jobs);
+    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done" };
+  });
+}
+
+/** Nothing of this job is left to do: approved, stopped by an interrupt, or put away by the user. */
+export const isSettled = (job: CrewJob): boolean =>
+  job.status !== "in_progress" && (job.archivedAt !== undefined || (!job.pendingRound && (job.status === "done" || (job.status === "failed" && job.resultSummary === INTERRUPTED))));
+
+/** What tells who leads a goal. */
+export interface GoalState {
+  requests: WorkRequest[];
+  jobs: CrewJob[];
+  workspaces: Workspace[];
+  crew: CrewMember[];
+  settings: Pick<NakhodaSettings, "orchestrator">;
+}
+
+/** Has the role of a Lead, own or of its crew member; one that runs a job is a job to its parent, and the pinned Orchestrator leads no goal. */
+export function leadsRequests(ws: Workspace, { crew, settings }: Pick<GoalState, "crew" | "settings">): boolean {
+  const slug = ws.templateSlug ?? crew.find((c) => c.id === ws.crewId)?.templateSlug;
+  return slug === LEAD_SLUG && !ws.jobId && ws.id !== settings.orchestrator?.workspaceId;
+}
+
+/**
+ * The one rule for who leads a goal: each Lead that works for its main request or a part of it, and the one that made
+ * the main request. The record (`WorkRequest.lead`) only keeps the name. An agent that has ended is included.
+ */
+export function goalLeads(state: GoalState): (main: WorkRequest) => Workspace[] {
+  const leads = state.workspaces.filter((w) => leadsRequests(w, state));
+  const opened = new Map(leads.map((w) => [w.id, state.requests.find((r) => r.id === w.requestId)]));
+  return ({ id, orchestratorWorkspaceId }) =>
+    leads.filter((w) => {
+      const request = opened.get(w.id);
+      return w.id === orchestratorWorkspaceId || (request?.parentRequestId ?? request?.id) === id;
+    });
+}
+
 /** Widens a synthetic request to a job that just joined it. */
 function absorb(request: WorkRequest, job: CrewJob): void {
   if (!request.synthetic) return;
@@ -341,12 +406,77 @@ export function requestsMigrated(report: RequestMigrationReport): boolean {
   return Object.values(report).some((n) => n > 0);
 }
 
+export function leadOf(ws: Workspace, crew: CrewMember[]): RequestLead {
+  const member = crew.find((c) => c.id === ws.crewId);
+  return { workspaceId: ws.id, ...(ws.crewId ? { crewId: ws.crewId } : {}), name: member?.name ?? ws.name };
+}
+
+/**
+ * Runs on every start, after `migrateRequests`. First drops links that break the rules of `parentRequestId`. Then links
+ * open requests from before goals, or from an older daemon after a downgrade, by what is recorded: a Lead that was
+ * opened for one request made them. True when something changed.
+ */
+export function linkGoals(state: Omit<GoalState, "jobs">): boolean {
+  const { requests, workspaces, crew } = state;
+  const byId = new Map(requests.map((r) => [r.id, r]));
+  const mainOf = (r: WorkRequest): WorkRequest | undefined => byId.get(r.parentRequestId ?? "");
+  const unlinked: string[] = [];
+  const unlink = (r: WorkRequest): void => {
+    r.parentRequestId = null;
+    unlinked.push(r.id);
+  };
+  const isBad = (r: WorkRequest): boolean => {
+    const main = mainOf(r);
+    return !main || main === r || r.synthetic === true || main.synthetic === true;
+  };
+  const hasLink = (r: WorkRequest): boolean => r.parentRequestId !== undefined && r.parentRequestId !== null;
+  for (const r of requests) if (hasLink(r) && isBad(r)) unlink(r);
+  // Oldest first, so that of a chain the links nearest to its main request stay.
+  const oldestFirst = requests.toReversed();
+  for (const r of oldestFirst) {
+    const main = mainOf(r);
+    if (main && hasLink(main)) unlink(r);
+  }
+  if (unlinked.length > 0) logEvent("warn", "requests", "goal_links_dropped", { requestIds: unlinked });
+
+  const leads = new Map(workspaces.filter((w) => leadsRequests(w, state)).map((w) => [w.id, w]));
+  let linked = 0;
+  let named = 0;
+  for (const r of oldestFirst) {
+    if (r.parentRequestId !== undefined || r.synthetic || !isOpenRequest(r)) continue;
+    const lead = leads.get(r.orchestratorWorkspaceId ?? "");
+    const opened = byId.get(lead?.requestId ?? "");
+    const main = (opened && mainOf(opened)) ?? opened;
+    if (!lead || main === r) continue;
+    // As `create` does: a closed goal takes no more work. One that has parts already stays a main request: parts are one level deep.
+    if (!main || main.synthetic || !isOpenRequest(main) || requests.some((p) => p.parentRequestId === r.id)) {
+      r.parentRequestId = null;
+      r.lead ??= leadOf(lead, crew);
+      named++;
+      continue;
+    }
+    r.parentRequestId = main.id;
+    linked++;
+  }
+  for (const ws of leads.values()) {
+    const opened = byId.get(ws.requestId ?? "");
+    const request = (opened && mainOf(opened)) ?? opened;
+    if (!request || request.synthetic || !isOpenRequest(request) || workspaces.some((w) => w.id === request.lead?.workspaceId)) continue;
+    request.lead = leadOf(ws, crew);
+    named++;
+  }
+  if (linked + named > 0) logEvent("info", "requests", "goals_linked", { linked, leads: named });
+  return unlinked.length + linked + named > 0;
+}
+
 // ---- Service ----
 
 export interface RequestHost {
-  state(): { requests: WorkRequest[]; jobs: CrewJob[]; workspaces: Workspace[] };
+  state(): GoalState;
   save(): void;
   findWorkspace(ref: string): Workspace | undefined;
+  /** The agent behind a call; undefined when it was the user. */
+  callingAgent(ref: string | undefined): Workspace | undefined;
 }
 
 export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
@@ -384,13 +514,14 @@ export class RequestService {
     return request;
   }
 
-  /** The newest open request this workspace routes, else the one it works for itself. */
+  /** The newest open request this workspace routes, else the one it works for itself; for a Lead that outlived its part, the goal of that. */
   activeFor(ws: Workspace | undefined): WorkRequest | undefined {
     if (!ws) return undefined;
     const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r));
     if (own) return own;
     const joined = this.find(ws.requestId);
-    return joined && !joined.synthetic && isOpenRequest(joined) ? joined : undefined;
+    const request = joined && !isOpenRequest(joined) && leadsRequests(ws, this.host.state()) ? this.mainOf(ws) : joined;
+    return request && !request.synthetic && isOpenRequest(request) ? request : undefined;
   }
 
   /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
@@ -406,20 +537,105 @@ export class RequestService {
   }
 
   detail(id: string): RequestDetail {
-    const group = groupJobs(this.host.state()).get(id);
+    const groups = groupJobs(this.host.state());
+    const group = groups.get(id);
     if (!group) throw new NotFoundError(`Request not found: ${id}`);
-    return { ...group.request, jobs: group.jobs.toReversed() };
+    const goal = groupGoals(groups).find((g) => g.main === group);
+    const parts = (goal ? goalParts(goal) : []).flatMap((p) => {
+      const request = p.requestId === id ? undefined : groups.get(p.requestId)?.request;
+      return request ? [{ ...p, title: request.title, status: request.status }] : [];
+    });
+    return { ...group.request, jobs: group.jobs.toReversed(), ...(parts.length > 0 ? { parts } : {}) };
   }
 
-  create(opts: { title: unknown; source?: WorkSource; fromWorkspace?: string }): WorkRequest {
+  /** What a new request can be a part of. */
+  private requireMain(id: string): WorkRequest {
+    const main = this.requireOpen(id);
+    if (main.synthetic) throw new ValidationError(`${id} only groups jobs that were started without a request, so it has no parts`);
+    if (main.parentRequestId) throw new ValidationError(`${id} is itself a part of ${main.parentRequestId}; use that one as the parent`);
+    return main;
+  }
+
+  /** Only who leads a goal changes what is in it; the Orchestrator and the user may for any. Like `assertRoute` a guard against mistakes: the caller names itself. */
+  assertMayChangeGoal(main: WorkRequest, fromWorkspace: string | undefined): void {
+    if (fromWorkspace && !this.host.findWorkspace(fromWorkspace)) {
+      throw new ValidationError(`Workspace ${fromWorkspace} is not open, so it cannot change the parts of ${main.id}. Nothing was changed.`);
+    }
+    const agent = this.host.callingAgent(fromWorkspace);
+    const state = this.host.state();
+    if (!agent || agent.id === state.settings.orchestrator?.workspaceId || goalLeads(state)(main).includes(agent)) return;
+    throw new ValidationError(
+      `Only the Lead of ${main.id} (${main.title}), the Orchestrator or the user may change its parts, and ${workspaceLabel(agent)} is none of them. Nothing was changed.`
+    );
+  }
+
+  /** The main request of the goal a workspace was opened for. */
+  private mainOf(ws: Workspace): WorkRequest | undefined {
+    const opened = this.find(ws.requestId);
+    const main = this.find(opened?.parentRequestId ?? undefined) ?? opened;
+    return main?.synthetic ? undefined : main;
+  }
+
+  /**
+   * Whether a workspace is closed with request `id`: when it was opened for it. A Lead that was opened for a part stays
+   * while another open request is its own: one it made or gave a job in. The main request it only works under is its own
+   * when it made that, or while a job it gave there is not settled. It is then closed with the last of them, or with the main request.
+   */
+  closesWith(ws: Workspace, id: string): boolean {
+    const state = this.host.state();
+    const opened = this.find(ws.requestId);
+    if (!opened?.parentRequestId || !leadsRequests(ws, state)) return ws.requestId === id;
+    const main = opened.parentRequestId;
+    const isOwn = (r: WorkRequest): boolean =>
+      r.orchestratorWorkspaceId === ws.id || state.jobs.some((j) => j.requestId === r.id && j.parentId === ws.id && (r.id !== main || !isSettled(j)));
+    if (id !== opened.id) {
+      if (isOpenRequest(opened)) return false;
+      if (id === main) return true;
+    }
+    const own = state.requests.filter((r) => !r.synthetic && isOwn(r));
+    return (id === opened.id || own.some((r) => r.id === id)) && !own.some((r) => r.id !== id && isOpenRequest(r));
+  }
+
+  /** `ws` is open for its request now: when it is a Lead, the goal is named after it from here on. The caller saves. */
+  leadOpened(ws: Workspace): void {
+    const state = this.host.state();
+    const main = this.mainOf(ws);
+    if (main && leadsRequests(ws, state)) main.lead = leadOf(ws, state.crew);
+  }
+
+  /** Keeps what was read of a pull request on every link to it: nobody asks GitHub again once its worktree is gone. */
+  recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt">): void {
+    const ref = `${owner}/${repo}#${number}`.toLowerCase();
+    const links = this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref));
+    for (const link of links) link.pull = { ...pull, readAt: Date.now() };
+    if (links.length > 0) this.host.save();
+  }
+
+  /** `parentRequestId`: the goal it is a part of, null for none; by default that of the Lead that makes it. */
+  create(opts: { title: unknown; source?: WorkSource; fromWorkspace?: string; parentRequestId?: string | null }): WorkRequest {
     const title = parseLine(opts.title, "title", MAX_TITLE_CHARS);
     const orchestrator = opts.fromWorkspace ? this.host.findWorkspace(opts.fromWorkspace) : undefined;
     if (opts.fromWorkspace && !orchestrator) logEvent("warn", "requests", "orchestrator_gone", { workspaceId: opts.fromWorkspace });
+    const state = this.host.state();
+    const lead = orchestrator && leadsRequests(orchestrator, state) ? orchestrator : undefined;
+    let main: WorkRequest | undefined;
+    if (opts.parentRequestId) {
+      main = this.requireMain(opts.parentRequestId);
+      this.assertMayChangeGoal(main, opts.fromWorkspace);
+    } else if (opts.parentRequestId === undefined && lead) {
+      main = this.mainOf(lead);
+      // A closed one takes no more work.
+      if (main && !isOpenRequest(main)) main = undefined;
+    }
     const now = Date.now();
     const request: WorkRequest = {
       id: `req-${crypto.randomBytes(4).toString("hex")}`,
       title,
       ...(orchestrator ? { orchestratorWorkspaceId: orchestrator.id } : {}),
+      // Also when it has none, or the next start would link it to the Lead's request.
+      parentRequestId: main ? main.id : null,
+      // A goal of its own, led by who makes it.
+      ...(lead && !main ? { lead: leadOf(lead, state.crew) } : {}),
       status: "active",
       links: [],
       ...(opts.source ? { source: opts.source } : {}),
@@ -427,9 +643,9 @@ export class RequestService {
       updatedAt: now,
     };
     // Newest first, like jobs; activeFor relies on it.
-    this.host.state().requests.unshift(request);
+    state.requests.unshift(request);
     this.host.save();
-    logEvent("info", "requests", "created", { requestId: request.id, orchestratorId: orchestrator?.id });
+    logEvent("info", "requests", "created", { requestId: request.id, orchestratorId: orchestrator?.id, parentRequestId: request.parentRequestId });
     return request;
   }
 

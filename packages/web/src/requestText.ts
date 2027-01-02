@@ -1,8 +1,12 @@
 import type { NeedsYouKind, RequestsView } from "@nakhoda/shared";
 
-/** The one number of what waits for the user, wherever it is shown: requests, and what is outside any. */
-export const waitingCount = (view: RequestsView | null): number =>
-  view ? view.cards.filter((c) => c.lane === "needs_you").length + view.other.length : 0;
+/** The one number of what waits for the user, wherever it is shown: goals, each counted once with all its parts, and what is outside any request. */
+export function waitingCount(view: RequestsView | null): number {
+  if (!view) return 0;
+  const goals = view.cards.flatMap((c) => c.goal ?? []);
+  // A daemon that knows no goals sends only cards.
+  return (goals.length > 0 ? goals : view.cards).filter((c) => c.lane === "needs_you").length + view.other.length;
+}
 export const needYou = (count: number): string => `${count} ${count === 1 ? "needs" : "need"} you`;
 
 export const words = (status: string): string => status.replaceAll("_", " ");
@@ -20,6 +24,7 @@ export function duration(ms: number): string {
 export const NEED_LABELS: Record<NeedsYouKind, string> = {
   decision: "Needs a decision",
   workspace: "Agent needs you",
+  no_lead: "No Lead works on this",
   waiting: "Waits to be started",
   failed: "Failed",
   rounds: "5 or more review rounds",

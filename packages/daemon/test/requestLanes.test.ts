@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, RequestsView, ServerEvent, WorkRequest, Workspace } from "@nakhoda/shared";
+import { INTERRUPTED, type CrewJob, type RequestsView, type ServerEvent, type WorkRequest, type Workspace } from "@nakhoda/shared";
 import { andonLamp } from "../src/ops/andon.js";
-import { INTERRUPTED, needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
+import { needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
 import { JobRuntime } from "./jobRuntime.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.
@@ -21,7 +21,7 @@ const request = (over: Partial<WorkRequest> = {}): WorkRequest => ({ id: "req-1"
 const job = (over: Partial<CrewJob> = {}): CrewJob =>
   ({ id: "job-1", title: "Build", crewId: "c1", cwd: "/r", status: "in_progress", requestId: "req-1", createdAt: 5, updatedAt: 5, ...over }) as CrewJob;
 const ws = (over: Partial<Workspace> = {}): Workspace => ({ id: "ws-1", name: "w", status: "blocked", activity: "Needs approval", ...over }) as Workspace;
-const view = (state: Partial<LaneState>): RequestsView => requestsView({ requests: [], jobs: [], workspaces: [], ...state });
+const view = (state: Partial<LaneState>): RequestsView => requestsView({ requests: [], jobs: [], workspaces: [], crew: [], settings: {}, ...state });
 
 describe("requestsView", () => {
   it.each<[state: string, lane: string, given: Partial<LaneState>]>([
@@ -86,7 +86,7 @@ describe("requestsView", () => {
     const workspaces = (["idle", "working", "blocked", "done", "error"] as const).flatMap((status) =>
       [false, true].map((needsAttention) => ws({ id: `${status}-${needsAttention}`, status, needsAttention }))
     );
-    const asked = needsYou({ requests: [], jobs: [], workspaces }).map((n) => n.workspace?.id);
+    const asked = needsYou({ requests: [], jobs: [], workspaces, crew: [], settings: {} }).map((n) => n.workspace?.id);
     expect(asked).toEqual(workspaces.filter((w) => andonLamp(w) === "red").map((w) => w.id));
     expect(asked).toContain("blocked-false");
   });

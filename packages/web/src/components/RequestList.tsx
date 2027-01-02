@@ -3,7 +3,7 @@ import type { CrewMember, NeedsYouItem, OpsSnapshot, RequestCard, RequestsView, 
 import { CheckCircle2, ChevronDown, CircleX, GitPullRequest, RotateCcw, Search } from "lucide-react";
 import { api } from "../api";
 import { useKept } from "../kept";
-import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, words } from "../requestText";
+import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, waitingCount, words } from "../requestText";
 import { ago } from "./BackgroundAgentsDialog";
 import { FeedbackForm } from "./FeedbackForm";
 import { RequestJobs, type ShownJob } from "./RequestJobs";
@@ -26,7 +26,7 @@ function Need({ item, workspaceIds, onOpenWorkspace }: Readonly<{ item: NeedsYou
   return (
     <li className="flex flex-wrap gap-x-1.5">
       <span className={kind === "failed" ? "text-rose-300" : "text-orange-300"}>{NEED_LABELS[kind]}</span>
-      {kind !== "decision" && kind !== "close" && <span className="min-w-0 break-words text-slate-300">{title}</span>}
+      {kind !== "decision" && kind !== "close" && kind !== "no_lead" && <span className="min-w-0 break-words text-slate-300">{title}</span>}
       {text && <span className="min-w-0 truncate text-slate-500">{text}</span>}
       {until && <span className="text-slate-400">until {dateTime(until)}</span>}
       {workspaceId && workspaceIds.has(workspaceId) && (
@@ -286,7 +286,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
       )}
       <section aria-label="Needs you" className="space-y-2">
         <h2 className={HEADING}>
-          Needs you <Count n={waiting.length + other.length} />
+          Needs you <Count n={query ? waiting.length : waitingCount(view)} />
         </h2>
         {list(waiting)}
         {other.length > 0 && (

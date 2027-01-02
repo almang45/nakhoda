@@ -11,6 +11,13 @@ export function optionalRequestId(value: unknown): string | undefined {
   return value;
 }
 
+/** The goal a new request is for: an id, null for none, undefined when the daemon decides from the caller. */
+function parentOf(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== "string" || !value) throw new ValidationError("parentRequestId must be a request id, or null for none");
+  return value;
+}
+
 const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
 
 /** REST routes under /api/requests; null when the path is not one of ours. */
@@ -26,7 +33,7 @@ export async function handleRequestRoute(
     if (method !== "POST") return null;
     const body = await readBody();
     const fromWorkspace = textOf(body.fromWorkspace) || undefined;
-    return { status: 201, data: requests.create({ title: body.title, source: parseSource(body), fromWorkspace }) };
+    return { status: 201, data: requests.create({ title: body.title, source: parseSource(body), fromWorkspace, parentRequestId: parentOf(body.parentRequestId) }) };
   }
 
   const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back))?$/.exec(url.pathname);
@@ -55,7 +62,12 @@ export function handleRequestSocketCommand(harness: NakhodaHarness, cmd: string,
   const { requests } = harness;
   switch (cmd) {
     case "request.new":
-      return requests.create({ title: args.title, source: parseSource(args), fromWorkspace: textOf(args.fromWorkspace) || undefined });
+      return requests.create({
+        title: args.title,
+        source: parseSource(args),
+        fromWorkspace: textOf(args.fromWorkspace) || undefined,
+        parentRequestId: parentOf(args.parentRequestId),
+      });
     case "request.list":
       return requests.list(parseRequestStatus(args.status));
     case "request.show":

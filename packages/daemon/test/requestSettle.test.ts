@@ -533,6 +533,74 @@ describe("settling a request", { timeout: 30_000 }, () => {
     expect(harness().findWorkspace(lead.id)).toBeTruthy();
   });
 
+  describe("a Lead that was opened for a goal", () => {
+    const part = (fromWorkspace?: string) => harness().requests.create({ title: "part", parentRequestId: request.id, fromWorkspace });
+    const openBoss = (id: string) => harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: id });
+    const planOf = async (id: string, decision = "approve") => {
+      const { body } = await api<SettlePlan>(`/api/requests/${id}/settle?decision=${decision}`);
+      return { running: body.running.map((w) => w.id), closing: body.closing.map((w) => w.id) };
+    };
+
+    const cases = (["cancel", "approve"] as const).flatMap((decision) =>
+      (["part", "main"] as const).flatMap((opened) => (["working", "idle"] as const).flatMap((status) => [true, false].map((others) => ({ decision, opened, status, others }))))
+    );
+    it.each(cases)("$decision a part: Lead of the $opened request, $status, with other open parts of its own: $others", async ({ decision, opened, status, others }) => {
+      const one = part();
+      // Open as well, but another Lead's.
+      part();
+      const boss = await openBoss(opened === "part" ? one.id : request.id);
+      if (others) part(boss.id);
+      boss.status = status;
+      const ends = opened === "part" && !others;
+      const working = status === "working";
+      expect(await planOf(one.id, decision)).toEqual({ running: ends && working ? [boss.id] : [], closing: ends ? [boss.id] : [] });
+
+      const { status: code, body } = await api<SettleResult>(`/api/requests/${one.id}/settle`, { decision, stop: ends && working && decision === "cancel" ? [boss.id] : [], approve: [] });
+      const refused = ends && working && decision === "approve";
+      expect(code).toBe(refused ? 409 : 200);
+      if (!refused) expect(body.closed).toBe(ends ? 1 : 0);
+      expect(one.status).toBe(refused ? "active" : decision === "approve" ? "done" : "cancelled");
+      expect(harness().findWorkspace(boss.id) === undefined).toBe(ends && !refused);
+    });
+
+    it("stays when it made the main request itself, and closes with that or with the last part it gave a job in", async () => {
+      const [one, two] = [part(), part()];
+      const boss = await openBoss(one.id);
+      request.orchestratorWorkspaceId = boss.id;
+      expect((await planOf(one.id)).closing).toEqual([]);
+      request.orchestratorWorkspaceId = lead.id;
+      expect((await planOf(one.id)).closing).toEqual([boss.id]);
+
+      const member = await harness().hireCrew({ name: "M", role: "dev", engine: "claude", defaultCwd: repo });
+      await harness().addJob({ title: "J", instructions: "x", crewId: member.id, request: two.id, parent: boss.id, autoStart: false });
+      expect([(await planOf(one.id)).closing, (await planOf(two.id)).closing]).toEqual([[], []]);
+      await harness().settler.settle(one.id, "approve", { stop: [], approve: [] });
+      expect(harness().findWorkspace(boss.id)).toBeTruthy();
+      expect([(await planOf(two.id)).closing, (await planOf(request.id)).closing]).toEqual([[boss.id], [boss.id]]);
+      await harness().settler.settle(two.id, "cancel", { stop: [], approve: [] });
+      expect(harness().findWorkspace(boss.id)).toBeUndefined();
+    });
+
+    it("stays while a job it gave in the open main request is not settled", async () => {
+      const one = part();
+      const boss = await openBoss(one.id);
+      harness().requests.close(one.id, "done");
+      const member = await harness().hireCrew({ name: "M", role: "dev", engine: "claude", defaultCwd: repo });
+      const given = await harness().addJob({ title: "J", instructions: "x", crewId: member.id, parent: boss.id, fromWorkspace: boss.id, autoStart: false });
+      expect(given.requestId).toBe(request.id);
+      for (const [status, closes] of [["in_progress", false], ["review", false], ["failed", false], ["done", true]] as const) {
+        given.status = status;
+        expect(harness().requests.closesWith(boss, one.id), status).toBe(closes);
+      }
+      expect((await planOf(one.id, "cancel")).closing).toEqual([boss.id]);
+      given.status = "review";
+      expect((await api(`/api/requests/${one.id}/settle`, { decision: "cancel", stop: [boss.id] })).body.error).toMatch(/is done/);
+      expect(harness().findWorkspace(boss.id)).toBeTruthy();
+      request.status = "cancelled";
+      expect(harness().requests.closesWith(boss, one.id)).toBe(true);
+    });
+  });
+
   it("refuses a closed or synthetic request, a job that is being started, and bad input", async () => {
     expect((await settle("merge")).status).toBe(400);
     expect((await api(`/api/requests/${request.id}/settle`, { decision: "cancel", stop: "ws-1" })).status).toBe(400);

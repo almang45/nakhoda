@@ -132,6 +132,17 @@ describe("children on tmux, and jobs still open there", () => {
       expect(received(harness.findWorkspace(root.id)!)).toEqual([note]);
     });
 
+    it("is reported to its parent also when the daemon stops before its start is done", async () => {
+      const { root } = await open();
+      await harness.store.flush();
+      harness.stop();
+      harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+      tmux().sessionGone.mockResolvedValue(true);
+      vi.spyOn(harness as unknown as { opsSnapshot(): Promise<unknown> }, "opsSnapshot").mockRejectedValue(new Error("stopped"));
+      await expect(harness.init()).rejects.toThrow("stopped");
+      await vi.waitFor(() => expect(received(harness.findWorkspace(root.id)!)).toEqual(["[from Lead: T] status: exited · session ended"]));
+    });
+
     it("is not reported when tmux only did not answer", async () => {
       const { root } = await open();
       await harness.store.flush();
@@ -199,6 +210,9 @@ describe("children on tmux, and jobs still open there", () => {
           await quiet();
           expect(results(root)).toEqual([]);
           tmux().sessionGone.mockResolvedValue(true);
+          await internals().syncExternalTerminals();
+          // A delivery under way at that look has the result; it fails, and the next look passes it on.
+          await quiet();
           await internals().syncExternalTerminals();
         }
         await vi.waitFor(() => expect(results(root)).toHaveLength(1));
@@ -289,6 +303,7 @@ describe("children on tmux, and jobs still open there", () => {
       const { root, ws } = await open();
       ws.status = "working";
       ws.notifyParent = false;
+      tmux().sessionGone.mockResolvedValue(true);
       await internals().syncExternalTerminals();
       expect(ws).toMatchObject({ status: "idle", activity: "Session ended" });
       live(ws);
