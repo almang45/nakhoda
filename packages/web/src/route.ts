@@ -5,6 +5,8 @@ const GOAL = /^#\/requests\/([^/]+)$/;
 
 export const goalHref = (id: string): string => `#/requests/${encodeURIComponent(id)}`;
 
+export const isGoalHref = (href: string): boolean => GOAL.test(href);
+
 /** The request whose page the address names. */
 export function goalInUrl(): string | null {
   const id = GOAL.exec(window.location.hash)?.[1];

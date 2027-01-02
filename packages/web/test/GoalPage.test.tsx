@@ -383,6 +383,14 @@ describe("other things that wait", () => {
 });
 
 describe("the history", () => {
+  it("keeps the page's address when a # link of an agent is clicked, and follows one to a request", async () => {
+    await show({ history: [{ kind: "report", at: now, by: lead, text: "x\n\n[findings](#findings) [other](#/requests/req-2)" }] });
+    await click(/^All of the report of Bima/);
+    // fireEvent returns false when the default was prevented.
+    expect(fireEvent.click(screen.getByText("findings"))).toBe(false);
+    expect(fireEvent.click(screen.getByText("other"))).toBe(true);
+  });
+
   it("shows texts of agents as text or sanitised Markdown, links http(s) only, and long ones on demand", async () => {
     const text = `First <img src=x onerror="alert(1)">\n\n[bad](javascript:alert(1)) [good](https://example.com/a) <script>alert(1)</script>`;
     await show({
