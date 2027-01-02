@@ -3,7 +3,7 @@ import type { CrewMember, NeedsYouItem, OpsSnapshot, RequestCard, RequestsView, 
 import { CheckCircle2, ChevronDown, CircleX, GitPullRequest, RotateCcw, Search } from "lucide-react";
 import { api } from "../api";
 import { useKept } from "../kept";
-import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, words } from "../requestText";
+import { ACTION_BUTTON, APPROVE_BUTTON, NEED_LABELS, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, waitingCount, words } from "../requestText";
 import { ago } from "./BackgroundAgentsDialog";
 import { FeedbackForm } from "./FeedbackForm";
 import { RequestJobs, type ShownJob } from "./RequestJobs";
@@ -286,7 +286,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
       )}
       <section aria-label="Needs you" className="space-y-2">
         <h2 className={HEADING}>
-          Needs you <Count n={waiting.length + other.length} />
+          Needs you <Count n={query ? waiting.length : waitingCount(view)} />
         </h2>
         {list(waiting)}
         {other.length > 0 && (

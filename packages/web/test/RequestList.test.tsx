@@ -72,6 +72,14 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it("counts a goal once in the heading, and what was found while searching", () => {
+  const goal = { lane: "needs_you" } as RequestCard["goal"];
+  render(list([card("main", { goal }), card("p1", { lane: "needs_you" }), card("p2", { lane: "needs_you" })]));
+  expect(lane("Needs you").getByRole("heading", { level: 2 }).textContent).toMatch(/1$/);
+  fireEvent.change(screen.getByLabelText("Search requests"), { target: { value: "request p" } });
+  expect(lane("Needs you").getByRole("heading", { level: 2 }).textContent).toMatch(/2$/);
+});
+
 describe("a link to one job", () => {
   it("opens its card and puts the job first, in Done and archived too, and focuses it once", async () => {
     const cards = Array.from({ length: 30 }, (_, i) => card(`d${i}`, { lane: "done", status: "done" }));
