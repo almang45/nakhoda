@@ -87,7 +87,7 @@ import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
 import { isMacPlatform } from "./terminalSearch";
 import { BINDING_KEYS, UI_ACTIONS, bindingTitle, splitBindingKey, type ActionContext, type NavTarget, type PaletteMode } from "./keymap/actions";
-import { CommandPalette, type PaletteItem } from "./components/CommandPalette";
+import { CommandPalette, swallowHeldEnter, type PaletteItem } from "./components/CommandPalette";
 import { statusDotClass } from "./components/WorkspaceList";
 import { workspaceLabel } from "./workspaceTree";
 import { MAC_MENU_CHORDS, defaultKeymap } from "./keymap/defaults";
@@ -120,6 +120,7 @@ const PALETTE_TEXT: Record<PaletteMode, { title: string; placeholder: string }> 
 };
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
+const CHAT_INPUT = "main [data-pane] textarea";
 
 /** Tab on a sidebar control would only walk the sidebar's buttons. */
 function isInSidebar(target: EventTarget | null): boolean {
@@ -268,6 +269,8 @@ export function App() {
 
   // New workspace modal
   const [showNew, setShowNew] = useState(false);
+  /** Where the keyboard goes when the form is dismissed; null when another dialog takes its place. */
+  const newReturn = useRef<Element | null>(null);
   const [showHerdr, setShowHerdr] = useState(false);
   const [showBg, setShowBg] = useState(false);
   const [newName, setNewName] = useState("");
@@ -349,28 +352,50 @@ export function App() {
 
   useEscape(showNew, () => setShowNew(false));
   useEscape(opsDrawerOpen, () => setOpsDrawerOpen(false));
-  useEscape(menuOpen, () => setMenuOpen(false));
+  useEscape(menuOpen, () => setMenuOpen(false), false, false, true);
   const sidebar = useRef<HTMLElement | null>(null);
   const menuButton = useRef<HTMLButtonElement | null>(null);
   const menuClose = useRef<HTMLButtonElement | null>(null);
+  const terminalInput = () => {
+    const last = lastTerminalInput.current;
+    return last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
+  };
   useEffect(() => {
     if (!menuOpen) return;
     menuClose.current?.focus();
+    // Without these a held Enter closes and opens it in turn.
+    swallowHeldEnter();
     const wide = window.matchMedia(WIDE);
     const onWide = () => setMenuOpen(false);
     wide.addEventListener("change", onWide);
     const aside = sidebar.current;
     return () => {
       wide.removeEventListener("change", onWide);
+      swallowHeldEnter();
       // Unless something else took it. A terminal picked in the sidebar takes it right after this.
       const at = document.activeElement;
-      if (!at || at === document.body || aside?.contains(at)) menuButton.current?.focus();
+      if (at && at !== document.body && !aside?.contains(at)) return;
+      // A wide window has no menu button.
+      const back = wide.matches ? (terminalInput() ?? document.querySelector<HTMLElement>(CHAT_INPUT)) : menuButton.current;
+      back?.focus();
     };
   }, [menuOpen]);
   // The next visit to the page is not for that job.
   if (nav !== "crew" && jobTarget) setJobTarget(null);
   // Crew, Schedules, Memory and Settings go back to the workspaces once no popup is left open.
   useEscape(nav !== "workspace", () => setNav("workspace"), true);
+
+  useEffect(() => {
+    if (!showNew) return;
+    return () => {
+      const back = newReturn.current;
+      if (document.activeElement !== document.body || !(back instanceof HTMLElement)) return;
+      // Giving it back picks no pane.
+      restoringFocus.current = true;
+      back.focus();
+      restoringFocus.current = false;
+    };
+  }, [showNew]);
 
   useEffect(() => {
     if (!showNew) return;
@@ -523,8 +548,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || e.shiftKey || !isInSidebar(e.target)) return;
       // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
-      const last = lastTerminalInput.current;
-      const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
+      const input = terminalInput();
       if (input) {
         e.preventDefault();
         input.focus();
@@ -637,6 +661,7 @@ export function App() {
 
   const openNewWorkspace = () => {
     setNewSpace(currentSpaceId ?? "");
+    if (!showNew) newReturn.current = menuOpen ? menuButton.current : document.activeElement;
     setMenuOpen(false);
     setShowNew(true);
   };
@@ -766,7 +791,7 @@ export function App() {
     const next = filterForDigit(digit, spaces);
     if (next === null) return;
     setSpaceFilter(next);
-    setNav("workspace");
+    setNavOnly("workspace");
   };
   const focusOther = () => {
     const id = otherPaneId();
@@ -1309,6 +1334,7 @@ export function App() {
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => {
+                    newReturn.current = null;
                     setShowNew(false);
                     setShowHerdr(true);
                   }}
@@ -1318,6 +1344,7 @@ export function App() {
                 </button>
                 <button
                   onClick={() => {
+                    newReturn.current = null;
                     setShowNew(false);
                     setShowBg(true);
                   }}
@@ -1331,6 +1358,7 @@ export function App() {
               </div>
             </div>
             <input
+              autoFocus
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder="Workspace name (optional)"

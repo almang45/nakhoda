@@ -74,10 +74,10 @@ function setWidth(width: "narrow" | "wide") {
 }
 
 let widened: () => void = () => undefined;
-function start(width: "narrow" | "wide", requests?: RequestsView) {
+function start(width: "narrow" | "wide", requests?: RequestsView, bindings = {}, workspaces = [ws("term"), ws("chat", "chat")]) {
   setWidth(width);
   render(<App />);
-  const event = { type: "snapshot", workspaces: [ws("term"), ws("chat", "chat")], spaces: [work], crew: [], jobs: [], schedules: [], ops: null, requests } as unknown as ServerEvent;
+  const event = { type: "snapshot", workspaces, spaces: [work], crew: [], jobs: [], schedules: [], ops: null, requests, keymap: { bindings, issues: [] } } as unknown as ServerEvent;
   act(() => FakeSocket.last?.onmessage?.({ data: JSON.stringify(event) }));
 }
 const menu = () => screen.getByRole("button", { name: /^Menu/ });
@@ -91,6 +91,9 @@ beforeEach(() => {
   window.localStorage.clear();
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("matchMedia", () => ({
+    get matches() {
+      return document.getElementById("width")?.textContent?.startsWith(".beside") ?? false;
+    },
     addEventListener: (_: string, fn: () => void) => {
       widened = fn;
     },
@@ -121,7 +124,6 @@ describe("sidebar of a narrow window", () => {
     ["a page", () => fireEvent.click(inSidebar().getByRole("button", { name: "Settings" }))],
     ["the page already shown", () => fireEvent.click(inSidebar().getByRole("button", { name: /^Workspaces/ }))],
     ["a chat", () => fireEvent.click(inSidebar().getByRole("button", { name: /^chat/ }))],
-    ["New Agent", () => fireEvent.click(inSidebar().getByTitle("New Agent or Terminal"))],
   ])("closes with %s and gives the focus back to the button", (_, close) => {
     start("narrow");
     openMenu();
@@ -139,11 +141,46 @@ describe("sidebar of a narrow window", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("term input"));
   });
 
-  it("stays open while its list is filtered by space", () => {
+  it.each([
+    ["its chip", () => fireEvent.click(inSidebar().getByTitle("Work (Alt+1)"))],
+    ["the shortcut", () => fireEvent.keyDown(window, { key: "1", code: "Digit1", altKey: true })],
+  ])("stays open while its list is filtered by space with %s", (_, filter) => {
     start("narrow");
     openMenu();
-    fireEvent.click(inSidebar().getByTitle("Work (Alt+1)"));
-    expect(sidebar()).not.toBeNull();
+    filter();
+    expect(inSidebar().getByTitle("Work (Alt+1)").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("gives way to the New Agent dialog, which takes the focus and hands it back to the menu button", () => {
+    start("narrow");
+    openMenu();
+    fireEvent.click(inSidebar().getByTitle("New Agent or Terminal"));
+    expect(sidebar()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByPlaceholderText("Workspace name (optional)"));
+    fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+    expect(screen.queryByPlaceholderText("Workspace name (optional)")).toBeNull();
+    expect(document.activeElement).toBe(menu());
+  });
+
+  it("closes when a shortcut moves the focus to the other pane", () => {
+    start("narrow", undefined, { "alt-9": "view.focusOther", "alt-8": "view.split.toggle" }, [ws("term"), ws("term2")]);
+    fireEvent.keyDown(window, { key: "8", code: "Digit8", altKey: true });
+    openMenu();
+    fireEvent.keyDown(window, { key: "9", code: "Digit9", altKey: true });
+    expect(sidebar()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("term2 input"));
+  });
+
+  it("does not press the button that gets the focus while Enter is held", () => {
+    const heldEnterPresses = () => fireEvent.keyDown(document.activeElement ?? window, { key: "Enter", repeat: true });
+    start("narrow");
+    openMenu();
+    expect(heldEnterPresses()).toBe(false);
+    fireEvent.keyUp(window, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Close sidebar" }));
+    expect(heldEnterPresses()).toBe(false);
+    fireEvent.keyUp(window, { key: "Enter" });
+    expect(heldEnterPresses()).toBe(true);
   });
 
   it("lets Tab walk its rows instead of handing it to the terminal", () => {
@@ -162,6 +199,19 @@ describe("sidebar of a narrow window", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("button", { name: "Create space" })).toBeNull();
     expect(sidebar()).not.toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(sidebar()).toBeNull();
+  });
+
+  it("closes before a view that opens on the page under it", () => {
+    start("narrow");
+    openMenu();
+    fireEvent.click(inSidebar().getByRole("button", { name: /^chat/ }));
+    openMenu();
+    fireEvent.click(inSidebar().getByRole("button", { name: "Settings" }));
+    openMenu();
+    fireEvent.click(inSidebar().getByTitle("All (Alt+0)"));
+    expect(screen.getByText("chat covered")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(sidebar()).toBeNull();
   });
@@ -193,10 +243,21 @@ describe("sidebar of a narrow window", () => {
     expect(page()).toBeNull();
     expect(sidebar()).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Close menu" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("term input"));
   });
 });
 
 describe("sidebar of a wide window", () => {
+  it("hands the focus back to the terminal when the New Agent dialog is dismissed", () => {
+    start("wide");
+    const input = screen.getByLabelText("term input");
+    input.focus();
+    fireEvent.keyDown(input, { key: "T", code: "KeyT", altKey: true, shiftKey: true });
+    expect(document.activeElement).toBe(screen.getByPlaceholderText("Workspace name (optional)"));
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(document.activeElement).toBe(input);
+  });
+
   it("is always shown, without a menu button, and Tab still goes to the terminal", () => {
     start("wide");
     expect(sidebar()).not.toBeNull();
