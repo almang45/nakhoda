@@ -51,7 +51,7 @@ function describeRound(r: JobRound): string {
   return `    ${r.round}. ${r.kind} (${state})${first ? `: ${oneLine(first).slice(0, 120)}` : ""}${r.freshReason ? ` [new session: ${oneLine(r.freshReason)}]` : ""}`;
 }
 
-const timeOf = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+const timeOf = (at: number): string => (Number.isNaN(new Date(at).getTime()) ? "at an unknown time" : `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`);
 const textLines = (text: string): string[] => text.split("\n").map(oneLine);
 
 const DELIVERY: Record<AnswerDelivery, string> = {

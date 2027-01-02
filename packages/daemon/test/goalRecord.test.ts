@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GoalDecision, GoalPage, GoalRecord, WorkRequest, Workspace } from "@nakhoda/shared";
+import type { CrewJob, GoalDecision, GoalPage, GoalRecord, WorkRequest, Workspace } from "@nakhoda/shared";
 import { MAX_DECISIONS, MAX_REPORTS, repairRecords, trimHistory } from "../src/goalRecord.js";
 import { answerCommand } from "../src/orchestratorCommands.js";
 import { handleRequestSocketCommand } from "../src/requestRoutes.js";
@@ -52,7 +52,7 @@ const duringSave = (d: GoalDecision, during: () => Promise<unknown>): void => {
     await during();
   });
 };
-const saved = async () => JSON.parse(await fs.readFile(path.join(rt.dir, "state.json"), "utf8")) as { requests: WorkRequest[] };
+const saved = async () => JSON.parse(await fs.readFile(path.join(rt.dir, "state.json"), "utf8")) as { requests: WorkRequest[]; jobs: CrewJob[] };
 
 beforeEach(async () => {
   rt = await JobRuntime.start(NakhodaHarness, "chat");
@@ -1103,6 +1103,31 @@ describe("a damaged state file", () => {
     const note = "An earlier answer to this question may have reached you; this one replaces it.";
     await vi.waitFor(() => expect(told(leadNow).map((t) => [t.includes("no, refused"), t.includes(note)])).toEqual([[true, true], [true, false]]));
     expect(now(sent.id)).toMatchObject({ answer: "refuse", earlierAnswer: true });
+  });
+
+  it("replaces a time that is none, also of a round, and the page can show every one", async () => {
+    await openLead();
+    h().goals.set(goal.id, { goal: "x" }, undefined);
+    const { id: crewId } = await h().hireCrew({ name: "Rina", engine: "claude" });
+    const job = await h().addJob({ title: "T", instructions: "I", crewId, cwd: rt.dir, request: goal.id });
+    await rt.finish(state().workspaces.find((w) => w.jobId === job.id)!, "done");
+    h().stop();
+    await h().store.flush();
+    const onDisk = await saved();
+    const [request] = onDisk.requests;
+    Object.assign(request, { createdAt: 1e300 });
+    request.record!.reports = [{ ...report, at: 1e300 }];
+    const stored = onDisk.jobs.find((j) => j.id === job.id)!;
+    Object.assign(stored, { updatedAt: -1e300 });
+    Object.assign(stored.rounds![0], { startedAt: 1e300, endedAt: 1e300 });
+    await fs.writeFile(path.join(rt.dir, "state.json"), JSON.stringify(onDisk));
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+    const page = h().goals.page(goal.id);
+    const times = [page.requests[0].card.createdAt, page.requests[0].card.goal!.updatedAt, page.requests[0].jobs[0].updatedAt, ...page.history.map((e) => e.at)];
+    expect(page.history.map((e) => e.kind).sort()).toEqual(["report", "round"]);
+    for (const at of times) expect(() => new Date(at).toISOString()).not.toThrow();
   });
 
   it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {

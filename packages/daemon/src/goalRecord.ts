@@ -3,6 +3,7 @@ import {
   SEVERITIES,
   SOURCE_KINDS,
   type AnswerDelivery,
+  type CrewJob,
   type GoalDecision,
   type GoalRecord,
   type GoalRecordView,
@@ -40,7 +41,7 @@ type Fields = Record<string, unknown>;
 type Lost = (field: string) => void;
 
 const isText = (v: unknown): v is string => typeof v === "string";
-const isTime = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isTime = (v: unknown): v is number => typeof v === "number" && !Number.isNaN(new Date(v).getTime());
 const isFields = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v);
 const isHttpUrl = (v: unknown): boolean => isText(v) && URL.canParse(v) && ["http:", "https:"].includes(new URL(v).protocol);
 const isOneOf = (list: readonly unknown[]) => (v: unknown): boolean => list.includes(v);
@@ -135,12 +136,19 @@ function repairRecord(record: Fields, at: number, lost: Lost): void {
   repairPerson(missing, "by" satisfies keyof MissingRecord, lost, "missing");
 }
 
+/** A time that is there but is none. An absent one stays absent, as in the files of older versions. */
+function needTime(of: Fields, key: string, instead: number, lost: Lost, where: string): void {
+  if (of[key] !== undefined) need(of, key, isTime, instead, lost, where);
+}
+
 /** A file that was edited or damaged costs what is damaged, never the start of the daemon. Answers the names of what was lost. */
 function repairFields(request: WorkRequest): string[] {
   const names = new Set<string>();
   const lost: Lost = (field) => names.add(field);
   const raw = request as unknown as Fields;
   const at = isTime(request.updatedAt) ? request.updatedAt : 0;
+  needTime(raw, "updatedAt", at, lost, "request");
+  needTime(raw, "createdAt", at, lost, "request");
   keepIf(raw, "record", isFields, lost, "request");
   if (isFields(raw.record)) repairRecord(raw.record, at, lost);
   const usable = (v: unknown): boolean => isFields(v) && isText(v.ref) && isOneOf(SOURCE_KINDS)(v.kind);
@@ -150,6 +158,25 @@ function repairFields(request: WorkRequest): string[] {
     for (const key of ["title", "requestedBy"] satisfies Array<keyof WorkSource>) keepIf(raw.source, key, isText, lost, "source");
   }
   return [...names];
+}
+
+/** Runs on every start: a time that is none costs only itself. Jobs without rounds are left to `migrateRequests`. True when something changed. */
+export function repairJobTimes(jobs: CrewJob[]): boolean {
+  let changed = false;
+  for (const job of jobs) {
+    const names = new Set<string>();
+    const lost: Lost = (field) => names.add(field);
+    needTime(job as unknown as Fields, "createdAt", 0, lost, "job");
+    needTime(job as unknown as Fields, "updatedAt", job.createdAt ?? 0, lost, "job");
+    for (const round of Array.isArray(job.rounds) ? job.rounds : []) {
+      needTime(round as unknown as Fields, "startedAt", job.createdAt ?? 0, lost, "rounds[]");
+      needTime(round as unknown as Fields, "endedAt", job.updatedAt ?? 0, lost, "rounds[]");
+    }
+    if (names.size === 0) continue;
+    changed = true;
+    logEvent("warn", "goals", "damaged_fields_dropped", { jobId: job.id, fields: [...names] });
+  }
+  return changed;
 }
 
 /** Runs on every start. True when something changed. */

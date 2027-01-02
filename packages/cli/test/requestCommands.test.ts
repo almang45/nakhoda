@@ -211,6 +211,7 @@ describe("the record of a goal", () => {
     };
     expect(await shown({})).toEqual(["  requested by: Ana", "  goal: not written", "  missing: never written"]);
     expect((await shown({ missing: { items: [], updatedAt: 0, by: { name: "L" }, partsChanged: 0 } })).at(-1)).toBe("  missing: nothing (written 1970-01-01 00:00 UTC by L)");
+    expect((await shown({ missing: { items: [], updatedAt: 1e300, by: { name: "L" }, partsChanged: 0 } })).at(-1)).toBe("  missing: nothing (written at an unknown time by L)");
     const lines = await shown({
       goal: "one\ntwo\u001b[1A",
       acceptance: ["a\u202eb"],
