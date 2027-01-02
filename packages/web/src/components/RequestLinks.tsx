@@ -35,7 +35,9 @@ function PullState({ link, pulls }: Readonly<{ link: RequestLink; pulls: PullReq
   const open = !ended && pull?.state !== "merged" && pull?.state !== "closed";
   const state = seen?.isDraft && open ? "draft" : (pull?.state ?? read);
   if (!state) return null;
-  const ci = pull?.ci ?? seen?.ci;
+  // A merged one is not read again, so a CI result from another read would stay for good.
+  const isOutdated = pull?.state === "merged" && pull.ciReadAt !== undefined;
+  const ci = pull ? !isOutdated && pull.ci : seen?.ci;
   return (
     <span className="text-slate-400" title={pull ? `Read ${dateTime(pull.readAt)}` : "Read by the Worktrees board"}>
       {state}

@@ -72,6 +72,13 @@ describe("the state of a PR", () => {
     render(page([main, { ...p1, links: [{ ...p1.links[0], pull }] }, ...rest], { requestId: "p1" }));
     expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^open, CI fail \(read 2h ago\) · read /);
   });
+
+  it("leaves out the CI result of an earlier read once it is merged, as it is not read again", () => {
+    const pull = { state: "merged" as const, ci: "fail" as const, readAt: Date.now(), ciReadAt: Date.now() - 3_600_000 };
+    const [main, p1, ...rest] = goalCards();
+    render(page([main, { ...p1, links: [{ ...p1.links[0], pull }] }, ...rest], { requestId: "p1" }));
+    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^merged · read /);
+  });
 });
 
 describe("a closed card", () => {
