@@ -7,7 +7,7 @@ import { useKept } from "../kept";
 import { ACTION_BUTTON, APPROVE_BUTTON, FOCUS_RING, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON, cost, dateTime, duration, words } from "../requestText";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { CrewAvatar } from "./CrewAvatar";
-import { FeedbackForm } from "./FeedbackForm";
+import { FeedbackForm, feedbackFormId } from "./FeedbackForm";
 import { openLink } from "./SafeLink";
 
 const PAGE = 20;
@@ -186,7 +186,7 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
           </button>
         )}
         {job.status === "review" && (live || (resumable && owner)) && (
-          <button onClick={() => setAsking(!asking)} aria-expanded={asking} aria-label={`Send back ${job.title}`} className={SEND_BACK_BUTTON}>
+          <button onClick={() => setAsking(!asking)} aria-expanded={asking} aria-controls={asking ? feedbackFormId(`job:${job.id}`) : undefined} aria-label={`Send back ${job.title}`} className={SEND_BACK_BUTTON}>
             <RotateCcw className="h-3 w-3" /> Send back
           </button>
         )}

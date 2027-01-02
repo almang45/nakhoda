@@ -1,6 +1,9 @@
 import { useEffect, useRef } from "react";
 import { useKept } from "../kept";
 
+/** For `aria-controls` of the button that opens the form. */
+export const feedbackFormId = (id: string): string => `feedback:${id}`;
+
 /** `onSend` resolves to true once the text was taken; otherwise the text stays in the form. `id` is who it is for: its text is kept. */
 export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: string; onSend: (text: string) => Promise<boolean> }>) {
   const [text, setText] = useKept(`text:${id}`, "");
@@ -10,8 +13,7 @@ export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: 
   useEffect(() => {
     const el = box.current;
     const active = document.activeElement;
-    const opener = el?.form?.parentElement?.contains(active) && active?.getAttribute("aria-expanded") === "true";
-    if (!el || (active && !active.contains(el) && !opener)) return;
+    if (!el || (active && !active.contains(el) && active.getAttribute("aria-controls") !== el.form?.id)) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
@@ -26,6 +28,7 @@ export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: 
   };
   return (
     <form
+      id={feedbackFormId(id)}
       className="space-y-1.5"
       onSubmit={(e) => {
         e.preventDefault();

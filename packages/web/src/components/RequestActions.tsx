@@ -4,7 +4,7 @@ import { CheckCircle2, CircleX, RotateCcw } from "lucide-react";
 import { api } from "../api";
 import { useKept } from "../kept";
 import { ACTION_BUTTON, APPROVE_BUTTON, FOCUS_RING, QUIET_APPROVE_BUTTON, SEND_BACK_BUTTON } from "../requestText";
-import { FeedbackForm } from "./FeedbackForm";
+import { FeedbackForm, feedbackFormId } from "./FeedbackForm";
 import type { Choice } from "./SettleDialog";
 
 /** On a card with `goal` the decision is about all its parts too. */
@@ -83,6 +83,7 @@ export function RequestActions({ card, parts = [], due, shownRef, onDecide }: Re
               setSent("");
             }}
             aria-expanded={asking}
+            aria-controls={asking ? feedbackFormId(card.id) : undefined}
             aria-label={`Send back ${what} ${card.title}`}
             className={SEND_BACK_BUTTON}
           >

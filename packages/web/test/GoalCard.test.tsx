@@ -334,6 +334,21 @@ describe("links, search and updates", () => {
     await settled();
   });
 
+  it("an open form takes the focus only from the button that opened it", async () => {
+    vi.mocked(api.getRequest).mockImplementation(async (id) => ({ ...card(id), jobs: [job("j2", { instructions: "Build it", rounds: [{ round: 1, kind: "implement", startedAt: 1 }] })] }));
+    const { rerender } = render(page(goalCards()));
+    await click("Title g");
+    await click("Title p2");
+    button("Send back Job j2").focus();
+    await click("Send back Job j2");
+    expect(document.activeElement).toBe(screen.getByLabelText("What should be changed?"));
+    expect(button("Task").getAttribute("aria-expanded")).toBe("true");
+    button("Task").focus();
+    rerender(page(goalCards(waiting)));
+    expect(document.activeElement).toBe(button("Task"));
+    await settled();
+  });
+
   it("does not take the focus back once the reader left it", async () => {
     const { rerender } = render(page(goalCards()));
     button("Title g").focus();
