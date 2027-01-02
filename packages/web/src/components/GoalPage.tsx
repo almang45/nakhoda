@@ -171,9 +171,9 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
             </p>
           </>
         )}
-        {unsent && <p className="text-amber-300">Another answer came first. Your text was not sent; copy it if you still need it.</p>}
+        {unsent && <p className="text-amber-300">This text was not sent. Copy it if you still need it.</p>}
       </div>
-      {unsent && <textarea readOnly value={unsent} aria-label="Your text, not sent" rows={3} className="w-full rounded border border-slate-700 bg-black/50 p-2 text-xs text-slate-300" />}
+      {unsent && <textarea readOnly value={unsent} aria-label="Text that was not sent" rows={3} className="w-full rounded border border-slate-700 bg-black/50 p-2 text-xs text-slate-300" />}
     </li>
   );
 }

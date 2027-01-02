@@ -266,8 +266,8 @@ describe("a decision on the page", () => {
     expect(region("Needs you").textContent).toContain("This question already has an answer.Refused · Too riskySent to Bima.");
   });
 
-  const LATE = "Another answer came first. Your text was not sent";
-  const unsent = () => screen.queryByRole<HTMLTextAreaElement>("textbox", { name: "Your text, not sent" });
+  const LATE = "This text was not sent. Copy it if you still need it.";
+  const unsent = () => screen.queryByRole<HTMLTextAreaElement>("textbox", { name: "Text that was not sent" });
   it("keeps the text that was not sent in sight when another tab was first", async () => {
     vi.mocked(api.answerDecision).mockImplementation(async () => {
       vi.mocked(api.getGoal).mockResolvedValue(goalPage(answered({ delivery: "sent" })));
@@ -299,6 +299,18 @@ describe("a decision on the page", () => {
     await update(answered({ answer: "refuse", answerReason: "Use B", delivery: "sent" }));
     expect(region("Needs you").textContent).not.toContain(LATE);
     expect(unsent()).toBeNull();
+  });
+
+  it("claims no other answer when the response to the user's own approval got lost", async () => {
+    vi.mocked(api.answerDecision).mockRejectedValueOnce(new Error("Failed to fetch"));
+    const { update } = await show(open("d1"));
+    await click("Refuse: Question d1?");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hm" } });
+    await click("Approve: Question d1?");
+    await update(answered({ delivery: "sent" }));
+    expect(region("Needs you").textContent).toContain(LATE);
+    expect(region("Needs you").textContent).not.toMatch(/another|came first/i);
+    expect(unsent()?.value).toBe("Hm");
   });
 
   it("does not show a typed reason as unsent once the user approved instead", async () => {
