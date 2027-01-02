@@ -99,7 +99,7 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
-import { JOB_LOST, SESSION_LOST, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { JOB_LOST, SESSION_LOST, agentEnded, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { forgetSessionCost } from "./sessionCosts.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
@@ -1362,6 +1362,7 @@ export class NakhodaHarness {
     const tmuxByName = new Map(tmuxSessions.map((s) => [s.name, s]));
     const touched = new Set<Workspace>();
     const lost: Workspace[] = [];
+    const idleLeads: Workspace[] = [];
     for (const w of state.workspaces) {
       if (w.backend === "tmux" && w.externalRef) {
         const live = tmuxByName.get(w.externalRef);
@@ -1379,13 +1380,22 @@ export class NakhodaHarness {
             w.activity = nextActivity;
             touched.add(w);
           }
-        } else if (w.status !== "idle" && !lostItsJob(w)) {
+        } else if (w.status === "idle") {
+          if (this.leadsRequest(w) && !agentEnded(w)) idleLeads.push(w);
+        } else if (!lostItsJob(w)) {
           this.hierarchy.parentTurnExited(w.id);
           this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
           lost.push(w);
           touched.add(w);
         }
       }
+    }
+
+    // Their goals then ask the user for a new Lead, so tmux has to confirm: an empty list can be a slow or failed call.
+    for (const w of idleLeads) {
+      if (!(await this.tmux.sessionGone(w.externalRef!)) || w.status !== "idle" || !state.workspaces.includes(w)) continue;
+      this.agentStatus.runtimeTransition(w, { status: "idle", activity: "Session ended" }, SESSION_LOST);
+      touched.add(w);
     }
 
     for (const w of touched) {

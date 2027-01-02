@@ -409,6 +409,26 @@ describe("goals of a running daemon", () => {
     expect([(await leadIs(apart))[1], (await leadIs(later))[1]]).toEqual([true, true]);
   });
 
+  it("notices that the session of an idle Lead died, once tmux confirms it", async () => {
+    const a = await openLead(goal.id);
+    Object.assign(a, { backend: "tmux", externalRef: "nk-lead", status: "idle" });
+    const gone = vi.mocked(rt.harness.tmux.sessionGone);
+    const poll = () => (rt.harness as unknown as { syncExternalTerminals(): Promise<unknown> }).syncExternalTerminals();
+    // The list is empty, which a slow or failed call is too.
+    gone.mockResolvedValue(false);
+    await poll();
+    expect((await leadIs())[1]).toBe(false);
+    gone.mockResolvedValue(true);
+    await poll();
+    expect((await leadIs())[1]).toBe(true);
+    gone.mockClear();
+    await poll();
+    expect(gone).not.toHaveBeenCalled();
+    vi.mocked(rt.harness.tmux.listSessions).mockResolvedValue([{ name: "nk-lead", windows: 1, attached: false, currentCommand: "claude", activity: 1 }]);
+    await poll();
+    expect((await leadIs())[1]).toBe(false);
+  });
+
   it("lists the parts in the detail of the main request", () => {
     const [a, b] = [create(undefined, goal.id), create(undefined, goal.id)];
     rt.harness.requests.close(a.id, "done");
