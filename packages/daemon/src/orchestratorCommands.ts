@@ -9,7 +9,8 @@ import {
   type WorkRequest,
   type Workspace,
 } from "@nakhoda/shared";
-import { MAX_REVIEW_ROUNDS, needsYou, type Need } from "./requestLanes.js";
+import { groupJobs, isOpenRequest, type RequestGroup } from "./requests.js";
+import { MAX_REVIEW_ROUNDS, goalParts, groupGoals, needsYou, type Goal, type Need } from "./requestLanes.js";
 
 const MAX_ROWS = 20;
 const MAX_TEXT_CHARS = 200;
@@ -73,6 +74,7 @@ function jobRowWithResult(job: CrewJob, crew: CrewMember[]): string {
 
 function needRow({ kind, request, job, workspace }: Need, crew: CrewMember[]): string {
   if (workspace) return `${named(workspaceLabel(workspace), workspace.id)}, ${workspace.status}: ${literal(workspace.activity)}`;
+  if (kind === "no_lead") return `${named(request.title, request.id)}: No Lead works on this`;
   if (!job) return `${named(request.title, request.id)} ${kind === "close" ? "is ready to close" : "needs a decision"}`;
   if (kind === "failed") return jobRowWithResult(job, crew);
   const round = kind === "waiting" && job.pendingRound ? "; its next round waits to be started" : "";
@@ -82,17 +84,28 @@ function needRow({ kind, request, job, workspace }: Need, crew: CrewMember[]): s
 /** Each kind is cut on its own, so a long list of one does not hide the others. */
 function needRows(state: CommandState): string[] {
   const needs = needsYou(state);
-  return NEEDS_YOU_KINDS.flatMap((kind) => rows(needs.filter((n) => n.kind === kind), (n) => needRow(n, state.crew)));
+  const goalOf = ({ request }: Need): string => {
+    const main = state.requests.find((r) => r.id === request?.parentRequestId);
+    return main ? ` (part of ${named(main.title, main.id)})` : "";
+  };
+  return NEEDS_YOU_KINDS.flatMap((kind) => rows(needs.filter((n) => n.kind === kind), (n) => needRow(n, state.crew) + goalOf(n)));
 }
 
-function requestRow(request: WorkRequest, jobs: CrewJob[]): string {
-  const own = counts(jobs.filter((j) => j.requestId === request.id).map((j) => j.status));
-  return `${named(request.title, request.id)}, ${words(request.status)}${own ? `; jobs: ${own}` : ""}`;
+/** A goal is one row, whatever the number of its parts. */
+function goalRow(goal: Goal): string {
+  const { request } = goal.main;
+  const parts = goal.parts.length > 0 ? goalParts(goal).filter((p) => p.state !== "cancelled") : [];
+  const jobs = counts([goal.main, ...goal.parts].flatMap((g) => g.jobs).map((j) => j.status));
+  const done = parts.length > 0 ? `; ${parts.filter((p) => p.done).length} of ${parts.length} parts done` : "";
+  return `${named(request.title, request.id)}, ${words(request.status)}${done}${jobs ? `; jobs: ${jobs}` : ""}`;
 }
 
 function statusAnswer(state: CommandState): string {
   const inState = (s: RequestStatus): WorkRequest[] => state.requests.filter((r) => r.status === s);
-  const open = [...inState("needs_decision"), ...inState("active")];
+  const isOpen = ({ request }: RequestGroup): boolean => state.requests.includes(request) && isOpenRequest(request);
+  const open = groupGoals(groupJobs(state))
+    .filter((g) => [g.main, ...g.parts].some(isOpen))
+    .sort((a, b) => Number(b.main.request.status === "needs_decision") - Number(a.main.request.status === "needs_decision"));
   const closed = [...inState("done"), ...inState("failed"), ...inState("cancelled")];
   const waiting = needRows(state);
   const inReview = state.jobs.filter((j) => j.status === "review").length;
@@ -100,7 +113,7 @@ function statusAnswer(state: CommandState): string {
     ...heading("Needs you"),
     ...(waiting.length > 0 ? waiting : ["Nothing."]),
     ...heading("Open requests"),
-    ...(open.length > 0 ? rows(open, (r) => requestRow(r, state.jobs)) : ["None."]),
+    ...(open.length > 0 ? rows(open, goalRow) : ["None."]),
     ...(inReview > 0 ? ["", `In review: ${inReview}, see /reviews`] : []),
     ...(closed.length > 0 ? ["", `Closed: ${counts(closed.map((r) => r.status))}.`] : []),
   ].join("\n");

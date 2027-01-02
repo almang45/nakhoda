@@ -26,7 +26,7 @@ function Need({ item, workspaceIds, onOpenWorkspace }: Readonly<{ item: NeedsYou
   return (
     <li className="flex flex-wrap gap-x-1.5">
       <span className={kind === "failed" ? "text-rose-300" : "text-orange-300"}>{NEED_LABELS[kind]}</span>
-      {kind !== "decision" && kind !== "close" && <span className="min-w-0 break-words text-slate-300">{title}</span>}
+      {kind !== "decision" && kind !== "close" && kind !== "no_lead" && <span className="min-w-0 break-words text-slate-300">{title}</span>}
       {text && <span className="min-w-0 truncate text-slate-500">{text}</span>}
       {until && <span className="text-slate-400">until {dateTime(until)}</span>}
       {workspaceId && workspaceIds.has(workspaceId) && (

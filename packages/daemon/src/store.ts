@@ -11,9 +11,10 @@ import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { normalizeClosed, normalizeClosedOrchestrators, type ClosedOrchestrator } from "./closedWorkspaces.js";
-import { migrateRequests, requestsMigrated } from "./requests.js";
+import { linkGoals, migrateRequests, requestsMigrated } from "./requests.js";
 import { normalizeSessionCosts, type SessionCost } from "./sessionCosts.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
+import { LEAD_SLUG } from "@nakhoda/shared";
 import type {
   ClosedWorkspace,
   CrewJob,
@@ -124,8 +125,10 @@ export class DataStore {
       // After the tree repair, so children follow the root they are attached to now.
       const spacesFixed = normalizeWorkspaceSpaces(this.state.workspaces, this.state.spaces, this.state.settings.orchestrator?.workspaceId);
       const unpinned = dropLostOrchestrator(this.state.settings, this.state.workspaces);
+      // After both: it goes by the children's ids and by who is the Orchestrator.
+      const goalsLinked = linkGoals(this.state, (ws) => this.isLead(ws));
       const errorsSeen = settleOldErrors(this.state);
-      if (errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      if (goalsLinked || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";
@@ -157,6 +160,12 @@ export class DataStore {
       ];
       await this.flush();
     }
+  }
+
+  /** The rule of the harness: a workspace's own role, else that of its crew member; never one that runs a job, nor the pinned Orchestrator. */
+  private isLead(ws: Workspace): boolean {
+    const slug = ws.templateSlug ?? this.state.crew.find((c) => c.id === ws.crewId)?.templateSlug;
+    return slug === LEAD_SLUG && !ws.jobId && ws.id !== this.state.settings.orchestrator?.workspaceId;
   }
 
   /** NAKHODA_TOKEN wins so a supervisor (e.g. the desktop shell) can pin the secret without touching disk. */

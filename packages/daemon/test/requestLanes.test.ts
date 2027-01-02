@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, RequestsView, ServerEvent, WorkRequest, Workspace } from "@nakhoda/shared";
+import { INTERRUPTED, type CrewJob, type RequestsView, type ServerEvent, type WorkRequest, type Workspace } from "@nakhoda/shared";
 import { andonLamp } from "../src/ops/andon.js";
-import { INTERRUPTED, needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
+import { needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
 import { JobRuntime } from "./jobRuntime.js";
 
 // External runtimes are replaced wholesale: no tmux or agent CLI is ever spawned.

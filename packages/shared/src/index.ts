@@ -325,6 +325,13 @@ export interface WorkRequest {
   title: string;
   /** Workspace that routes it; absent when it was created outside one. */
   orchestratorWorkspaceId?: string;
+  /**
+   * The main request of the goal this one is a part of; that one is never a part itself. null: no part.
+   * Absent: made by a daemon that knew no goals, so the next start may still link it.
+   */
+  parentRequestId?: string | null;
+  /** The Lead it was last opened for; kept after that session is closed. */
+  lead?: RequestLead;
   status: RequestStatus;
   /** Never truncated; an oversized one is refused. */
   summary?: string;
@@ -336,6 +343,12 @@ export interface WorkRequest {
   synthetic?: true;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface RequestLead {
+  workspaceId: string;
+  crewId?: string;
+  name: string;
 }
 
 export type JobRoundKind = "implement" | "review" | "fix" | "re-review" | "research";
@@ -370,8 +383,8 @@ export interface RequestDetail extends WorkRequest {
   jobs: CrewJob[];
 }
 
-/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back, "close" a request with nothing left to do. */
-export const NEEDS_YOU_KINDS = ["decision", "workspace", "waiting", "failed", "rounds", "review", "close"] as const;
+/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back, "close" a request with nothing left to do, "no_lead" a goal with unfinished parts whose Lead is gone. */
+export const NEEDS_YOU_KINDS = ["decision", "workspace", "no_lead", "waiting", "failed", "rounds", "review", "close"] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 /** One thing that waits for the user. Every string can come from an agent: render it as text only. */
 export interface NeedsYouItem {
@@ -382,8 +395,71 @@ export interface NeedsYouItem {
   text?: string;
   /** Epoch ms of the quota reset a job waits for. */
   until?: number;
+  /** Set in `RequestGoal.needs`: the main request or the part it belongs to. */
+  requestId?: string;
 }
 export type RequestLane = "needs_you" | "in_progress" | "done";
+
+/** How far one part of a goal is; "done" is done without a PR. */
+export type PartState = "not_started" | "in_work" | "review" | "pr" | "merged" | "done" | "failed" | "cancelled";
+
+/** Result of a job that was stopped by an interrupt. */
+export const INTERRUPTED = "Interrupted before completion.";
+
+/** The one rule for the state of a part, from its request and the jobs of that. */
+export function partState({ status, links }: Pick<WorkRequest, "status" | "links">, all: CrewJob[]): PartState {
+  if (status === "cancelled") return "cancelled";
+  // A PR that was closed without a merge was given up.
+  const pulls = links.filter((l) => l.kind === "pr" && l.pull?.state !== "closed");
+  const merged = pulls.length > 0 && pulls.every((l) => l.pull?.state === "merged");
+  const withPull = merged ? "merged" : "pr";
+  if (status === "done") return pulls.length > 0 ? withPull : "done";
+  const listed = all.filter((j) => j.archivedAt === undefined);
+  const jobs = listed.length > 0 ? listed : all;
+  const reviews = (j: CrewJob): boolean => ["review", "re-review"].includes(j.rounds?.at(-1)?.kind ?? "");
+  const running = jobs.filter((j) => j.status === "in_progress");
+  if (running.some((j) => !reviews(j))) return "in_work";
+  if (merged) return "merged";
+  const over = (j: CrewJob): boolean => j.status === "done" && !j.pendingRound;
+  const failed = (j: CrewJob): boolean => j.status === "failed" && !onlyStartFailed(j);
+  // One that was interrupted does not count beside finished work.
+  if (status === "failed" || jobs.some((j) => failed(j) && (j.resultSummary !== INTERRUPTED || !jobs.some(over)))) return "failed";
+  if (pulls.length > 0) return "pr";
+  if (running.length > 0 || jobs.some((j) => j.status === "review")) return "review";
+  if (jobs.every((j) => j.status === "todo")) return "not_started";
+  return jobs.every((j) => over(j) || failed(j)) ? "done" : "in_work";
+}
+
+export interface RequestPart {
+  /** Its own card, with title, links and needs, is in `RequestsView.cards`. */
+  requestId: string;
+  state: PartState;
+  /** Merged, approved or closed as done: a closed part counts also while its PR is not known to be merged. */
+  done: boolean;
+}
+
+/** One goal: its main request with all parts. Lane, needs and counts are of the whole. */
+export interface RequestGoal {
+  lane: RequestLane;
+  needs: NeedsYouItem[];
+  /** Oldest first, cancelled ones too. The main request is the first when it has jobs of its own. Empty for a group of unrelated jobs. */
+  parts: RequestPart[];
+  partsDone: number;
+  /** Without cancelled parts. */
+  partsTotal: number;
+  /** Jobs that are not archived, for a card without a Lead. */
+  jobsDone: number;
+  jobsTotal: number;
+  /** Open workspaces of the goal, without its Lead. */
+  agentIds: string[];
+  /** Those of them that work now. */
+  agentsWorking: number;
+  /** Its Lead's workspace is closed, or the agent in it has exited. */
+  leadGone?: true;
+  /** Latest change of the main request, a part or a job. */
+  updatedAt: number;
+}
+
 /** A request as the Requests view lists it; summary, jobs and rounds come with GET /api/requests/:id. */
 export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions"> {
   lane: RequestLane;
@@ -395,6 +471,8 @@ export interface RequestCard extends Omit<WorkRequest, "summary" | "crewSessions
   orchestrator?: string;
   /** Closed, but some of its workspaces are still open; a cancel closes them. */
   leftOpen?: true;
+  /** On every card but those of parts. Absent everywhere from daemons that know no goals: then each card stands for itself. */
+  goal?: RequestGoal;
 }
 export interface RequestsView {
   cards: RequestCard[];

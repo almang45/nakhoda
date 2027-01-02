@@ -1,21 +1,24 @@
 import {
+  INTERRUPTED,
+  partState,
   workspaceLabel,
   type CrewJob,
   type NeedsYouItem,
   type NeedsYouKind,
   type RequestCard,
+  type RequestGoal,
   type RequestLane,
+  type RequestPart,
   type RequestsView,
   type WorkRequest,
   type Workspace,
 } from "@nakhoda/shared";
-import { mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { agentEnded, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { acceptsNotes } from "./hierarchy.js";
 import { andonLamp } from "./ops/andon.js";
 import { groupJobs, isOpenRequest, requestIdOf, totalUsage, type RequestGroup } from "./requests.js";
 
-/** Results the harness gives a job that failed with no error in its workspace. */
-export const INTERRUPTED = "Interrupted before completion.";
+/** Like INTERRUPTED, what the harness gives a job that failed with no error in its workspace. */
 export const START_FAILED = "Could not start:";
 
 /**
@@ -34,6 +37,47 @@ export interface LaneState {
 type NeedSubject = { job?: undefined; workspace?: undefined } | { job: CrewJob; workspace?: undefined } | { job?: undefined; workspace: Workspace };
 /** Only a workspace can wait for the user outside any request. */
 export type Need = { kind: NeedsYouKind } & (({ request: WorkRequest } & NeedSubject) | { request?: undefined; job?: undefined; workspace: Workspace });
+
+/** A main request with its parts, oldest first. A request that is in no goal is one of its own. */
+export interface Goal {
+  main: RequestGroup;
+  parts: RequestGroup[];
+}
+
+export function groupGoals(groups: Map<string, RequestGroup>): Goal[] {
+  const goals = new Map<string, Goal>();
+  const isPart = ({ request }: RequestGroup): boolean => groups.has(request.parentRequestId ?? "");
+  for (const [id, main] of groups) if (!isPart(main)) goals.set(id, { main, parts: [] });
+  for (const group of groups.values()) if (isPart(group)) goals.get(group.request.parentRequestId ?? "")?.parts.unshift(group);
+  return [...goals.values()];
+}
+
+/** The main request is a part as well when it has jobs of its own. */
+export function goalParts({ main, parts }: Goal): RequestPart[] {
+  const own = main.jobs.length > 0 && !main.request.synthetic ? [main] : [];
+  return [...own, ...parts].map(({ request, jobs }) => {
+    const state = partState(request, jobs);
+    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done" };
+  });
+}
+
+const isUnfinished = (p: RequestPart): boolean => !p.done && p.state !== "cancelled";
+
+/** The Lead that was last opened for the request is closed, or its agent has exited. */
+function leadGone({ lead }: WorkRequest, workspaces: Map<string, Workspace>): boolean {
+  if (!lead) return false;
+  const ws = workspaces.get(lead.workspaceId);
+  return !ws || agentEnded(ws);
+}
+
+/** The request a workspace works for: that of its job, else its own. */
+function requestFinder(state: LaneState, groups: Map<string, RequestGroup>): (ws: Workspace) => WorkRequest | undefined {
+  const jobsById = new Map(state.jobs.map((j) => [j.id, j]));
+  return (ws) => {
+    const job = jobsById.get(ws.jobId ?? "");
+    return groups.get(job ? requestIdOf(job) : (ws.requestId ?? ""))?.request;
+  };
+}
 
 /** Finished reviews since the job was last approved. */
 function reviewRounds({ rounds = [] }: CrewJob): number {
@@ -62,12 +106,8 @@ function jobNeed(job: CrewJob, busy: boolean, seen: (job: CrewJob) => boolean): 
  * Each workspace the andon lamp counts is in it.
  */
 export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
-  const jobsById = new Map(state.jobs.map((j) => [j.id, j]));
   const workspacesById = new Map(state.workspaces.map((w) => [w.id, w]));
-  const requestOf = (ws: Workspace): WorkRequest | undefined => {
-    const job = jobsById.get(ws.jobId ?? "");
-    return groups.get(job ? requestIdOf(job) : (ws.requestId ?? ""))?.request;
-  };
+  const requestOf = requestFinder(state, groups);
   const seen = (j: CrewJob): boolean => {
     if (j.resultSummary === INTERRUPTED) return true;
     // No workspace shows this error, so opening one does not mean the user saw it.
@@ -93,16 +133,26 @@ export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
       if (kind) needs.push({ kind, request, job });
     }
   }
+  const goals = groupGoals(groups);
+  for (const goal of goals) {
+    const { request } = goal.main;
+    if (isOpenRequest(request) && leadGone(request, workspacesById) && goalParts(goal).some(isUnfinished)) needs.push({ kind: "no_lead", request });
+  }
   const asked = new Set(needs.map((n) => n.request?.id));
   // A turn that waits for an answer is not over either.
   const atWork = state.workspaces.filter(mayBeInTurn);
   const working = new Set(atWork.map((w) => requestOf(w)?.id));
   const workingIds = new Set(atWork.map((w) => w.id));
-  for (const { request, jobs } of groups.values()) {
-    if (request.synthetic || !isOpenRequest(request) || asked.has(request.id) || working.has(request.id)) continue;
+  // Asked once for a whole goal: a part with nothing left to do waits for the other parts, not for the user.
+  for (const { main, parts } of goals) {
+    const all = [main, ...parts];
+    const open = all.filter((g) => !g.request.synthetic && isOpenRequest(g.request));
+    if (open.length === 0 || all.some((g) => asked.has(g.request.id) || working.has(g.request.id))) continue;
     // Its Orchestrator may be about to add the next job.
-    if (workingIds.has(request.orchestratorWorkspaceId ?? "")) continue;
-    if (jobs.length > 0 && jobs.every(isSettled)) needs.push({ kind: "close", request });
+    if (open.some((g) => workingIds.has(g.request.orchestratorWorkspaceId ?? ""))) continue;
+    // A main request without jobs is over with its parts.
+    const over = (g: RequestGroup): boolean => (g.jobs.length > 0 ? g.jobs.every(isSettled) : g === main && parts.length > 0);
+    if (open.every(over)) needs.push({ kind: "close", request: open[0].request });
   }
   return needs;
 }
@@ -117,6 +167,8 @@ function laneOf({ request, jobs }: RequestGroup, needs: Need[]): RequestLane {
 }
 
 function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
+  // With its text, as web UIs from before this kind have no label for it.
+  if (kind === "no_lead") return { kind, title: request?.title ?? "", text: `${request?.lead?.name ?? "Its Lead"} is gone and parts are not done` };
   const cut = (text: string | undefined): { text?: string } => (text ? { text: text.slice(0, MAX_TEXT_CHARS) } : {});
   if (workspace) return { kind, title: workspaceLabel(workspace), workspaceId: workspace.id, ...cut(workspace.activity) };
   if (!job) return { kind, title: request.title };
@@ -129,6 +181,30 @@ function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
   };
 }
 
+function requestGoal(goal: Goal, needsOf: (id: string) => Need[], workspaces: Workspace[], gone: boolean): RequestGoal {
+  const { main } = goal;
+  const all = [main, ...goal.parts];
+  const jobs = all.flatMap((g) => g.jobs);
+  const listed = jobs.filter((j) => j.archivedAt === undefined);
+  const parts = goalParts(goal);
+  const needs = all.flatMap((g) => needsOf(g.request.id).map((n) => ({ ...needItem(n), requestId: g.request.id })));
+  const lanes = all.map((g) => laneOf(g, needsOf(g.request.id)));
+  const agents = workspaces.filter((w) => w.id !== main.request.lead?.workspaceId);
+  return {
+    lane: (["needs_you", "in_progress"] as const).find((l) => lanes.includes(l)) ?? "done",
+    needs,
+    parts,
+    partsDone: parts.filter((p) => p.done).length,
+    partsTotal: parts.filter((p) => p.state !== "cancelled").length,
+    jobsDone: listed.filter((j) => j.status === "done").length,
+    jobsTotal: listed.length,
+    agentIds: agents.map((w) => w.id),
+    agentsWorking: agents.filter((w) => w.status === "working").length,
+    ...(gone ? { leadGone: true as const } : {}),
+    updatedAt: Math.max(...all.map((g) => g.request.updatedAt), ...jobs.map((j) => j.updatedAt)),
+  };
+}
+
 /** `leftOpen`: whether workspaces of this closed request are still open. */
 export function requestsView(state: LaneState, leftOpen: (requestId: string) => boolean = () => false): RequestsView {
   const groups = groupJobs(state);
@@ -138,10 +214,27 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
     if (!need.request) other.push(needItem(need));
     else byRequest.set(need.request.id, [...(byRequest.get(need.request.id) ?? []), need]);
   }
+  const needsOf = (id: string): Need[] => byRequest.get(id) ?? [];
+  const requestOf = requestFinder(state, groups);
+  const workspacesById = new Map(state.workspaces.map((w) => [w.id, w]));
+  // By goal: the workspaces of its main request and of every part.
+  const openIn = new Map<string, Workspace[]>();
+  for (const ws of state.workspaces) {
+    const request = requestOf(ws);
+    const id = request?.parentRequestId ?? request?.id;
+    if (id) openIn.set(id, [...(openIn.get(id) ?? []), ws]);
+  }
+  const goals = new Map(
+    groupGoals(groups).map((goal) => {
+      const { request } = goal.main;
+      return [request.id, requestGoal(goal, needsOf, openIn.get(request.id) ?? [], leadGone(request, workspacesById))] as const;
+    })
+  );
   const receivers = new Map(state.workspaces.filter((w) => acceptsNotes(w)).map((w) => [w.id, workspaceLabel(w)]));
   const cards = [...groups.values()].map((group): RequestCard => {
     const { summary: _summary, crewSessions: _sessions, ...request } = group.request;
-    const needs = byRequest.get(request.id) ?? [];
+    const needs = needsOf(request.id);
+    const goal = goals.get(request.id);
     const orchestrator = receivers.get(request.orchestratorWorkspaceId ?? "");
     return {
       ...request,
@@ -151,6 +244,7 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
       usage: totalUsage(group.jobs),
       ...(orchestrator ? { orchestrator } : {}),
       ...(!request.synthetic && !isOpenRequest(request) && leftOpen(request.id) ? { leftOpen: true as const } : {}),
+      ...(goal ? { goal } : {}),
     };
   });
   return { cards: cards.sort((a, b) => b.updatedAt - a.updatedAt), other };

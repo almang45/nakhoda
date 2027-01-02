@@ -34,6 +34,14 @@ export function lostItsPane(ws: Workspace): boolean {
   return ws.status === "error" && ws.statusSource?.kind === "runtime" && ws.statusSource.detail.startsWith(NO_AGENT_PANE);
 }
 
+/** Status source of a workspace whose tmux session is gone. */
+export const SESSION_LOST = "tmux session not found";
+
+/** No agent runs there any more, as far as its workspace says: it exited, or its pane or session is gone. */
+export function agentEnded(ws: Workspace): boolean {
+  return ws.agentExited === true || agentPaneClosed(ws) || (ws.statusSource?.kind === "runtime" && ws.statusSource.detail === SESSION_LOST);
+}
+
 /** In a turn, also one that waits for an answer or cannot be seen. */
 export function mayBeInTurn(ws: Workspace): boolean {
   return ws.status === "working" || ws.status === "blocked" || lostItsPane(ws);

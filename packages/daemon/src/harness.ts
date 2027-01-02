@@ -70,6 +70,7 @@ import {
   ORCHESTRATOR_SLUG,
   PERSONAL_ASSISTANT_SLUG,
   parseOrchestratorCommand,
+  INTERRUPTED,
 } from "@nakhoda/shared";
 import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
@@ -98,7 +99,7 @@ import { andonLamp } from "./ops/andon.js";
 import { errorMessage, logEvent } from "./log.js";
 import { nextCronRun, PromptScheduler, validateCron } from "./scheduler.js";
 import { readFlushedTurn, type TranscriptTurn } from "./agentStatus/turnTranscript.js";
-import { JOB_LOST, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
+import { JOB_LOST, SESSION_LOST, agentPaneClosed, lostItsJob, lostItsPane, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { forgetSessionCost } from "./sessionCosts.js";
 import { AgentStatusService, isResumableSessionId, type HookReply, type TurnEnd } from "./agentStatus/statusService.js";
 import { killLegacyHerdrViewerSessions } from "./stateMigration.js";
@@ -120,7 +121,7 @@ import { createCheckpoint, listCheckpoints, moveCheckpoints, restoreCheckpoint }
 import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspaceGit } from "./git/workspaceGit.js";
 import { TemplateStore } from "./templates.js";
 import { answerCommand } from "./orchestratorCommands.js";
-import { INTERRUPTED, START_FAILED, requestsView } from "./requestLanes.js";
+import { START_FAILED, requestsView } from "./requestLanes.js";
 import { pullOfWatch } from "./github/pullRequest.js";
 import { RequestSettler, worktreeInUse, type SettledClose } from "./requestSettle.js";
 import { MemoryStore } from "./memory.js";
@@ -160,9 +161,6 @@ const STATUS_POLL_MS = 3_000;
 const LISTING_POLL_MS = 10_000;
 // Time a started Claude gets to connect Remote Control before its workspace shows "remote: off".
 const REMOTE_CONNECT_MS = 30_000;
-
-/** Status source of a workspace whose tmux session is gone. */
-const SESSION_LOST = "tmux session not found";
 
 const DEFAULT_MAX_MESSAGES = 500;
 
@@ -662,6 +660,7 @@ export class NakhodaHarness {
         this.scheduleRequests();
       },
       findWorkspace: (ref) => this.findWorkspace(ref),
+      isLead: (ws) => this.leadsRequest(ws) && !this.isOrchestrator(ws.id),
     });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
@@ -2461,6 +2460,7 @@ export class NakhodaHarness {
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Started on its prompt" }, "launched with a prompt");
     }
     this.store.getState().workspaces.unshift(ws);
+    this.requests.leadOpened(ws);
     // The first one made from the role becomes the Orchestrator; a pinned one is never replaced.
     const { settings } = this.store.getState();
     if (template?.slug === ORCHESTRATOR_SLUG && !settings.orchestrator && !ws.parentId && !ws.jobId && adapterFor(engine).agent) {
@@ -3910,7 +3910,10 @@ export class NakhodaHarness {
       if (!newChat) this.hierarchy.moveRefused(child, old.id);
       this.emit({ type: "workspace_updated", workspace: child });
     }
-    for (const r of requests) if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
+    for (const r of requests) {
+      if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
+      if (r.lead?.workspaceId === old.id) r.lead.workspaceId = ws.id;
+    }
     for (const above of this.startingUnder) if (above.parent?.id === old.id) above.parent = ws;
     for (const c of closed) if (c.parentId === old.id) c.parentId = ws.id;
     for (const j of jobs) {
@@ -3969,6 +3972,7 @@ export class NakhodaHarness {
       if (request) {
         ws.requestId = request.id;
         ws.source ??= request.source;
+        this.requests.leadOpened(ws);
       }
       logEvent("info", "hierarchy", "workspace_adopted", { workspaceId: ws.id, parentId: parent.id, requestId: request?.id });
       this.touch(ws);

@@ -399,6 +399,15 @@ describe("request API", () => {
     expect((await api<WorkRequest[]>("/api/requests?status=done")).body).toHaveLength(1);
   });
 
+  it("makes a request a part of the one it names", async () => {
+    const { id } = (await api<WorkRequest>("/api/requests", { title: "goal" })).body;
+    const made = (parentRequestId: unknown) => api<WorkRequest>("/api/requests", { title: "part", parentRequestId });
+    const piece = await made(id);
+    expect(piece).toMatchObject({ status: 201, body: { parentRequestId: id } });
+    expect((await made(null)).body.parentRequestId).toBeNull();
+    expect([(await made(piece.body.id)).status, (await made("req-nope")).status, (await made(5)).status, (await made("")).status]).toEqual([400, 404, 400, 400]);
+  });
+
   it("answers 400 for bad input and 404 for unknown requests", async () => {
     expect((await api("/api/requests", { title: "x", source: "PROJ-1", sourceUrl: "javascript:alert(1)" })).status).toBe(400);
     expect((await api("/api/requests", { title: "" })).status).toBe(400);

@@ -64,6 +64,20 @@ describe("answerCommand", () => {
     expect(empty).not.toContain("In review");
   });
 
+  it("/status lists a goal once with its parts, and says which part needs the user", async () => {
+    const part = (id: string, over: Partial<WorkRequest> = {}) => request({ id, title: `Part ${id}`, parentRequestId: "req-1", ...over });
+    const requests = [part("p3", { status: "cancelled" }), part("p2", { status: "needs_decision" }), part("p1", { status: "done" }), request({ lead: { workspaceId: "ws-gone", name: "Bima" } })];
+    const text = await ask("/status", { requests, jobs: [job({ requestId: "p2" })] });
+    expect(text.trim().split("\n").filter(Boolean)).toEqual([
+      "**Needs you**",
+      "- **Part p2** (`p2`) needs a decision (part of **Login** (`req-1`))",
+      "- **Login** (`req-1`): No Lead works on this",
+      "**Open requests**",
+      "- **Login** (`req-1`), active; 1 of 2 parts done; jobs: 1 in progress",
+      "Closed: 1 done, 1 cancelled.",
+    ]);
+  });
+
   it("/status asks for jobs with a waiting round, and failed ones the user has not seen", async () => {
     const pendingRound = { kind: "fix" as const };
     const jobs = [
