@@ -919,6 +919,36 @@ describe("while the user's decision to close is carried out", () => {
     expect([d.delivery, goal.status, typed, told(lead)]).toEqual(["nobody", "cancelled", [], []]);
   });
 
+  it("sends a report again, with the answer typed along with it, to a Lead that stays open after all", async () => {
+    const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
+    const lead = await openLead(piece.id);
+    const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "working" });
+    const d = ask(lead);
+    await h().report(child.id, "CHILDTEXT");
+    await answer(d);
+    const ends = vi.spyOn(h().settler, "ends");
+    const typed: string[] = [];
+    vi.mocked(h().tmux.sendText).mockImplementation(async (_session, text, _enter, assertMayType) => {
+      assertMayType?.();
+      // Typed; the user confirms before the Enter.
+      if (typed.push(text) === 1) ends.mockReturnValue(true);
+      assertMayType?.();
+      return true;
+    });
+    lead.status = "done";
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect([typed.length, d.delivery]).toEqual([1, "waiting"]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(lead.messages.some((m) => m.content.includes("CHILDTEXT"))).toBe(false);
+    ends.mockRestore();
+    lead.status = "done";
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect(d.delivery).toBe("sent"));
+    expect(typed.map((t) => [t.includes("CHILDTEXT"), t.includes("Decision on ")])).toEqual([[true, true], [true, true]]);
+    expect(lead.messages.filter((m) => m.content.includes("CHILDTEXT"))).toHaveLength(1);
+  });
+
   it("is confirmed with the questions and answers that end with it", async () => {
     const lead = await openLead();
     await h().sendMessage(lead.id, "work");

@@ -21,7 +21,7 @@ export class TmuxUnsupportedError extends Error {}
 /** The paste was cut off or its Enter failed: the text may or may not have arrived, so it must not be typed again. With any other error nothing was typed. */
 export class TmuxDeliveryUnknownError extends Error {}
 
-/** False: the agent has exited. "dropped": Stop, or the closing of the receiver, came before the Enter and the text was cleared; "left": it may still be in the input. */
+/** False: the agent has exited. "dropped": Stop came before the Enter and the text was cleared; "left": it may still be in the input. */
 export type SendOutcome = boolean | "dropped" | "left";
 
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
@@ -437,7 +437,12 @@ export class TmuxBackend {
         assertMayType?.();
         return undefined;
       } catch (err) {
-        if (err instanceof ReceiverClosingError) return this.dropEnter(sessionName, target, text, "closing");
+        if (err instanceof ReceiverClosingError) {
+          const outcome = await this.dropEnter(sessionName, target, text, "closing");
+          // Cleared: as if it was refused before the paste, so all of it can be sent again.
+          if (outcome === "dropped") throw err;
+          return outcome;
+        }
         logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason: "refused" });
         // Not cleared: backspaces would go to the dialog.
         throw new TmuxDeliveryUnknownError(`The text was typed but not submitted, and may still be in the input: ${errorMessage(err)}`, { cause: err });
