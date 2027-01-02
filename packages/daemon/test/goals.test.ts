@@ -194,6 +194,7 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
     working: [[lead({ status: "working" })], main.lead],
     blocked: [[lead({ status: "blocked" })], main.lead],
     idle: [[lead()], main.lead],
+    "restarted by hand": [[lead({ agentExited: true, byHand: {} })], main.lead],
     never: [[], undefined],
     exited: [[lead({ agentExited: true })], main.lead],
     closed: [[], main.lead],
@@ -210,15 +211,17 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
     // Merged without a job is settled: as the first two columns.
     "merged, and one stuck": { requests: [part("p2"), part("p1", pr("merged")), main] },
     "merged": { requests: [part("p1", pr("merged")), main] },
+    "merged without a part": { requests: [{ ...main, ...pr("merged") }] },
   };
   /** The columns that say the same as an earlier one. */
-  const same: Record<string, string> = { "a job is queued": "a job runs", "merged, and one stuck": "open", merged: "settled" };
+  const same: Record<string, string> = { "a job is queued": "a job runs", "merged, and one stuck": "open", merged: "settled", "merged without a part": "settled" };
   const agent = "workspace main";
   const columns = ["open", "settled", "no part", "main closed", "main settled", "a job runs"];
   it.each<[leadIs: string, ...needs: string[][]]>([
     ["working", [], [], [], [], [], []],
     ["blocked", [agent], [agent], [agent], [agent], [agent], [agent]],
     ["idle", ["close p1"], ["close main"], [], ["close p1"], [], []],
+    ["restarted by hand", ["close p1"], ["close main"], [], ["close p1"], [], []],
     ["never", ["close p1"], ["close main"], [], ["close p1"], [], []],
     ["exited", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
     ["closed", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
@@ -286,7 +289,23 @@ describe("linkGoals", () => {
   it("leaves a request that has parts a main request, so that none of them is hidden", () => {
     const requests = [part("q", { parentRequestId: "r" }), request("r", { orchestratorWorkspaceId: "ws-lead" }), request("main")];
     link(requests, [lead()]);
-    expect(requests.map((r) => r.parentRequestId)).toEqual(["r", undefined, undefined]);
+    expect(requests.map((r) => r.parentRequestId)).toEqual(["r", null, undefined]);
+  });
+
+  it("makes what a Lead left open of a closed goal, or made without one, a goal of its own that reports the loss of that Lead", () => {
+    const requests = [
+      request("follow-up", { orchestratorWorkspaceId: "ws-lead" }),
+      request("loose", { orchestratorWorkspaceId: "ws-lead-2" }),
+      request("main", { status: "done" }),
+    ];
+    const workspaces = [lead(), ws("ws-lead-2")];
+    expect(link(requests, workspaces)).toBe(true);
+    expect(requests.map((r) => [r.parentRequestId, r.lead?.workspaceId])).toEqual([[null, "ws-lead"], [null, "ws-lead-2"], [undefined, undefined]]);
+    expect(link(requests, workspaces)).toBe(false);
+    for (const id of ["follow-up", "loose"]) {
+      expect(goalOf({ requests, workspaces }, id).needs).toEqual([]);
+      expect(goalOf({ requests }, id).needs.map((n) => n.kind)).toEqual(["no_lead"]);
+    }
   });
 
   it("names the Lead of a part on the main request", () => {
@@ -495,6 +514,11 @@ describe("goals of a running daemon", () => {
     expect(await add()).toBe(first.id);
     rt.harness.requests.close(first.id, "done");
     expect(await add()).toBe(goal.id);
+    // Also a Lead that was opened for a part which is closed now.
+    chief.requestId = first.id;
+    expect(await add()).toBe(goal.id);
+    rt.harness.requests.close(goal.id, "done");
+    expect(await add()).not.toBe(goal.id);
   });
 
   it("keeps the Lead's name after its session is closed, until another one takes the goal", async () => {

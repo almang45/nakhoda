@@ -37,9 +37,9 @@ export function lostItsPane(ws: Workspace): boolean {
 /** Status source of a workspace whose tmux session is gone. */
 export const SESSION_LOST = "tmux session not found";
 
-/** No agent runs there any more, as far as its workspace says: it exited, or its pane or session is gone. */
+/** No agent runs there any more, as far as its workspace says: it exited and was not started again by hand, or its pane or session is gone. */
 export function agentEnded(ws: Workspace): boolean {
-  return ws.agentExited === true || agentPaneClosed(ws) || (ws.statusSource?.kind === "runtime" && ws.statusSource.detail === SESSION_LOST);
+  return (ws.agentExited === true && !ws.byHand) || agentPaneClosed(ws) || (ws.statusSource?.kind === "runtime" && ws.statusSource.detail === SESSION_LOST);
 }
 
 /** In a turn, also one that waits for an answer or cannot be seen. */

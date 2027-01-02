@@ -1,5 +1,6 @@
 import {
   INTERRUPTED,
+  partState,
   workspaceLabel,
   type CrewJob,
   type NeedsYouItem,
@@ -114,15 +115,17 @@ const leadGone = (main: WorkRequest, leadsOf: (main: WorkRequest) => Workspace[]
 
 /**
  * What a goal asks the user for as a whole. "Settled" is an open request whose jobs are all approved, interrupted or
- * archived, or whose PRs are merged, with or without a job. "Stuck" is one without a job. The main request has no job
- * of its own but in the column that says so.
+ * archived, or whose PRs are merged, with or without a job or a part. "Stuck" is one without a job. The main request
+ * has no job of its own but in the column that says so.
  *
- * | Lead             | p1 settled, p2 stuck | all settled    | no part, no job | main closed, p1 settled, p2 stuck | main settled by its own job, p1 stuck | p1 settled, job of p2 runs or is queued |
- * |------------------|----------------------|----------------|-----------------|-----------------------------------|---------------------------------------|-----------------------------------------|
- * | working          | nothing              | nothing        | nothing         | nothing                           | nothing                               | nothing                                 |
- * | blocked          | the agent's own need | the same       | the same        | the same                          | the same                              | the same                                |
- * | idle, never had  | close p1             | close the goal | nothing         | close p1                          | nothing                               | nothing                                 |
- * | exited or closed | no Lead, close p1    | close the goal | no Lead         | close p1                          | no Lead                               | no Lead                                 |
+ * | Lead             | p1 settled, p2 stuck | all settled    | no part, no job, not merged | main closed, p1 settled, p2 stuck | main settled by its own job, p1 stuck | p1 settled, job of p2 runs or is queued |
+ * |------------------|----------------------|----------------|-----------------------------|-----------------------------------|---------------------------------------|-----------------------------------------|
+ * | working          | nothing              | nothing        | nothing                     | nothing                           | nothing                               | nothing                                 |
+ * | blocked          | the agent's own need | the same       | the same                    | the same                          | the same                              | the same                                |
+ * | idle, never had  | close p1             | close the goal | nothing                     | close p1                          | nothing                               | nothing                                 |
+ * | exited or closed | no Lead, close p1    | close the goal | no Lead                     | close p1                          | no Lead                               | no Lead                                 |
+ *
+ * A Lead whose agent exited and that the user started again by hand is not "exited", but working, blocked or idle.
  *
  * Nothing is ready to close while a job of the goal runs or is queued, or an agent of it is in a turn. That holds also
  * for a queued job that nobody starts, which only the API can make (`autoStart: false`): it hides "close" until it is
@@ -134,6 +137,8 @@ function goalNeeds(goal: Goal, gone: boolean, inTurn: boolean, asked: ReadonlySe
   const { main, parts } = goal;
   const open = [main, ...parts].filter((g) => !g.request.synthetic && isOpenRequest(g.request));
   const done = new Set(goalParts(goal).filter((p) => p.done).map((p) => p.requestId));
+  // `goalParts` leaves out a main request without jobs; alone, it is over with its own PRs.
+  if (parts.length === 0 && !main.request.synthetic && partState(main.request, main.jobs) === "merged") done.add(main.request.id);
   const settled = (g: RequestGroup): boolean => done.has(g.request.id) || (g.jobs.length > 0 && g.jobs.every(isSettled));
   // A main request without jobs is as far as its parts.
   const isFrame = (g: RequestGroup): boolean => g === main && main.jobs.length === 0 && parts.length > 0;

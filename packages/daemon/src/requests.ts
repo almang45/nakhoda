@@ -436,16 +436,23 @@ export function linkGoals(state: Omit<GoalState, "jobs">): boolean {
 
   const leads = new Map(workspaces.filter((w) => leadsRequests(w, state)).map((w) => [w.id, w]));
   let linked = 0;
+  let named = 0;
   for (const r of oldestFirst) {
     if (r.parentRequestId !== undefined || r.synthetic || !isOpenRequest(r)) continue;
-    const opened = byId.get(leads.get(r.orchestratorWorkspaceId ?? "")?.requestId ?? "");
+    const lead = leads.get(r.orchestratorWorkspaceId ?? "");
+    const opened = byId.get(lead?.requestId ?? "");
     const main = (opened && mainOf(opened)) ?? opened;
-    // One that has parts already stays a main request: parts are one level deep.
-    if (!main || main === r || main.synthetic || requests.some((p) => p.parentRequestId === r.id)) continue;
+    if (!lead || main === r) continue;
+    // As `create` does: a closed goal takes no more work. One that has parts already stays a main request: parts are one level deep.
+    if (!main || main.synthetic || !isOpenRequest(main) || requests.some((p) => p.parentRequestId === r.id)) {
+      r.parentRequestId = null;
+      r.lead ??= leadOf(lead, crew);
+      named++;
+      continue;
+    }
     r.parentRequestId = main.id;
     linked++;
   }
-  let named = 0;
   for (const ws of leads.values()) {
     const opened = byId.get(ws.requestId ?? "");
     const request = (opened && mainOf(opened)) ?? opened;
@@ -502,13 +509,14 @@ export class RequestService {
     return request;
   }
 
-  /** The newest open request this workspace routes, else the one it works for itself. */
+  /** The newest open request this workspace routes, else the one it works for itself; for a Lead that outlived its part, the goal of that. */
   activeFor(ws: Workspace | undefined): WorkRequest | undefined {
     if (!ws) return undefined;
     const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r));
     if (own) return own;
     const joined = this.find(ws.requestId);
-    return joined && !joined.synthetic && isOpenRequest(joined) ? joined : undefined;
+    const request = joined && !isOpenRequest(joined) && leadsRequests(ws, this.host.state()) ? this.mainOf(ws) : joined;
+    return request && !request.synthetic && isOpenRequest(request) ? request : undefined;
   }
 
   /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
@@ -565,17 +573,22 @@ export class RequestService {
 
   /**
    * Whether a workspace is closed with request `id`: when it was opened for it. A Lead that was opened for a part stays
-   * while it leads another open request, and is closed with the last of them or with the main request.
+   * while another open request is its own: one it made or gave a job in. The main request it only works under is none,
+   * unless it made that. It is then closed with the last of them, or with the main request.
    */
   closesWith(ws: Workspace, id: string): boolean {
     const state = this.host.state();
     const opened = this.find(ws.requestId);
     if (!opened?.parentRequestId || !leadsRequests(ws, state)) return ws.requestId === id;
-    const request = this.find(id);
-    if (request !== opened && (isOpenRequest(opened) || (request?.parentRequestId ?? id) !== opened.parentRequestId)) return false;
-    if (id === opened.parentRequestId) return true;
-    const leadsOf = goalLeads(state);
-    return !state.requests.some((r) => r.id !== id && isOpenRequest(r) && leadsOf(this.find(r.parentRequestId ?? undefined) ?? r).includes(ws));
+    const main = opened.parentRequestId;
+    const isOwn = (r: WorkRequest): boolean =>
+      r.orchestratorWorkspaceId === ws.id || (r.id !== main && state.jobs.some((j) => j.requestId === r.id && j.parentId === ws.id));
+    if (id !== opened.id) {
+      if (isOpenRequest(opened)) return false;
+      if (id === main) return true;
+    }
+    const own = state.requests.filter((r) => !r.synthetic && isOwn(r));
+    return (id === opened.id || own.some((r) => r.id === id)) && !own.some((r) => r.id !== id && isOpenRequest(r));
   }
 
   /** `ws` is open for its request now: when it is a Lead, the goal is named after it from here on. The caller saves. */
