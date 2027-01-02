@@ -44,6 +44,7 @@ const REPORT_USAGE = [
   'Usage: nakhoda report "<message>" [--missing "<item>"]... [--request ID]',
   '       nakhoda report "<message>" --missing none',
   "       nakhoda report \"<message>\" --missing - <<'EOF'     one item per line, no quoting needed",
+  "  --request names the goal when you lead more than one; it also works without --missing",
   "  an item starts with critical:, high:, medium:, low: (a finding), finding:, test: or other:",
 ].join("\n");
 
@@ -53,14 +54,14 @@ async function readAll(input: AsyncIterable<Buffer | string>): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** What a Lead's report says is missing. Undefined without `--missing`: then every argument is part of the message, as before. */
-async function takeMissing(argv: string[], stdin: AsyncIterable<Buffer | string>): Promise<{ words: string[]; missing: string[]; request?: string } | undefined> {
-  if (!argv.includes("--missing")) return undefined;
+/** What a Lead's report says is missing, and for which goal. Without `--missing` only a `--request` with a request id is a flag; anything else stays in the message, as before. */
+async function takeMissing(argv: string[], stdin: AsyncIterable<Buffer | string>): Promise<{ words: string[]; missing?: string[]; request?: string }> {
+  const strict = argv.includes("--missing");
   const words: string[] = [];
   const given: string[] = [];
   let request: string | undefined;
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] !== "--missing" && argv[i] !== "--request") {
+    if (argv[i] !== "--missing" && (argv[i] !== "--request" || !(strict || /^req-\S+$/.test(argv[i + 1] ?? "")))) {
       words.push(argv[i]);
       continue;
     }
@@ -70,6 +71,7 @@ async function takeMissing(argv: string[], stdin: AsyncIterable<Buffer | string>
     else given.push(value);
     i++;
   }
+  if (!strict) return { words, request };
   if (given.length > 1 && (given.includes("none") || given.includes("-"))) throw new Error(`--missing none and --missing - stand alone\n${REPORT_USAGE}`);
   if (given[0] === "none") return { words, missing: [], request };
   // A list mark is how agents write lists; it is no part of the item.
@@ -86,13 +88,14 @@ export async function runReport(
   io: CommandIo,
   stdin: AsyncIterable<Buffer | string> = process.stdin
 ): Promise<void> {
-  const taken = await takeMissing(argv, stdin);
-  const message = (taken?.words ?? argv).join(" ").trim();
+  const { words, missing, request } = await takeMissing(argv, stdin);
+  const message = words.join(" ").trim();
   if (!message) throw new Error("Missing <message>");
   if (!fromWorkspace) throw new Error("nakhoda report must run inside a Nakhoda workspace (NAKHODA_WORKSPACE is unset)");
-  const res = (await call("report", { message, fromWorkspace, ...(taken ? { missing: taken.missing, request: taken.request } : {}) })) as ReportResult;
+  const res = (await call("report", { message, fromWorkspace, ...(missing ? { missing } : {}), ...(request ? { request } : {}) })) as ReportResult;
   if (res.parentId === null) return io.log(`Kept with ${res.requestId}, where the user reads it; there is no parent to report to`);
-  io.log(res.queued ? `Queued for ${res.parentId} (parent is mid-turn or was interrupted)` : `Reported to ${res.parentId}`);
+  const kept = request ? `; kept with ${res.requestId}` : "";
+  io.log(`${res.queued ? `Queued for ${res.parentId} (parent is mid-turn or was interrupted)` : `Reported to ${res.parentId}`}${kept}`);
 }
 
 export interface WaitArgs {

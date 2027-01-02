@@ -100,6 +100,10 @@ describe("runReport --missing", () => {
     }
   });
 
+  it("takes --request without it when a request id follows", async () => {
+    expect(await report(["Part", "2", "done", "--request", "req-1a"])).toEqual({ message: "Part 2 done", fromWorkspace: "ws-1", request: "req-1a" });
+  });
+
   it("leaves a report without it as it was, whatever its words", async () => {
     expect(await report(["about", "--request", "x"])).toEqual({ message: "about --request x", fromWorkspace: "ws-1" });
   });

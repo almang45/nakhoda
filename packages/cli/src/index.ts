@@ -54,7 +54,8 @@ Usage:
                             send a message to this workspace's parent, tagged [from <name>]; a Lead's is kept with its goal.
                             --missing (a Lead only) says what the goal still lacks, each item with critical:, high:,
                             medium:, low:, finding:, test: or other: in front; \`--missing none\`, or \`--missing -\`
-                            for one item per line on stdin
+                            for one item per line on stdin. --request names the goal when the Lead leads more than
+                            one; it needs no --missing
   nakhoda wait --children any|all [--timeout SEC] [target]
                             block until any/all children are done, errored or exited (exit 124 on timeout);
                             one whose pane cannot be read ends it too, as "unknown" (exit 0), and may still work
@@ -90,7 +91,8 @@ Usage:
                             track one piece of work; jobs and agents started from this workspace join its newest
                             open request unless --request names another; what a Lead makes is a part of its own request
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
-                            show lists the goal, what is missing, the decisions and every round of every job (--json: with the full results)
+                            show lists the goal, what is missing, the decisions and every round of every job (--json: with the full results);
+                            show, set and ask with the id of a part go to its main request and say so
   nakhoda request set <id> [--goal TEXT] [--accept TEXT]... [--requested-by NAME] [--source S] [--source-url URL]
                             what the goal is for and when it is reached (who leads it, or the user)
   nakhoda request ask <id> "<yes or no question>" --reason "<why>"
