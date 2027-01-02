@@ -305,15 +305,21 @@ export function sliceCodePoints(text: string, n: number): string {
 /** The message surely did not reach the agent. Thrown only for one with an answer: the other notes in it count as sent. */
 export class AnswerNotSentError extends Error {}
 
+/** As the process of the agent never started: another try fails the same way until something changes. */
+export class AgentNotStartedError extends AnswerNotSentError {}
+
 const isJobResult = ({ card }: QueuedNote): boolean => card.kind === "review" || card.kind === "failed";
 
 /** The user's answer to a decision. It is stored, so it may wait for another try, but it is never typed twice. */
 const isAnswer = ({ card }: QueuedNote): boolean => card.decisionId !== undefined;
 
-/** What of `notes` is tried again after `err`. After Stop an answer waits like any note: on its own it would start the agent again. */
+/** The user's own words are never cut. */
+const isUsersOwn = (note: QueuedNote): boolean => note.fromUser === true || isAnswer(note);
+
+/** What of `notes` is tried again after `err`. */
 function triedAgain(notes: QueuedNote[], err: unknown): QueuedNote[] {
   if (err instanceof TmuxDeliveryUnknownError) return notes.filter((n) => !isAnswer(n));
-  return err instanceof AnswerNotSentError ? notes.filter(isAnswer).map((n) => ({ ...n, fromUser: undefined })) : notes;
+  return err instanceof AnswerNotSentError ? notes.filter(isAnswer) : notes;
 }
 
 /** The text of a report, trimmed. */
@@ -406,6 +412,8 @@ export class AgentHierarchy {
   private readonly takenOver = new Map<string, string>();
   /** Parents whose queue keeps failing, which the user was told once. */
   private readonly stuck = new Set<string>();
+  /** Parents whose agent could not start for a queued answer. A mere update, such as the user looking at it, tries no more. */
+  private readonly notStarted = new Set<string>();
   private readonly liveness = new Map<string, boolean>();
   private readonly dying = new Set<string>();
   /** Parents the user interrupted: their notes are held so a note cannot restart what the user just stopped. */
@@ -441,7 +449,7 @@ export class AgentHierarchy {
     if (event.type === "workspace_updated") {
       const prevStatus = this.lastStatus.get(event.workspace.id);
       this.observeStatus(event.workspace);
-      this.flushOutbox(event.workspace, prevStatus);
+      this.flushOutbox(event.workspace, prevStatus, true);
       this.evaluateWaiters();
     } else if (event.type === "workspace_removed") {
       this.forget(event.id);
@@ -747,7 +755,7 @@ export class AgentHierarchy {
     const parent = this.byId(parentId);
     const tmuxBusy = parent !== undefined && tmuxCannotTakeNotes(parent);
     const held = this.heldAfterInterrupt.has(parentId);
-    if (note.fromUser && tooLong(parent, note)) {
+    if (isUsersOwn(note) && tooLong(parent, note)) {
       throw new ValidationError("Your message is too long for the terminal of this agent (about 14 KB); shorten it, or put it in a file and name that");
     }
     const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
@@ -768,6 +776,9 @@ export class AgentHierarchy {
     } catch (err) {
       const refused = err instanceof ChatBusyError || err instanceof EngineSpaceError;
       const doubtful = err instanceof TmuxDeliveryUnknownError;
+      // The try marked it working for a moment, which lifts the hold, but nothing started it.
+      if (held && !doubtful) this.heldAfterInterrupt.add(parentId);
+      if (err instanceof AgentNotStartedError) this.notStarted.add(parentId);
       const lost = doubtful || err instanceof AgentExitedError || isJobResult(note) || (note.fromUser && !isAnswer(note)) || !this.byId(parentId);
       // While it still counts as being sent to: telling the user announces a change, which would send the queue.
       if (!lost && this.receiverOf(parentId) === parentId && !(err instanceof ChatBusyError)) this.tellStuck(parentId, [note]);
@@ -894,10 +905,11 @@ export class AgentHierarchy {
       return;
     }
     // The user's own words are never cut, and a terminal that took over from a chat cannot take all of them.
-    const refused = added.filter((n) => n.fromUser && tooLong(parent, n));
+    const refused = added.filter((n) => isUsersOwn(n) && tooLong(parent, n));
     if (refused.length > 0) this.host.undelivered(parentId, refused);
     this.dropAnswers(refused, parentId);
-    const notes = added.filter((n) => !refused.includes(n));
+    // Only the direct try at the moment the user answers may start an agent that the user stopped.
+    const notes = added.filter((n) => !refused.includes(n)).map((n) => (isAnswer(n) ? { ...n, fromUser: undefined } : n));
     if (notes.length === 0) return;
     const before = this.outbox.get(parentId) ?? [];
     const queue = front ? [...notes, ...before] : [...before, ...notes];
@@ -935,7 +947,7 @@ export class AgentHierarchy {
   }
 
   /** Queued notes go out as one message, so a burst of child updates costs the parent one turn. What a terminal cannot take at once waits for its next turn end. */
-  private flushOutbox(parent: Workspace, prevStatus?: KnownStatus): void {
+  private flushOutbox(parent: Workspace, prevStatus?: KnownStatus, onUpdate = false): void {
     // Only a fresh transition into working lifts the hold; the interrupt's own "working" echoes and a pane that was found again must not.
     if (this.heldAfterInterrupt.has(parent.id) && parent.status === "working" && prevStatus !== "working" && prevStatus !== "unknown") {
       this.heldAfterInterrupt.delete(parent.id);
@@ -949,6 +961,8 @@ export class AgentHierarchy {
       this.passOn(parent, waiting, "takes no notes");
       return;
     }
+    if (parent.status !== "error" && parent.status !== "working") this.notStarted.delete(parent.id);
+    if (onUpdate && this.notStarted.has(parent.id)) return;
     const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
     if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     const sent = queue.map((n) => fitted(parent, n));
@@ -973,6 +987,7 @@ export class AgentHierarchy {
         (err: unknown) => {
           // An exited agent makes no further transition, so a kept batch would sit until the cap drops it.
           const receiver = this.receiverOf(parent.id);
+          if (err instanceof AgentNotStartedError) this.notStarted.add(parent.id);
           if (receiver === parent.id && err instanceof AgentExitedError) {
             this.passOn(parent, batch, "agent exited");
             return false;
@@ -1183,6 +1198,7 @@ export class AgentHierarchy {
     this.liveness.delete(id);
     this.stuck.delete(id);
     this.heldAfterInterrupt.delete(id);
+    this.notStarted.delete(id);
     // Not one in flight: that delivery still has to find out who took over.
     if (!this.flushing.has(id)) this.takenOver.delete(id);
     const queued = this.outbox.get(id);

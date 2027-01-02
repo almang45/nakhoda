@@ -73,7 +73,7 @@ export interface GoalHost {
   callingAgent(ref: string | undefined): Workspace | undefined;
   /** An agent runs there that takes messages, now or when its turn has ended. */
   takesMessages(ws: Workspace): Promise<boolean>;
-  tell(to: string, text: string, fromName: string, card: NoteCard, fromUser: true): Promise<boolean>;
+  tell(to: string, text: string, fromName: string, card: NoteCard, fromUser?: true): Promise<boolean>;
 }
 
 /**
@@ -86,12 +86,15 @@ export interface GoalHost {
  * | ---------------------------------------------------------- | ---------- | ------------------------------------------------- |
  * | Lead busy, turn began meanwhile, failed before the paste   | waiting    | queued, goes out at a later turn end              |
  * | Stop before the Enter, text cleared                        | waiting    | queued until the Lead works again and ends a turn |
- * | Chat process never started                                 | waiting    | queued, tried at the Lead's next change           |
+ * | Lead stopped by the user while it waits for it, or offered | waiting    | queued until the Lead works again and ends a turn |
+ * | to a stopped one; only the direct try on answering is typed |            |                                                   |
+ * | Chat process never started                                 | waiting    | queued; tried after a turn that ran, with the     |
+ * |                                                            |            | next message for it or a changed setting          |
  * | Typed with Enter, or the chat process started              | sent       | never typed again                                 |
  * | Paste or Enter in doubt, or Stop and the text not cleared  | unknown    | never typed again, also not for another Lead      |
  * | Receiver exited, closed or replaced, another Lead is there | waiting    | queued for that Lead, or typed there              |
  * | Receiver gone and no other Lead, or the goal is closed     | nobody     | a new Lead reads it in `request show`             |
- * | Restart while waiting                                      | waiting    | sent at the start                                 |
+ * | Restart while waiting                                      | waiting    | sent at the start, also to a stopped Lead         |
  * | Restart while sending                                      | unknown    | never typed again                                 |
  */
 export class GoalService {
@@ -181,7 +184,7 @@ export class GoalService {
       this.requests.noteChange(main);
       throw err;
     }
-    await this.handOver(main, decision);
+    await this.handOver(main, decision, true);
     return decision;
   }
 
@@ -254,20 +257,23 @@ export class GoalService {
     }
   }
 
-  private async handOver(main: WorkRequest, decision: GoalDecision): Promise<void> {
+  private async handOver(main: WorkRequest, decision: GoalDecision, direct?: true): Promise<void> {
     if (decision.delivery !== "waiting" || this.handedOver.has(decision.id)) return;
     this.handedOver.add(decision.id);
-    await this.offer(main, decision, new Set());
+    await this.offer(main, decision, new Set(), direct);
   }
 
-  /** Tries the Leads of the goal in turn, without those in `gone`. While it is queued for one, it keeps waiting. */
-  private async offer(main: WorkRequest, decision: GoalDecision, gone: Set<string>): Promise<void> {
+  /**
+   * Tries the Leads of the goal in turn, without those in `gone`. While it is queued for one, it keeps waiting. `direct`:
+   * the user answers now, which may start a Lead that the user stopped; it counts for the first try only.
+   */
+  private async offer(main: WorkRequest, decision: GoalDecision, gone: Set<string>, direct?: true): Promise<void> {
     while (decision.delivery === "waiting") {
       let to: Workspace | undefined;
       try {
         to = await this.receiver(main, decision, gone);
         if (!to) break;
-        await this.host.tell(to.id, answerText(main, decision), "user", { kind: "report", decision: true, decisionId: decision.id, head: 0 }, true);
+        await this.host.tell(to.id, answerText(main, decision), "user", { kind: "report", decision: true, decisionId: decision.id, head: 0 }, gone.size === 0 ? direct : undefined);
         return;
       } catch (err) {
         logEvent("warn", "goals", "answer_not_delivered", { requestId: main.id, decisionId: decision.id, error: errorMessage(err) });

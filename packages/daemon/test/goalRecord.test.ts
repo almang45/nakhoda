@@ -380,8 +380,11 @@ describe("what became of an answer", () => {
   const text = () => vi.mocked(h().tmux.sendText);
   const notStarted = (): void => {
     vi.mocked(h().chat.runTurn).mockImplementationOnce((_ws, _prompt, _opts, cb) => {
-      cb.onUpdateWorkspace({ status: "error", activity: "Failed to start claude" });
-      queueMicrotask(() => cb.onError("Could not spawn claude: ENOENT"));
+      cb.onUpdateWorkspace({ status: "working", activity: "Running claude…" });
+      queueMicrotask(() => {
+        cb.onUpdateWorkspace({ status: "error", activity: "Failed to start claude" });
+        cb.onError("Could not spawn claude: ENOENT");
+      });
     });
   };
   const exits = (): void => void text().mockResolvedValueOnce(false);
@@ -417,10 +420,10 @@ describe("what became of an answer", () => {
     const { lead, other, d } = await begin(c);
     expect(d.delivery).toBe(c.delivery);
     lead.status = "done";
-    for (let i = 0; i < 3; i++) {
-      h().hierarchy.flushQueued();
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect([d.delivery, sends(lead, other)]).toEqual([c.later, c.sends]));
+    h().hierarchy.flushQueued();
+    await new Promise((r) => setTimeout(r, 20));
     expect([d.delivery, sends(lead, other)]).toEqual([c.later, c.sends]);
     expect(copies(lead.id)).toBe(1);
   });
@@ -454,13 +457,83 @@ describe("what became of an answer", () => {
     await vi.waitFor(() => expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["sent", 2]));
   });
 
-  it("does not try a Claude that cannot start again and again by itself", async () => {
+  const settled = () => new Promise((r) => setTimeout(r, 30));
+  const interrupted = async (lead: Workspace) => {
+    await h().interruptWorkspace(lead.id);
+    if (lead.backend === "chat") rt.turnsOf(lead).at(-1)?.cb.onInterrupted("");
+  };
+
+  it.each(["chat", "tmux"] as const)("does not start a %s Lead that was stopped while it waited for it", async (backend) => {
     const lead = await openLead();
+    if (backend === "tmux") Object.assign(lead, { backend, externalRef: "nk-lead", status: "working" });
+    else await h().sendMessage(lead.id, "work");
+    const d = ask(lead);
+    await answer(d);
+    await interrupted(lead);
+    h().markRead(lead.id);
+    h().hierarchy.flushQueued();
+    await settled();
+    expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["waiting", 0]);
+    await h().sendMessage(lead.id, "go on");
+    if (backend === "chat") await rt.finish(lead, "ok");
+    else {
+      h().agentStatus.runtimeTransition(lead, { status: "done", activity: "Done" }, "test");
+      h().markRead(lead.id);
+    }
+    await vi.waitFor(() => expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["sent", 1]));
+  });
+
+  it("does not start a stopped Lead that it is passed on to, but the user's answer itself does", async () => {
+    const [lead, next] = [await openLead(), await openLead()];
+    await h().sendMessage(lead.id, "work");
+    await h().sendMessage(next.id, "work");
+    const [a, b] = [ask(lead), ask(next, "And B?")];
+    await answer(a);
+    await interrupted(next);
+    await h().removeWorkspace(lead.id);
+    await settled();
+    expect([a.delivery, told(next).length]).toEqual(["waiting", 0]);
+    await answer(b);
+    expect([b.delivery, a.delivery, told(next).length]).toEqual(["sent", "waiting", 1]);
+    await rt.finish(next, "ok");
+    await vi.waitFor(() => expect([a.delivery, told(next).length]).toEqual(["sent", 2]));
+  });
+
+  it("leaves a stopped Lead stopped when the direct try did not start it", async () => {
+    const lead = await openLead();
+    await h().sendMessage(lead.id, "work");
+    await interrupted(lead);
     const d = ask(lead);
     notStarted();
     await answer(d);
-    await new Promise((r) => setTimeout(r, 50));
+    lead.status = "idle";
+    h().hierarchy.flushQueued();
+    await settled();
+    expect([d.delivery, told(lead).length]).toEqual(["waiting", 0]);
+  });
+
+  it("does not try a Claude that cannot start again when the user looks at it, but with the next message for it", async () => {
+    const lead = await openLead();
+    const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    const d = ask(lead);
+    notStarted();
+    await answer(d);
+    for (let i = 0; i < 3; i++) {
+      h().markRead(lead.id);
+      await settled();
+    }
     expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["waiting", 1]);
+    expect(lead.messages.filter((m) => m.content.includes("Could not spawn"))).toHaveLength(1);
+    // The next failing try keeps to that as well.
+    notStarted();
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect(sends(lead, undefined)[0]).toBe(2));
+    await settled();
+    h().markRead(lead.id);
+    await settled();
+    expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["waiting", 2]);
+    await h().report(child.id, "hello");
+    await vi.waitFor(() => expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["sent", 3]));
   });
 
   it("is the only one tried again of a message that Stop cut off: other notes in it stay in the chat", async () => {
@@ -483,6 +556,20 @@ describe("what became of an answer", () => {
     const typed = text().mock.calls.map(([, t]) => [t.includes("CHILDTEXT"), t.includes("Decision on ")]);
     expect(typed).toEqual([[true, true], [false, true]]);
     expect(lead.messages.some((m) => m.content.includes("CHILDTEXT"))).toBe(true);
+  });
+
+  it("does not try again on a look either when the first try came from the queue", async () => {
+    const lead = await openLead();
+    await h().sendMessage(lead.id, "work");
+    const d = ask(lead);
+    await answer(d);
+    notStarted();
+    await rt.finish(lead, "ok");
+    await vi.waitFor(() => expect(sends(lead, undefined)[0]).toBe(1));
+    await settled();
+    h().markRead(lead.id);
+    await settled();
+    expect([d.delivery, sends(lead, undefined)[0]]).toEqual(["waiting", 1]);
   });
 
   it("waits, not lost, when the receiver exits while another one takes over", async () => {

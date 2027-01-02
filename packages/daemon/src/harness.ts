@@ -91,7 +91,7 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, AnswerNotSentError, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, reportText, sliceCodePoints, tmuxCannotTakeNotes, type ChildRole, type NoteCard } from "./hierarchy.js";
+import { AgentHierarchy, AgentNotStartedError, AnswerNotSentError, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, reportText, sliceCodePoints, tmuxCannotTakeNotes, type ChildRole, type NoteCard } from "./hierarchy.js";
 import { GoalService } from "./goals.js";
 import { OpsManager } from "./ops/index.js";
 import { ENGINE_ADAPTERS, type LaunchPart, adapterFor, type EngineFamily } from "./engines/index.js";
@@ -2648,10 +2648,10 @@ export class NakhodaHarness {
     };
     this.appendMessage(ws, userMsg);
     const withAnswer = opts?.notes?.some((n) => n.decisionId) === true;
-    const notSent = (reason: string): AnswerNotSentError => {
+    const notSent = (err: AnswerNotSentError): AnswerNotSentError => {
       // It is sent again: each try would leave a copy. Other notes in it are not, so they stay to be read here.
       if (opts?.notes?.every((n) => n.decisionId)) ws.messages = ws.messages.filter((m) => m !== userMsg);
-      return new AnswerNotSentError(reason);
+      return err;
     };
     if (opts?.images && images.length > 0) {
       // The chat names them now. Not only at the end: a caller may wait for the whole turn.
@@ -2697,7 +2697,7 @@ export class NakhodaHarness {
       }
       if (withAnswer && sent === "left") throw new TmuxDeliveryUnknownError("stopped before the Enter, and the text could not be cleared");
       if (withAnswer && sent === "dropped") {
-        const err = notSent("stopped before the Enter");
+        const err = notSent(new AnswerNotSentError("stopped before the Enter"));
         restore();
         throw err;
       }
@@ -2833,7 +2833,7 @@ export class NakhodaHarness {
     if (withAnswer) {
       // A turn that ends without a start is a process that never ran.
       await Promise.race([start, turnPromise]);
-      if (!started) throw notSent("the agent could not start");
+      if (!started) throw notSent(new AgentNotStartedError("the agent could not start"));
     }
     if (opts?.wait) {
       const reply = await turnPromise;
