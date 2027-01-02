@@ -22,6 +22,26 @@ describe("nakhoda request", () => {
     expect(lines[0]).toMatch(/^req-1 {2}active .*jobs-PROJ-1 · jira:PROJ-1$/);
   });
 
+  it("names the goal it is a part of, or none", async () => {
+    const sent = async (...flags: string[]) => {
+      const { call, done } = run(["request", "new", "Part", ...flags]);
+      await done;
+      return call.mock.calls[0][1];
+    };
+    expect(await sent("--parent", "req-9", "--source", "jira:PROJ-1")).toMatchObject({ parentRequestId: "req-9", source: "jira:PROJ-1" });
+    expect(await sent("--no-parent", "--source", "jira:PROJ-1")).toMatchObject({ parentRequestId: null, source: "jira:PROJ-1" });
+    for (const bad of [["--parent"], ["--parent", "--no-parent"], ["--parent", "req-9", "--no-parent"]]) {
+      await expect(run(["request", "new", "Part", ...bad]).done, bad.join(" ")).rejects.toThrow(/Usage/);
+    }
+  });
+
+  it("shows the goal, the Lead and the last reading of a PR", async () => {
+    const links = [{ kind: "pr", ref: "acme/app#7", pull: { state: "open", ci: "fail", readAt: 1 } }];
+    const { lines, done } = run(["request", "show", "req-1"], { ...REQ, parentRequestId: "req-9", lead: { workspaceId: "ws-1", name: "Bima" }, links, jobs: [] });
+    await done;
+    expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/part of req-9$/), "  lead: Bima (ws-1)", "  pr: acme/app#7 (open, CI fail)"]));
+  });
+
   it("lists by status, also when empty", async () => {
     const { call, lines, done } = run(["request", "ls", "--status", "done"], []);
     await done;

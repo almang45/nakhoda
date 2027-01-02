@@ -7,11 +7,12 @@ interface CommandIo {
 }
 
 const REQUEST_USAGE = [
-  'Usage: nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL]',
+  'Usage: nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL] [--parent <request-id> | --no-parent]',
   "       nakhoda request ls [--status active|needs_decision|done|failed|cancelled]",
   "       nakhoda request show <id> [--json]",
   "       nakhoda request done|cancel <id> [summary]",
   "       nakhoda request link <id> pr:owner/repo#N | issue:<ref> | branch:<name> | url:<URL>",
+  "  what a Lead makes is a part of the request it was opened for; --parent names another, --no-parent makes a request of its own",
   "  jobs and agents started from a workspace join its newest open request; --request <id> picks another",
 ].join("\n");
 
@@ -34,7 +35,8 @@ export function takeWorkFlag(args: string[], i: number, into: Record<string, unk
 const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ");
 
 function describe(r: WorkRequest): string {
-  return oneLine(`${r.id}  ${r.status.padEnd(14)} ${r.title}${r.source ? ` · ${r.source.kind}:${r.source.ref}` : ""}`);
+  const part = r.parentRequestId ? ` · part of ${r.parentRequestId}` : "";
+  return oneLine(`${r.id}  ${r.status.padEnd(14)} ${r.title}${r.source ? ` · ${r.source.kind}:${r.source.ref}` : ""}${part}`);
 }
 
 function describeRound(r: JobRound): string {
@@ -47,7 +49,11 @@ function describeRound(r: JobRound): string {
 function printDetail(d: RequestDetail, io: CommandIo): void {
   io.log(describe(d));
   if (d.source?.url) io.log(oneLine(`  source: ${d.source.url}`));
-  for (const l of d.links) io.log(oneLine(`  ${l.kind}: ${l.ref}${l.url && l.url !== l.ref ? ` ${l.url}` : ""}`));
+  if (d.lead) io.log(oneLine(`  lead: ${d.lead.name} (${d.lead.workspaceId})`));
+  for (const l of d.links) {
+    const pull = l.pull ? ` (${l.pull.state}${l.pull.ci ? `, CI ${l.pull.ci}` : ""})` : "";
+    io.log(oneLine(`  ${l.kind}: ${l.ref}${l.url && l.url !== l.ref ? ` ${l.url}` : ""}${pull}`));
+  }
   for (const j of d.jobs) {
     io.log(oneLine(`  ${j.id}  ${j.status.padEnd(11)} ${j.crewId}  ${j.title}`));
     for (const r of j.rounds ?? []) io.log(describeRound(r));
@@ -69,9 +75,16 @@ async function newRequest(args: string[], call: SocketCall, io: CommandIo, fromW
   const [title, ...rest] = args;
   if (!title?.trim() || title.startsWith("-")) throw new Error(`Missing <title> for request new\n${REQUEST_USAGE}`);
   const fields: Record<string, unknown> = {};
-  for (let i = 0; i < rest.length; i += 2) {
-    if (rest[i] === "--request" || !takeWorkFlag(rest, i, fields, REQUEST_USAGE)) {
-      throw new Error(`Unknown argument: ${rest[i]}\n${REQUEST_USAGE}`);
+  const noParent = rest.includes("--no-parent");
+  const pairs = rest.filter((a) => a !== "--no-parent");
+  const at = pairs.indexOf("--parent");
+  const [, parent] = at < 0 ? [] : pairs.splice(at, 2);
+  if (at >= 0 && (!parent || parent.startsWith("-"))) throw new Error(`--parent needs a request id\n${REQUEST_USAGE}`);
+  if (parent && noParent) throw new Error(`Use either --parent or --no-parent\n${REQUEST_USAGE}`);
+  if (parent || noParent) fields.parentRequestId = parent ?? null;
+  for (let i = 0; i < pairs.length; i += 2) {
+    if (pairs[i] === "--request" || !takeWorkFlag(pairs, i, fields, REQUEST_USAGE)) {
+      throw new Error(`Unknown argument: ${pairs[i]}\n${REQUEST_USAGE}`);
     }
   }
   io.log(describe((await call("request.new", { title, ...fields, fromWorkspace })) as WorkRequest));

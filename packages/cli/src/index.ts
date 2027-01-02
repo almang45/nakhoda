@@ -82,9 +82,9 @@ Usage:
                             accept the result of a job in review; before \`request done\`, which only lists open jobs
   nakhoda job rm <job-id>... [--discard-round] | job prune [--older-than 30d] [--dry-run]
                             archive done or failed jobs (hidden, not deleted); workspaces are left alone
-  nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL]
+  nakhoda request new "<title>" [--source jira:PROJ-1] [--source-url URL] [--parent <request-id> | --no-parent]
                             track one piece of work; jobs and agents started from this workspace join its newest
-                            open request unless --request names another
+                            open request unless --request names another; what a Lead makes is a part of its own request
   nakhoda request ls [--status S] | show <id> [--json] | done|cancel <id> [summary] | link <id> pr:owner/repo#N
                             show lists every round of every job (--json: with the full results)
   nakhoda orchestrator [show] | pin <workspace> | unpin
