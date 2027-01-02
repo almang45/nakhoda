@@ -3,6 +3,9 @@ import {
   SEVERITIES,
   SOURCE_KINDS,
   type AnswerDelivery,
+  type CrewJob,
+  type JobRound,
+  type RequestLink,
   type GoalDecision,
   type GoalRecord,
   type GoalRecordView,
@@ -40,8 +43,8 @@ type Fields = Record<string, unknown>;
 type Lost = (field: string) => void;
 
 const isText = (v: unknown): v is string => typeof v === "string";
-const isTime = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const isFields = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v);
+const isTime = (v: unknown): v is number => typeof v === "number" && !Number.isNaN(new Date(v).getTime());
+export const isFields = (v: unknown): v is Fields => typeof v === "object" && v !== null && !Array.isArray(v);
 const isHttpUrl = (v: unknown): boolean => isText(v) && URL.canParse(v) && ["http:", "https:"].includes(new URL(v).protocol);
 const isOneOf = (list: readonly unknown[]) => (v: unknown): boolean => list.includes(v);
 
@@ -86,11 +89,12 @@ function repairDecision(item: unknown, at: number, lost: Lost): boolean {
   need(item, "askedAt", isTime, at, lost, name);
   // Damaged or not, it says that there was one.
   if (item.earlierAnswer !== undefined) need(item, "earlierAnswer", (v) => v === true, true, lost, name);
-  const parts = ["answer", "answerReason", "answeredAt", "delivery"] satisfies Array<keyof GoalDecision>;
+  keepIf(item, "deliveryAt", isTime, lost, name);
+  const parts = ["answer", "answerReason", "answeredAt", "delivery", "deliveryAt"] satisfies Array<keyof GoalDecision>;
   const reasonReads = item.answerReason === undefined || isText(item.answerReason);
   if (!isOneOf(["approve", "refuse"])(item.answer) || !reasonReads) {
-    // Open again: without its reason an answer can lose a condition. What is left of it must not be sent.
-    if (parts.some((key) => item[key] !== undefined) && !isOneOf(["waiting", "nobody"])(item.delivery)) item.earlierAnswer = true;
+    // Open again: without its reason an answer can lose a condition. What is left of it must not be sent. Only one that waits was surely read by no Lead.
+    if (parts.some((key) => item[key] !== undefined) && item.delivery !== ("waiting" satisfies AnswerDelivery)) item.earlierAnswer = true;
     for (const key of parts) keepIf(item, key, () => false, lost, name);
   } else {
     need(item, "answeredAt", isTime, at, lost, name);
@@ -114,11 +118,19 @@ function repairMissing(item: unknown, lost: Lost): boolean {
   return true;
 }
 
+function setList(on: Fields, key: string, list: unknown[] | undefined): void {
+  if (list) on[key] = list;
+  else delete on[key];
+}
+
+function repairLink(item: unknown, lost: Lost): boolean {
+  if (!isFields(item) || !isText(item.kind) || !isText(item.ref)) return false;
+  keepIf(item, "url" satisfies keyof RequestLink, isText, lost, "links[]");
+  keepIf(item, "pull" satisfies keyof RequestLink, isFields, lost, "links[]");
+  return true;
+}
+
 function repairRecord(record: Fields, at: number, lost: Lost): void {
-  const setList = (on: Fields, key: string, list: unknown[] | undefined): void => {
-    if (list) on[key] = list;
-    else delete on[key];
-  };
   keepIf(record, "goal", isText, lost, "record");
   if (record.acceptance !== undefined) setList(record, "acceptance", repairList(record.acceptance, lost, "acceptance", isText));
   if (record.reports !== undefined) setList(record, "reports", repairList(record.reports, lost, "reports", (r) => repairReport(r, at, lost)));
@@ -134,12 +146,20 @@ function repairRecord(record: Fields, at: number, lost: Lost): void {
   repairPerson(missing, "by" satisfies keyof MissingRecord, lost, "missing");
 }
 
+/** A time that is there but is none. An absent one stays absent, as in the files of older versions. */
+function needTime(of: Fields, key: string, instead: number, lost: Lost, where: string): void {
+  if (of[key] !== undefined) need(of, key, isTime, instead, lost, where);
+}
+
 /** A file that was edited or damaged costs what is damaged, never the start of the daemon. Answers the names of what was lost. */
 function repairFields(request: WorkRequest): string[] {
   const names = new Set<string>();
   const lost: Lost = (field) => names.add(field);
   const raw = request as unknown as Fields;
   const at = isTime(request.updatedAt) ? request.updatedAt : 0;
+  needTime(raw, "updatedAt", at, lost, "request");
+  needTime(raw, "createdAt", at, lost, "request");
+  if (raw.links !== undefined) raw.links = repairList(raw.links, lost, "links", (l) => repairLink(l, lost)) ?? [];
   keepIf(raw, "record", isFields, lost, "request");
   if (isFields(raw.record)) repairRecord(raw.record, at, lost);
   const usable = (v: unknown): boolean => isFields(v) && isText(v.ref) && isOneOf(SOURCE_KINDS)(v.kind);
@@ -149,6 +169,34 @@ function repairFields(request: WorkRequest): string[] {
     for (const key of ["title", "requestedBy"] satisfies Array<keyof WorkSource>) keepIf(raw.source, key, isText, lost, "source");
   }
   return [...names];
+}
+
+function repairRound(item: unknown, job: CrewJob, lost: Lost): boolean {
+  if (!isFields(item) || !isText(item.kind)) return false;
+  needTime(item, "startedAt", job.createdAt ?? 0, lost, "rounds[]");
+  needTime(item, "endedAt", job.updatedAt ?? 0, lost, "rounds[]");
+  for (const key of ["feedback", "resultText", "freshReason"] satisfies Array<keyof JobRound>) keepIf(item, key, isText, lost, "rounds[]");
+  keepIf(item, "usage" satisfies keyof JobRound, isFields, lost, "rounds[]");
+  return true;
+}
+
+/** Runs on every start, before `migrateRequests`, which gives a job whose rounds are all lost a first one. True when something changed. */
+export function repairJobs(jobs: CrewJob[]): boolean {
+  let changed = false;
+  for (const job of jobs) {
+    const names = new Set<string>();
+    const lost: Lost = (field) => names.add(field);
+    const raw = job as unknown as Fields;
+    needTime(raw, "createdAt", 0, lost, "job");
+    needTime(raw, "updatedAt", job.createdAt ?? 0, lost, "job");
+    for (const key of ["requestId", "parentId", "feedback", "resultSummary"] satisfies Array<keyof CrewJob>) keepIf(raw, key, isText, lost, "job");
+    keepIf(raw, "usage" satisfies keyof CrewJob, isFields, lost, "job");
+    if (raw.rounds !== undefined) setList(raw, "rounds", repairList(raw.rounds, lost, "rounds", (r) => repairRound(r, job, lost)));
+    if (names.size === 0) continue;
+    changed = true;
+    logEvent("warn", "goals", "damaged_fields_dropped", { jobId: job.id, fields: [...names] });
+  }
+  return changed;
 }
 
 /** Runs on every start. True when something changed. */
@@ -165,6 +213,7 @@ export function repairRecords(requests: WorkRequest[]): boolean {
       if (d.delivery !== "sending") continue;
       // The daemon ended while it was typed.
       d.delivery = "unknown";
+      d.deliveryAt = Date.now();
       changed = true;
       logEvent("warn", "goals", "answer_delivery_unknown", { requestId: request.id, decisionId: d.id });
     }

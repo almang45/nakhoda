@@ -28,6 +28,7 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
 vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/github/pullRequest.js")>()),
   fetchPullRequest: pullRequest,
+  fetchPullState: () => Promise.reject(new Error("no gh in tests")),
 }));
 
 const { serialized } = await import("../src/git/repoLock.js");
@@ -593,9 +594,34 @@ describe("goals of a running daemon", () => {
   it("keeps what was read of a pull request on its links", () => {
     rt.harness.requests.link(goal.id, "pr:Acme/app#7");
     rt.harness.requests.link(goal.id, "pr:acme/app#8");
-    rt.harness.requests.recordPull({ owner: "acme", repo: "App", number: 7 }, { state: "merged", ci: "pass" });
-    expect(goal.links).toMatchObject([{ pull: { state: "merged", ci: "pass", readAt: expect.any(Number) } }, { ref: "acme/app#8" }]);
+    rt.harness.requests.recordPull({ owner: "acme", repo: "App", number: 7 }, { state: "merged", ci: "pass" }, 5);
+    expect(goal.links).toMatchObject([{ pull: { state: "merged", ci: "pass", readAt: 5 } }, { ref: "acme/app#8" }]);
     expect(goal.links[1].pull).toBeUndefined();
+  });
+
+  it("keeps the state and the CI result of a pull request each from the read that began last", () => {
+    const ref = { owner: "acme", repo: "app", number: 7 };
+    rt.harness.requests.link(goal.id, "pr:acme/app#7");
+    const record = (pull: Omit<PullReading, "readAt">, startedAt: number) => {
+      rt.harness.requests.recordPull(ref, pull, startedAt);
+      return goal.links[0].pull;
+    };
+    expect(record({ state: "open", ci: "fail" }, 10)).toEqual({ state: "open", ci: "fail", readAt: 10 });
+    // The side panel reads no CI.
+    expect(record({ state: "open" }, 30)).toEqual({ state: "open", ci: "fail", readAt: 30, ciReadAt: 10 });
+    // A slow one that began before it.
+    expect(record({ state: "closed", ci: "pending" }, 20)).toEqual({ state: "open", ci: "pending", readAt: 30, ciReadAt: 20 });
+    expect(record({ state: "closed", ci: "fail" }, 15)).toEqual({ state: "open", ci: "pending", readAt: 30, ciReadAt: 20 });
+    expect(record({ state: "merged" }, 40)).toEqual({ state: "merged", ci: "pending", readAt: 40, ciReadAt: 20 });
+    expect(record({ state: "open" }, 50)).toEqual({ state: "merged", ci: "pending", readAt: 40, ciReadAt: 20 });
+    // Merged while the later of two reads had seen it open, or both saw it merged.
+    goal.links[0].pull = { state: "open", ci: "pending", readAt: 30 };
+    expect(record({ state: "merged", ci: "pass" }, 20)).toEqual({ state: "merged", readAt: 20, ci: "pending", ciReadAt: 30 });
+    expect(record({ state: "merged", ci: "pass" }, 40)).toEqual({ state: "merged", readAt: 40, ci: "pass" });
+    expect(record({ state: "merged", ci: "fail" }, 35)).toEqual({ state: "merged", readAt: 40, ci: "pass" });
+    // From before the clock was set back.
+    goal.links[0].pull = { state: "open", readAt: Date.now() + 60_000 };
+    expect(record({ state: "closed" }, 60)).toEqual({ state: "closed", readAt: 60 });
   });
 
   it("approves, sends back and cancels only the request that is named", async () => {
@@ -632,18 +658,46 @@ describe("what was read of a pull request", () => {
     await harness.store.flush();
   });
 
-  it("gets from the side panel to the link", async () => {
-    pullRequest.mockResolvedValue({ url: link, state: "open" });
+  it("gets to the link from a slow check that saw the merge, although a later read had seen it open", async () => {
+    const harness = new NakhodaHarness({
+      dataDir: dir,
+      serverUrl: "http://127.0.0.1:0",
+      watchRun: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        harness.requests.recordPull({ owner: "acme", repo: "app", number: 7 }, { state: "open" }, Date.now());
+        return '{"state":"MERGED","statusCheckRollup":[]}';
+      },
+    });
+    await harness.store.init();
+    const chat = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+    const made = harness.requests.create({ title: "r" });
+    harness.requests.link(made.id, `pr:acme/app#7`);
+    const watch = harness.addWatch(chat.id, parseWatchRequest({ pr: link }));
+    await harness.watches.check(watch.id);
+    expect(made.links[0].pull).toMatchObject({ state: "merged" });
+    harness.stop();
+    await harness.store.flush();
+  });
+
+  it("gets from the side panel to the link, with the time it began and without losing the CI result", async () => {
+    let began = 0;
+    pullRequest.mockImplementation(async () => {
+      began = Date.now();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { url: link, state: "open" };
+    });
     const server = await startServer({ host: "127.0.0.1", port: 0, dataDir: dir });
     try {
       const made = server.harness.requests.create({ title: "r" });
       server.harness.requests.link(made.id, `pr:acme/app#7`);
+      made.links[0].pull = { state: "open", ci: "fail", readAt: 1 };
       const { port } = server.httpServer.address() as AddressInfo;
       const res = await fetch(`http://127.0.0.1:${port}/api/github/pull?url=${encodeURIComponent(link)}`, {
         headers: { authorization: `Bearer ${server.harness.store.getToken()}` },
       });
       expect(res.status).toBe(200);
-      expect(made.links[0].pull).toMatchObject({ state: "open" });
+      expect(made.links[0].pull).toMatchObject({ state: "open", ci: "fail", ciReadAt: 1 });
+      expect(made.links[0].pull.readAt).toBeLessThanOrEqual(began);
     } finally {
       await server.close();
     }

@@ -264,6 +264,7 @@ export class GoalService {
   private mark(answers: ReadonlyArray<{ main: WorkRequest; decision: GoalDecision }>, delivery: NonNullable<GoalDecision["delivery"]>): void {
     for (const { main, decision } of answers) {
       decision.delivery = delivery;
+      decision.deliveryAt = Date.now();
       // Also tells the web UI, which reads the goal again when its time changes.
       this.requests.noteChange(main);
     }

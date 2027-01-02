@@ -11,8 +11,8 @@ import { normalizeHierarchy } from "./hierarchy.js";
 import { writeFileAtomic } from "./safeFs.js";
 import { defaultSettings, dropLostOrchestrator, normalizeSettings } from "./settings.js";
 import { normalizeClosed, normalizeClosedOrchestrators, type ClosedOrchestrator } from "./closedWorkspaces.js";
-import { repairRecords } from "./goalRecord.js";
-import { linkGoals, migrateRequests, requestsMigrated } from "./requests.js";
+import { isFields, repairJobs, repairRecords } from "./goalRecord.js";
+import { linkGoals, migrateRequests, repairLinks, requestsMigrated } from "./requests.js";
 import { normalizeSessionCosts, type SessionCost } from "./sessionCosts.js";
 import { normalizeSpaces, normalizeWorkspaceSpaces } from "./spaces.js";
 import type {
@@ -47,6 +47,13 @@ export interface PersistedState {
   sessionCosts: SessionCost[];
   /** Set once errors carry `errorSeenAt`; false for a state from a version that never cleared them. */
   errorsTracked: boolean;
+}
+
+/** What is no object cannot be repaired. */
+function usableEntries<T>(list: string, value: T[] | undefined): T[] {
+  const kept = Array.isArray(value) ? value.filter(isFields) : [];
+  if (value !== undefined && kept.length !== value?.length) logEvent("warn", "store", "damaged_entries_dropped", { list });
+  return kept;
 }
 
 /** Errors from before they could be acknowledged would otherwise all light the lamp on the first start. */
@@ -122,6 +129,8 @@ export class DataStore {
       const legacyChanged = migrationChanged(migrateLegacyState(this.state));
       // Before anything reads them.
       const recordsRepaired = repairRecords(this.state.requests);
+      const jobsRepaired = repairJobs(this.state.jobs);
+      const linksRepaired = repairLinks(this.state.requests);
       const requestsChanged = requestsMigrated(migrateRequests(this.state));
       const tree = normalizeHierarchy(this.state.workspaces);
       // After the tree repair, so children follow the root they are attached to now.
@@ -130,7 +139,7 @@ export class DataStore {
       // After both: it goes by the children's ids and by who is the Orchestrator.
       const goalsLinked = linkGoals(this.state);
       const errorsSeen = settleOldErrors(this.state);
-      if (goalsLinked || recordsRepaired || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
+      if (goalsLinked || recordsRepaired || jobsRepaired || linksRepaired || errorsSeen || unpinned || legacyChanged || requestsChanged || (moved?.rewritten ?? 0) > 0 || tree.defaulted > 0 || tree.detached.length > 0 || spacesFixed > 0) await this.flush();
     } else {
       // Seed default crew member if brand new
       const defaultCrewId = "crew-concierge";
@@ -224,12 +233,12 @@ export class DataStore {
       workspaces: state.workspaces ?? [],
       spaces: normalizeSpaces(state.spaces),
       crew: state.crew ?? [],
-      jobs: state.jobs ?? [],
+      jobs: usableEntries("jobs", state.jobs),
       schedules: state.schedules ?? [],
       settings: normalizeSettings(state.settings),
       // Entries are validated when the harness resumes them.
       watches: Array.isArray(state.watches) ? state.watches : [],
-      requests: Array.isArray(state.requests) ? state.requests : [],
+      requests: usableEntries("requests", state.requests),
       closed: normalizeClosed(state.closed),
       closedOrchestrators: normalizeClosedOrchestrators(state.closedOrchestrators),
       sessionCosts: normalizeSessionCosts(state.sessionCosts),

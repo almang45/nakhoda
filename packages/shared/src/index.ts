@@ -308,12 +308,15 @@ export const REQUEST_STATUSES = ["active", "needs_decision", "done", "failed", "
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 export const REQUEST_LINK_KINDS = ["pr", "branch", "issue", "url"] as const;
-/** A pull request as it was last read; it is not followed on GitHub. */
+/** A pull request as it was last read; it is not followed on GitHub between the events that read it. */
 export interface PullReading {
   state: "open" | "closed" | "merged";
   /** null when it has no checks; absent when that read did not ask for them. */
   ci?: "pass" | "fail" | "pending" | null;
+  /** When that read began. */
   readAt: number;
+  /** The same for `ci`, when it is from another read than the state. */
+  ciReadAt?: number;
 }
 export interface RequestLink {
   kind: (typeof REQUEST_LINK_KINDS)[number];
@@ -391,8 +394,10 @@ export interface GoalDecision {
   answerReason?: string;
   answeredAt?: number;
   delivery?: AnswerDelivery;
-  /** Asked again because its first answer was damaged on disk, and that one may have reached the Lead. Stays once it is answered again. */
+  /** Asked again because its first answer was damaged on disk, and a Lead may have that one. Stays once it is answered again. */
   earlierAnswer?: true;
+  /** When `delivery` changed last, once it is more than stored. */
+  deliveryAt?: number;
 }
 
 /** One `nakhoda report` of a Lead. */
@@ -537,7 +542,7 @@ export interface RequestGoal {
   agentsWorking: number;
   /** Its Lead's workspace is closed, or the agent in it has exited. */
   leadGone?: true;
-  /** Latest change of the main request, a part or a job. */
+  /** Latest change of the main request, a part, a job or the record. */
   updatedAt: number;
 }
 

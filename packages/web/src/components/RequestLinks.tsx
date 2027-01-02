@@ -1,33 +1,38 @@
-import type { RequestLink, WorktreeItem } from "@nakhoda/shared";
+import type { RequestLink } from "@nakhoda/shared";
 import { GitBranch, GitPullRequest } from "lucide-react";
+import { api } from "../api";
 import { dateTime } from "../requestText";
+import { ago } from "./BackgroundAgentsDialog";
 import { SafeLink } from "./SafeLink";
-
-/** What the Worktrees board has read, by URL. */
-export type PullRequests = ReadonlyMap<string, NonNullable<WorktreeItem["pr"]>>;
 
 const ICONS = { pr: GitPullRequest, branch: GitBranch, issue: null, url: null };
 
-/** As it was last read; GitHub is never asked from here. */
-function PullState({ link, pulls }: Readonly<{ link: RequestLink; pulls: PullRequests }>) {
-  const seen = pulls.get(link.url ?? "");
-  const read = seen?.state.toLowerCase();
-  const ended = read === "merged" || read === "closed";
-  // Stored before it was merged or closed: nothing of that reading holds any more.
-  const pull = ended && link.pull?.state !== read ? undefined : link.pull;
-  const open = !ended && pull?.state !== "merged" && pull?.state !== "closed";
-  const state = seen?.isDraft && open ? "draft" : (pull?.state ?? read);
-  if (!state) return null;
-  const ci = pull?.ci ?? seen?.ci;
+/** For the moment a card or page is opened, and only then. What is read comes with the next view of the requests. */
+export async function readPulls(requestId: string): Promise<void> {
+  try {
+    await api.requestOpened(requestId);
+  } catch (err) {
+    // The last known state stays.
+    console.warn("[nakhoda] could not ask for the state of the pull requests", err);
+  }
+}
+
+/** As it was last read, with the time. */
+function PullState({ pull }: Readonly<{ pull: NonNullable<RequestLink["pull"]> }>) {
+  // A merged one is not read again, so a CI result from another read would stay for good.
+  const isOutdated = pull.state === "merged" && pull.ciReadAt !== undefined;
+  const ci = !isOutdated && pull.ci;
   return (
-    <span className="text-slate-400" title={pull ? `Read ${dateTime(pull.readAt)}` : "Read by the Worktrees board"}>
-      {state}
+    <span className="text-slate-400" title={`Read ${dateTime(pull.readAt)}`}>
+      {pull.state}
       {ci && `, CI ${ci}`}
+      {ci && pull.ciReadAt && <span className="text-slate-500"> (read {ago(pull.ciReadAt)})</span>}
+      <span className="text-slate-500"> · read {ago(pull.readAt)}</span>
     </span>
   );
 }
 
-export function RequestLinks({ links, pulls }: Readonly<{ links: RequestLink[]; pulls: PullRequests }>) {
+export function RequestLinks({ links }: Readonly<{ links: RequestLink[] }>) {
   if (links.length === 0) return null;
   return (
     <ul aria-label="Links" className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-[11px]">
@@ -41,7 +46,7 @@ export function RequestLinks({ links, pulls }: Readonly<{ links: RequestLink[]; 
                 {link.ref}
               </SafeLink>
             </span>
-            {link.kind === "pr" && <PullState link={link} pulls={pulls} />}
+            {link.kind === "pr" && link.pull && <PullState pull={link.pull} />}
           </li>
         );
       })}

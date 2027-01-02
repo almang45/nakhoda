@@ -32,6 +32,8 @@ export class JobRuntime {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-requests-"));
     const harness = new Harness({ dataDir: dir, serverUrl: "http://127.0.0.1:0" });
+    // No test asks GitHub.
+    harness.pulls.fetch = () => Promise.reject(new Error("no gh in tests"));
     await harness.store.init();
     harness.store.getState().settings.childrenBackend = backend;
     if (backend === "tmux") jobsOnTmux(harness);

@@ -1,4 +1,5 @@
 import type { NeedsYouKind, PartState, RequestCard, RequestGoal, RequestsView } from "@nakhoda/shared";
+import { isTime } from "./time";
 
 /** One card of the board: a main request with its parts, or a request that stands for itself. */
 export interface BoardCard {
@@ -33,7 +34,7 @@ export const words = (status: string): string => status.replaceAll("_", " ");
 export const cost = (usd: number): string => `$${usd.toFixed(2)}`;
 
 export const dateTime = (ms: number): string =>
-  new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  !isTime(ms) ? "unknown time" : new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export function duration(ms: number): string {
   const minutes = Math.round(ms / 60_000);

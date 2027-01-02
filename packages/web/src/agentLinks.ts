@@ -1,4 +1,5 @@
 import { useEffect, type RefObject } from "react";
+import { isGoalHref } from "./route";
 import { isDesktop, isPlainClick } from "./updater";
 
 /**
@@ -14,9 +15,10 @@ export function useAgentLinks(container: RefObject<HTMLElement | null>, open: (h
       // In a browser tab, Cmd/Ctrl-click keeps its usual "open in new tab".
       if (!link || (!isDesktop() && !isPlainClick(e))) return;
       const href = link.getAttribute("href") ?? "";
-      if (href.startsWith("#")) return;
+      if (isGoalHref(href)) return;
       e.preventDefault();
-      open(href, e);
+      // Any other "#" leads nowhere, and would take the place of the page's address.
+      if (!href.startsWith("#")) open(href, e);
     };
     el.addEventListener("click", onClick);
     return () => el.removeEventListener("click", onClick);

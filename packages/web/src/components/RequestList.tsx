@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from "react";
-import type { OpsSnapshot, RequestCard, RequestsView } from "@nakhoda/shared";
+import type { RequestCard, RequestsView } from "@nakhoda/shared";
 import { ChevronDown, Search } from "lucide-react";
 import { useKept } from "../kept";
 import { FOCUS_RING, boardCards, waitingCount, type BoardCard } from "../requestText";
 import { GoalCard, Needs, type JobTarget, type Shared } from "./GoalCard";
-import type { PullRequests } from "./RequestLinks";
+import { readPulls } from "./RequestLinks";
 import { SettleDialog, type Choice } from "./SettleDialog";
 
 export type { JobTarget } from "./GoalCard";
@@ -56,13 +56,13 @@ interface Props extends Shared {
   target?: JobTarget | null;
   /** null when the daemon is older than this view. */
   view: RequestsView | null;
-  worktrees?: OpsSnapshot["worktrees"];
 }
 
 /** Every goal in three lanes. Memoized: the app renders again with every streamed message. */
-export const RequestList = memo(function RequestList({ view, worktrees, target, ...shared }: Readonly<Props>) {
-  const [search, setSearch] = useState("");
-  const [showDone, setShowDone] = useState(false);
+export const RequestList = memo(function RequestList({ view, target, ...shared }: Readonly<Props>) {
+  // Kept for the way back from a detail page.
+  const [search, setSearch] = useKept("requests:search", "");
+  const [showDone, setShowDone] = useKept("requests:done", false);
   const asked = target ?? null;
   const [given, setGiven] = useState<JobTarget | null>(null);
   /** The last link that was followed, from outside or on a card. */
@@ -71,19 +71,22 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   if (view && asked !== given) {
     setGiven(asked);
     setShown(asked);
+    // An earlier search may hide its card.
+    if (asked) setSearch("");
     if (board.some((c) => holds(c, asked?.requestId) && c.lane === "done")) setShowDone(true);
   }
   // Here and not in the card, which is drawn anew in each lane: one that the reader closed stays closed.
   const shownIn = board.find((c) => holds(c, shown?.requestId))?.card.id;
-  const [, setCardOpen] = useKept(`open:${shownIn}`, false);
+  const [cardOpen, setCardOpen] = useKept(`open:${shownIn}`, false);
   const [, setPartOpen] = useKept(`part:${shown?.requestId}`, false);
   const opened = useRef<JobTarget | null>(null);
   useEffect(() => {
     if (!shown || !shownIn || opened.current === shown) return;
     opened.current = shown;
+    if (!cardOpen) void readPulls(shownIn);
     setCardOpen(true);
     setPartOpen(true);
-  }, [shown, shownIn, setCardOpen, setPartOpen]);
+  }, [shown, shownIn, cardOpen, setCardOpen, setPartOpen]);
   const arrived = useRef<JobTarget | null>(null);
   /** Once: what it leads to is drawn anew when its card changes lanes, and must not take the focus again. */
   const arrive = useCallback((el: HTMLElement | null) => {
@@ -98,11 +101,6 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   const [deciding, setDeciding] = useState<{ card: RequestCard; choice: Choice } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const keptFocus = useKeptFocus(root);
-  // What the Worktrees board has read already; gh is never asked from here.
-  const pulls: PullRequests = useMemo(
-    () => new Map((worktrees ?? []).flatMap((repo) => repo.worktrees).flatMap(({ pr }) => (pr ? [[pr.url, pr] as const] : []))),
-    [worktrees]
-  );
   if (!view) return <Empty text="This daemon does not send its requests; update it to see them here." />;
 
   const query = search.trim().toLowerCase();
@@ -123,7 +121,6 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
         <GoalCard
           key={c.card.id}
           board={c}
-          pulls={pulls}
           shown={shown && holds(c, shown.requestId) ? { ...shown, ref: arrive } : undefined}
           onShow={setShown}
           onDecide={(card, choice) => setDeciding({ card, choice })}

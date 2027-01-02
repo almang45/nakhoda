@@ -15,6 +15,10 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/github/pullRequest.js")>()),
+  fetchPullState: () => Promise.reject(new Error("no gh in tests")),
+}));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");
@@ -71,6 +75,9 @@ describe("source and link validation", () => {
     expect(parseLink("issue:PROJ-1")).toEqual({ kind: "issue", ref: "PROJ-1" });
     expect(parseLink("branch:feat/x")).toEqual({ kind: "branch", ref: "feat/x" });
     expect(() => parseLink("pr:7")).toThrow(ValidationError);
+    expect(parseLink("pr:acme/app#007")).toEqual(parseLink("pr:acme/app#7"));
+    expect(parseLink("pr:acme/app#2147483647").ref).toBe("acme/app#2147483647");
+    for (const n of ["0", "000", "2147483648", "9999999999"]) expect(() => parseLink(`pr:acme/app#${n}`), n).toThrow(/from 1 to 2147483647/);
     expect(() => parseLink("acme/app#7")).toThrow(ValidationError);
   });
 });

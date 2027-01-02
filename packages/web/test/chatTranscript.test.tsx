@@ -90,6 +90,16 @@ it("keeps the focus on the Copy button of an answer that grows", () => {
   expect(document.querySelector("pre")!.textContent).toBe("a\nb\n");
 });
 
+it("opens a web link of an answer itself, drops a # link, and leaves one to a request to the page", () => {
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  render(<ChatPane workspace={chat([says("[site](https://example.com/a) [note](#note) [request](#/requests/req-1)")])} />);
+  // false: the default was prevented.
+  expect(["site", "note", "request"].map((name) => fireEvent.click(screen.getByText(name)))).toEqual([false, false, true]);
+  const view = screen.queryByLabelText("Open in a new tab");
+  expect(view?.getAttribute("href") ?? open.mock.calls[0]?.[0]).toBe("https://example.com/a");
+  open.mockRestore();
+});
+
 describe("scrolling a chat", () => {
   it("opens at the end and follows new and growing messages there", () => {
     const { rerender } = render(<ChatPane workspace={chat([says("one")])} />);

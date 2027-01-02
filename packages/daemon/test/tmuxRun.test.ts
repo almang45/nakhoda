@@ -141,9 +141,9 @@ describe("TmuxBackend.sendText guards", () => {
     vi.useFakeTimers();
     execFile.mockClear();
     const may = vi.fn().mockImplementationOnce(() => undefined).mockImplementation(() => { throw new ReceiverClosingError("w"); });
-    const done = backend().sendText("s1", "one line", true, may);
+    const done = expect(backend().sendText("s1", "one line", true, may)).rejects.toBeInstanceOf(ReceiverClosingError);
     await vi.advanceTimersByTimeAsync(500);
-    await expect(done).resolves.toBe("dropped");
+    await done;
     const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
     expect([cmds.length, isClear(cmds[1], 8), cmds.some(isEnter)]).toEqual([2, true, false]);
     vi.useRealTimers();

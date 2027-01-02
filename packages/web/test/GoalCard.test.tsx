@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, CrewMember, NeedsYouItem, RequestCard, RequestGoal, RequestPart, RequestsView, SettlePlan } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
-  api: { getRequest: vi.fn(), getSettlePlan: vi.fn(), settleRequest: vi.fn(), sendBackRequest: vi.fn(), reviewJob: vi.fn(async () => ({})), startJob: vi.fn(), archiveJob: vi.fn() },
+  api: { getRequest: vi.fn(), requestOpened: vi.fn(), getSettlePlan: vi.fn(), settleRequest: vi.fn(), sendBackRequest: vi.fn(), reviewJob: vi.fn(async () => ({})), startJob: vi.fn(), archiveJob: vi.fn() },
 }));
 
 const { api } = await import("../src/api");
@@ -65,6 +65,22 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("the state of a PR", () => {
+  it("names the time of its CI result when that is from an earlier read", () => {
+    const pull = { state: "open" as const, ci: "fail" as const, readAt: Date.now(), ciReadAt: Date.now() - 2 * 3_600_000 };
+    const [main, p1, ...rest] = goalCards();
+    render(page([main, { ...p1, links: [{ ...p1.links[0], pull }] }, ...rest], { requestId: "p1" }));
+    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^open, CI fail \(read 2h ago\) · read /);
+  });
+
+  it("leaves out the CI result of an earlier read once it is merged, as it is not read again", () => {
+    const pull = { state: "merged" as const, ci: "fail" as const, readAt: Date.now(), ciReadAt: Date.now() - 3_600_000 };
+    const [main, p1, ...rest] = goalCards();
+    render(page([main, { ...p1, links: [{ ...p1.links[0], pull }] }, ...rest], { requestId: "p1" }));
+    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^merged · read /);
+  });
+});
+
 describe("a closed card", () => {
   it("stands for the whole goal: its Lead, parts and agents, with no card for a part", () => {
     render(page(goalCards({ agentsWorking: 2 })));
@@ -92,7 +108,7 @@ describe("a closed card", () => {
     expect(titles("Needs you")).toEqual(["Title other", "Title g"]);
   });
 
-  it("leads to the decision on the request when no job waits, and to the agent that asks", async () => {
+  it("leads to the page of the goal for a decision, to the decision on the request when no job waits, and to the agent that asks", async () => {
     const needs: NeedsYouItem[] = [
       { kind: "decision", title: "Title p3", requestId: "p3" },
       { kind: "workspace", title: "builder", workspaceId: "ws-rina", text: "Asks to run a command", requestId: "p2" },
@@ -102,8 +118,7 @@ describe("a closed card", () => {
     expect(screen.getByText("Needs a decision").parentElement?.textContent).toBe("Needs a decisionTitle p3Decide →");
     await click("Open builder");
     expect(onOpen).toHaveBeenCalledWith("ws-rina");
-    await click("Decide: Title p3");
-    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Decide on Title p3" }));
+    expect(screen.getByRole("link", { name: "Decide: Title p3" }).getAttribute("href")).toBe("#/requests/g");
     await click("Decide: Title g");
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Decide on Title g" }));
   });
@@ -117,13 +132,34 @@ describe("a closed card", () => {
 });
 
 describe("an opened card", () => {
+  it("links to the page of the goal", async () => {
+    render(page(goalCards()));
+    await click("Title g");
+    expect(screen.getByRole("link", { name: "Open details of Title g" }).getAttribute("href")).toBe("#/requests/g");
+  });
+
+  it("has the state of its PRs read when it is opened, and not again while it is open or when it closes", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(api.requestOpened).mockRejectedValue(new Error("Not found"));
+    const { rerender } = render(page(goalCards()));
+    expect(api.requestOpened).not.toHaveBeenCalled();
+    await click("Title g");
+    await click("Title p2");
+    rerender(page(goalCards(waiting)));
+    await settled();
+    await click("Title g");
+    expect(vi.mocked(api.requestOpened).mock.calls).toEqual([["g"]]);
+    await click("Review: Title p2");
+    expect(api.requestOpened).toHaveBeenCalledTimes(2);
+  });
+
   it("has one row per part with its state, who builds it and its PR as it was read", async () => {
     render(page(goalCards(waiting)));
     await click("Title g");
     const rows = within(screen.getByRole("list", { name: "Parts of Title g" }));
     expect(rows.getAllByRole("button").map((b) => b.textContent)).toEqual(["Title p1", "Title p2", "Title p3"]);
     expect(row("Title p1").textContent).toMatch(/^MergedTitle p1RRinaacme\/app#7merged, CI pass/);
-    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toBe("merged, CI pass");
+    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^merged, CI pass · read \d+/);
     expect(row("Title p2").textContent).toMatch(/^ReviewTitle p2RRinafeat\/form.*Ready for review$/);
     expect(row("Title p3").textContent).toMatch(/^Not startedTitle p3No PR or branch linked/);
     expect(screen.queryByText(/Waits for/)).toBeNull();

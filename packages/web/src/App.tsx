@@ -37,6 +37,7 @@ import { ChatPane } from "./components/ChatPane";
 import { CrewAvatar } from "./components/CrewAvatar";
 import { CrewRoster } from "./components/CrewRoster";
 import { openAgent, type OpenAgent } from "./components/GoalCard";
+import { GoalPage } from "./components/GoalPage";
 import { RequestList, type JobTarget } from "./components/RequestList";
 import { RequestsBadge } from "./components/RequestsBadge";
 import { needYou, waitingCount } from "./requestText";
@@ -85,6 +86,7 @@ import { ClosedList } from "./components/ClosedList";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { SettingsView } from "./components/SettingsView";
 import { closeTopOverlay, useEscape } from "./escape";
+import { goalInUrl, leaveGoal, navOfHistory, rememberNav } from "./route";
 import { useInFlight } from "./inFlight";
 import { isMacPlatform } from "./terminalSearch";
 import { BINDING_KEYS, UI_ACTIONS, bindingTitle, splitBindingKey, type ActionContext, type NavTarget, type PaletteMode } from "./keymap/actions";
@@ -190,13 +192,36 @@ export function App() {
   const [keymapFile, setKeymapFile] = useState<KeymapState>(NO_OVERRIDES);
   const keymap = useMemo(() => resolveKeymap(DEFAULT_KEYMAP, keymapFile.bindings, MENU_CHORDS), [keymapFile]);
 
-  const [nav, setNavOnly] = useState<NavMode>("workspace");
+  /** The request whose page is open; the address names it. */
+  const [goalId, setGoalId] = useState(goalInUrl);
+  const [nav, showNav] = useState<NavMode>(goalId ? "crew" : "workspace");
+  const setNavOnly = useCallback((target: NavMode) => {
+    if (goalInUrl()) leaveGoal(target);
+    setGoalId(null);
+    showNav(target);
+  }, []);
   /** The sidebar of a narrow window; a wide one always shows it. */
   const [menuOpen, setMenuOpen] = useState(false);
   /** Going anywhere, in whatever way, uncovers the page. */
   const setNav = useCallback((target: NavMode) => {
     setNavOnly(target);
     setMenuOpen(false);
+  }, [setNavOnly]);
+  // For the way back from the page of a request.
+  useEffect(() => {
+    if (!goalId) rememberNav(nav);
+  }, [goalId, nav]);
+  useEffect(() => {
+    const onMove = () => {
+      const id = goalInUrl();
+      // Some other "#" in a text: nothing to go to.
+      if (!id && window.location.hash) return;
+      setGoalId(id);
+      showNav(id ? "crew" : (navOfHistory() ?? "crew"));
+      setMenuOpen(false);
+    };
+    window.addEventListener("popstate", onMove);
+    return () => window.removeEventListener("popstate", onMove);
   }, []);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
@@ -384,9 +409,9 @@ export function App() {
     };
   }, [menuOpen]);
   // The next visit to the page is not for that job.
-  if (nav !== "crew" && jobTarget) setJobTarget(null);
-  // Crew, Schedules, Memory and Settings go back to the workspaces once no popup is left open.
-  useEscape(nav !== "workspace", () => setNav("workspace"), true);
+  if ((nav !== "crew" || goalId) && jobTarget) setJobTarget(null);
+  // Crew, Schedules, Memory and Settings go back to the workspaces once no popup is left open; the page of a request to the board.
+  useEscape(nav !== "workspace", () => setNav(goalId ? "crew" : "workspace"), true);
 
   useEffect(() => {
     if (!showNew) return;
@@ -906,7 +931,17 @@ export function App() {
   const moves = useRef(0);
   useEffect(() => {
     moves.current++;
-  }, [nav, activeId]);
+  }, [nav, activeId, goalId]);
+  const boardTitle = useRef<HTMLHeadingElement>(null);
+  const leftGoal = useRef<string | null>(null);
+  // Back on the board the focus is on the card that led to the page.
+  useEffect(() => {
+    const left = leftGoal.current;
+    leftGoal.current = goalId;
+    if (!left || goalId || nav !== "crew" || document.activeElement !== document.body) return;
+    const main = requests?.cards.find((c) => c.id === left)?.parentRequestId ?? left;
+    (document.querySelector<HTMLElement>(`[data-card="${CSS.escape(main)}"] button`) ?? boardTitle.current)?.focus();
+  }, [goalId, nav, requests]);
   const openJob = async (jobId: string) => {
     const asked = ++moves.current;
     try {
@@ -920,7 +955,8 @@ export function App() {
       pushToast({ id: `job-${jobId}-${Date.now()}`, title: "Could not show the job", body: err instanceof Error ? err.message : String(err), level: "error" });
     }
   };
-  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} agents={agents} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
+  const toBoard = useCallback(() => setNav("crew"), [setNav]);
+  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} agents={agents} onOpenWorkspace={openById} />;
 
   /** Lies over the page: a terminal that appears or is picked behind it must not take the cursor. */
   const dialogOpen = showNew || showHerdr || showBg || editingSpace !== undefined || palette !== null || confirmClose !== null || confirmReplace !== null;
@@ -1193,9 +1229,13 @@ export function App() {
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <main className="flex-1 min-w-0 h-full overflow-hidden">
-            {nav === "crew" ? (
+            {nav === "crew" && goalId ? (
+              <div key={goalId} className="h-full overflow-y-auto bg-[#0b0e14] p-5 [--code-top:-1.25rem]">
+                <GoalPage id={goalId} view={requests} crew={crew} agents={agents} onOpenWorkspace={openById} onBack={toBoard} />
+              </div>
+            ) : nav === "crew" ? (
               <div className="h-full overflow-y-auto bg-[#0b0e14] p-5 [--code-top:-1.25rem]">
-                <h1 className="flex items-center gap-2 text-lg font-semibold text-slate-100">
+                <h1 ref={boardTitle} tabIndex={-1} className="flex items-center gap-2 text-lg font-semibold text-slate-100 outline-none">
                   <Inbox className="h-5 w-5 text-indigo-400" /> Requests
                 </h1>
                 <p className="mb-5 mt-0.5 text-xs text-slate-400">What your agents work on, and what waits for your decision.</p>

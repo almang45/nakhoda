@@ -7,7 +7,7 @@ const whichBin = vi.fn(async (_name: string): Promise<string | null> => "/usr/bi
 vi.mock("node:child_process", () => ({ execFile }));
 vi.mock("../src/runtime/engines.js", () => ({ whichBin }));
 
-const { fetchPullRequest, pullOfWatch, GitHubError } = await import("../src/github/pullRequest.js");
+const { fetchPullRequest, fetchPullState, pullOfWatch, GitHubError } = await import("../src/github/pullRequest.js");
 
 const meta = {
   html_url: "https://github.com/acme/repo/pull/5",
@@ -35,6 +35,29 @@ function ghAnswers(metaJson: string, diff: string | Error): void {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe("fetchPullState", () => {
+  const ref = { owner: "acme", repo: "app", number: 7 };
+  const answer = (err: Error | null, stdout: string) => execFile.mockImplementation((_bin: string, _args: string[], _opts: unknown, cb: Callback) => cb(err, stdout, err?.message ?? ""));
+
+  it("only views the pull request, with a timeout", async () => {
+    answer(null, '{"state":"OPEN","statusCheckRollup":[{"state":"PENDING"}]}');
+    await expect(fetchPullState(ref)).resolves.toEqual({ state: "open", ci: "pending" });
+    expect(execFile).toHaveBeenCalledTimes(1);
+    const [, args, opts] = execFile.mock.calls[0];
+    expect(args).toEqual(["pr", "view", "https://github.com/acme/app/pull/7", "--json", "state,statusCheckRollup"]);
+    expect(opts).toMatchObject({ timeout: 15_000, env: { GH_PROMPT_DISABLED: "1" } });
+  });
+
+  it("fails without gh, without access and on output that says nothing", async () => {
+    answer(new Error("no access"), "");
+    await expect(fetchPullState(ref)).rejects.toThrow("gh pr view failed: no access");
+    answer(null, "{}");
+    await expect(fetchPullState(ref)).rejects.toThrow(/no state/);
+    whichBin.mockResolvedValueOnce(null);
+    await expect(fetchPullState(ref)).rejects.toThrow(/not installed/);
+  });
 });
 
 describe("pullOfWatch", () => {

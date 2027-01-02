@@ -43,6 +43,8 @@ const TRUNCATED_MARK = "\n[truncated]";
 const UNSAFE_CHARS = /[\p{Cc}\p{Bidi_Control}]/u;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,31}-\d{1,10}$/;
 const GITHUB_REF = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,10})$/;
+/** What GitHub counts up to: a signed 32-bit number. */
+const MAX_PR_NUMBER = 2 ** 31 - 1;
 
 // ---- Input validation ----
 
@@ -96,6 +98,12 @@ export function parseSource(args: Record<string, unknown>): WorkSource | undefin
   };
 }
 
+/** One way to write each number, as links are compared by it. */
+function pullLink(repo: string, number: number): RequestLink {
+  if (number < 1 || number > MAX_PR_NUMBER) throw new ValidationError(`the number of a pr link must be from 1 to ${MAX_PR_NUMBER}`);
+  return { kind: "pr", ref: `${repo}#${number}`, url: `https://github.com/${repo}/pull/${number}` };
+}
+
 /** "pr:owner/repo#N", "issue:<ref>", "branch:<name>" or "url:https://…". */
 export function parseLink(value: unknown): RequestLink {
   const [kind, ref] = splitKind(parseLine(value, "link", MAX_URL_CHARS), REQUEST_LINK_KINDS) ?? [];
@@ -108,7 +116,8 @@ export function parseLink(value: unknown): RequestLink {
   const gh = GITHUB_REF.exec(ref);
   if (kind === "pr" && !gh) throw new ValidationError("a pr link must be pr:owner/repo#N");
   if (!gh || kind === "branch") return { kind, ref };
-  return { kind, ref, url: `https://github.com/${gh[1]}/${kind === "pr" ? "pull" : "issues"}/${gh[2]}` };
+  if (kind === "pr") return pullLink(gh[1], Number(gh[2]));
+  return { kind, ref, url: `https://github.com/${gh[1]}/issues/${gh[2]}` };
 }
 
 export function parseRequestStatus(value: unknown): RequestStatus | undefined {
@@ -189,13 +198,14 @@ export function openRound(job: CrewJob, round: RoundStart): void {
   });
 }
 
-/** Ends the running round, if there is one. */
-export function closeRound(job: CrewJob, end: { text?: string; failed?: boolean } = {}): void {
+/** Ends the running round; false when there is none. */
+export function closeRound(job: CrewJob, end: { text?: string; failed?: boolean } = {}): boolean {
   const round = job.rounds?.at(-1);
-  if (!round || round.endedAt !== undefined) return;
+  if (!round || round.endedAt !== undefined) return false;
   round.endedAt = Date.now();
   if (end.text !== undefined) round.resultText = capText(end.text);
   if (end.failed) round.failed = true;
+  return true;
 }
 
 /** Splits a workspace's running total over the job's rounds: the last one gets what the earlier ones in it did not. */
@@ -246,7 +256,7 @@ function seedRound(job: CrewJob, kind: JobRoundKind): JobRound {
 function endStaleRound(job: CrewJob): boolean {
   const round = job.rounds?.at(-1);
   if (!round || round.endedAt !== undefined || job.status === "in_progress") return false;
-  round.usage ??= combineUsage(job.usage, totalUsage((job.rounds ?? []).slice(0, -1)), -1);
+  round.usage ??= combineUsage(totalUsage([job]), totalUsage((job.rounds ?? []).slice(0, -1)), -1);
   closeRound(job, { text: job.resultSummary, failed: job.status === "failed" });
   round.endedAt = job.updatedAt;
   return true;
@@ -502,12 +512,45 @@ export interface RequestHost {
   isSettling(requestId: string): boolean;
   /** Throws while the workspace is being closed by such a decision. */
   assertMayStart(ws: Workspace): void;
+  /** A new link is on a request. */
+  linked(link: RequestLink): void;
 }
 
 export const beingClosed = (r: WorkRequest): ValidationError =>
   new ValidationError(`Request ${r.id} (${r.title}) is being closed, so nothing new can start for it or by its agents now. Nothing was started. What is still open afterwards takes work again`);
 
 export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
+
+/** State and CI result each from the read that began last; a read without CI leaves the earlier result with its own time. Merged is final, so it wins whenever its read began. */
+function mergeReading(old: PullReading | undefined, next: PullReading): PullReading {
+  if (!old) return next;
+  // A time in the future is from before the clock was set back.
+  const isLater = (at: number): boolean => at > next.readAt && at <= Date.now();
+  const oldCiAt = old.ciReadAt ?? old.readAt;
+  const merged = [old, next].filter((p) => p.state === "merged");
+  const { state, readAt } = merged.length === 1 ? merged[0] : isLater(old.readAt) ? old : next;
+  const [ci, ciReadAt] = next.ci === undefined || (old.ci !== undefined && isLater(oldCiAt)) ? [old.ci, oldCiAt] : [next.ci, next.readAt];
+  return { state, readAt, ...(ci === undefined ? {} : { ci, ...(ciReadAt === readAt ? {} : { ciReadAt }) }) };
+}
+
+/** Runs on every start: links stored with leading zeros ("#007") become the one that is meant. True when something changed. */
+export function repairLinks(requests: WorkRequest[]): boolean {
+  const all = (): RequestLink[] => requests.flatMap((r) => (r.links ?? []).filter((l) => l.kind === "pr"));
+  const isSame = (a: RequestLink, b: RequestLink): boolean => a.kind === b.kind && a.ref.toLowerCase() === b.ref.toLowerCase();
+  const padded = new Set(all().filter((l) => GITHUB_REF.test(l.ref) && /#0+[1-9]/.test(l.ref)));
+  for (const link of padded) {
+    const [repo, number] = link.ref.split("#");
+    Object.assign(link, pullLink(repo, Number(number)));
+    // It never got a state of its own; one that is known to be merged is not read again.
+    const pull = all().find((l) => l.pull && isSame(l, link))?.pull;
+    if (pull) link.pull = { ...pull };
+  }
+  for (const r of padded.size > 0 ? requests.filter((q) => q.links) : []) {
+    const isTwice = (l: RequestLink, i: number): boolean => padded.has(l) && r.links.some((o, at) => o !== l && isSame(o, l) && (!padded.has(o) || at < i));
+    r.links = r.links.filter((l, i) => !isTwice(l, i));
+  }
+  return padded.size > 0;
+}
 
 export class RequestService {
   constructor(private readonly host: RequestHost) {}
@@ -679,11 +722,20 @@ export class RequestService {
     if (main && leadsRequests(ws, state)) main.lead = leadOf(ws, state.crew);
   }
 
-  /** Keeps what was read of a pull request on every link to it: nobody asks GitHub again once its worktree is gone. */
-  recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt">): void {
-    const ref = `${owner}/${repo}#${number}`.toLowerCase();
-    const links = this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref));
-    for (const link of links) link.pull = { ...pull, readAt: Date.now() };
+  /** The links of the whole goal `id` belongs to. */
+  goalLinks(id: string): RequestLink[] {
+    const main = this.mainIdOf(id);
+    return this.host.state().requests.flatMap((r) => (r.id === main || r.parentRequestId === main ? r.links : []));
+  }
+
+  private linksTo(ref: string): RequestLink[] {
+    return this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref.toLowerCase()));
+  }
+
+  /** Keeps what was read of a pull request on every link to it. `startedAt`: when that read began, as a slow one may end after a later one. */
+  recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt" | "ciReadAt">, startedAt: number): void {
+    const links = this.linksTo(`${owner}/${repo}#${number}`);
+    for (const link of links) link.pull = mergeReading(link.pull, { ...pull, readAt: startedAt });
     if (links.length > 0) this.host.save();
   }
 
@@ -753,8 +805,12 @@ export class RequestService {
     const link = parseLink(value);
     if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
     if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);
-    request.links.push(link);
-    return this.noteChange(request);
+    // Known from another link to it: it may not be read again yet, or ever once it is merged.
+    const pull = link.kind === "pr" ? this.linksTo(link.ref).find((l) => l.pull)?.pull : undefined;
+    request.links.push(pull ? { ...link, pull } : link);
+    this.noteChange(request);
+    this.host.linked(request.links[request.links.length - 1]);
+    return request;
   }
 
   noteChange(request: WorkRequest): WorkRequest {

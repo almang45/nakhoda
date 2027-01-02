@@ -3,8 +3,8 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GoalDecision, GoalPage, GoalRecord, WorkRequest, Workspace } from "@nakhoda/shared";
-import { MAX_DECISIONS, MAX_REPORTS, trimHistory } from "../src/goalRecord.js";
+import type { CrewJob, GoalDecision, GoalPage, GoalRecord, WorkRequest, Workspace } from "@nakhoda/shared";
+import { MAX_DECISIONS, MAX_REPORTS, repairRecords, trimHistory } from "../src/goalRecord.js";
 import { answerCommand } from "../src/orchestratorCommands.js";
 import { handleRequestSocketCommand } from "../src/requestRoutes.js";
 import { needsYou, requestsView } from "../src/requestLanes.js";
@@ -52,7 +52,7 @@ const duringSave = (d: GoalDecision, during: () => Promise<unknown>): void => {
     await during();
   });
 };
-const saved = async () => JSON.parse(await fs.readFile(path.join(rt.dir, "state.json"), "utf8")) as { requests: WorkRequest[] };
+const saved = async () => JSON.parse(await fs.readFile(path.join(rt.dir, "state.json"), "utf8")) as { requests: WorkRequest[]; jobs: CrewJob[] };
 
 beforeEach(async () => {
   rt = await JobRuntime.start(NakhodaHarness, "chat");
@@ -165,6 +165,9 @@ describe("what is missing", () => {
       await expect(h().report(lead.id, "after", opts)).resolves.toMatchObject({ parentId: boss.id, requestId: goal.id });
     }
     expect(goal.record).toMatchObject({ missing: { items: [] }, reports: [{}, {}, {}, {}] });
+    // An open page reads again by this time, while the request keeps that of its closing.
+    const card = h().goals.page(goal.id).requests[0].card;
+    expect(card.goal?.updatedAt).toBe(goal.record?.reports?.at(-1)?.at);
     const alone = await openLead(h().requests.create({ title: "other" }).id);
     await expect(h().report(alone.id, "x", { request: goal.id })).rejects.toThrow(/not stored \(Only the Lead of[\s\S]*not sent: .*no parent/);
   });
@@ -479,6 +482,35 @@ describe("what became of an answer", () => {
     await vi.waitFor(() => expect(now()).toBe(c.restarted));
     await new Promise((r) => setTimeout(r, 20));
     expect([now(), copies(lead.id)]).toEqual([c.restarted, 1]);
+  });
+
+  it.each(cases)("%s: an open page of a closed goal reads again", async (_what, c) => {
+    const shown = () => h().goals.page(goal.id).requests[0].card.goal!.updatedAt;
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => ++clock);
+    const lead = await openLead();
+    if (c.second) await openLead();
+    if (!c.chat) Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    const d = ask(lead);
+    c.first();
+    const given = answer(d);
+    h().requests.close(goal.id, "done");
+    const before = shown();
+    await given;
+    expect(shown()).toBe(d.deliveryAt);
+    expect(shown()).toBeGreaterThan(before);
+  });
+
+  it("tells an open page of a closed goal that a restart cut its answer off", async () => {
+    const d = ask(await openLead());
+    await answer(d);
+    h().requests.close(goal.id, "done");
+    const before = h().goals.page(goal.id).requests[0].card.goal!.updatedAt;
+    d.delivery = "sending";
+    await new Promise((r) => setTimeout(r, 2));
+    repairRecords(state().requests);
+    expect(d.delivery).toBe("unknown");
+    expect(h().goals.page(goal.id).requests[0].card.goal!.updatedAt).toBeGreaterThan(before);
   });
 
   it("does not start a Lead again that was just stopped, and goes out once it has worked", async () => {
@@ -887,6 +919,36 @@ describe("while the user's decision to close is carried out", () => {
     expect([d.delivery, goal.status, typed, told(lead)]).toEqual(["nobody", "cancelled", [], []]);
   });
 
+  it("sends a report again, with the answer typed along with it, to a Lead that stays open after all", async () => {
+    const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
+    const lead = await openLead(piece.id);
+    const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "working" });
+    const d = ask(lead);
+    await h().report(child.id, "CHILDTEXT");
+    await answer(d);
+    const ends = vi.spyOn(h().settler, "ends");
+    const typed: string[] = [];
+    vi.mocked(h().tmux.sendText).mockImplementation(async (_session, text, _enter, assertMayType) => {
+      assertMayType?.();
+      // Typed; the user confirms before the Enter.
+      if (typed.push(text) === 1) ends.mockReturnValue(true);
+      assertMayType?.();
+      return true;
+    });
+    lead.status = "done";
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect([typed.length, d.delivery]).toEqual([1, "waiting"]));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(lead.messages.some((m) => m.content.includes("CHILDTEXT"))).toBe(false);
+    ends.mockRestore();
+    lead.status = "done";
+    h().hierarchy.flushQueued();
+    await vi.waitFor(() => expect(d.delivery).toBe("sent"));
+    expect(typed.map((t) => [t.includes("CHILDTEXT"), t.includes("Decision on ")])).toEqual([[true, true], [true, true]]);
+    expect(lead.messages.filter((m) => m.content.includes("CHILDTEXT"))).toHaveLength(1);
+  });
+
   it("is confirmed with the questions and answers that end with it", async () => {
     const lead = await openLead();
     await h().sendMessage(lead.id, "work");
@@ -1008,10 +1070,14 @@ describe("a damaged state file", () => {
       [{ answer: SECRET }, { answerReason: { a: SECRET } }].map((bad): (typeof cases)[number] => [
         `${Object.keys(bad)[0]} of an answer that is ${delivery}: open again`,
         { record: { ...good, decisions: [{ ...done, delivery, ...bad }] } },
-        { record: { ...good, decisions: [{ ...open, id: "d2", ...(delivery === "waiting" || delivery === "nobody" ? {} : { earlierAnswer: true }) }] } },
+        { record: { ...good, decisions: [{ ...open, id: "d2", ...(delivery === "waiting" ? {} : { earlierAnswer: true }) }] } },
         ["decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", ...(delivery ? ["decisions[].delivery"] : [])],
       ])
     ),
+    ["when an answer moved", { record: { ...good, decisions: [{ ...done, deliveryAt: SECRET }] } }, { record: { ...good, decisions: [done] } }, ["decisions[].deliveryAt"]],
+    ["an answer that is none, with when it moved", { record: { ...good, decisions: [{ ...done, answer: SECRET, deliveryAt: 3 }] } }, { record: { ...good, decisions: [{ ...open, id: "d2", earlierAnswer: true }] } }, [
+      "decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", "decisions[].delivery", "decisions[].deliveryAt",
+    ]],
     ["the mark of an earlier answer", { record: { ...good, decisions: [{ ...open, earlierAnswer: SECRET }] } }, { record: { ...good, decisions: [{ ...open, earlierAnswer: true }] } }, ["decisions[].earlierAnswer"]],
     ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
     ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],
@@ -1037,6 +1103,31 @@ describe("a damaged state file", () => {
     const note = "An earlier answer to this question may have reached you; this one replaces it.";
     await vi.waitFor(() => expect(told(leadNow).map((t) => [t.includes("no, refused"), t.includes(note)])).toEqual([[true, true], [true, false]]));
     expect(now(sent.id)).toMatchObject({ answer: "refuse", earlierAnswer: true });
+  });
+
+  it("replaces a time that is none, also of a round, and the page can show every one", async () => {
+    await openLead();
+    h().goals.set(goal.id, { goal: "x" }, undefined);
+    const { id: crewId } = await h().hireCrew({ name: "Rina", engine: "claude" });
+    const job = await h().addJob({ title: "T", instructions: "I", crewId, cwd: rt.dir, request: goal.id });
+    await rt.finish(state().workspaces.find((w) => w.jobId === job.id)!, "done");
+    h().stop();
+    await h().store.flush();
+    const onDisk = await saved();
+    const [request] = onDisk.requests;
+    Object.assign(request, { createdAt: 1e300 });
+    request.record!.reports = [{ ...report, at: 1e300 }];
+    const stored = onDisk.jobs.find((j) => j.id === job.id)!;
+    Object.assign(stored, { updatedAt: -1e300 });
+    Object.assign(stored.rounds![0], { startedAt: 1e300, endedAt: 1e300 });
+    await fs.writeFile(path.join(rt.dir, "state.json"), JSON.stringify(onDisk));
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+    const page = h().goals.page(goal.id);
+    const times = [page.requests[0].card.createdAt, page.requests[0].card.goal!.updatedAt, page.requests[0].jobs[0].updatedAt, ...page.history.map((e) => e.at)];
+    expect(page.history.map((e) => e.kind).sort()).toEqual(["report", "round"]);
+    for (const at of times) expect(() => new Date(at).toISOString()).not.toThrow();
   });
 
   it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {
