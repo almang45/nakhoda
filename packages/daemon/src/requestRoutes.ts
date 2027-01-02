@@ -39,7 +39,12 @@ export async function handleRequestRoute(
 
   const decision = /^\/api\/requests\/([^/]+)\/decisions\/([^/]+)$/.exec(url.pathname);
   // Only here, for the web UI: agents use the socket, which refuses it. A guard against mistakes, as for approvals.
-  if (decision) return method === "POST" ? { status: 200, data: await harness.goals.answer(decodeURIComponent(decision[1]), decodeURIComponent(decision[2]), await readBody()) } : null;
+  if (decision) {
+    if (method !== "POST") return null;
+    const asked = decodeURIComponent(decision[1]);
+    const data = await harness.goals.answer(asked, decodeURIComponent(decision[2]), await readBody());
+    return { status: 200, data: { ...data, requestId: requests.mainIdOf(asked) } };
+  }
 
   const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back|goal))?$/.exec(url.pathname);
   if (!match) return null;
@@ -87,7 +92,10 @@ export function handleRequestSocketCommand(harness: NakhodaHarness, cmd: string,
     case "request.set":
       return withoutRecord(harness.goals.set(textOf(args.id), args, textOf(args.fromWorkspace) || undefined));
     case "request.ask":
-      return harness.goals.ask(textOf(args.id), args.question, args.reason, textOf(args.fromWorkspace) || undefined);
+      return {
+        ...harness.goals.ask(textOf(args.id), args.question, args.reason, textOf(args.fromWorkspace) || undefined),
+        requestId: requests.mainIdOf(textOf(args.id)),
+      };
     case "request.answer":
       throw new ValidationError("Only the user answers a decision, in the web UI (Requests). Nothing was changed.");
     default:

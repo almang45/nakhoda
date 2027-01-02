@@ -146,13 +146,13 @@ export class GoalService {
       askedBy: leadOf(agent, this.host.state().crew),
       askedAt: Date.now(),
     };
-    if (openDecisions(main).length >= MAX_OPEN_DECISIONS) throw new ValidationError(`${id} already has ${MAX_OPEN_DECISIONS} open decisions; wait for an answer`);
+    if (openDecisions(main).length >= MAX_OPEN_DECISIONS) throw new ValidationError(`${main.id} already has ${MAX_OPEN_DECISIONS} open decisions; wait for an answer`);
     const record = recordOf(main);
     record.decisions = [...(record.decisions ?? []), decision];
     trimHistory(record);
     syncDecisionStatus(main);
     this.requests.noteChange(main);
-    logEvent("info", "goals", "decision_asked", { requestId: id, decisionId: decision.id, workspaceId: agent.id });
+    logEvent("info", "goals", "decision_asked", { requestId: main.id, decisionId: decision.id, workspaceId: agent.id });
     return decision;
   }
 
@@ -168,7 +168,7 @@ export class GoalService {
     Object.assign(decision, { answer, ...(reason ? { answerReason: reason } : {}), answeredAt: Date.now(), delivery: "waiting" });
     syncDecisionStatus(main);
     this.requests.noteChange(main);
-    logEvent("info", "goals", "decision_answered", { requestId: id, decisionId, answer });
+    logEvent("info", "goals", "decision_answered", { requestId: main.id, decisionId, answer });
     try {
       await this.host.flush();
     } catch (err) {
@@ -216,7 +216,7 @@ export class GoalService {
 
   page(id: string): GoalPage {
     const groups = groupJobs(this.host.state());
-    const mainId = groups.get(id)?.request.parentRequestId ?? id;
+    const mainId = this.requests.mainIdOf(id);
     const goal = groupGoals(groups).find((g) => g.main.request.id === mainId);
     if (!goal) throw new NotFoundError(`Request not found: ${id}`);
     const cards = new Map(this.host.view().cards.map((c) => [c.id, c]));

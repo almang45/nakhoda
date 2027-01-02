@@ -94,6 +94,7 @@ function printDetail(d: RequestDetail, io: CommandIo): void {
     const pull = l.pull ? ` (${l.pull.state}${l.pull.ci ? `, CI ${l.pull.ci}` : ""})` : "";
     io.log(oneLine(`  ${l.kind}: ${l.ref}${l.url && l.url !== l.ref ? ` ${l.url}` : ""}${pull}`));
   }
+  if (d.record && d.parentRequestId) io.log(oneLine(`  recorded on ${d.parentRequestId}, its main request:`));
   for (const l of d.record ? describeRecord(d.record) : []) io.log(l);
   for (const p of d.parts ?? []) io.log(describePart(p));
   for (const j of d.jobs) {
@@ -135,6 +136,9 @@ async function newRequest(args: string[], call: SocketCall, io: CommandIo, fromW
   io.log(describe((await call("request.new", { title, ...fields, fromWorkspace })) as WorkRequest));
 }
 
+/** Said only when it went to another request than the one named. */
+const recordedOn = (id: string, mainId: string): string => (mainId === id ? "" : oneLine(` (recorded on ${mainId}, the main request of ${id})`));
+
 async function setGoal(id: string, args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<void> {
   const fields: Record<string, unknown> = {};
   const acceptance: string[] = [];
@@ -148,14 +152,15 @@ async function setGoal(id: string, args: string[], call: SocketCall, io: Command
   }
   if (acceptance.length > 0) fields.acceptance = acceptance;
   if (Object.keys(fields).length === 0) throw new Error(`Nothing to set\n${REQUEST_USAGE}`);
-  io.log(describe((await call("request.set", { id, ...fields, fromWorkspace })) as WorkRequest));
+  const main = (await call("request.set", { id, ...fields, fromWorkspace })) as WorkRequest;
+  io.log(`${describe(main)}${recordedOn(id, main.id)}`);
 }
 
 async function ask(id: string, args: string[], call: SocketCall, io: CommandIo, fromWorkspace: string | undefined): Promise<void> {
   const [question, flag, reason] = args;
   if (args.length !== 3 || flag !== "--reason" || !question.trim() || !reason.trim()) throw new Error(`request ask needs one question and --reason\n${REQUEST_USAGE}`);
-  const { id: decisionId } = (await call("request.ask", { id, question, reason, fromWorkspace })) as GoalDecision;
-  io.log(`Asked the user: ${decisionId}. The answer comes as a message; end your turn.`);
+  const { id: decisionId, requestId } = (await call("request.ask", { id, question, reason, fromWorkspace })) as GoalDecision & { requestId: string };
+  io.log(`Asked the user: ${decisionId}${recordedOn(id, requestId)}. The answer comes as a message; end your turn.`);
 }
 
 async function listRequests(args: string[], call: SocketCall, io: CommandIo): Promise<void> {

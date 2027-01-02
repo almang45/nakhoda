@@ -585,7 +585,8 @@ export class RequestService {
       return request ? [{ ...p, title: request.title, status: request.status }] : [];
     });
     const { record: _record, ...request } = group.request;
-    const record = goal && this.recordOf(goal);
+    const main = goal ?? groupGoals(groups).find((g) => g.main.request.id === this.mainIdOf(id));
+    const record = main && this.recordOf(main);
     return { ...request, jobs: group.jobs.toReversed(), ...(parts.length > 0 ? { parts } : {}), ...(record ? { record } : {}) };
   }
 
@@ -595,11 +596,15 @@ export class RequestService {
     return synthetic ? undefined : recordView(record ?? {}, (at) => partsChangedSince(goal, at));
   }
 
-  /** The main request of an open goal, to write to its record. */
+  /** The request that holds what is recorded about the goal `id` belongs to: of a part its main request, else itself. */
+  mainIdOf(id: string): string {
+    return this.find(id)?.parentRequestId ?? id;
+  }
+
+  /** The main request of an open goal, to write to its record; `id` can also be a part of it. */
   requireGoal(id: string): WorkRequest {
-    const main = this.requireOpen(id);
+    const main = this.requireOpen(this.mainIdOf(id));
     if (main.synthetic) throw new ValidationError(`${id} only groups jobs that were started without a request; nothing can be recorded on it`);
-    if (main.parentRequestId) throw new ValidationError(`${id} is a part of ${main.parentRequestId}, which holds what is recorded about the goal; use that id`);
     return main;
   }
 

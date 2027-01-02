@@ -182,14 +182,26 @@ describe("the record of a goal", () => {
   });
 
   it("gets a decision from one question and a reason, and passes an answer on to be refused", async () => {
-    const { call, lines, done } = run(["request", "ask", "req-1", "Shall we?", "--reason", "B is slow"], { id: "dec-1" });
+    const { call, lines, done } = run(["request", "ask", "req-1", "Shall we?", "--reason", "B is slow"], { id: "dec-1", requestId: "req-1" });
     await done;
     expect(call).toHaveBeenCalledWith("request.ask", { id: "req-1", question: "Shall we?", reason: "B is slow", fromWorkspace: "ws-me" });
-    expect(lines[0]).toContain("dec-1");
+    expect(lines[0]).toMatch(/^Asked the user: dec-1\. /);
     for (const bad of [[], ["Shall we?"], ["Shall", "we?", "--reason", "x"]]) await expect(run(["request", "ask", "req-1", ...bad]).done).rejects.toThrow(/Usage/);
     const answer = run(["request", "answer", "req-1", "dec-1", "approve"]);
     await answer.done;
     expect(answer.call).toHaveBeenCalledWith("request.answer", { id: "req-1", fromWorkspace: "ws-me" });
+  });
+
+  it("says which goal it is on when a part is named", async () => {
+    const said = async (argv: string[], reply: object) => {
+      const { lines, done } = run(["request", ...argv], reply);
+      await done;
+      return lines.join("\n");
+    };
+    expect(await said(["set", "req-2", "--goal", "x"], REQ)).toContain("(recorded on req-1, the main request of req-2)");
+    expect(await said(["set", "req-1", "--goal", "x"], REQ)).not.toContain("recorded on");
+    expect(await said(["ask", "req-2", "q?", "--reason", "r"], { id: "dec-1", requestId: "req-1" })).toContain("(recorded on req-1, the main request of req-2)");
+    expect(await said(["show", "req-2"], { ...REQ, id: "req-2", parentRequestId: "req-1", jobs: [], record: { goal: "Ship" } })).toMatch(/recorded on req-1, its main request:\n {2}goal: Ship/);
   });
 
   it("is shown with what is missing and the decisions, and no text moves the cursor", async () => {

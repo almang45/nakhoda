@@ -449,7 +449,7 @@ export interface JobRound {
 
 /** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
 export interface RequestDetail extends Omit<WorkRequest, "record"> {
-  /** Of a main request, also when nothing was written yet. Absent on a part and on a group of older jobs. */
+  /** Of the goal, also when nothing was written yet; on a part that of its main request (`parentRequestId`). Absent on a group of older jobs. */
   record?: GoalRecordView;
   jobs: CrewJob[];
   /** Of a main request, oldest first, without its own jobs. Absent when it has none, and from daemons that know no goals. */

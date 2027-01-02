@@ -80,10 +80,10 @@ describe("goal and acceptance", () => {
     expect(goal.record).toBeUndefined();
   });
 
-  it("go to the main request only, while it is open", () => {
+  it("go to the main request, also when a part is named, while it is open", () => {
     const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
-    expect(() => h().goals.set(piece.id, { goal: "x" }, undefined)).toThrow(new RegExp(`is a part of ${goal.id}`));
-    expect(h().requests.detail(piece.id)).not.toHaveProperty("record");
+    expect(h().goals.set(piece.id, { goal: "x" }, undefined)).toBe(goal);
+    expect(piece.record).toBeUndefined();
     h().requests.close(goal.id, "done");
     expect(() => h().goals.set(goal.id, { goal: "x" }, undefined)).toThrow();
   });
@@ -555,6 +555,24 @@ describe("a goal with a record", () => {
   });
 });
 
+describe("a part that is named", () => {
+  it("stands for its goal in show, set and ask, which say the goal", async () => {
+    const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
+    const lead = await openLead(piece.id);
+    const socket = (cmd: string, args: object) => handleRequestSocketCommand(h(), cmd, { id: piece.id, fromWorkspace: lead.id, ...args });
+    expect(socket("request.set", { goal: "Ship it" })).toMatchObject({ id: goal.id });
+    expect(socket("request.ask", { question: "Shall we?", reason: "r" })).toMatchObject({ requestId: goal.id });
+    await h().report(lead.id, "m", { missing: ["high: a"], request: piece.id });
+    expect(socket("request.show", {})).toMatchObject({
+      id: piece.id,
+      parentRequestId: goal.id,
+      record: { goal: "Ship it", missing: { items: [{ text: "a" }] }, decisions: [{ question: "Shall we?" }] },
+    });
+    expect(h().requests.detail(piece.id)).not.toHaveProperty("parts");
+    expect(piece.record).toBeUndefined();
+  });
+});
+
 describe("a restart", () => {
   const decision = () => state().requests.find((r) => r.id === goal.id)!.record!.decisions![0];
   const leadNow = (id: string) => state().workspaces.find((w) => w.id === id)!;
@@ -608,9 +626,9 @@ describe("over HTTP", () => {
     const main = requests.create({ title: "goal" });
     const lead = await server.harness.createWorkspace({ name: "L", engine: "claude", backend: "chat", cwd: dir, templateSlug: "lead", request: main.id });
     const d = goals.ask(main.id, "Shall we?", "why", lead.id);
-    const url = `/requests/${main.id}/decisions/${d.id}`;
+    const url = `/requests/${requests.create({ title: "part", parentRequestId: main.id }).id}/decisions/${d.id}`;
     expect((await http("POST", url, { answer: "maybe" })).status).toBe(400);
-    expect(await http("POST", url, { answer: "approve" })).toMatchObject({ status: 200, data: { answer: "approve", delivery: "sent" } });
+    expect(await http("POST", url, { answer: "approve" })).toMatchObject({ status: 200, data: { answer: "approve", delivery: "sent", requestId: main.id } });
     expect(await http("POST", url, { answer: "refuse" })).toMatchObject({ status: 409, data: { code: "already_answered" } });
     expect((await http("POST", `/requests/${main.id}/decisions/dec-none`, { answer: "approve" })).status).toBe(404);
   });
