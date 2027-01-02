@@ -8,7 +8,7 @@ import { ago } from "./BackgroundAgentsDialog";
 import { CrewAvatar } from "./CrewAvatar";
 import { RequestActions, isOpen, leftOpen, type Decide } from "./RequestActions";
 import { RequestJobs, RequestOutcome } from "./RequestJobs";
-import { RequestLinks, readPulls, type PullRequests } from "./RequestLinks";
+import { RequestLinks, readPulls } from "./RequestLinks";
 import { SafeLink } from "./SafeLink";
 import { statusDotClass } from "./WorkspaceList";
 
@@ -35,7 +35,6 @@ export interface Shared {
 
 interface Props extends Shared {
   board: BoardCard;
-  pulls: PullRequests;
   onDecide: Decide;
   /** Opens what it names and puts the focus there. */
   onShow: (target: JobTarget) => void;
@@ -182,7 +181,7 @@ interface PartProps extends Omit<Props, "board" | "onShow"> {
   decidedAbove?: ReadonlySet<string>;
 }
 
-export function Part({ part, card, isMain, needs, pulls, shown, decidedAbove, onDecide, ...shared }: Readonly<PartProps>) {
+export function Part({ part, card, isMain, needs, shown, decidedAbove, onDecide, ...shared }: Readonly<PartProps>) {
   const [open, setOpen] = useKept(`part:${card.id}`, false);
   const { label, text, bar, step } = PART_STATES[part.state];
   const member = shared.crew.find((c) => c.id === part.crewId);
@@ -216,7 +215,7 @@ export function Part({ part, card, isMain, needs, pulls, shown, decidedAbove, on
         )}
       </span>
       <div className="order-4 col-span-full min-w-0 @2xl:order-none @2xl:col-span-1">
-        {code.length > 0 ? <RequestLinks links={code} pulls={pulls} /> : <span className="text-slate-400">No PR or branch linked</span>}
+        {code.length > 0 ? <RequestLinks links={code} /> : <span className="text-slate-400">No PR or branch linked</span>}
       </div>
       <span className="order-1 text-right text-slate-400 @2xl:order-none">{ago(card.updatedAt)}</span>
       {kinds.length > 0 && (
@@ -231,7 +230,7 @@ export function Part({ part, card, isMain, needs, pulls, shown, decidedAbove, on
       )}
       {open && (
         <div className="order-6 col-span-full mt-1 min-w-0 space-y-3 border-t border-slate-800 pt-3 text-xs @2xl:order-none">
-          <RequestLinks links={card.links.filter((l) => !code.includes(l))} pulls={pulls} />
+          <RequestLinks links={card.links.filter((l) => !code.includes(l))} />
           <RequestJobs card={card} shownJob={shown?.jobId ? { id: shown.jobId, ref: shown.ref } : undefined} decidedAbove={decidedAbove} {...shared} />
           {!isMain && !decidedAbove?.has(card.id) && <RequestActions card={card} due={needs.some((n) => n.kind === "close" || n.kind === "review")} shownRef={shown && !shown.jobId ? shown.ref : undefined} onDecide={onDecide} />}
         </div>
@@ -284,7 +283,7 @@ export const needsOfRow = (needs: NeedsYouItem[], of: RequestCard, main: Request
 
 export const hasParts = ({ card, goal, parts }: BoardCard): boolean => goal !== undefined && !card.synthetic && (card.lead !== undefined || parts.length > 0);
 
-function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Readonly<Omit<Props, "onShow"> & { byParts: boolean; needs: NeedsYouItem[] }>) {
+function Opened({ board, byParts, needs, shown, onDecide, ...shared }: Readonly<Omit<Props, "onShow"> & { byParts: boolean; needs: NeedsYouItem[] }>) {
   const { card, goal, parts } = board;
   const rows = byParts ? partRows(board) : [];
   const spent = totalCost(board);
@@ -297,7 +296,7 @@ function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Re
       <a href={goalHref(card.id)} aria-label={`Open details of ${card.title}`} className={`inline-block text-[11px] ${LINK_BUTTON}`}>
         Open details →
       </a>
-      <RequestLinks links={ownLinks(card, ownRow)} pulls={pulls} />
+      <RequestLinks links={ownLinks(card, ownRow)} />
       {byParts && !ownRow && !isOpen(card) && <RequestOutcome card={card} />}
       <div className="space-y-1.5">
         <h4 className={HEADING}>
@@ -313,7 +312,7 @@ function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Re
                 card={of}
                 isMain={of === card}
                 needs={needsOfRow(needs, of, card)}
-                pulls={pulls}
+               
                 shown={isShown(of.id) ? shown : undefined}
                 onDecide={onDecide}
                 {...shared}

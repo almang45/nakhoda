@@ -956,7 +956,7 @@ export function App() {
     }
   };
   const toBoard = useCallback(() => setNav("crew"), [setNav]);
-  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} agents={agents} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
+  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} agents={agents} onOpenWorkspace={openById} />;
 
   /** Lies over the page: a terminal that appears or is picked behind it must not take the cursor. */
   const dialogOpen = showNew || showHerdr || showBg || editingSpace !== undefined || palette !== null || confirmClose !== null || confirmReplace !== null;
@@ -1231,7 +1231,7 @@ export function App() {
           <main className="flex-1 min-w-0 h-full overflow-hidden">
             {nav === "crew" && goalId ? (
               <div key={goalId} className="h-full overflow-y-auto bg-[#0b0e14] p-5 [--code-top:-1.25rem]">
-                <GoalPage id={goalId} view={requests} worktrees={ops?.worktrees} crew={crew} agents={agents} onOpenWorkspace={openById} onBack={toBoard} />
+                <GoalPage id={goalId} view={requests} crew={crew} agents={agents} onOpenWorkspace={openById} onBack={toBoard} />
               </div>
             ) : nav === "crew" ? (
               <div className="h-full overflow-y-auto bg-[#0b0e14] p-5 [--code-top:-1.25rem]">

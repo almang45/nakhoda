@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
-import type { CrewJob, CrewMember, GoalDecision, GoalHistoryEntry, GoalPage as Goal, GoalRecordView, MissingItem, NeedsYouItem, OpsSnapshot, RequestCard, RequestsView, WorkSource } from "@nakhoda/shared";
+import type { CrewJob, CrewMember, GoalDecision, GoalHistoryEntry, GoalPage as Goal, GoalRecordView, MissingItem, NeedsYouItem, RequestCard, RequestsView, WorkSource } from "@nakhoda/shared";
 import { ArrowLeft, CheckCircle2, CircleX, TriangleAlert } from "lucide-react";
 import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
@@ -11,7 +11,7 @@ import { FeedbackForm, feedbackFormId } from "./FeedbackForm";
 import { Facts, HEADING, OpenAgents, Part, hasParts, needColor, needsOfRow, ownLinks, partRows, totalCost, type Shared } from "./GoalCard";
 import { RequestActions, isOpen, leftOpen, type Decide } from "./RequestActions";
 import { JobActions, RequestJobs, RequestOutcome } from "./RequestJobs";
-import { RequestLinks, readPulls, usePulls, type PullRequests } from "./RequestLinks";
+import { RequestLinks, readPulls } from "./RequestLinks";
 import { SafeLink, openLink } from "./SafeLink";
 import { SettleDialog, type Choice } from "./SettleDialog";
 
@@ -99,8 +99,10 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
   const [error, setError] = useKept(`error:${key}`, "");
   /** What is typed in the form. */
   const [typed, setTyped] = useKept(`text:${key}`, "");
+  const isClosed = !answer && !isOpen(card);
+  const canAnswer = !answer && !isClosed;
   // The same text: it was taken, only the response got lost.
-  const unsent = answer && !busy && typed.trim() !== (answerReason ?? "") ? typed.trim() : "";
+  const unsent = !canAnswer && !busy && typed.trim() !== (answerReason ?? "") ? typed.trim() : "";
   const send = async (given: NonNullable<GoalDecision["answer"]>, why?: string): Promise<boolean> => {
     if (busy) return false;
     setBusy(true);
@@ -123,14 +125,19 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
   };
   return (
     <li data-scope={key} tabIndex={-1} className={`space-y-2 py-3 first:pt-0 last:pb-0 ${FOCUS_RING}`}>
-      {!answer && <p className={`text-[11px] ${needColor("decision")}`}>{NEED_LABELS.decision}</p>}
+      {canAnswer && <p className={`text-[11px] ${needColor("decision")}`}>{NEED_LABELS.decision}</p>}
       <h3 className="break-words text-[13px] font-semibold text-slate-100">{question}</h3>
       <p className="max-w-prose break-words text-slate-400">{reason}</p>
       <p className="text-[11px] text-slate-400">
         Asked by {askedBy.name}, {when(askedAt)}
       </p>
-      {!answer && nobody && <p className="text-[11px] text-amber-300">{card.lead?.name ?? askedBy.name}&apos;s session is closed since then: an answer is kept, but nobody receives it.</p>}
-      {!answer && (
+      {decision.earlierAnswer && (
+        <p className="text-[11px] text-amber-300">
+          An earlier answer was damaged on disk and may have reached {card.lead?.name ?? askedBy.name}. {answer ? "This one replaces it." : canAnswer && "Your new answer replaces it."}
+        </p>
+      )}
+      {canAnswer && nobody && <p className="text-[11px] text-amber-300">{card.lead?.name ?? askedBy.name}&apos;s session is closed since then: an answer is kept, but nobody receives it.</p>}
+      {canAnswer && (
         <div className="flex flex-wrap gap-1.5">
           {/* Not `disabled`: that would drop the focus. */}
           <button onClick={() => void send("approve")} aria-disabled={busy} aria-label={`Approve: ${question}`} className={`${APPROVE_BUTTON} aria-disabled:opacity-40`}>
@@ -147,7 +154,7 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
           </button>
         </div>
       )}
-      {!answer && asking && (
+      {canAnswer && asking && (
         <FeedbackForm
           id={key}
           label="Reason (optional): what should be done instead?"
@@ -159,7 +166,8 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
         />
       )}
       <div role="status" className="space-y-1.5">
-        {error && <p className="break-words text-rose-300">{error}</p>}
+        {error && !isClosed && <p className="break-words text-rose-300">{error}</p>}
+        {isClosed && <p className="text-slate-300">Closed without an answer.</p>}
         {answer && (
           <>
             <p className="break-words">
@@ -472,7 +480,7 @@ function useGoal(id: string, view: RequestsView | null) {
   const [goal, setGoal] = useState<Goal | null>(null);
   const [gone, setGone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** Decisions that were open during this visit: their answer stays in sight. */
+  /** Decisions that could be answered during this visit: what became of them stays in sight, with a text that was typed. */
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
   const reads = useRef({ asked: 0, shown: 0 });
   const read = useCallback((): Promise<void> => {
@@ -488,7 +496,7 @@ function useGoal(id: string, view: RequestsView | null) {
         setGoal(next);
         setGone(false);
         setError(null);
-        const open = next.record?.decisions?.filter((d) => !d.answer).map((d) => d.id) ?? [];
+        const open = next.record?.decisions?.filter((d) => !d.answer && isOpen(next.requests[0].card)).map((d) => d.id) ?? [];
         setSeen((now) => (open.every((o) => now.has(o)) ? now : new Set([...now, ...open])));
       },
       (err: unknown) => {
@@ -512,14 +520,12 @@ interface Props extends Shared {
   /** Of a goal or one of its parts. */
   id: string;
   view: RequestsView | null;
-  worktrees?: OpsSnapshot["worktrees"];
   onBack: () => void;
 }
 
 /** Everything about one goal, or one request without a Lead, on a page with its own address. */
-export const GoalPage = memo(function GoalPage({ id, view, worktrees, onBack, ...shared }: Readonly<Props>) {
+export const GoalPage = memo(function GoalPage({ id, view, onBack, ...shared }: Readonly<Props>) {
   const { goal, gone, error, seen, read } = useGoal(id, view);
-  const pulls = usePulls(worktrees);
   const root = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const keptFocus = useKeptFocus();
@@ -554,7 +560,7 @@ export const GoalPage = memo(function GoalPage({ id, view, worktrees, onBack, ..
         </p>
       )}
       {!arrived && !error && <p className="text-xs text-slate-400">Loading…</p>}
-      {!gone && goal && board && <Sections goal={goal} board={board} seen={seen} pulls={pulls} onChanged={read} {...shared} />}
+      {!gone && goal && board && <Sections goal={goal} board={board} seen={seen} onChanged={read} {...shared} />}
     </div>
   );
 });
@@ -563,11 +569,10 @@ interface SectionsProps extends Shared {
   goal: Goal;
   board: BoardCard;
   seen: ReadonlySet<string>;
-  pulls: PullRequests;
   onChanged: () => Promise<void>;
 }
 
-function Sections({ goal, board, seen, pulls, onChanged, ...shared }: Readonly<SectionsProps>) {
+function Sections({ goal, board, seen, onChanged, ...shared }: Readonly<SectionsProps>) {
   const { card, parts } = board;
   const { record } = goal;
   const [deciding, setDeciding] = useState<{ card: RequestCard; choice: Choice } | null>(null);
@@ -580,7 +585,7 @@ function Sections({ goal, board, seen, pulls, onChanged, ...shared }: Readonly<S
   const gone = board.goal?.leadGone ?? false;
   // The Orchestrator can ask as well, and may still be there.
   const nobody = (d: GoalDecision): boolean => gone && (d.askedBy.workspaceId === card.lead?.workspaceId || !shared.agents.has(d.askedBy.workspaceId));
-  const decisions = (record?.decisions ?? []).filter((d) => (d.answer ? seen.has(d.id) || d.delivery === "waiting" || d.delivery === "sending" : isOpen(card)));
+  const decisions = (record?.decisions ?? []).filter((d) => seen.has(d.id) || (d.answer ? d.delivery === "waiting" || d.delivery === "sending" : isOpen(card)));
   const others = needs.filter((n) => n.decisionId === undefined);
   const jobs = new Map(goal.requests.flatMap((r) => r.jobs.map((j) => [j.id, j] as const)));
   const cardOf = (n: NeedsYouItem): RequestCard => parts.find((p) => p.id === n.requestId) ?? card;
@@ -631,7 +636,7 @@ function Sections({ goal, board, seen, pulls, onChanged, ...shared }: Readonly<S
             )}
           </ul>
         )}
-        {decisions.some((d) => !d.answer) && <p className="text-[11px] text-slate-400">An answer decides only its own question. Nothing is merged or closed.</p>}
+        {isOpen(card) && decisions.some((d) => !d.answer) && <p className="text-[11px] text-slate-400">An answer decides only its own question. Nothing is merged or closed.</p>}
         {asksForJob && <p className="text-[11px] text-slate-400">Approving a job accepts its result. Nothing is merged.</p>}
       </Section>
       {/* In the order of the issue, also for Tab: beside the first one stand the two that follow it. */}
@@ -645,12 +650,12 @@ function Sections({ goal, board, seen, pulls, onChanged, ...shared }: Readonly<S
         count={byParts ? rows.length : (board.goal?.jobsTotal ?? 0)}
         extra={spent > 0 && <span className="text-[11px] font-normal text-slate-400">{cost(spent)} in all</span>}
       >
-        <RequestLinks links={ownLinks(card, ownRow)} pulls={pulls} />
+        <RequestLinks links={ownLinks(card, ownRow)} />
         {byParts && !ownRow && !isOpen(card) && <RequestOutcome card={card} />}
         {byParts && rows.length > 0 && (
           <ul aria-label={`Parts of ${card.title}`} className="@container space-y-1">
             {rows.map(({ part, of }) => (
-              <Part key={part.requestId} part={part} card={of} isMain={of === card} needs={needsOfRow(needs, of, card)} pulls={pulls} decidedAbove={decidedAbove} onDecide={decide} {...shared} />
+              <Part key={part.requestId} part={part} card={of} isMain={of === card} needs={needsOfRow(needs, of, card)} decidedAbove={decidedAbove} onDecide={decide} {...shared} />
             ))}
           </ul>
         )}

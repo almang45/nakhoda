@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, CrewMember, GoalDecision, GoalPage as Goal, GoalRecordView, JobRound, NeedsYouItem, RequestCard, RequestGoal, RequestPart, RequestsView } from "@nakhoda/shared";
+import type { CrewJob, CrewMember, GoalDecision, GoalPage as Goal, GoalRecordView, JobRound, NeedsYouItem, RequestCard, RequestGoal, RequestPart, RequestsView, SettlePlan } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   api: { getGoal: vi.fn(), answerDecision: vi.fn(), getRequest: vi.fn(), requestOpened: vi.fn(), getSettlePlan: vi.fn(), settleRequest: vi.fn(), sendBackRequest: vi.fn(), reviewJob: vi.fn(), startJob: vi.fn(), archiveJob: vi.fn() },
@@ -336,6 +336,37 @@ describe("a decision on the page", () => {
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("No");
   });
 
+  it("says that the goal is being closed, and keeps the reason, also once it is closed", async () => {
+    const CLOSING = "Request g is being closed, so nothing was stored or sent. If it is still open afterwards, try again";
+    vi.mocked(api.answerDecision).mockRejectedValue(new Error(CLOSING));
+    const { update } = await show(open("d1", "d2"));
+    await click("Approve: Question d2?");
+    await click("Refuse: Question d1?");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Use B" } });
+    await click("Refuse it");
+    expect(screen.getAllByText(CLOSING).map((p) => p.closest("[role=status]") !== null)).toEqual([true, true]);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Use B");
+
+    await update({ ...open("d1", "d2"), needs: [], main: { status: "cancelled" } });
+    expect(region("Needs you").textContent).toMatch(/Question d1\?.*Closed without an answer\.This text was not sent.*Question d2\?.*Closed without an answer\.$/);
+    expect(unsent()?.value).toBe("Use B");
+    expect(screen.queryByText(CLOSING)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(Approve|Refuse): / })).toBeNull();
+  });
+
+  it("does not show a question of a goal that was closed before", async () => {
+    await show({ ...open("d1"), needs: [], main: { status: "done" } });
+    expect(region("Needs you").textContent).not.toContain("Question d1?");
+  });
+
+  it("says that an earlier answer may have arrived, and that the new one replaces it", async () => {
+    const { update } = await show({ needs: asks("d1", "d2"), record: { decisions: [question("d1", { earlierAnswer: true }), question("d2")] } });
+    const note = "An earlier answer was damaged on disk and may have reached Bima.";
+    expect(screen.getAllByText(new RegExp(note)).map((p) => p.textContent)).toEqual([`${note} Your new answer replaces it.`]);
+    await update(answered({ delivery: "sent", earlierAnswer: true }));
+    expect(screen.getByText(new RegExp(note)).textContent).toBe(`${note} This one replaces it.`);
+  });
+
   it.each([
     ["waiting", "Not sent yet: it waits until Bima can take it"],
     ["sending", "Being sent to Bima."],
@@ -361,6 +392,22 @@ describe("a decision on the page", () => {
 });
 
 describe("other things that wait", () => {
+  it("is closed with the plan that was shown, which names open questions and answers under way", async () => {
+    const plan: SettlePlan = {
+      decision: "cancel", approving: [], unfinished: [], waiting: [], running: [], closing: [], worktrees: [],
+      decisions: [{ id: "d1", title: "Question d1?", answered: false }, { id: "d2", title: "Question d2?", answered: true }],
+    };
+    vi.mocked(api.getSettlePlan).mockResolvedValue(plan);
+    vi.mocked(api.settleRequest).mockResolvedValue({ closed: 0, warnings: [] });
+    await show({ needs: [{ kind: "close", title: "Title g", requestId: "g" }] });
+    await click(/^Cancel/);
+    const text = screen.getByRole("alertdialog").textContent;
+    expect(text).toContain("Questions that stay without an answerQuestion d1?");
+    expect(text).toContain("Your answers that have not reached the Lead yetQuestion d2?");
+    await click("Cancel all of it");
+    expect(api.settleRequest).toHaveBeenCalledExactlyOnceWith("g", plan, false);
+  });
+
   it("approves a job, or sends it back, and merges nothing", async () => {
     vi.mocked(api.reviewJob).mockResolvedValue({} as never);
     await show({ needs: [{ kind: "review", title: "Job j2", jobId: "j2", requestId: "p2" }], jobs: [job("j2", { resultSummary: "**Ready**" })] });

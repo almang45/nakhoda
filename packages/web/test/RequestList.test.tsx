@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CrewJob, CrewMember, OpsSnapshot, RequestCard, RequestDetail, RequestsView, SettlePlan } from "@nakhoda/shared";
+import type { CrewJob, CrewMember, RequestCard, RequestDetail, RequestsView, SettlePlan } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
   api: {
@@ -48,8 +48,8 @@ const plan = (over: Partial<SettlePlan> = {}): SettlePlan => ({ decision: "appro
 
 const live = { id: "ws-live", name: "Live agent", activity: "Using Bash…", status: "working" as const, dot: "bg-amber-400" };
 const onOpen = vi.fn();
-const list = (cards: RequestCard[], over: Partial<RequestsView> = {}, worktrees?: OpsSnapshot["worktrees"]) => (
-  <RequestList view={{ cards, other: [], ...over }} crew={[rina]} agents={new Map([["ws-live", live]])} worktrees={worktrees} onOpenWorkspace={onOpen} />
+const list = (cards: RequestCard[], over: Partial<RequestsView> = {}) => (
+  <RequestList view={{ cards, other: [], ...over }} crew={[rina]} agents={new Map([["ws-live", live]])} onOpenWorkspace={onOpen} />
 );
 const lane = (name: string) => within(screen.getByRole("region", { name }));
 const titles = (name: string) => lane(name).queryAllByRole("heading", { level: 3 }).map((h) => h.textContent);
@@ -220,33 +220,18 @@ describe("lanes", () => {
 });
 
 describe("links", () => {
-  it("links http(s) only, and shows a PR state the Worktrees board has", async () => {
+  it("links http(s) only, and shows the stored state of a PR", async () => {
     const url = "https://example.com/acme/shop/pull/7";
     const links = [
-      { kind: "pr", ref: "acme/shop#7", url },
+      { kind: "pr", ref: "acme/shop#7", url, pull: { state: "open", ci: "fail", readAt: 1 } },
       { kind: "url", ref: "bad", url: "javascript:alert(1)" },
     ] as RequestCard["links"];
-    const worktrees = [{ worktrees: [{ pr: { url, state: "OPEN", isDraft: false, ci: "failing" } }] }] as unknown as OpsSnapshot["worktrees"];
-    render(list([card("a", { links, source: { kind: "url", ref: "file", url: "file:///etc/passwd" } as unknown as RequestCard["source"] })], {}, worktrees));
+    render(list([card("a", { links, source: { kind: "url", ref: "file", url: "file:///etc/passwd" } as unknown as RequestCard["source"] })]));
     await openCards("a");
     const anchors = within(screen.getByRole("list", { name: "Links" })).getAllByRole("link");
     expect(anchors.map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("rel")])).toEqual([["acme/shop#7", url, "noopener noreferrer"]]);
-    expect(screen.getByText("open, CI failing")).toBeTruthy();
+    expect(screen.getByText("open, CI fail")).toBeTruthy();
     expect(screen.getByText("bad")).toBeTruthy();
-  });
-
-  it.each([
-    ["merged on the board", { state: "open", ci: "pending" }, { state: "MERGED", isDraft: false, ci: null }, "merged"],
-    ["closed on the board, as a draft", { state: "open", ci: "pending" }, { state: "CLOSED", isDraft: true, ci: "fail" }, "closed, CI fail"],
-    ["merged in both", { state: "merged", ci: "pass" }, { state: "MERGED", isDraft: false, ci: null }, "merged, CI pass"],
-    ["stored without its checks", { state: "open" }, { state: "OPEN", isDraft: false, ci: "pass" }, "open, CI pass"],
-    ["still open on the board", { state: "merged", ci: "pass" }, { state: "OPEN", isDraft: true, ci: "pending" }, "merged, CI pass"],
-  ])("shows the newer state of a PR that is %s", async (_, pull, pr, text) => {
-    const url = "https://example.com/acme/shop/pull/7";
-    const links = [{ kind: "pr", ref: "acme/shop#7", url, pull: { ...pull, readAt: 1 } }] as RequestCard["links"];
-    render(list([card("a", { links })], {}, [{ worktrees: [{ pr: { url, ...pr } }] }] as unknown as OpsSnapshot["worktrees"]));
-    await openCards("a");
-    expect(screen.getByText(text)).toBeTruthy();
   });
 
   it("logs a link that failed to open without its full address", async () => {
@@ -361,8 +346,8 @@ describe("jobs of an open card", () => {
     expect(document.activeElement).toBe(button("Drop it and approve"));
     fireEvent.click(button("Drop it and approve"));
     await waitFor(() => expect(screen.queryByRole("group", { name: /^Drop/ })).toBeNull());
-    // Not a button: the next one there archives at once.
-    expect(document.activeElement).toBe(button("Approve Job b").closest("li"));
+    // Not a button: the next one there archives at once. The cleanup that moves the focus may run after the commit.
+    await waitFor(() => expect(document.activeElement).toBe(button("Approve Job b").closest("li")));
   });
 
   it("closes the question about a waiting round when another one waits, and does not open it again by itself", async () => {

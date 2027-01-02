@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type RefObject } from "react";
-import type { OpsSnapshot, RequestCard, RequestsView } from "@nakhoda/shared";
+import type { RequestCard, RequestsView } from "@nakhoda/shared";
 import { ChevronDown, Search } from "lucide-react";
 import { useKept } from "../kept";
 import { FOCUS_RING, boardCards, waitingCount, type BoardCard } from "../requestText";
 import { GoalCard, Needs, type JobTarget, type Shared } from "./GoalCard";
-import { readPulls, usePulls } from "./RequestLinks";
+import { readPulls } from "./RequestLinks";
 import { SettleDialog, type Choice } from "./SettleDialog";
 
 export type { JobTarget } from "./GoalCard";
@@ -56,11 +56,10 @@ interface Props extends Shared {
   target?: JobTarget | null;
   /** null when the daemon is older than this view. */
   view: RequestsView | null;
-  worktrees?: OpsSnapshot["worktrees"];
 }
 
 /** Every goal in three lanes. Memoized: the app renders again with every streamed message. */
-export const RequestList = memo(function RequestList({ view, worktrees, target, ...shared }: Readonly<Props>) {
+export const RequestList = memo(function RequestList({ view, target, ...shared }: Readonly<Props>) {
   // Kept for the way back from a detail page.
   const [search, setSearch] = useKept("requests:search", "");
   const [showDone, setShowDone] = useKept("requests:done", false);
@@ -102,7 +101,6 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   const [deciding, setDeciding] = useState<{ card: RequestCard; choice: Choice } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const keptFocus = useKeptFocus(root);
-  const pulls = usePulls(worktrees);
   if (!view) return <Empty text="This daemon does not send its requests; update it to see them here." />;
 
   const query = search.trim().toLowerCase();
@@ -123,7 +121,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
         <GoalCard
           key={c.card.id}
           board={c}
-          pulls={pulls}
+         
           shown={shown && holds(c, shown.requestId) ? { ...shown, ref: arrive } : undefined}
           onShow={setShown}
           onDecide={(card, choice) => setDeciding({ card, choice })}
