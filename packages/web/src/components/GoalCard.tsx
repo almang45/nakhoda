@@ -2,6 +2,7 @@ import { useState, type ReactNode, type RefCallback } from "react";
 import { workspaceLabel, type CrewMember, type NeedsYouItem, type NeedsYouKind, type PartState, type RequestCard, type RequestPart, type Workspace } from "@nakhoda/shared";
 import { ChevronDown } from "lucide-react";
 import { useKept } from "../kept";
+import { goalHref } from "../route";
 import { FOCUS_RING, LINK_BUTTON, NEED_LABELS, PART_STATES, cost, dateTime, words, type BoardCard } from "../requestText";
 import { ago } from "./BackgroundAgentsDialog";
 import { CrewAvatar } from "./CrewAvatar";
@@ -42,18 +43,20 @@ interface Props extends Shared {
   shown?: JobTarget & { ref: RefCallback<HTMLElement> };
 }
 
-/** Where a closed card leads for each thing that waits; an agent opens its workspace instead. */
+/** Where a closed card leads for each thing that waits: a decision to the page of the goal, an agent to its workspace, all else into the card. */
 const GO: Record<Exclude<NeedsYouKind, "workspace">, string> = { decision: "Decide", waiting: "Decide", failed: "Decide", close: "Decide", no_lead: "Decide", rounds: "Review", review: "Review" };
-const needColor = (kind: NeedsYouKind): string => (kind === "failed" ? "text-rose-300" : "text-orange-300");
+export const needColor = (kind: NeedsYouKind): string => (kind === "failed" ? "text-rose-300" : "text-orange-300");
 
 interface NeedProps extends Pick<Shared, "agents" | "onOpenWorkspace"> {
   item: NeedsYouItem;
   /** What it is about; absent when the label says it all. */
   title?: string;
   onShow?: () => void;
+  /** Instead of `onShow`. */
+  href?: string;
 }
 
-function Need({ item, title, agents, onOpenWorkspace, onShow }: Readonly<NeedProps>) {
+function Need({ item, title, agents, onOpenWorkspace, onShow, href }: Readonly<NeedProps>) {
   const { kind, text, until, workspaceId } = item;
   const name = title ?? item.title;
   const go = kind === "workspace" ? undefined : GO[kind];
@@ -63,6 +66,11 @@ function Need({ item, title, agents, onOpenWorkspace, onShow }: Readonly<NeedPro
       {title && <span className="min-w-0 break-words text-slate-200">{title}</span>}
       {text && <span className="line-clamp-2 min-w-0 break-words text-slate-400">{text}</span>}
       {until && <span className="text-slate-400">until {dateTime(until)}</span>}
+      {href && (
+        <a href={href} aria-label={`${go}: ${name}`} className={LINK_BUTTON}>
+          {go} →
+        </a>
+      )}
       {go && onShow && (
         <button onClick={onShow} aria-label={`${go}: ${name}`} className={LINK_BUTTON}>
           {go} →
@@ -77,7 +85,7 @@ function Need({ item, title, agents, onOpenWorkspace, onShow }: Readonly<NeedPro
   );
 }
 
-type NeedLine = Pick<NeedProps, "item" | "title" | "onShow">;
+type NeedLine = Pick<NeedProps, "item" | "title" | "onShow" | "href">;
 
 export function Needs({ lines, children, ...shared }: Readonly<{ lines: NeedLine[]; children?: ReactNode } & Pick<Shared, "agents" | "onOpenWorkspace">>) {
   const [all, setAll] = useState(false);
@@ -124,13 +132,13 @@ function Progress({ states, done, total, word }: Readonly<{ states: PartState[];
   );
 }
 
-function Facts({ board, byParts, crew }: Readonly<{ board: BoardCard; byParts: boolean; crew: CrewMember[] }>) {
+export function Facts({ board, byParts, crew }: Readonly<{ board: BoardCard; byParts: boolean; crew: CrewMember[] }>) {
   const { card, goal, lane } = board;
   if (!goal) return null;
   const working = goal.agentsWorking;
   const agents = working === 1 ? "agent" : "agents";
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] text-slate-400 @2xl:pl-5">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11px] text-slate-400">
       {card.lead && (
         <span className="flex min-w-0 items-center gap-1.5">
           <Face id={card.lead.crewId} name={card.lead.name} crew={crew} size={24} />
@@ -162,7 +170,7 @@ function Facts({ board, byParts, crew }: Readonly<{ board: BoardCard; byParts: b
   );
 }
 
-const HEADING = "text-[11px] font-semibold text-slate-300";
+export const HEADING = "text-[11px] font-semibold text-slate-300";
 
 interface PartProps extends Omit<Props, "board" | "onShow"> {
   part: RequestPart;
@@ -170,11 +178,13 @@ interface PartProps extends Omit<Props, "board" | "onShow"> {
   card: RequestCard;
   isMain: boolean;
   needs: NeedsYouItem[];
+  /** On the page of the goal: the jobs and requests that its "Needs you" decides on. */
+  decidedAbove?: ReadonlySet<string>;
 }
 
-function Part({ part, card, isMain, needs, pulls, shown, onDecide, ...shared }: Readonly<PartProps>) {
+export function Part({ part, card, isMain, needs, pulls, shown, decidedAbove, onDecide, ...shared }: Readonly<PartProps>) {
   const [open, setOpen] = useKept(`part:${card.id}`, false);
-  const { label, text } = PART_STATES[part.state];
+  const { label, text, bar, step } = PART_STATES[part.state];
   const member = shared.crew.find((c) => c.id === part.crewId);
   const code = card.links.filter((l) => l.kind === "pr" || l.kind === "branch");
   const kinds = [...new Set(needs.map((n) => n.kind))];
@@ -183,7 +193,16 @@ function Part({ part, card, isMain, needs, pulls, shown, onDecide, ...shared }: 
       data-scope={`part:${card.id}`}
       className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg border bg-[#131926] px-3 py-2 text-[11px] @2xl:grid-cols-[5.75rem_minmax(0,1fr)_6rem_minmax(0,13rem)_4rem] ${kinds.length > 0 ? "border-orange-500/55" : "border-slate-800"}`}
     >
-      <span className={`font-medium ${text}`}>{label}</span>
+      <span className={`font-medium ${text}`}>
+        {label}
+        {decidedAbove && (
+          <span aria-hidden="true" className="mt-1 flex gap-0.5">
+            {[1, 2, 3, 4].map((n) => (
+              <i key={n} className={`h-1 w-4 rounded-sm ${n <= step ? bar : "bg-slate-700"}`} />
+            ))}
+          </span>
+        )}
+      </span>
       <button onClick={() => setOpen(!open)} aria-expanded={open} className={`order-2 col-span-full flex min-h-6 items-start gap-1.5 py-1 text-left text-xs font-medium text-slate-100 hover:text-white @2xl:order-none @2xl:col-span-1 ${FOCUS_RING}`}>
         <ChevronDown className={`mt-0.5 h-3 w-3 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
         <span className="min-w-0 [overflow-wrap:anywhere]">{isMain ? "Work on the goal itself" : card.title}</span>
@@ -207,20 +226,21 @@ function Part({ part, card, isMain, needs, pulls, shown, onDecide, ...shared }: 
               {NEED_LABELS[kind]}
             </span>
           ))}
+          {decidedAbove && <span className="text-slate-400">Decide under Needs you.</span>}
         </p>
       )}
       {open && (
         <div className="order-6 col-span-full mt-1 min-w-0 space-y-3 border-t border-slate-800 pt-3 text-xs @2xl:order-none">
           <RequestLinks links={card.links.filter((l) => !code.includes(l))} pulls={pulls} />
-          <RequestJobs card={card} shownJob={shown?.jobId ? { id: shown.jobId, ref: shown.ref } : undefined} {...shared} />
-          {!isMain && <RequestActions card={card} due={needs.some((n) => n.kind === "close" || n.kind === "review")} shownRef={shown && !shown.jobId ? shown.ref : undefined} onDecide={onDecide} />}
+          <RequestJobs card={card} shownJob={shown?.jobId ? { id: shown.jobId, ref: shown.ref } : undefined} decidedAbove={decidedAbove} {...shared} />
+          {!isMain && !decidedAbove?.has(card.id) && <RequestActions card={card} due={needs.some((n) => n.kind === "close" || n.kind === "review")} shownRef={shown && !shown.jobId ? shown.ref : undefined} onDecide={onDecide} />}
         </div>
       )}
     </li>
   );
 }
 
-function OpenAgents({ ids, word, crew, agents, onOpenWorkspace }: Readonly<{ ids: string[]; word: string } & Shared>) {
+export function OpenAgents({ ids, word, crew, agents, onOpenWorkspace }: Readonly<{ ids: string[]; word: string } & Shared>) {
   const open = ids.flatMap((id) => agents.get(id) ?? []);
   return (
     <div>
@@ -247,23 +267,37 @@ function OpenAgents({ ids, word, crew, agents, onOpenWorkspace }: Readonly<{ ids
   );
 }
 
-function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Readonly<Omit<Props, "onShow"> & { byParts: boolean; needs: NeedsYouItem[] }>) {
-  const { card, goal, parts } = board;
-  const members = [card, ...parts];
-  const rows = ((byParts && goal?.parts) || []).flatMap((part) => {
-    const of = members.find((c) => c.id === part.requestId);
+/** The parts that have a card, each with it. */
+export function partRows({ card, goal, parts }: BoardCard): Array<{ part: RequestPart; of: RequestCard }> {
+  return (goal?.parts ?? []).flatMap((part) => {
+    const of = [card, ...parts].find((c) => c.id === part.requestId);
     return of ? [{ part, of }] : [];
   });
-  const spent = members.reduce((sum, c) => sum + c.usage.costUsd, 0);
+}
+
+export const totalCost = ({ card, parts }: BoardCard): number => [card, ...parts].reduce((sum, c) => sum + c.usage.costUsd, 0);
+
+/** With a part of its own, its PRs and branches stand in the row of that. */
+export const ownLinks = (card: RequestCard, ownRow: boolean): RequestCard["links"] => card.links.filter((l) => !ownRow || (l.kind !== "pr" && l.kind !== "branch"));
+
+export const needsOfRow = (needs: NeedsYouItem[], of: RequestCard, main: RequestCard): NeedsYouItem[] => needs.filter((n) => n.requestId === of.id && (of !== main || n.jobId !== undefined));
+
+export const hasParts = ({ card, goal, parts }: BoardCard): boolean => goal !== undefined && !card.synthetic && (card.lead !== undefined || parts.length > 0);
+
+function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Readonly<Omit<Props, "onShow"> & { byParts: boolean; needs: NeedsYouItem[] }>) {
+  const { card, goal, parts } = board;
+  const rows = byParts ? partRows(board) : [];
+  const spent = totalCost(board);
   const isShown = (id: string): boolean => shown?.requestId === id;
   const ownNeeds = needs.filter((n) => (n.requestId ?? card.id) === card.id);
   const due = ownNeeds.some((n) => n.kind === "close" || (!byParts && n.kind === "review"));
-  // Those of its own part stand in the row of that.
   const ownRow = rows.some((r) => r.of === card);
-  const links = card.links.filter((l) => !ownRow || (l.kind !== "pr" && l.kind !== "branch"));
   return (
     <div className="space-y-3 border-t border-slate-800 pt-3">
-      <RequestLinks links={links} pulls={pulls} />
+      <a href={goalHref(card.id)} aria-label={`Open details of ${card.title}`} className={`inline-block text-[11px] ${LINK_BUTTON}`}>
+        Open details →
+      </a>
+      <RequestLinks links={ownLinks(card, ownRow)} pulls={pulls} />
       {byParts && !ownRow && !isOpen(card) && <RequestOutcome card={card} />}
       <div className="space-y-1.5">
         <h4 className={HEADING}>
@@ -278,7 +312,7 @@ function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Re
                 part={part}
                 card={of}
                 isMain={of === card}
-                needs={needs.filter((n) => n.requestId === of.id && (of !== card || n.jobId !== undefined))}
+                needs={needsOfRow(needs, of, card)}
                 pulls={pulls}
                 shown={isShown(of.id) ? shown : undefined}
                 onDecide={onDecide}
@@ -301,7 +335,7 @@ export function GoalCard({ board, onShow, ...props }: Readonly<Props>) {
   const { card, goal, parts } = board;
   const [open, setOpen] = useKept(`open:${card.id}`, false);
   const { source, synthetic, status } = card;
-  const byParts = goal !== undefined && !synthetic && (card.lead !== undefined || parts.length > 0);
+  const byParts = hasParts(board);
   const needs = (goal ?? card).needs;
   const toggle = () => {
     if (!open) void readPulls(card.id);
@@ -317,7 +351,7 @@ export function GoalCard({ board, onShow, ...props }: Readonly<Props>) {
     if (jobId) return title;
     return kind === "close" && allDone ? "Every part is done" : undefined;
   };
-  const line = (item: NeedsYouItem): NeedLine => ({ item, title: titleOf(item), onShow: () => onShow({ requestId: item.requestId ?? card.id, jobId: item.jobId }) });
+  const line = (item: NeedsYouItem): NeedLine => ({ item, title: titleOf(item), ...(item.kind === "decision" ? { href: goalHref(card.id) } : { onShow: () => onShow({ requestId: item.requestId ?? card.id, jobId: item.jobId }) }) });
   return (
     <li data-card={card.id} className="space-y-2 rounded-xl border border-slate-800 bg-[#101521] p-3 text-xs">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
@@ -337,7 +371,9 @@ export function GoalCard({ board, onShow, ...props }: Readonly<Props>) {
           <span>{ago((goal ?? card).updatedAt)}</span>
         </span>
       </div>
-      <Facts board={board} byParts={byParts} crew={props.crew} />
+      <div className="@2xl:pl-5">
+        <Facts board={board} byParts={byParts} crew={props.crew} />
+      </div>
       {(needs.length > 0 || left) && (
         <div className="@2xl:pl-5">
           <Needs lines={needs.map(line)} agents={props.agents} onOpenWorkspace={props.onOpenWorkspace}>

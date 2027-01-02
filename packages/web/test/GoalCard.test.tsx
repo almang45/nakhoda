@@ -92,7 +92,7 @@ describe("a closed card", () => {
     expect(titles("Needs you")).toEqual(["Title other", "Title g"]);
   });
 
-  it("leads to the decision on the request when no job waits, and to the agent that asks", async () => {
+  it("leads to the page of the goal for a decision, to the decision on the request when no job waits, and to the agent that asks", async () => {
     const needs: NeedsYouItem[] = [
       { kind: "decision", title: "Title p3", requestId: "p3" },
       { kind: "workspace", title: "builder", workspaceId: "ws-rina", text: "Asks to run a command", requestId: "p2" },
@@ -102,8 +102,7 @@ describe("a closed card", () => {
     expect(screen.getByText("Needs a decision").parentElement?.textContent).toBe("Needs a decisionTitle p3Decide →");
     await click("Open builder");
     expect(onOpen).toHaveBeenCalledWith("ws-rina");
-    await click("Decide: Title p3");
-    expect(document.activeElement).toBe(screen.getByRole("group", { name: "Decide on Title p3" }));
+    expect(screen.getByRole("link", { name: "Decide: Title p3" }).getAttribute("href")).toBe("#/requests/g");
     await click("Decide: Title g");
     expect(document.activeElement).toBe(screen.getByRole("group", { name: "Decide on Title g" }));
   });
@@ -117,6 +116,12 @@ describe("a closed card", () => {
 });
 
 describe("an opened card", () => {
+  it("links to the page of the goal", async () => {
+    render(page(goalCards()));
+    await click("Title g");
+    expect(screen.getByRole("link", { name: "Open details of Title g" }).getAttribute("href")).toBe("#/requests/g");
+  });
+
   it("has the state of its PRs read when it is opened, and not again while it is open or when it closes", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.mocked(api.requestOpened).mockRejectedValue(new Error("Not found"));

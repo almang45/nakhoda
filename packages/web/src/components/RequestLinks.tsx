@@ -1,4 +1,5 @@
-import type { RequestLink, WorktreeItem } from "@nakhoda/shared";
+import { useMemo } from "react";
+import type { OpsSnapshot, RequestLink, WorktreeItem } from "@nakhoda/shared";
 import { GitBranch, GitPullRequest } from "lucide-react";
 import { api } from "../api";
 import { dateTime } from "../requestText";
@@ -7,6 +8,10 @@ import { SafeLink } from "./SafeLink";
 
 /** What the Worktrees board has read, by URL. */
 export type PullRequests = ReadonlyMap<string, NonNullable<WorktreeItem["pr"]>>;
+
+export function usePulls(worktrees: OpsSnapshot["worktrees"] | undefined): PullRequests {
+  return useMemo(() => new Map((worktrees ?? []).flatMap((repo) => repo.worktrees).flatMap(({ pr }) => (pr ? [[pr.url, pr] as const] : []))), [worktrees]);
+}
 
 const ICONS = { pr: GitPullRequest, branch: GitBranch, issue: null, url: null };
 

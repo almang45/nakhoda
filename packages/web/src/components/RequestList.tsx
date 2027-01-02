@@ -4,7 +4,7 @@ import { ChevronDown, Search } from "lucide-react";
 import { useKept } from "../kept";
 import { FOCUS_RING, boardCards, waitingCount, type BoardCard } from "../requestText";
 import { GoalCard, Needs, type JobTarget, type Shared } from "./GoalCard";
-import { readPulls, type PullRequests } from "./RequestLinks";
+import { readPulls, usePulls } from "./RequestLinks";
 import { SettleDialog, type Choice } from "./SettleDialog";
 
 export type { JobTarget } from "./GoalCard";
@@ -61,8 +61,9 @@ interface Props extends Shared {
 
 /** Every goal in three lanes. Memoized: the app renders again with every streamed message. */
 export const RequestList = memo(function RequestList({ view, worktrees, target, ...shared }: Readonly<Props>) {
-  const [search, setSearch] = useState("");
-  const [showDone, setShowDone] = useState(false);
+  // Kept for the way back from a detail page.
+  const [search, setSearch] = useKept("requests:search", "");
+  const [showDone, setShowDone] = useKept("requests:done", false);
   const asked = target ?? null;
   const [given, setGiven] = useState<JobTarget | null>(null);
   /** The last link that was followed, from outside or on a card. */
@@ -99,11 +100,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   const [deciding, setDeciding] = useState<{ card: RequestCard; choice: Choice } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const keptFocus = useKeptFocus(root);
-  // What the Worktrees board has read already.
-  const pulls: PullRequests = useMemo(
-    () => new Map((worktrees ?? []).flatMap((repo) => repo.worktrees).flatMap(({ pr }) => (pr ? [[pr.url, pr] as const] : []))),
-    [worktrees]
-  );
+  const pulls = usePulls(worktrees);
   if (!view) return <Empty text="This daemon does not send its requests; update it to see them here." />;
 
   const query = search.trim().toLowerCase();

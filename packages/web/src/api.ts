@@ -11,6 +11,8 @@ import type {
   CrewJob,
   CrewMember,
   DeliveryChannelsState,
+  GoalDecision,
+  GoalPage,
   HerdrTerminalList,
   KeymapFile,
   KeymapState,
@@ -109,7 +111,7 @@ async function send(url: string, init?: RequestInit): Promise<Response> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
     const { error, code } = body as { error?: string; code?: string };
-    throw Object.assign(new Error(error || res.statusText), { code });
+    throw Object.assign(new Error(error || res.statusText), { code, status: res.status });
   }
   return res;
 }
@@ -342,6 +344,11 @@ export const api = {
     }),
 
   getRequest: (id: string) => req<RequestDetail>(`/api/requests/${encodeURIComponent(id)}`),
+  /** All there is about the goal of a request. */
+  getGoal: (id: string) => req<GoalPage>(`/api/requests/${encodeURIComponent(id)}/goal`),
+  /** Rejects with code "already_answered" when it has an answer, from another tab for example. */
+  answerDecision: (requestId: string, decisionId: string, answer: NonNullable<GoalDecision["answer"]>, reason?: string) =>
+    req<GoalDecision>(`/api/requests/${encodeURIComponent(requestId)}/decisions/${encodeURIComponent(decisionId)}`, { method: "POST", body: JSON.stringify({ answer, reason }) }),
   /** `goal`: for the main request with all its parts. */
   getSettlePlan: (id: string, decision: SettleDecision, goal: boolean) =>
     req<SettlePlan>(`/api/requests/${encodeURIComponent(id)}/settle?decision=${decision}${goal ? "&goal=true" : ""}`),

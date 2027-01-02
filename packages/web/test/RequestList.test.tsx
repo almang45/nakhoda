@@ -220,7 +220,7 @@ describe("links", () => {
     const worktrees = [{ worktrees: [{ pr: { url, state: "OPEN", isDraft: false, ci: "failing" } }] }] as unknown as OpsSnapshot["worktrees"];
     render(list([card("a", { links, source: { kind: "url", ref: "file", url: "file:///etc/passwd" } as unknown as RequestCard["source"] })], {}, worktrees));
     await openCards("a");
-    const anchors = screen.getAllByRole("link");
+    const anchors = within(screen.getByRole("list", { name: "Links" })).getAllByRole("link");
     expect(anchors.map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("rel")])).toEqual([["acme/shop#7", url, "noopener noreferrer"]]);
     expect(screen.getByText("open, CI failing")).toBeTruthy();
     expect(screen.getByText("bad")).toBeTruthy();
@@ -248,7 +248,7 @@ describe("links", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     render(list([card("a", { links: [{ kind: "url", ref: "doc", url }] as RequestCard["links"] })]));
     await openCards("a");
-    fireEvent.click(screen.getByRole("link"));
+    fireEvent.click(screen.getByRole("link", { name: "doc" }));
     await waitFor(() => expect(warn).toHaveBeenCalledOnce());
     const logged = String(warn.mock.calls[0][0]);
     open.mockRestore();

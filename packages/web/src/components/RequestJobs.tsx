@@ -97,6 +97,8 @@ interface JobProps {
   resumable: boolean;
   onOpenWorkspace: (id: string) => void;
   onChanged: () => void;
+  /** What can be done with it stands elsewhere on the page. */
+  decidedAbove?: boolean;
 }
 
 type Act = (action: () => Promise<unknown>) => Promise<boolean>;
@@ -151,7 +153,24 @@ function DropRound({ title, text, decision, busy, onKeep, onDrop }: Readonly<Dro
   );
 }
 
-function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<JobProps, "onOpenWorkspace" | "onChanged"> & { busy: boolean; act: Act }>) {
+/** What the user can do with a job, with what went wrong. */
+export function JobActions({ job, owner, live, resumable, onChanged }: Readonly<Pick<JobProps, "job" | "owner" | "live" | "resumable" | "onChanged">>) {
+  const [error, setError] = useKept(`error:job:${job.id}`, "");
+  const [busy, setBusy] = useState(false);
+  const act: Act = async (action) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      onChanged();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
   const [asking, setAsking] = useKept(`asking:job:${job.id}`, false);
   const roundWaits = job.pendingRound !== undefined && job.status !== "in_progress";
   const run = (action: () => Promise<unknown>) => () => void act(action);
@@ -247,28 +266,17 @@ function JobActions({ job, owner, live, resumable, busy, act }: Readonly<Omit<Jo
           }}
         />
       )}
+      {error && (
+        <p role="alert" className="break-words text-rose-300">
+          {error}
+        </p>
+      )}
     </>
   );
 }
 
-function Job({ onOpenWorkspace, onChanged, shownRef, ...props }: Readonly<JobProps>) {
+function Job({ onOpenWorkspace, shownRef, decidedAbove, ...props }: Readonly<JobProps>) {
   const { job, owner, live } = props;
-  const [error, setError] = useKept(`error:job:${job.id}`, "");
-  const [busy, setBusy] = useState(false);
-  const act: Act = async (action) => {
-    setBusy(true);
-    setError("");
-    try {
-      await action();
-      onChanged();
-      return true;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
   const { workspaceId, pendingRound, rounds = [] } = job;
   return (
     <li ref={shownRef} data-scope={`job:${job.id}`} tabIndex={-1} className={`space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500${shownRef ? " focus:border-indigo-500" : ""}`}>
@@ -314,12 +322,7 @@ function Job({ onOpenWorkspace, onChanged, shownRef, ...props }: Readonly<JobPro
       ) : (
         <p className="line-clamp-6 whitespace-pre-wrap break-words text-slate-400">{job.resultSummary || job.instructions}</p>
       )}
-      <JobActions {...props} busy={busy} act={act} />
-      {error && (
-        <p role="alert" className="break-words text-rose-300">
-          {error}
-        </p>
-      )}
+      {!decidedAbove && <JobActions {...props} />}
     </li>
   );
 }
@@ -358,6 +361,8 @@ interface Props {
   crew: CrewMember[];
   agents: ReadonlyMap<string, unknown>;
   onOpenWorkspace: (id: string) => void;
+  /** Jobs that are decided on elsewhere on the page. */
+  decidedAbove?: ReadonlySet<string>;
 }
 
 /** A request with its jobs, read again when its card or `changes` does. */
@@ -425,7 +430,7 @@ export function RequestOutcome({ card }: Readonly<{ card: RequestCard }>) {
 }
 
 /** The jobs of an open card with every round. Their texts are large, so they are only read here. */
-export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: Readonly<Props>) {
+export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace, decidedAbove }: Readonly<Props>) {
   const [showArchived, setShowArchived] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [changes, setChanges] = useState(0);
@@ -461,6 +466,7 @@ export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: R
             owner={crew.find((c) => c.id === job.crewId)}
             live={agents.has(job.workspaceId ?? "")}
             resumable={!card.synthetic}
+            decidedAbove={decidedAbove?.has(job.id)}
             onOpenWorkspace={onOpenWorkspace}
             onChanged={() => setChanges((n) => n + 1)}
           />
