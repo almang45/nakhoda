@@ -415,6 +415,8 @@ export class WatchService {
     if (this.stale(id, entry)) return "gone";
     info.consecutiveErrors = 0;
     info.checks++;
+    // Cut JSON cannot be parsed, so a watched pull request would keep its old state without a word.
+    if (Buffer.byteLength(out) >= WATCH_MAX_OUTPUT_BYTES) logEvent("warn", "watch", "watch_output_cut", { watchId: id, limitBytes: WATCH_MAX_OUTPUT_BYTES });
     this.deps.checked?.(info, out);
     const digest = hash(out);
     const matched = info.until !== undefined && out.includes(info.until);

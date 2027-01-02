@@ -158,6 +158,22 @@ describe("WatchService", () => {
     expect(checked.mock.calls.map(([, output]) => output)).toEqual(["a", "a"]);
   });
 
+  it("logs output that was cut at the size limit, and only that", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      const run = vi.fn().mockResolvedValueOnce("x".repeat(WATCH_MAX_OUTPUT_BYTES - 1)).mockResolvedValue("x".repeat(WATCH_MAX_OUTPUT_BYTES));
+      const { svc } = service({ run });
+      const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr checks 7" }));
+      const cut = () => stderr.mock.calls.filter(([line]) => String(line).includes("watch_output_cut")).length;
+      await svc.check(w.id);
+      expect(cut()).toBe(0);
+      await svc.check(w.id);
+      expect(cut()).toBe(1);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("ends the watch when the output matches --until", async () => {
     const { svc, deps } = service({ run: async () => "state: MERGED" });
     const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status", until: "MERGED" }));
