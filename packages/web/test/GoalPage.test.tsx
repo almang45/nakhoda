@@ -263,7 +263,55 @@ describe("a decision on the page", () => {
     });
     await show(open("d1"));
     await click("Approve: Question d1?");
-    expect(region("Needs you").textContent).toContain("This was answered already, in another tab for example. Your answer was not taken.Refused · Too riskySent to Bima.");
+    expect(region("Needs you").textContent).toContain("This question already has an answer.Refused · Too riskySent to Bima.");
+  });
+
+  const LATE = "Another answer came first. Your text was not sent";
+  const unsent = () => screen.queryByRole<HTMLTextAreaElement>("textbox", { name: "Your text, not sent" });
+  it("keeps the text that was not sent in sight when another tab was first", async () => {
+    vi.mocked(api.answerDecision).mockImplementation(async () => {
+      vi.mocked(api.getGoal).mockResolvedValue(goalPage(answered({ delivery: "sent" })));
+      throw Object.assign(new Error("has an answer"), { code: "already_answered", status: 409 });
+    });
+    await show(open("d1"));
+    await click("Refuse: Question d1?");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Use B" } });
+    await click("Refuse it");
+    expect(region("Needs you").textContent).toContain(LATE);
+    expect([unsent()?.value, unsent()?.readOnly]).toEqual(["Use B", true]);
+  });
+
+  it("does so too when the other answer arrives while the reason is typed", async () => {
+    const { update } = await show(open("d1"));
+    await click("Refuse: Question d1?");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Half a rea" } });
+    await update(answered({ delivery: "sent" }));
+    expect(region("Needs you").textContent).toContain(LATE);
+    expect(unsent()?.value).toBe("Half a rea");
+  });
+
+  it("does not call the user's own answer another one, also when its response got lost", async () => {
+    vi.mocked(api.answerDecision).mockRejectedValueOnce(new Error("Failed to fetch"));
+    const { update } = await show(open("d1"));
+    await click("Refuse: Question d1?");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Use B" } });
+    await click("Refuse it");
+    await update(answered({ answer: "refuse", answerReason: "Use B", delivery: "sent" }));
+    expect(region("Needs you").textContent).not.toContain(LATE);
+    expect(unsent()).toBeNull();
+  });
+
+  it("does not show a typed reason as unsent once the user approved instead", async () => {
+    vi.mocked(api.answerDecision).mockImplementation(async () => {
+      vi.mocked(api.getGoal).mockResolvedValue(goalPage(answered({ delivery: "sent" })));
+      return question("d1");
+    });
+    await show(open("d1"));
+    await click("Refuse: Question d1?");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Hm" } });
+    await click("Approve: Question d1?");
+    expect(region("Needs you").textContent).toContain("ApprovedSent to Bima.");
+    expect(unsent()).toBeNull();
   });
 
   it("stays open with the reason when the answer could not be stored", async () => {

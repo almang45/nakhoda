@@ -97,18 +97,23 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
   const [asking, setAsking] = useKept(`asking:${key}`, false);
   const [busy, setBusy] = useKept(`sending:${key}:answer`, false);
   const [error, setError] = useKept(`error:${key}`, "");
+  /** What is typed in the form. */
+  const [typed, setTyped] = useKept(`text:${key}`, "");
+  // The same text: it was taken, only the response got lost.
+  const unsent = answer && !busy && typed.trim() !== (answerReason ?? "") ? typed.trim() : "";
   const send = async (given: NonNullable<GoalDecision["answer"]>, why?: string): Promise<boolean> => {
     if (busy) return false;
     setBusy(true);
     setError("");
     try {
       await api.answerDecision(card.id, id, given, why);
+      setTyped("");
     } catch (err) {
-      if ((err as { code?: string }).code !== "already_answered") {
-        setError(messageOf(err));
-        return false;
-      }
-      setError("This was answered already, in another tab for example. Your answer was not taken.");
+      const isLate = (err as { code?: string }).code === "already_answered";
+      // Whose answer it is, is not certain: the response to an earlier try may have got lost.
+      setError(isLate ? "This question already has an answer." : messageOf(err));
+      if (isLate) void onAnswered();
+      return false;
     } finally {
       setBusy(false);
     }
@@ -166,7 +171,9 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
             </p>
           </>
         )}
+        {unsent && <p className="text-amber-300">Another answer came first. Your text was not sent; copy it if you still need it.</p>}
       </div>
+      {unsent && <textarea readOnly value={unsent} aria-label="Your text, not sent" rows={3} className="w-full rounded border border-slate-700 bg-black/50 p-2 text-xs text-slate-300" />}
     </li>
   );
 }
