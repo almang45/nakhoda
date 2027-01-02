@@ -56,6 +56,8 @@ nakhoda/
 │   │       ├── transcripts.ts   # Transcript snapshots (ANSI strip, caps) and ranked search
 │   │       ├── knowledgeRoutes.ts # REST + socket handlers for templates, memory, search
 │   │       ├── requests.ts      # Requests (RequestService), source/link validation, job rounds (capped texts, tokens per round), migrateRequests and linkGoals (every start, idempotent; `parentRequestId: null` means "decided: no part", absent "made by an older daemon", so always store one of the two); who leads a goal is `goalLeads` (live Lead workspaces, role by `leadsRequests`), never the record `WorkRequest.lead`, which only keeps the name; who may change the parts of a goal is `assertMayChangeGoal`
+│   │       ├── goalRecord.ts    # Pure rules for `WorkRequest.record` (goal, missing, decisions, reports): open decisions are the truth, `needs_decision` only follows them (`syncDecisionStatus`); `withoutRecord` keeps the texts out of lists and events
+│   │       ├── goals.ts         # GoalService: who writes the record, `ask`/`answer` (answer over HTTP only), one read for the page (`page`). An answer is a note of `AgentHierarchy` with a `decisionId`; `delivery` is on disk as "sending" before anything is typed, and "unknown" is never typed again
 │   │       ├── requestLanes.ts  # needsYou(): the one rule for what waits for the user (/status, request lanes); a goal (main request and its parts, `groupGoals` in requests.ts) is counted once, and what it asks for as a whole is the table on `goalNeeds` (keep the one in goals.test.ts equal); the state of a part is `partState` in shared, nowhere else; requestsView() for the web
 │   │       ├── requestSettle.ts # Approve, cancel or send back a whole request, or a goal with all its parts (`Scope`: parts first, Lead last, repeatable after an error); a confirmation with a new entry in any list of the plan is refused (`NEW_IN`: add a later list there), and until it is over its agents start nothing (`assertMayStart`, `beingClosed`: ask it on every new way to start work); never merges, keeps worktrees with unsaved or unpushed work
 │   │       ├── orchestratorCommands.ts # Zero-token answers (/status, /reviews, …) in the pinned Orchestrator's chat; agent text only through `literal()`
@@ -123,6 +125,9 @@ nakhoda job approve job-1a2b3c4d --discard-round   # drops a follow-up that wait
 nakhoda job rm job-1a2b3c4d                # archives done/failed jobs (`CrewJob.archivedAt`); never deletes them, usage labels need the title
 nakhoda job prune --older-than 30d --dry-run   # `nakhoda crew --all` lists archived jobs; retry or send-back un-archives
 nakhoda request new "jobs-PROJ-123" --source jira:PROJ-123   # jobs and children started here join it (or --request <id>); made by a Lead it is a part of the Lead's request, --parent <id> (an agent: only a goal it leads) | --no-parent override
+nakhoda request set <id> --goal "…" --accept "…" [--accept "…"] [--requested-by NAME]   # only who leads the goal, or the user
+nakhoda request ask <id> "<yes or no question>" --reason "<why>"   # only an agent asks, only the user answers (web UI); a guard against mistakes, no security boundary
+nakhoda report "…" --missing "high: …" --missing "test: …"   # a Lead: what the goal lacks; --missing none, or --missing - (one per line on stdin)
 nakhoda request ls | show <id> [--json] | link <id> pr:acme/app#7 | done|cancel <id> [summary]
 nakhoda new --template lead --name "Lead: <title>" --cwd <repo> --request <id> --outlive-parent "<brief>"   # leads one request; on tmux by default
 nakhoda new --crew <id> --request <id> "<brief>"   # that crew member without a job: its name, role, personality, memory and engines; not with --template
