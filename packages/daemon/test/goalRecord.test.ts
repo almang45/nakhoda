@@ -517,6 +517,44 @@ describe("what became of an answer", () => {
   });
 });
 
+describe("a goal with a record", () => {
+  /** As 0.3.14 left it: made by the Lead of `goal`, without saying whether it is a part. */
+  const madeByLead = async () => {
+    const lead = await openLead();
+    const made = h().requests.create({ title: "B", fromWorkspace: lead.id });
+    delete made.parentRequestId;
+    return { lead, made };
+  };
+  const now = (id: string) => state().requests.find((r) => r.id === id)!;
+
+  it("never becomes a part at a start, so its question can be answered", async () => {
+    const { lead, made } = await madeByLead();
+    const d = ask(lead, "Shall we?", made.id);
+    await restart();
+    expect(now(made.id).parentRequestId).toBeNull();
+    await expect(answer(d, undefined, made.id)).resolves.toMatchObject({ answer: "approve" });
+    expect(decisionNeeds()).toEqual([]);
+  });
+
+  it("is linked as before without one", async () => {
+    const { made } = await madeByLead();
+    await restart();
+    expect(now(made.id).parentRequestId).toBe(goal.id);
+  });
+
+  it("stays a goal when others are made under or beside it, and when it gets a new Lead", async () => {
+    const lead = await openLead();
+    h().goals.set(goal.id, { goal: "x" }, lead.id);
+    const outer = h().requests.create({ title: "outer" });
+    const boss = await openLead(outer.id);
+    h().requests.create({ title: "part", fromWorkspace: boss.id, parentRequestId: outer.id });
+    h().requests.create({ title: "part", fromWorkspace: lead.id, parentRequestId: goal.id });
+    await openLead(goal.id, { parent: boss.id });
+    await restart();
+    expect([now(goal.id).parentRequestId, now(goal.id).record?.goal]).toEqual([null, "x"]);
+  });
+});
+
 describe("a restart", () => {
   const decision = () => state().requests.find((r) => r.id === goal.id)!.record!.decisions![0];
   const leadNow = (id: string) => state().workspaces.find((w) => w.id === id)!;

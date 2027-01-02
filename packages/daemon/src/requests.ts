@@ -469,7 +469,8 @@ export function linkGoals(state: Omit<GoalState, "jobs">): boolean {
     const main = (opened && mainOf(opened)) ?? opened;
     if (!lead || main === r) continue;
     // As `create` does: a closed goal takes no more work. One that has parts already stays a main request: parts are one level deep.
-    if (!main || main.synthetic || !isOpenRequest(main) || requests.some((p) => p.parentRequestId === r.id)) {
+    // So does one with a record: only that of a main request is read, and an open decision on a part could not be answered.
+    if (!main || main.synthetic || !isOpenRequest(main) || r.record || requests.some((p) => p.parentRequestId === r.id)) {
       r.parentRequestId = null;
       r.lead ??= leadOf(lead, crew);
       named++;
