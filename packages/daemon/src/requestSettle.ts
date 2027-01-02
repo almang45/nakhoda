@@ -396,7 +396,7 @@ export class RequestSettler {
   private endingDecisions({ ids }: Scope): NonNullable<SettlePlan["decisions"]> {
     return [...ids].flatMap((id) => {
       const request = this.requests.require(id);
-      const ends = (request.record?.decisions ?? []).filter((d) => d.delivery === "waiting" || (isOpenDecision(d) && isOpenRequest(request)));
+      const ends = (request.record?.decisions ?? []).filter((d) => d.delivery === "waiting" || d.delivery === "sending" || (isOpenDecision(d) && isOpenRequest(request)));
       return ends.map((d) => ({ id: d.id, title: d.question, answered: !isOpenDecision(d) }));
     });
   }

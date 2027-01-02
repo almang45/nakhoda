@@ -120,6 +120,22 @@ describe("TmuxBackend.sendText guards", () => {
     vi.useRealTimers();
   });
 
+  it("asks right before the paste and again before the Enter whether it may still type", async () => {
+    vi.useFakeTimers();
+    const refused = new Error("dialog");
+    execFile.mockClear();
+    await expect(backend().sendText("s1", "one line", true, () => { throw refused; })).rejects.toBe(refused);
+    expect(execFile).not.toHaveBeenCalled();
+
+    const may = vi.fn().mockImplementationOnce(() => undefined).mockImplementation(() => { throw refused; });
+    const done = expect(backend().sendText("s1", "one line", true, may)).rejects.toBeInstanceOf(TmuxDeliveryUnknownError);
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+    // Neither an Enter nor backspaces: both would go to the dialog.
+    expect(execFile.mock.calls).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
   it("clears the text when a C-c reaches tmux before the paste it raced", async () => {
     vi.useFakeTimers();
     execFile.mockClear();

@@ -2596,6 +2596,8 @@ export class NakhodaHarness {
   private async deliverMessage(idOrName: string, text: string, opts: Parameters<NakhodaHarness["sendMessage"]>[2]): Promise<{ workspace: Workspace; reply?: string }> {
     const ws = this.findWorkspace(idOrName);
     if (!ws) throw new Error(`Workspace not found: ${idOrName}`);
+    // Before any await: only a dialog that was open by now can be meant. Notes never get here with one open (`deliver`).
+    const meantForDialog = ws.status === "blocked";
     // Notes name their child in fromWorkspace; the text a user types in a plain shell is the user's own, that of a Claude started there is not.
     const sender = opts?.notes ? undefined : this.callingAgent(opts?.fromWorkspace);
     this.assertRoute(sender?.id, this.messageTarget(ws));
@@ -2642,10 +2644,19 @@ export class NakhodaHarness {
     if (!frozen && systemChat && contextSnapshotEnabled()) {
       this.chatContexts.set(ws.id, read.degraded ? { prompt: context, latest: "" } : { prompt: context, latest: context, brief: read.noFullBuild ? undefined : brief });
     }
+    const withAnswer = opts?.notes?.some((n) => n.decisionId) === true;
+    // For a terminal again right before the text: no await separates this one only from the turn of a chat.
+    const assertMayType = (answersDialog: boolean): void => {
+      if (withAnswer && this.settler.ends(ws.id)) throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} is being closed and the message was not sent`);
+      if (ws.backend === "tmux" && ws.status === "blocked" && !answersDialog) {
+        throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} has opened a dialog and the message was not sent; answer the dialog first, then send it again`);
+      }
+    };
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && adapterFor(ws.engine).agent && this.paneMarkers.read(ws.id)) {
       throw new AgentExitedError(workspaceLabel(ws));
     }
+    assertMayType(meantForDialog);
 
     const formatted = opts?.fromWorkspace
       ? `[from ${opts.fromWorkspace}] ${text}`
@@ -2661,7 +2672,6 @@ export class NakhodaHarness {
       timestamp: Date.now(),
     };
     this.appendMessage(ws, userMsg);
-    const withAnswer = opts?.notes?.some((n) => n.decisionId) === true;
     const notSent = (err: AnswerNotSentError): AnswerNotSentError => {
       // It is sent again: each try would leave a copy. Other notes in it are not, so they stay to be read here.
       if (opts?.notes?.every((n) => n.decisionId)) ws.messages = ws.messages.filter((m) => m !== userMsg);
@@ -2682,7 +2692,8 @@ export class NakhodaHarness {
       // Marked working before the paste + settle await, so a second note in that window sees a busy parent.
       const before = { status: ws.status, activity: ws.activity, statusSource: ws.statusSource, needsAttention: ws.needsAttention, updatedAt: ws.updatedAt };
       // Not by needsAttention: a message that the parent missed sets that as well.
-      const answersDialog = before.status === "blocked";
+      const answersDialog = meantForDialog && before.status === "blocked";
+      this.hierarchy.noteTry(ws.id, opts?.notes !== undefined);
       this.agentStatus.runtimeTransition(ws, { status: "working", activity: "Sent to tmux" }, "prompt sent to tmux");
       const mine = ws.statusSource;
       // Before the paste: the turn may end while it is awaited.
@@ -2698,10 +2709,10 @@ export class NakhodaHarness {
       };
       let sent: SendOutcome;
       try {
-        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog);
+        sent = await this.sendToSession(ws.id, ws.externalRef, opts?.preamble ? `${opts.preamble} ${formatted}` : formatted, answersDialog, () => assertMayType(answersDialog));
       } catch (err) {
         // Not typed, and the queue may try again: each try would leave a copy.
-        if (opts?.notes && !(err instanceof TmuxDeliveryUnknownError)) ws.messages = ws.messages.filter((m) => m !== userMsg);
+        if ((opts?.notes || err instanceof ChatBusyError) && !(err instanceof TmuxDeliveryUnknownError)) ws.messages = ws.messages.filter((m) => m !== userMsg);
         restore();
         throw await this.paneRefusal(ws, ws.externalRef, err);
       }
@@ -2742,6 +2753,7 @@ export class NakhodaHarness {
       this.emit({ type: "workspace_updated", workspace: ws });
       this.store.scheduleSave();
     };
+    this.hierarchy.noteTry(ws.id, opts?.notes !== undefined);
     let started = false;
     let onStarted = (): void => undefined;
     const start = new Promise<void>((resolve) => {
@@ -4481,9 +4493,9 @@ export class NakhodaHarness {
    * the session knows, and by a note when it got a parent since it started. One at a time, so messages keep their order and only one carries the pointer.
    * shortcut: a prompt typed into the terminal carries none; answer the UserPromptSubmit hook with it if those need it.
    */
-  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean): Promise<SendOutcome> {
+  private async sendToSession(id: string, sessionName: string, text: string, answersDialog: boolean, assertMayType: () => void): Promise<SendOutcome> {
     const target = this.findWorkspace(id);
-    if (!this.sessionBriefs.has(id) && !target?.parentUntold && !target?.messages.some((m) => m.quiet === "untold")) return this.tmux.sendText(sessionName, text, true);
+    if (!this.sessionBriefs.has(id) && !target?.parentUntold && !target?.messages.some((m) => m.quiet === "untold")) return this.tmux.sendText(sessionName, text, true, assertMayType);
     return serialized(`send:${id}`, async () => {
       const known = this.sessionBriefs.get(id);
       // The pointer waits for the next plain message: Claude Code runs /, ! and # only at the start of a line, and in
@@ -4498,7 +4510,7 @@ export class NakhodaHarness {
       const untold = plain && !blocked && ws?.parentUntold === true && Boolean(ws.parentId);
       const lead = `${changed ? `${contextChangedPointer(changed.file)} ` : ""}${untold ? `${parentPointer(ws, this.childRole(ws))} ` : ""}`;
       const notes = plain && !blocked && ws ? untoldNotes(ws, lead + text) : [];
-      const sent = await this.tmux.sendText(sessionName, withNotes(notes, lead + text), true);
+      const sent = await this.tmux.sendText(sessionName, withNotes(notes, lead + text), true, assertMayType);
       if (sent !== false && notes.length > 0) {
         for (const n of notes) n.quiet = "told";
         this.store.scheduleSave();

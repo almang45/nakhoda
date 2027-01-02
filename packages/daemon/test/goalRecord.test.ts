@@ -41,6 +41,17 @@ const answer = (d: GoalDecision, args: object = { answer: "approve" }, id = goal
 /** The messages to `ws` that carry an answer. */
 const told = (ws: Workspace) => rt.turnsOf(ws).filter((t) => t.prompt.includes("Decision on ")).map((t) => t.prompt);
 const decisionNeeds = () => needsYou(state()).filter((n) => n.kind === "decision");
+/** Runs `during` once, while `d` is saved as being sent. */
+const duringSave = (d: GoalDecision, during: () => Promise<unknown>): void => {
+  const flush = h().store.flush.bind(h().store);
+  let ran = false;
+  vi.spyOn(h().store, "flush").mockImplementation(async () => {
+    await flush();
+    if (ran || d.delivery !== "sending") return;
+    ran = true;
+    await during();
+  });
+};
 const saved = async () => JSON.parse(await fs.readFile(path.join(rt.dir, "state.json"), "utf8")) as { requests: WorkRequest[] };
 
 beforeEach(async () => {
@@ -133,17 +144,6 @@ describe("what is missing", () => {
     expect(goal.record).toBeUndefined();
   });
 
-  it("is kept with a closed goal as well, named or not, and says so when neither a goal nor a parent takes it", async () => {
-    const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
-    const lead = await openLead(goal.id, { parent: boss.id });
-    const piece = h().requests.create({ title: "part", fromWorkspace: lead.id });
-    h().requests.close(goal.id, "done");
-    for (const opts of [{ request: goal.id }, { request: piece.id }, { request: goal.id, missing: [] }, {}]) {
-      await expect(h().report(lead.id, "after", opts)).resolves.toMatchObject({ parentId: boss.id, requestId: goal.id });
-    }
-    expect(goal.record).toMatchObject({ missing: { items: [] }, reports: [{}, {}, {}, {}] });
-    const alone = await openLead(h().requests.create({ title: "other" }).id);
-    await expect(h().report(alone.id, "x", { request: goal.id })).rejects.toThrow(/not stored \(Only the Lead of[\s\S]*not sent: .*no parent/);
   it("goes up cut, and says so, when a list that is not kept makes the report too long", async () => {
     const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
     const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: boss.id });
@@ -156,6 +156,17 @@ describe("what is missing", () => {
     expect(goal.record).toMatchObject({ reports: [{ text: "x".repeat(16_380) }], missing: { items: [{ severity: "high", text: "a bug" }] } });
   });
 
+  it("is kept with a closed goal as well, named or not, and says so when neither a goal nor a parent takes it", async () => {
+    const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
+    const lead = await openLead(goal.id, { parent: boss.id });
+    const piece = h().requests.create({ title: "part", fromWorkspace: lead.id });
+    h().requests.close(goal.id, "done");
+    for (const opts of [{ request: goal.id }, { request: piece.id }, { request: goal.id, missing: [] }, {}]) {
+      await expect(h().report(lead.id, "after", opts)).resolves.toMatchObject({ parentId: boss.id, requestId: goal.id });
+    }
+    expect(goal.record).toMatchObject({ missing: { items: [] }, reports: [{}, {}, {}, {}] });
+    const alone = await openLead(h().requests.create({ title: "other" }).id);
+    await expect(h().report(alone.id, "x", { request: goal.id })).rejects.toThrow(/not stored \(Only the Lead of[\s\S]*not sent: .*no parent/);
   });
 
   it("is old once parts changed after it, counted by part", async () => {
@@ -636,6 +647,95 @@ describe("what became of an answer", () => {
   });
 });
 
+describe("a dialog of the receiver", () => {
+  const typed: string[] = [];
+  /** A Lead in a terminal whose dialog opens once, before the next text or between it and its Enter. */
+  const withDialog = async (at?: "text" | "Enter") => {
+    typed.length = 0;
+    const lead = await openLead();
+    Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    let opens = at;
+    vi.mocked(h().tmux.sendText).mockImplementation(async (_session, text, _enter, assertMayType) => {
+      if (opens === "text") lead.status = "blocked";
+      const late = opens === "Enter";
+      opens = undefined;
+      assertMayType?.();
+      typed.push(text);
+      if (late) throw new TmuxDeliveryUnknownError("typed but not submitted");
+      return true;
+    });
+    const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: lead.id });
+    return { lead, child };
+  };
+  const turnEnds = (lead: Workspace): void => {
+    lead.status = "done";
+    h().hierarchy.flushQueued();
+  };
+
+  it.each(["answer", "report"])("gets no %s typed into it, and the same text once after it", async (kind) => {
+    const { lead, child } = await withDialog("text");
+    const d = ask(lead);
+    if (kind === "answer") await answer(d);
+    else await h().report(child.id, "CHILDTEXT");
+    await vi.waitFor(() => expect(lead.status).toBe("blocked"));
+    h().hierarchy.flushQueued();
+    await new Promise((r) => setTimeout(r, 30));
+    expect([typed, lead.status]).toEqual([[], "blocked"]);
+    turnEnds(lead);
+    await vi.waitFor(() => expect(typed).toEqual([expect.stringContaining(kind === "answer" ? "Decision on " : "CHILDTEXT")]));
+    expect(d.delivery).toBe(kind === "answer" ? "sent" : undefined);
+  });
+
+  it("gets no answer typed into it that opened while the answer was saved", async () => {
+    const { lead } = await withDialog();
+    const d = ask(lead);
+    duringSave(d, async () => void (lead.status = "blocked"));
+    await answer(d);
+    expect([d.delivery, typed, lead.status]).toEqual(["waiting", [], "blocked"]);
+    turnEnds(lead);
+    await vi.waitFor(() => expect([d.delivery, typed.length]).toEqual(["sent", 1]));
+  });
+
+  it("gets no answer typed again that lacked only its Enter", async () => {
+    const { lead } = await withDialog("Enter");
+    const d = ask(lead);
+    await answer(d);
+    turnEnds(lead);
+    await new Promise((r) => setTimeout(r, 30));
+    expect([d.delivery, typed.length]).toEqual(["unknown", 1]);
+  });
+
+  it("refuses a message of the user or an agent that was not meant for it, and leaves no copy", async () => {
+    for (const from of [undefined, "boss"]) {
+      const { lead } = await withDialog("text");
+      await expect(h().sendMessage(lead.id, "go on", from ? { fromWorkspace: from } : {})).rejects.toThrow(/has opened a dialog and the message was not sent; answer the dialog first/);
+      expect([typed, lead.status, lead.messages.some((m) => m.content.includes("go on"))]).toEqual([[], "blocked", false]);
+    }
+  });
+
+  it("gets the answer that is meant for it", async () => {
+    const { lead } = await withDialog();
+    lead.status = "blocked";
+    await h().sendMessage(lead.id, "2");
+    expect(typed).toEqual(["2"]);
+  });
+});
+
+describe("a hold after Stop that the user lifts while an answer is on its way", () => {
+  it("does not come back when that answer fails", async () => {
+    const lead = await openLead();
+    await h().sendMessage(lead.id, "work");
+    await h().interruptWorkspace(lead.id);
+    rt.turnsOf(lead).at(-1)?.cb.onInterrupted("");
+    const d = ask(lead);
+    duringSave(d, () => h().sendMessage(lead.id, "go on"));
+    await answer(d);
+    expect([d.delivery, told(lead)]).toEqual(["waiting", []]);
+    await rt.finish(lead, "ok");
+    await vi.waitFor(() => expect([d.delivery, told(lead).length]).toEqual(["sent", 1]));
+  });
+});
+
 describe("a goal with a record", () => {
   /** As 0.3.14 left it: made by the Lead of `goal`, without saying whether it is a part. */
   const madeByLead = async () => {
@@ -733,6 +833,42 @@ describe("while the user's decision to close is carried out", () => {
     await vi.waitFor(() => expect([d.delivery, told(lead).length]).toEqual(["sent", 1]));
   });
 
+  it.each(["chat", "tmux, during the save", "tmux, right before the paste"])("starts no Lead (%s) for an answer that was being sent when the user confirmed, and had shown it", async (when) => {
+    const lead = await openLead();
+    if (when !== "chat") Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    const d = ask(lead);
+    const hold: { closing?: Promise<unknown>; go?: () => void } = {};
+    const confirm = async (): Promise<void> => {
+      const shown = await h().settler.plan(goal.id, "cancel", true);
+      expect([d.delivery, shown.decisions]).toEqual(["sending", [{ id: d.id, title: d.question, answered: true }]]);
+      const close = h().removeWorkspace.bind(h());
+      const held = new Promise<void>((resolve) => (hold.go = resolve));
+      await new Promise<void>((atClose) => {
+        vi.spyOn(h(), "removeWorkspace").mockImplementationOnce(async (id, how) => {
+          atClose();
+          await held;
+          return close(id, how);
+        });
+        hold.closing = h().settler.settle(goal.id, "cancel", { shown });
+      });
+    };
+    const typed: string[] = [];
+    vi.mocked(h().tmux.sendText).mockImplementation(async (_session, text, _enter, assertMayType) => {
+      if (when.endsWith("paste")) await confirm();
+      assertMayType?.();
+      typed.push(text);
+      return true;
+    });
+    if (!when.endsWith("paste")) {
+      duringSave(d, confirm);
+    }
+    await answer(d);
+    expect([d.delivery, typed, told(lead)]).toEqual(["waiting", [], []]);
+    hold.go?.();
+    await hold.closing;
+    expect([d.delivery, goal.status, typed, told(lead)]).toEqual(["nobody", "cancelled", [], []]);
+  });
+
   it("is confirmed with the questions and answers that end with it", async () => {
     const lead = await openLead();
     await h().sendMessage(lead.id, "work");
@@ -798,6 +934,91 @@ describe("a restart", () => {
     expect([decision().delivery, state().requests[0].status]).toEqual(["unknown", "active"]);
     await new Promise((r) => setTimeout(r, 50));
     expect(told(leadNow(lead.id))).toHaveLength(0);
+  });
+});
+
+describe("a damaged state file", () => {
+  const by = { workspaceId: "w", name: "L" };
+  const open = { id: "d1", question: "Q1?", reason: "r", askedBy: by, askedAt: 1 };
+  const done = { ...open, id: "d2", answer: "approve", answerReason: "ok", answeredAt: 2, delivery: "sent" };
+  const report = { at: 1, by, text: "t" };
+  const good = { goal: "g", acceptance: ["a"], missing: { items: [{ kind: "test", text: "x" }], updatedAt: 2, by }, decisions: [open, done], reports: [report] };
+  const source = { kind: "jira", ref: "PROJ-1", url: "https://example.com/PROJ-1", title: "T", requestedBy: "Ana" };
+  const nobody = { workspaceId: "", name: "unknown" };
+  const SECRET = "SECRETTEXT";
+  const without = (key: string) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
+
+  /** What is on disk, what is left of it after the start, and the names in the log. */
+  const cases: Array<[string, { record?: unknown; source?: unknown }, { record?: unknown; source?: unknown }, string[]]> = [
+    ["a record that is a text", { record: SECRET }, {}, ["request.record"]],
+    ["a record that is a list", { record: [SECRET] }, {}, ["request.record"]],
+    ["a goal that is no text", { record: { ...good, goal: { a: SECRET } } }, { record: without("goal") }, ["record.goal"]],
+    ...["acceptance", "decisions", "reports"].flatMap((key) =>
+      [{}, [null], SECRET, null].map((bad): (typeof cases)[number] => [`${key} ${JSON.stringify(bad)}`, { record: { ...good, [key]: bad } }, { record: without(key) }, [Array.isArray(bad) ? `${key}[]` : key]])
+    ),
+    ...[SECRET, [], { updatedAt: 1, by }, { items: [null], updatedAt: 1, by }, { items: {}, updatedAt: 1, by }].map((bad): (typeof cases)[number] => [
+      `missing ${JSON.stringify(bad)}`,
+      { record: { ...good, missing: bad } },
+      { record: without("missing") },
+      [expect.stringMatching(/missing/) as unknown as string],
+    ]),
+    ["one bad entry in each list", {
+      record: { ...good, acceptance: ["a", 1], decisions: [open, { id: SECRET }, done], reports: [{ at: 1 }, report], missing: { ...good.missing, items: [{ kind: "test", text: "x" }, 7] } },
+    }, { record: good }, ["acceptance[]", "reports[]", "decisions[]", "missing.items[]"]],
+    ["fields within entries", {
+      record: {
+        ...good,
+        decisions: [{ ...open, askedBy: null }, { ...done, delivery: SECRET }],
+        reports: [{ ...report, by: 1 }],
+        missing: { items: [{ kind: SECRET, severity: SECRET, text: "x" }], updatedAt: "x", by },
+      },
+    }, {
+      record: {
+        ...good,
+        decisions: [{ ...open, askedBy: nobody }, { ...done, delivery: "unknown" }],
+        reports: [{ ...report, by: nobody }],
+        missing: { items: [{ kind: "other", text: "x" }], updatedAt: 0, by },
+      },
+    }, [
+      "reports[].by.workspaceId", "reports[].by.name", "decisions[].askedBy.workspaceId", "decisions[].askedBy.name", "decisions[].delivery",
+      "missing.items[].kind", "missing.items[].severity", "missing.updatedAt",
+    ]],
+    ["an answer that is none: open again, and not sent", { record: { ...good, decisions: [{ ...done, answer: SECRET, delivery: "waiting" }] } }, { record: { ...good, decisions: [{ ...open, id: "d2" }] } }, [
+      "decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", "decisions[].delivery",
+    ]],
+    ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
+    ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],
+  ];
+
+  it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {
+    h().stop();
+    await h().store.flush();
+    const file = path.join(rt.dir, "state.json");
+    const onDisk = await saved();
+    const { record: _r, source: _s, ...rest } = onDisk.requests[0];
+    onDisk.requests[0] = { ...rest, record: good, source, ...bad } as WorkRequest;
+    await fs.writeFile(file, JSON.stringify(onDisk));
+    const log = vi.mocked(process.stderr.write);
+    log.mockClear();
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+
+    const loaded = state().requests.find((r) => r.id === goal.id)!;
+    const expected = { record: good, source, ...Object.fromEntries(Object.keys(bad).map((k) => [k, undefined])), ...left };
+    expect({ record: loaded.record, source: loaded.source }).toEqual(expected);
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("damaged_fields_dropped"));
+    expect(lines).toHaveLength(1);
+    expect((JSON.parse(lines[0]) as { fields: string[] }).fields.sort()).toEqual([...fields].sort());
+    expect(log.mock.calls.map(([line]) => String(line)).join("")).not.toContain(SECRET);
+
+    // What reads them later.
+    expect(h().goals.page(goal.id).requests).toHaveLength(1);
+    expect(h().requests.detail(goal.id).id).toBe(goal.id);
+    expect(JSON.stringify(requestsView(state()))).toContain(goal.id);
+    await expect(h().settler.plan(goal.id, "cancel", true)).resolves.toBeDefined();
+    await h().store.flush();
+    expect((await saved()).requests[0].record).toEqual(expected.record);
   });
 });
 
@@ -901,88 +1122,3 @@ describe("state files", () => {
     }
   });
 });
-describe("a damaged state file", () => {
-  const by = { workspaceId: "w", name: "L" };
-  const open = { id: "d1", question: "Q1?", reason: "r", askedBy: by, askedAt: 1 };
-  const done = { ...open, id: "d2", answer: "approve", answerReason: "ok", answeredAt: 2, delivery: "sent" };
-  const report = { at: 1, by, text: "t" };
-  const good = { goal: "g", acceptance: ["a"], missing: { items: [{ kind: "test", text: "x" }], updatedAt: 2, by }, decisions: [open, done], reports: [report] };
-  const source = { kind: "jira", ref: "PROJ-1", url: "https://example.com/PROJ-1", title: "T", requestedBy: "Ana" };
-  const nobody = { workspaceId: "", name: "unknown" };
-  const SECRET = "SECRETTEXT";
-  const without = (key: string) => Object.fromEntries(Object.entries(good).filter(([k]) => k !== key));
-
-  /** What is on disk, what is left of it after the start, and the names in the log. */
-  const cases: Array<[string, { record?: unknown; source?: unknown }, { record?: unknown; source?: unknown }, string[]]> = [
-    ["a record that is a text", { record: SECRET }, {}, ["request.record"]],
-    ["a record that is a list", { record: [SECRET] }, {}, ["request.record"]],
-    ["a goal that is no text", { record: { ...good, goal: { a: SECRET } } }, { record: without("goal") }, ["record.goal"]],
-    ...["acceptance", "decisions", "reports"].flatMap((key) =>
-      [{}, [null], SECRET, null].map((bad): (typeof cases)[number] => [`${key} ${JSON.stringify(bad)}`, { record: { ...good, [key]: bad } }, { record: without(key) }, [Array.isArray(bad) ? `${key}[]` : key]])
-    ),
-    ...[SECRET, [], { updatedAt: 1, by }, { items: [null], updatedAt: 1, by }, { items: {}, updatedAt: 1, by }].map((bad): (typeof cases)[number] => [
-      `missing ${JSON.stringify(bad)}`,
-      { record: { ...good, missing: bad } },
-      { record: without("missing") },
-      [expect.stringMatching(/missing/) as unknown as string],
-    ]),
-    ["one bad entry in each list", {
-      record: { ...good, acceptance: ["a", 1], decisions: [open, { id: SECRET }, done], reports: [{ at: 1 }, report], missing: { ...good.missing, items: [{ kind: "test", text: "x" }, 7] } },
-    }, { record: good }, ["acceptance[]", "reports[]", "decisions[]", "missing.items[]"]],
-    ["fields within entries", {
-      record: {
-        ...good,
-        decisions: [{ ...open, askedBy: null }, { ...done, delivery: SECRET }],
-        reports: [{ ...report, by: 1 }],
-        missing: { items: [{ kind: SECRET, severity: SECRET, text: "x" }], updatedAt: "x", by },
-      },
-    }, {
-      record: {
-        ...good,
-        decisions: [{ ...open, askedBy: nobody }, { ...done, delivery: "unknown" }],
-        reports: [{ ...report, by: nobody }],
-        missing: { items: [{ kind: "other", text: "x" }], updatedAt: 0, by },
-      },
-    }, [
-      "reports[].by.workspaceId", "reports[].by.name", "decisions[].askedBy.workspaceId", "decisions[].askedBy.name", "decisions[].delivery",
-      "missing.items[].kind", "missing.items[].severity", "missing.updatedAt",
-    ]],
-    ["an answer that is none: open again, and not sent", { record: { ...good, decisions: [{ ...done, answer: SECRET, delivery: "waiting" }] } }, { record: { ...good, decisions: [{ ...open, id: "d2" }] } }, [
-      "decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", "decisions[].delivery",
-    ]],
-    ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
-    ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],
-  ];
-
-  it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {
-    h().stop();
-    await h().store.flush();
-    const file = path.join(rt.dir, "state.json");
-    const onDisk = await saved();
-    const { record: _r, source: _s, ...rest } = onDisk.requests[0];
-    onDisk.requests[0] = { ...rest, record: good, source, ...bad } as WorkRequest;
-    await fs.writeFile(file, JSON.stringify(onDisk));
-    const log = vi.mocked(process.stderr.write);
-    log.mockClear();
-    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
-    await next.init();
-    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
-
-    const loaded = state().requests.find((r) => r.id === goal.id)!;
-    const expected = { record: good, source, ...Object.fromEntries(Object.keys(bad).map((k) => [k, undefined])), ...left };
-    expect({ record: loaded.record, source: loaded.source }).toEqual(expected);
-    const lines = log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("damaged_fields_dropped"));
-    expect(lines).toHaveLength(1);
-    expect((JSON.parse(lines[0]) as { fields: string[] }).fields.sort()).toEqual([...fields].sort());
-    expect(log.mock.calls.map(([line]) => String(line)).join("")).not.toContain(SECRET);
-
-    // What reads them later.
-    expect(h().goals.page(goal.id).requests).toHaveLength(1);
-    expect(h().requests.detail(goal.id).id).toBe(goal.id);
-    expect(JSON.stringify(requestsView(state()))).toContain(goal.id);
-    await expect(h().settler.plan(goal.id, "cancel", true)).resolves.toBeDefined();
-    await h().store.flush();
-    expect((await saved()).requests[0].record).toEqual(expected.record);
-  });
-});
-

@@ -2387,7 +2387,7 @@ describe("NakhodaHarness", () => {
       const ws = await harness.createWorkspace({ engine: "shell", name: "target" });
       const sched = harness.addSchedule({ ...base, cron: "*/5 * * * *", targetWorkspaceId: ws.id });
       await harness.triggerSchedule(sched.id);
-      expect(harness.tmux.sendText).toHaveBeenCalledWith(ws.externalRef, "[scheduled: nightly] summarize", true);
+      expect(harness.tmux.sendText).toHaveBeenCalledWith(ws.externalRef, "[scheduled: nightly] summarize", true, expect.any(Function));
       expect(sched.lastStatus).toBe("running");
       expect(sched.runWorkspaceId).toBeUndefined();
       expect(sched.lastRunAt).toBeGreaterThan(0);

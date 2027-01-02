@@ -174,7 +174,7 @@ describe("children on tmux, and jobs still open there", () => {
       if (how === "may have got it") tmux().sendText.mockRejectedValue(new TmuxDeliveryUnknownError("tmux Enter timed out"));
       else harness.hierarchy.observeTmuxLiveness(new Set());
       chat().turns.findLast((t) => t.workspace.id === worker.id)!.cb.onComplete("All built");
-      await vi.waitFor(() => expect(tmux().sendText).toHaveBeenCalledWith(ws.externalRef, expect.stringContaining("All built"), true));
+      await vi.waitFor(() => expect(tmux().sendText).toHaveBeenCalledWith(ws.externalRef, expect.stringContaining("All built"), true, expect.any(Function)));
       await quiet();
       expect(received(root).filter((text) => text.includes("All built"))).toEqual([]);
     });
@@ -254,7 +254,7 @@ describe("children on tmux, and jobs still open there", () => {
       live(ws);
       await internals().syncExternalTerminals();
       harness.hierarchy.flushQueued();
-      await vi.waitFor(() => expect(tmux().sendText).toHaveBeenCalledWith(ws.externalRef, expect.stringContaining("All built"), true));
+      await vi.waitFor(() => expect(tmux().sendText).toHaveBeenCalledWith(ws.externalRef, expect.stringContaining("All built"), true, expect.any(Function)));
     });
 
     it("is told which request it leads", async () => {

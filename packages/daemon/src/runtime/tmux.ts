@@ -341,9 +341,12 @@ export class TmuxBackend {
     return paneTarget(sessionName, (await this.agentPane(sessionName)).id);
   }
 
-  /** False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text. */
-  async sendText(sessionName: string, text: string, pressEnter = true): Promise<SendOutcome> {
-    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter));
+  /**
+   * False when the pane's agent has exited: tmux checks and types in one step, so a shell can never get the text.
+   * `assertMayType` is asked right before the text and again before its Enter, as either may have waited.
+   */
+  async sendText(sessionName: string, text: string, pressEnter = true, assertMayType?: () => void): Promise<SendOutcome> {
+    return this.chained(sessionName, () => this.sendTextNow(sessionName, text, pressEnter, assertMayType));
   }
 
   /** The paste and its delayed Enter are two commands: serialize per session so another send cannot land between them. */
@@ -410,10 +413,11 @@ export class TmuxBackend {
     return !out.includes(SEND_REFUSED);
   }
 
-  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean): Promise<SendOutcome> {
+  private async sendTextNow(sessionName: string, text: string, pressEnter: boolean, assertMayType?: () => void): Promise<SendOutcome> {
     const interruptsBefore = this.interrupts.get(sessionName);
     // Looked up once: the Enter must reach the pane that got the text, or none.
     const target = await this.agentTarget(sessionName);
+    assertMayType?.();
     try {
       if (!(await this.guardedSend(sessionName, target, `send-keys -t ${tmuxQuote(target)} -l -- ${tmuxQuote(text)}`))) return false;
     } catch (err) {
@@ -427,6 +431,16 @@ export class TmuxBackend {
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
     const interrupted = () => this.interrupts.get(sessionName) !== interruptsBefore;
     if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
+    const assertMaySubmit = (): void => {
+      try {
+        assertMayType?.();
+      } catch (err) {
+        logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason: "refused" });
+        // Not cleared: backspaces would go to the dialog.
+        throw new TmuxDeliveryUnknownError(`The text was typed but not submitted, and may still be in the input: ${errorMessage(err)}`, { cause: err });
+      }
+    };
+    assertMaySubmit();
     // The agent may have exited during the settle; Enter must not reach the shell either.
     const enter = `send-keys -t ${tmuxQuote(target)} Enter`;
     try {
@@ -437,6 +451,7 @@ export class TmuxBackend {
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
     if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
+    assertMaySubmit();
     try {
       return await this.guardedSend(sessionName, target, enter);
     } catch (err) {

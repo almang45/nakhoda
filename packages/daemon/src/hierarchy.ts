@@ -420,6 +420,8 @@ export class AgentHierarchy {
   private readonly dying = new Set<string>();
   /** Parents the user interrupted: their notes are held so a note cannot restart what the user just stopped. */
   private readonly heldAfterInterrupt = new Set<string>();
+  /** Parents whose hold is lifted by nothing but the mark of a delivery that is under way. */
+  private readonly liftedByTry = new Set<string>();
   private readonly waiters = new Set<Waiter>();
 
   constructor(
@@ -779,8 +781,8 @@ export class AgentHierarchy {
     } catch (err) {
       const refused = err instanceof ChatBusyError || err instanceof EngineSpaceError;
       const doubtful = err instanceof TmuxDeliveryUnknownError;
-      // The try marked it working for a moment, which lifts the hold, but nothing started it.
-      if (held && !doubtful) this.heldAfterInterrupt.add(parentId);
+      // The try marked it working for a moment, but nothing started it. Not when a prompt typed in the terminal did meanwhile.
+      if (!doubtful && this.liftedByTry.has(parentId) && this.byId(parentId)?.status !== "working") this.heldAfterInterrupt.add(parentId);
       if (err instanceof AgentNotStartedError) this.notStarted.add(parentId);
       const lost = doubtful || err instanceof AgentExitedError || isJobResult(note) || (note.fromUser && !isAnswer(note)) || !this.byId(parentId);
       // While it still counts as being sent to: telling the user announces a change, which would send the queue.
@@ -814,6 +816,7 @@ export class AgentHierarchy {
     const receiver = this.receiverOf(id);
     this.takenOver.delete(id);
     this.flushing.delete(id);
+    this.liftedByTry.delete(id);
     return receiver;
   }
 
@@ -931,6 +934,12 @@ export class AgentHierarchy {
     this.heldAfterInterrupt.add(parentId);
     logEvent("debug", "hierarchy", "parent_notes_held", { parentId, reason: "interrupted" });
     return true;
+  }
+
+  /** Called right before a message marks its receiver as working. `own`: notes, which may fail; any other message lifts the hold for good. */
+  noteTry(id: string, own: boolean): void {
+    if (!own) this.liftedByTry.delete(id);
+    else if (this.heldAfterInterrupt.has(id)) this.liftedByTry.add(id);
   }
 
   /** The interrupt that `holdNotesAfterInterrupt` was called for failed: the turn goes on. */
@@ -1203,6 +1212,7 @@ export class AgentHierarchy {
     this.liveness.delete(id);
     this.stuck.delete(id);
     this.heldAfterInterrupt.delete(id);
+    this.liftedByTry.delete(id);
     this.notStarted.delete(id);
     // Not one in flight: that delivery still has to find out who took over.
     if (!this.flushing.has(id)) this.takenOver.delete(id);
