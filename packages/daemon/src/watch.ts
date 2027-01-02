@@ -205,6 +205,8 @@ export interface WatchDeps {
   /** Sends text to the chat; a ChatBusyError leaves the news (or a stop notice) for the next attempt. */
   wake: (workspaceId: string, text: string) => Promise<void>;
   avoided: (watch: WatchInfo) => void;
+  /** Output of every check that ran. */
+  checked?: (watch: WatchInfo, output: string) => void;
   /** cwd, env and backend of the workspace the watch belongs to; null once it is gone. */
   context: (workspaceId: string) => { cwd: string; env: Record<string, string>; backend: string } | null;
   /** The persisted list, mutated in place; save() schedules a state write. */
@@ -413,6 +415,7 @@ export class WatchService {
     if (this.stale(id, entry)) return "gone";
     info.consecutiveErrors = 0;
     info.checks++;
+    this.deps.checked?.(info, out);
     const digest = hash(out);
     const matched = info.until !== undefined && out.includes(info.until);
     // A change that reverts before a busy chat is free compares equal to the baseline and is not reported.

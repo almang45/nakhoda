@@ -304,10 +304,19 @@ export const REQUEST_STATUSES = ["active", "needs_decision", "done", "failed", "
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 export const REQUEST_LINK_KINDS = ["pr", "branch", "issue", "url"] as const;
+/** A pull request as it was last read; it is not followed on GitHub. */
+export interface PullReading {
+  state: "open" | "closed" | "merged";
+  /** null when it has no checks; absent when that read did not ask for them. */
+  ci?: "pass" | "fail" | "pending" | null;
+  readAt: number;
+}
 export interface RequestLink {
   kind: (typeof REQUEST_LINK_KINDS)[number];
   ref: string;
   url?: string;
+  /** Only on a "pr" link that was read since it was added. */
+  pull?: PullReading;
 }
 
 /** One piece of work handed to an orchestrator; its crew jobs and workspaces carry its id. */

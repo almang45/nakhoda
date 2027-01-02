@@ -149,6 +149,15 @@ describe("WatchService", () => {
     expect(await svc.check(w.id)).toBe("avoided");
   });
 
+  it("hands on the output of every check that ran, changed or not", async () => {
+    const checked = vi.fn();
+    const run = vi.fn().mockResolvedValueOnce("a").mockRejectedValueOnce(new Error("offline")).mockResolvedValue("a");
+    const { svc } = service({ run, checked });
+    const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr checks 7" }));
+    for (let i = 0; i < 3; i++) await svc.check(w.id);
+    expect(checked.mock.calls.map(([, output]) => output)).toEqual(["a", "a"]);
+  });
+
   it("ends the watch when the output matches --until", async () => {
     const { svc, deps } = service({ run: async () => "state: MERGED" });
     const w = svc.add("ws-1", parseWatchRequest({ cmd: "gh pr status", until: "MERGED" }));

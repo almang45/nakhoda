@@ -121,6 +121,7 @@ import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspace
 import { TemplateStore } from "./templates.js";
 import { answerCommand } from "./orchestratorCommands.js";
 import { INTERRUPTED, START_FAILED, requestsView } from "./requestLanes.js";
+import { pullOfWatch } from "./github/pullRequest.js";
 import { RequestSettler, worktreeInUse, type SettledClose } from "./requestSettle.js";
 import { MemoryStore } from "./memory.js";
 import {
@@ -560,6 +561,10 @@ export class NakhodaHarness {
     this.watches = new WatchService({
       wake: async (id, text) => {
         await this.sendMessage(id, text);
+      },
+      checked: (watch, output) => {
+        const read = pullOfWatch(watch.command, output);
+        if (read) this.requests.recordPull(read.ref, read.pull);
       },
       avoided: (watch) => this.trackUsage(this.recordAvoided(watch)),
       context: (id) => {

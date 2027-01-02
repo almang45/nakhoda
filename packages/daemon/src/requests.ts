@@ -8,6 +8,8 @@ import {
   type CrewMember,
   type JobRound,
   type JobRoundKind,
+  type PullReading,
+  type PullRequestRef,
   type RequestDetail,
   type RequestLink,
   type RequestStatus,
@@ -409,6 +411,14 @@ export class RequestService {
     const group = groupJobs(this.host.state()).get(id);
     if (!group) throw new NotFoundError(`Request not found: ${id}`);
     return { ...group.request, jobs: group.jobs.toReversed() };
+  }
+
+  /** Keeps what was read of a pull request on every link to it: nobody asks GitHub again once its worktree is gone. */
+  recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt">): void {
+    const ref = `${owner}/${repo}#${number}`.toLowerCase();
+    const links = this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref));
+    for (const link of links) link.pull = { ...pull, readAt: Date.now() };
+    if (links.length > 0) this.host.save();
   }
 
   create(opts: { title: unknown; source?: WorkSource; fromWorkspace?: string }): WorkRequest {

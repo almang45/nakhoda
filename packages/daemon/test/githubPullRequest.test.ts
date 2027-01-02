@@ -7,7 +7,7 @@ const whichBin = vi.fn(async (_name: string): Promise<string | null> => "/usr/bi
 vi.mock("node:child_process", () => ({ execFile }));
 vi.mock("../src/runtime/engines.js", () => ({ whichBin }));
 
-const { fetchPullRequest, GitHubError } = await import("../src/github/pullRequest.js");
+const { fetchPullRequest, pullOfWatch, GitHubError } = await import("../src/github/pullRequest.js");
 
 const meta = {
   html_url: "https://github.com/acme/repo/pull/5",
@@ -35,6 +35,27 @@ function ghAnswers(metaJson: string, diff: string | Error): void {
 
 afterEach(() => {
   vi.clearAllMocks();
+});
+
+describe("pullOfWatch", () => {
+  const command = ["gh", "pr", "view", "https://github.com/acme/app/pull/7", "--json", "state,statusCheckRollup"];
+  const run = (status: string, conclusion: string) => ({ status, conclusion });
+  const read = (statusCheckRollup?: unknown[], state = "OPEN") => pullOfWatch(command, JSON.stringify({ state, statusCheckRollup }))?.pull;
+
+  it("reads the state, and CI from check runs and commit statuses", () => {
+    expect(pullOfWatch(command, '{"state":"MERGED"}')).toEqual({ ref: { owner: "acme", repo: "app", number: 7 }, pull: { state: "merged" } });
+    expect(read([])).toEqual({ state: "open", ci: null });
+    expect(read([run("COMPLETED", "SUCCESS"), run("COMPLETED", "SKIPPED"), { state: "SUCCESS" }])?.ci).toBe("pass");
+    expect(read([run("COMPLETED", "SUCCESS"), run("IN_PROGRESS", "")])?.ci).toBe("pending");
+    expect(read([{ state: "PENDING" }])?.ci).toBe("pending");
+    expect(read([run("IN_PROGRESS", ""), run("COMPLETED", "FAILURE")])?.ci).toBe("fail");
+    expect(read([{ state: "ERROR" }], "CLOSED")).toEqual({ state: "closed", ci: "fail" });
+  });
+
+  it("says nothing of other commands and unreadable output", () => {
+    for (const other of [["gh", "pr", "view", "7"], ["gh", "pr", "checks", command[3]], ["gh", "pr"]]) expect(pullOfWatch(other, '{"state":"OPEN"}')).toBeUndefined();
+    for (const output of ["", '{"state":"OP', "null", "OPEN", '{"state":7}']) expect(pullOfWatch(command, output), output).toBeUndefined();
+  });
 });
 
 describe("fetchPullRequest", () => {
