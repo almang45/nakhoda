@@ -30,7 +30,7 @@ const MAX_OPEN_DECISIONS = 20;
 const MAX_ANSWER_REASON_CHARS = 2000;
 // Control characters but for a line break and a tab, and bidi overrides.
 const UNSAFE_TEXT = /[^\P{Cc}\n\t]|\p{Bidi_Control}/u;
-const MISSING_LINE = /^([a-z]+)\s*:\s*(.*)$/i;
+const MISSING_LINE = /^([a-z]+)\s*:(.*)$/i;
 
 /** Maps to 409: answered in another tab, say. */
 export class AlreadyAnsweredError extends ValidationError {}
@@ -52,7 +52,8 @@ function parseLines(value: unknown, field: string, max: number): string[] {
 /** Items as an agent writes them, "high: …", "finding: …", "test: …" or "other: …". An empty list: nothing is missing. */
 export function parseMissing(value: unknown): MissingItem[] {
   return parseLines(value, "missing", MAX_MISSING).map((line) => {
-    const [, prefix = "", text = ""] = MISSING_LINE.exec(line) ?? [];
+    const [, prefix = "", rest = ""] = MISSING_LINE.exec(line) ?? [];
+    const text = rest.trim();
     const word = prefix.toLowerCase();
     const severity = SEVERITIES.find((s) => s === word);
     const kind = severity ? "finding" : MISSING_KINDS.find((k) => k === word);
