@@ -188,6 +188,7 @@ function requestGoal(goal: Goal, crew: LaneState["crew"], needsOf: (id: string) 
   const jobs = all.flatMap((g) => g.jobs);
   const listed = jobs.filter((j) => j.archivedAt === undefined);
   const parts = goalParts(goal, crew);
+  const { record } = main.request;
   const needs = all.flatMap((g) => needsOf(g.request.id).map((n) => ({ ...needItem(n), requestId: g.request.id })));
   const lanes = all.map((g) => laneOf(g, needsOf(g.request.id)));
   return {
@@ -202,7 +203,8 @@ function requestGoal(goal: Goal, crew: LaneState["crew"], needsOf: (id: string) 
     agentIds: agents.map((w) => w.id),
     agentsWorking: agents.filter((w) => w.status === "working").length,
     ...(gone ? { leadGone: true as const } : {}),
-    updatedAt: Math.max(...all.map((g) => g.request.updatedAt), ...jobs.map((j) => j.updatedAt)),
+    // A closed request keeps its time, so a report or an answer to it counts here: an open page reads again by this.
+    updatedAt: Math.max(...all.map((g) => g.request.updatedAt), ...jobs.map((j) => j.updatedAt), record?.reports?.at(-1)?.at ?? 0, ...(record?.decisions ?? []).map((d) => d.answeredAt ?? 0)),
   };
 }
 

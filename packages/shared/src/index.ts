@@ -537,7 +537,7 @@ export interface RequestGoal {
   agentsWorking: number;
   /** Its Lead's workspace is closed, or the agent in it has exited. */
   leadGone?: true;
-  /** Latest change of the main request, a part or a job. */
+  /** Latest change of the main request, a part, a job or the record. */
   updatedAt: number;
 }
 

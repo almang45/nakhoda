@@ -165,6 +165,9 @@ describe("what is missing", () => {
       await expect(h().report(lead.id, "after", opts)).resolves.toMatchObject({ parentId: boss.id, requestId: goal.id });
     }
     expect(goal.record).toMatchObject({ missing: { items: [] }, reports: [{}, {}, {}, {}] });
+    // An open page reads again by this time, while the request keeps that of its closing.
+    const card = h().goals.page(goal.id).requests[0].card;
+    expect(card.goal?.updatedAt).toBe(goal.record?.reports?.at(-1)?.at);
     const alone = await openLead(h().requests.create({ title: "other" }).id);
     await expect(h().report(alone.id, "x", { request: goal.id })).rejects.toThrow(/not stored \(Only the Lead of[\s\S]*not sent: .*no parent/);
   });
