@@ -9,6 +9,7 @@ vi.mock("../src/api", () => ({
     checkAuth: vi.fn(async () => undefined),
     markRead: vi.fn(async () => ({ ok: true })),
     listTemplates: vi.fn(async () => []),
+    createWorkspace: vi.fn(),
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
   },
 }));
@@ -24,6 +25,8 @@ vi.mock("../src/osNotify", () => ({
   requestOsNotifyPermissionOnFirstGesture: () => () => undefined,
 }));
 vi.mock("../src/components/CrewRoster", () => ({ CrewRoster: () => null }));
+vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => <p>herdr</p> }));
+vi.mock("../src/components/BackgroundAgentsDialog", () => ({ BackgroundAgentsDialog: () => <p>background</p>, ago: () => "" }));
 vi.mock("../src/components/RequestList", () => ({ RequestList: () => null }));
 vi.mock("../src/components/SettingsView", () => ({ SettingsView: () => null }));
 vi.mock("../src/components/ChatPane", async () => {
@@ -31,7 +34,11 @@ vi.mock("../src/components/ChatPane", async () => {
   return {
     // Like the side panel of a chat, whose native view steps aside once it is covered.
     ChatPane: ({ workspace }: { workspace: Workspace }) => (
-      <p>{`${workspace.name} ${useEscape(true, () => undefined, false, true) ? "uncovered" : "covered"}`}</p>
+      <div>
+        <p>{`${workspace.name} ${useEscape(true, () => undefined, false, true) ? "uncovered" : "covered"}`}</p>
+        <textarea aria-label="Feedback on the plan" />
+        <textarea aria-label={`${workspace.name} box`} data-message-box />
+      </div>
     ),
   };
 });
@@ -45,6 +52,7 @@ vi.mock("../src/components/TerminalPane", () => ({
   },
 }));
 
+const { api } = await import("../src/api");
 const { App } = await import("../src/App");
 const { closeTopOverlay } = await import("../src/escape");
 
@@ -102,6 +110,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  // Ends the wait for the release of a held key, which would reach into the next test.
+  fireEvent.keyUp(window, { key: "Enter" });
   vi.unstubAllGlobals();
 });
 
@@ -245,9 +255,89 @@ describe("sidebar of a narrow window", () => {
     expect(screen.queryByRole("button", { name: "Close menu" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByLabelText("term input"));
   });
+
+  it("leaves the cursor in a field of the sidebar when the window gets wide", () => {
+    start("narrow");
+    openMenu();
+    const field = inSidebar().getByRole("button", { name: "Settings" });
+    field.focus();
+    setWidth("wide");
+    act(() => widened());
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("hands the focus to the message box of the chat in use when the window gets wide, not to the terminal beside it", () => {
+    start("narrow", undefined, { "alt-8": "view.split.toggle" });
+    fireEvent.keyDown(window, { key: "8", code: "Digit8", altKey: true });
+    fireEvent.pointerDown(screen.getByText(/^chat (un)?covered/));
+    openMenu();
+    setWidth("wide");
+    act(() => widened());
+    expect(document.activeElement).toBe(screen.getByLabelText("chat box"));
+  });
 });
 
 describe("sidebar of a wide window", () => {
+  const nameField = () => screen.getByPlaceholderText("Workspace name (optional)");
+  const openForm = (from: Element) => fireEvent.keyDown(from, { key: "T", code: "KeyT", altKey: true, shiftKey: true });
+
+  it.each(["before", "after"])("does not send the cursor back to the old agent once a chat is launched, with its event %s the reply", async (when) => {
+    start("wide", undefined, { "alt-8": "view.split.toggle" }, [ws("left"), ws("right")]);
+    fireEvent.keyDown(window, { key: "8", code: "Digit8", altKey: true });
+    // Picked, so that it stays beside the new one.
+    fireEvent.click(inSidebar().getByRole("button", { name: /^right/ }), { shiftKey: true });
+    const right = screen.getByLabelText("right input");
+    right.focus();
+    openForm(right);
+    const fresh = ws("fresh", "chat");
+    const event = () => FakeSocket.last?.onmessage?.({ data: JSON.stringify({ type: "workspace_updated", workspace: fresh }) });
+    vi.mocked(api.createWorkspace).mockImplementation(async () => {
+      if (when === "before") event();
+      return fresh;
+    });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Launch" })));
+    if (when === "after") act(event);
+    expect(screen.getByText("fresh uncovered")).toBeTruthy();
+    expect(right.isConnected).toBe(true);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each(["Import from Herdr…", "Attach background…"])("does not put the cursor behind the dialog of %s", (name) => {
+    start("wide");
+    openForm(screen.getByLabelText("term input"));
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("keeps a held Enter from the terminal that was launched with it", async () => {
+    start("wide");
+    openForm(window as unknown as Element);
+    vi.mocked(api.createWorkspace).mockImplementation(async () => {
+      FakeSocket.last?.onmessage?.({ data: JSON.stringify({ type: "workspace_updated", workspace: ws("fresh") }) });
+      return ws("fresh");
+    });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Launch" })));
+    expect(document.activeElement).toBe(screen.getByLabelText("fresh input"));
+    expect(fireEvent.keyDown(document.activeElement ?? window, { key: "Enter", repeat: true })).toBe(false);
+  });
+
+  it.each(["Enter", "Escape"])("keeps a held %s from the terminal once the New Agent form is dismissed", (key) => {
+    start("wide");
+    const input = screen.getByLabelText("term input");
+    input.focus();
+    openForm(input);
+    if (key === "Enter") fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    else fireEvent.keyDown(nameField(), { key });
+    expect(document.activeElement).toBe(input);
+    const typed = vi.fn();
+    input.addEventListener("keydown", typed);
+    fireEvent.keyDown(input, { key, repeat: true });
+    expect(typed).not.toHaveBeenCalled();
+    fireEvent.keyUp(input, { key });
+    fireEvent.keyDown(input, { key });
+    expect(typed).toHaveBeenCalledOnce();
+  });
+
   it("hands the focus back to the terminal when the New Agent dialog is dismissed", () => {
     start("wide");
     const input = screen.getByLabelText("term input");

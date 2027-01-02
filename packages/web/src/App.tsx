@@ -87,7 +87,7 @@ import { closeTopOverlay, useEscape } from "./escape";
 import { useInFlight } from "./inFlight";
 import { isMacPlatform } from "./terminalSearch";
 import { BINDING_KEYS, UI_ACTIONS, bindingTitle, splitBindingKey, type ActionContext, type NavTarget, type PaletteMode } from "./keymap/actions";
-import { CommandPalette, swallowHeldEnter, type PaletteItem } from "./components/CommandPalette";
+import { CommandPalette, swallowHeldKey, type PaletteItem } from "./components/CommandPalette";
 import { statusDotClass } from "./components/WorkspaceList";
 import { workspaceLabel } from "./workspaceTree";
 import { MAC_MENU_CHORDS, defaultKeymap } from "./keymap/defaults";
@@ -120,7 +120,6 @@ const PALETTE_TEXT: Record<PaletteMode, { title: string; placeholder: string }> 
 };
 
 const TERMINAL_INPUT = "main .xterm-helper-textarea";
-const CHAT_INPUT = "main [data-pane] textarea";
 
 /** Tab on a sidebar control would only walk the sidebar's buttons. */
 function isInSidebar(target: EventTarget | null): boolean {
@@ -269,7 +268,7 @@ export function App() {
 
   // New workspace modal
   const [showNew, setShowNew] = useState(false);
-  /** Where the keyboard goes when the form is dismissed; null when another dialog takes its place. */
+  /** Where the keyboard goes when the form is dismissed; null when another dialog takes its place or a workspace is picked. */
   const newReturn = useRef<Element | null>(null);
   const [showHerdr, setShowHerdr] = useState(false);
   const [showBg, setShowBg] = useState(false);
@@ -356,28 +355,31 @@ export function App() {
   const sidebar = useRef<HTMLElement | null>(null);
   const menuButton = useRef<HTMLButtonElement | null>(null);
   const menuClose = useRef<HTMLButtonElement | null>(null);
-  const terminalInput = () => {
-    const last = lastTerminalInput.current;
-    return last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
-  };
   useEffect(() => {
     if (!menuOpen) return;
     menuClose.current?.focus();
     // Without these a held Enter closes and opens it in turn.
-    swallowHeldEnter();
+    swallowHeldKey();
     const wide = window.matchMedia(WIDE);
-    const onWide = () => setMenuOpen(false);
+    const onWide = () => {
+      // A wide window hides the close button. Focus anywhere else is not lost, so it stays.
+      const lost = document.activeElement === menuClose.current;
+      flushSync(() => setMenuOpen(false));
+      const pane = actionCtx.current?.interruptTarget();
+      if (!lost || !pane) return;
+      restoringFocus.current = true;
+      document.querySelector<HTMLElement>(`main [data-pane="${pane}"] :is([data-message-box], .xterm-helper-textarea)`)?.focus();
+      restoringFocus.current = false;
+    };
     wide.addEventListener("change", onWide);
     const aside = sidebar.current;
     return () => {
       wide.removeEventListener("change", onWide);
-      swallowHeldEnter();
+      swallowHeldKey();
+      if (wide.matches) return;
       // Unless something else took it. A terminal picked in the sidebar takes it right after this.
       const at = document.activeElement;
-      if (at && at !== document.body && !aside?.contains(at)) return;
-      // A wide window has no menu button.
-      const back = wide.matches ? (terminalInput() ?? document.querySelector<HTMLElement>(CHAT_INPUT)) : menuButton.current;
-      back?.focus();
+      if (!at || at === document.body || aside?.contains(at)) menuButton.current?.focus();
     };
   }, [menuOpen]);
   // The next visit to the page is not for that job.
@@ -388,6 +390,8 @@ export function App() {
   useEffect(() => {
     if (!showNew) return;
     return () => {
+      // Dismissed or launched: a key still held must not go on in a terminal.
+      swallowHeldKey();
       const back = newReturn.current;
       if (document.activeElement !== document.body || !(back instanceof HTMLElement)) return;
       // Giving it back picks no pane.
@@ -531,6 +535,7 @@ export function App() {
   const pickFocus = useCallback((id: string) => {
     setUsedPane(null);
     setMenuOpen(false);
+    newReturn.current = null;
     setFocusPick((p) => ({ id, n: p.n + 1 }));
   }, []);
   const showWorkspace = useCallback(
@@ -548,7 +553,8 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || e.shiftKey || !isInSidebar(e.target)) return;
       // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
-      const input = terminalInput();
+      const last = lastTerminalInput.current;
+      const input = last?.isConnected ? last : document.querySelector<HTMLElement>(TERMINAL_INPUT);
       if (input) {
         e.preventDefault();
         input.focus();

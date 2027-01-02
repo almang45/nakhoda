@@ -7,7 +7,7 @@ import { api } from "../api";
 import { useEscape } from "../escape";
 import { renderMarkdown } from "../markdown";
 import { openFromClick } from "../terminalLinks";
-import { swallowHeldEnter } from "./CommandPalette";
+import { swallowHeldKey } from "./CommandPalette";
 
 type Extras = Omit<ApprovalDecisionBody, "decision">;
 
@@ -211,7 +211,7 @@ function FullPlan({ plan, opener, onClose }: Readonly<{ plan: string; opener: HT
   useEffect(() => {
     const pane = opener.closest("[data-pane]") ?? document;
     return () => {
-      swallowHeldEnter();
+      swallowHeldKey();
       // The plan was answered elsewhere and its card is gone: on to where the user types next.
       const back = opener.isConnected ? opener : pane.querySelector<HTMLElement>(MESSAGE_BOX);
       back?.focus();

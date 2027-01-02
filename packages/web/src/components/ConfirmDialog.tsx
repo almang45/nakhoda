@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef } from "react";
 import { useEscape } from "../escape";
 import { isRepeatClick } from "../scheduleActions";
-import { swallowHeldEnter } from "./CommandPalette";
+import { swallowHeldKey } from "./CommandPalette";
 
 interface Props {
   title: string;
@@ -20,9 +20,9 @@ export function ConfirmDialog({ title, text, action, onCancel, onConfirm }: Read
     const opener = document.activeElement;
     cancel.current?.focus();
     // Without these a held Enter presses Cancel and the opener in turn.
-    swallowHeldEnter();
+    swallowHeldKey();
     return () => {
-      swallowHeldEnter();
+      swallowHeldKey();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, []);
