@@ -105,7 +105,7 @@ describe("DataStore", () => {
   it("loads existing state and defaults missing collections", async () => {
     await fs.writeFile(
       path.join(dir, "state.json"),
-      JSON.stringify({ jobs: [{ id: "job-1" }] }),
+      JSON.stringify({ jobs: [{ id: "job-1", requestId: "req-1", rounds: [] }], requests: [{ id: "req-1" }] }),
       "utf8"
     );
     const store = new DataStore(dir);
@@ -114,10 +114,69 @@ describe("DataStore", () => {
       workspaces: [],
       spaces: [],
       crew: [],
-      jobs: [{ id: "job-1" }],
+      jobs: [{ id: "job-1", requestId: "req-1", rounds: [] }],
       schedules: [],
-      settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [] },
+      settings: { defaultClaudeAccount: null, workdirs: [], disabledMods: [], projectMap: true, projectBrief: true, childrenBackend: "chat", childrenRemoteControl: true },
+      watches: [],
+      requests: [{ id: "req-1" }],
+      closed: [],
+      sessionCosts: [],
+      errorsTracked: true,
     });
+  });
+
+  const padded = { kind: "pr", ref: "acme/app#007" };
+  const first = { round: 1, kind: "implement", startedAt: 1, endedAt: 2 };
+  // `links` and `rounds` are what is left of them; a job that lost all its rounds gets a first one.
+  const damaged: Array<{ name: string; request?: object; job?: object; lists?: object; links?: string[]; rounds?: number }> = [
+    ...[null, "x", 5, {}].flatMap((bad) => [
+      { name: `${JSON.stringify(bad)} as the links`, request: { links: bad }, links: [] },
+      { name: `${JSON.stringify(bad)} beside a padded link`, request: { links: [bad, padded] }, links: ["acme/app#7"] },
+      { name: `${JSON.stringify(bad)} as the rounds`, job: { rounds: bad } },
+      { name: `${JSON.stringify(bad)} as the only round`, job: { rounds: [bad] } },
+      { name: `${JSON.stringify(bad)} beside a round`, job: { rounds: [first, bad, first] }, rounds: 2 },
+      { name: `${JSON.stringify(bad)} as the record`, request: { record: bad } },
+      { name: `${JSON.stringify(bad)} in the lists of a record`, request: { record: { acceptance: [bad], reports: [bad], decisions: [bad], missing: { items: [bad] } } } },
+    ]),
+    ...[null, "x", 5].map((bad) => ({ name: `${JSON.stringify(bad)} as a request and a job`, lists: { requests: [bad], jobs: [bad] } })),
+    { name: "a link without ref", request: { links: [{ kind: "pr" }, padded] }, links: ["acme/app#7"] },
+    { name: "a link whose ref is a number", request: { links: [{ kind: "pr", ref: 7 }, padded] }, links: ["acme/app#7"] },
+    { name: "a padded number out of range", request: { links: [{ kind: "pr", ref: "acme/app#03000000000" }, padded] }, links: ["acme/app#03000000000", "acme/app#7"] },
+    { name: "a padded link that is no pull request", request: { links: [{ kind: "pr", ref: "a#b#007" }] }, links: ["a#b#007"] },
+    { name: "an open round of a job without usage", job: { usage: undefined, rounds: [{ round: 1, kind: "implement" }] } },
+    { name: "texts that are numbers", job: { requestId: 5, parentId: 5, feedback: 5, resultSummary: 5, rounds: undefined } },
+  ];
+  it.each(damaged)("starts with $name, which costs only that", async ({ request, job, lists, links = ["acme/app#1"], rounds = 1 }) => {
+    const good = { requests: [{ id: "req-2", title: "Other", status: "done", links: [], createdAt: 1, updatedAt: 1 }], jobs: [{ id: "job-2", crewId: "c", title: "Other", status: "done", requestId: "req-2", createdAt: 1, updatedAt: 2, usage: {}, rounds: [first] }] };
+    const hit = {
+      requests: [{ id: "req-1", title: "Hit", status: "active", links: [{ kind: "pr", ref: "acme/app#1" }], createdAt: 1, updatedAt: 1, ...request }],
+      jobs: [{ id: "job-1", crewId: "c", title: "Hit", status: "done", requestId: "req-1", createdAt: 1, updatedAt: 2, usage: {}, rounds: [first], ...job }],
+      ...lists,
+    };
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ requests: [...hit.requests, ...good.requests], jobs: [...hit.jobs, ...good.jobs] }), "utf8");
+    const store = new DataStore(dir);
+    await store.init();
+    const state = store.getState();
+    expect(state.requests).toContainEqual(good.requests[0]);
+    expect(state.jobs).toContainEqual(good.jobs[0]);
+    if (lists) return;
+    expect(state.requests.find((r) => r.id === "req-1")?.links.map((l) => l.ref)).toEqual(links);
+    expect(state.jobs.find((j) => j.id === "job-1")?.rounds).toHaveLength(rounds);
+  });
+
+  it("takes the errors of an older version as seen, once", async () => {
+    const failed = { id: "w1", name: "k", engine: "shell", backend: "tmux", messages: [], status: "error", needsAttention: true };
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ workspaces: [failed, { ...failed, id: "w2", status: "blocked" }] }), "utf8");
+    await new DataStore(dir).init();
+    const persisted = await readState();
+    expect(persisted.workspaces.map((w) => typeof w.errorSeenAt)).toEqual(["number", "undefined"]);
+    expect(persisted.workspaces.map((w) => w.needsAttention)).toEqual([false, true]);
+
+    delete persisted.workspaces[0].errorSeenAt;
+    await fs.writeFile(path.join(dir, "state.json"), JSON.stringify(persisted), "utf8");
+    const store = new DataStore(dir);
+    await store.init();
+    expect(store.getState().workspaces[0].errorSeenAt).toBeUndefined();
   });
 
   it("migrates legacy herdr state once and persists the result", async () => {
@@ -252,16 +311,34 @@ describe("DataStore", () => {
     expect(flushSpy).toHaveBeenCalledTimes(2);
   });
 
-  it("logs, rather than throws, when a debounced save fails", async () => {
+  it("logs a failed save and tries again without waiting for another change", async () => {
     vi.useFakeTimers();
     const store = new DataStore(dir);
     await store.init();
-    vi.spyOn(store, "flush").mockRejectedValue(new Error("disk full"));
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 
     store.scheduleSave();
     await vi.advanceTimersByTimeAsync(250);
-    expect(errSpy).toHaveBeenCalledWith("[store] failed to save state:", expect.any(Error));
+    expect(String(errSpy.mock.calls[0][0])).toContain('"event":"state_save_failed","error":"disk full"');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(flush).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hold a new change back until the retry of a failed save", async () => {
+    vi.useFakeTimers();
+    const store = new DataStore(dir);
+    await store.init();
+    const flush = vi.spyOn(store, "flush").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(undefined);
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    store.scheduleSave();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(flush).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(flush).toHaveBeenCalledTimes(2);
   });
 
   describe("corrupt state.json", () => {

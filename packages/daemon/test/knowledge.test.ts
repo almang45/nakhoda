@@ -81,9 +81,9 @@ describe("role templates, memory and transcripts", () => {
       expect(ws.name).toMatch(/^reviewer-/);
 
       const { command } = tmux().createSession.mock.calls[0][0];
-      expect(command.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
-      expect(command[5]).toBe("claude");
-      const contextFile = command[4];
+      const agent = command.slice(command.indexOf("nakhoda-context"));
+      expect(agent[2]).toBe("claude");
+      const contextFile = agent[1];
       const context = await fs.readFile(contextFile, "utf8");
       expect(context).toContain("## Role: Reviewer");
       expect(context).toContain("Skills relevant to this role: code-review, security-review");
@@ -99,7 +99,7 @@ describe("role templates, memory and transcripts", () => {
       const [, sent] = tmux().sendText.mock.calls[0];
       expect(sent).toMatch(/^\[nakhoda\] Before you start, read .*\.md and follow it\. fix the bug$/);
       expect(ws.messages.at(-1)?.content).toBe("fix the bug");
-      expect(tmux().createSession.mock.calls[0][0].command).toEqual(["agy"]);
+      expect(tmux().createSession.mock.calls[0][0].command.at(-1)).toBe("agy");
     });
 
     it("leaves shell prompts untouched", async () => {
@@ -213,6 +213,8 @@ describe("role templates, memory and transcripts", () => {
     it("serves template CRUD with validation and 404s", async () => {
       expect(((await (await api("/api/templates")).json()) as Array<{ slug: string }>).map((t) => t.slug)).toEqual([
         "implementer",
+        "lead",
+        "orchestrator",
         "researcher",
         "reviewer",
       ]);
@@ -278,10 +280,32 @@ describe("role templates, memory and transcripts", () => {
   });
 
   describe("control socket", () => {
+    it("reports, shows, takes and dismisses built-in template updates", async () => {
+      const sock = harness().store.socketPath;
+      const templates = path.join(dir, "templates");
+      await fs.mkdir(templates, { recursive: true });
+      for (const slug of ["reviewer", "implementer"]) await fs.writeFile(path.join(templates, `${slug}.md`), "---\nname: Mine\n---\nmine\n");
+      expect(await (await api("/api/template-updates")).json()).toEqual(["reviewer", "implementer"]);
+      expect(await socketCommand(sock, { cmd: "template.updates" })).toEqual({ ok: true, data: ["reviewer", "implementer"] });
+
+      const { diff } = (await (await api("/api/templates/reviewer/diff")).json()) as { diff: string };
+      expect(diff).toContain("\n-mine\n");
+      expect(await socketCommand(sock, { cmd: "template.diff", args: { slug: "reviewer" } })).toEqual({ ok: true, data: { diff } });
+
+      const taken = (await (await api("/api/templates/reviewer/take", { method: "POST" })).json()) as { backup: string };
+      expect(await fs.readFile(taken.backup, "utf8")).toContain("mine");
+      expect(await socketCommand(sock, { cmd: "template.take", args: { slug: "reviewer" } })).toEqual({ ok: true, data: { backup: null } });
+      expect(await socketCommand(sock, { cmd: "template.dismiss", args: { slug: "implementer" } })).toEqual({ ok: true, data: { ok: true } });
+      expect((await api("/api/templates/implementer/dismiss", { method: "POST" })).status).toBe(200);
+      expect(await (await api("/api/template-updates")).json()).toEqual([]);
+      expect((await api("/api/templates/ops/take", { method: "POST" })).status).toBe(400);
+      expect((await api("/api/templates/orchestrator/diff")).status).toBe(404);
+    });
+
     it("handles template, memory and search commands", async () => {
       const sock = harness().store.socketPath;
       const list = await socketCommand(sock, { cmd: "template.list" });
-      expect((list.data as unknown[]).length).toBe(3);
+      expect((list.data as unknown[]).length).toBe(5);
       expect(await socketCommand(sock, { cmd: "template.show", args: { slug: "ghost" } })).toEqual({
         ok: false,
         error: "Template not found: ghost",

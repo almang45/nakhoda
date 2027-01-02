@@ -38,7 +38,7 @@ vi.mock("../src/api", () => ({
 
 const { api } = await import("../src/api");
 const { parseDiffLines } = await import("../src/diffView");
-const { findKeyHandler, isFindShortcut, isMacPlatform, isValidRegex } = await import("../src/terminalSearch");
+const { isMacPlatform, isValidRegex } = await import("../src/terminalSearch");
 const { TerminalSearchBar } = await import("../src/components/TerminalSearchBar");
 const { ChangesPanel } = await import("../src/components/ChangesPanel");
 
@@ -71,35 +71,7 @@ describe("parseDiffLines", () => {
   });
 });
 
-describe("find shortcut", () => {
-  const key = (over: Partial<KeyboardEvent>) =>
-    ({ key: "f", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...over }) as KeyboardEvent;
-
-  it("is Cmd+F on macOS and Ctrl+Shift+F elsewhere", () => {
-    expect(isFindShortcut(key({ metaKey: true }), true)).toBe(true);
-    expect(isFindShortcut(key({ ctrlKey: true }), true)).toBe(false);
-    expect(isFindShortcut(key({ ctrlKey: true, shiftKey: true, key: "F" }), false)).toBe(true);
-    expect(isFindShortcut(key({ ctrlKey: true }), false)).toBe(false);
-    expect(isFindShortcut(key({ metaKey: true, altKey: true }), true)).toBe(false);
-    expect(isFindShortcut(key({ metaKey: true, key: "g" }), true)).toBe(false);
-  });
-
-  it("opens find and stops the browser's own find bar, passing other keys to the shell", () => {
-    const openFind = vi.fn();
-    const handler = findKeyHandler(true, openFind);
-    const find = new KeyboardEvent("keydown", { key: "f", metaKey: true, cancelable: true });
-    expect(handler(find)).toBe(false);
-    expect(find.defaultPrevented).toBe(true);
-    expect(openFind).toHaveBeenCalledOnce();
-
-    const release = new KeyboardEvent("keyup", { key: "f", metaKey: true, cancelable: true });
-    const typing = new KeyboardEvent("keydown", { key: "f", cancelable: true });
-    expect(handler(release)).toBe(true);
-    expect(handler(typing)).toBe(true);
-    expect(typing.defaultPrevented).toBe(false);
-    expect(openFind).toHaveBeenCalledOnce();
-  });
-
+describe("terminal search helpers", () => {
   it("detects the platform and validates patterns", () => {
     expect(isMacPlatform("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)")).toBe(true);
     expect(isMacPlatform("Mozilla/5.0 (X11; Linux x86_64)")).toBe(false);

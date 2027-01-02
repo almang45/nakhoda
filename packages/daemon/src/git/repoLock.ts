@@ -1,5 +1,8 @@
 const locks = new Map<string, Promise<unknown>>();
 
+/** Whether something runs, or waits to run, under this key. */
+export const isSerializing = (key: string): boolean => locks.has(key);
+
 /** Run `fn` after every earlier call with the same key has settled (in-process mutex per key). */
 export function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const prev = locks.get(key) ?? Promise.resolve();

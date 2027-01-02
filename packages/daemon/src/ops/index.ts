@@ -21,6 +21,7 @@ import { botSourceForPlatform, type BotSource } from "./bots.js";
 import { errorCode, errorMessage, logEvent } from "../log.js";
 import { nakhodaWorktreeRepos } from "../git/workspaceGit.js";
 import { LEGACY_APP_NAME } from "@nakhoda/shared/paths";
+import { andonLamp, andonState } from "./andon.js";
 
 export function emptyInfra(): InfraState {
   return {
@@ -111,6 +112,7 @@ const WORKTREE_PARENT_RE = new RegExp(String.raw`/\.(claude|nakhoda|${LEGACY_APP
 export class OpsManager {
   private readonly home = os.homedir();
   private readonly andonDir = path.join(this.home, ".cache", "claude-andon", "sessions");
+  private andonWrite: Promise<void> = Promise.resolve();
   private readonly botSource: BotSource = botSourceForPlatform(process.platform, this.home);
   private lastWorktrees: WorktreeRepo[] = [];
   private lastWorktreeScan = 0;
@@ -204,7 +206,7 @@ export class OpsManager {
 
     const activeFromEnv = process.env.CLAUDE_CONFIG_DIR
       ? path.basename(process.env.CLAUDE_CONFIG_DIR).replace(/^\.?claude-?/, "")
-      : discovered[0] || "default";
+      : "default"; // no env: plain `claude` runs on ~/.claude, not on a discovered profile
 
     return {
       accounts,
@@ -299,15 +301,21 @@ export class OpsManager {
     });
   }
 
+  /** The lamp as of now; cheap and synchronous, so callers can stamp it after slow reads. */
+  andonState(workspaces: Workspace[]): AndonState {
+    return andonState(workspaces, this.andonDir);
+  }
+
   /** With mirror off (the andon mod disabled) the lamp is still computed, but our bridge files are removed. */
   async syncAndonBridge(workspaces: Workspace[], mirror = true): Promise<AndonState> {
-    const blockedCount = workspaces.filter(
-      (w) => w.status === "blocked" || w.status === "error" || w.needsAttention
-    ).length;
-    const workingCount = workspaces.filter((w) => w.status === "working").length;
-    const lamp: "red" | "yellow" | "green" =
-      blockedCount > 0 ? "red" : workingCount > 0 ? "yellow" : "green";
+    // One write at a time: overlapping runs share tmp paths and unlink each other's files.
+    const run = this.andonWrite.then(() => this.writeAndonFiles(workspaces, mirror));
+    this.andonWrite = run;
+    await run;
+    return this.andonState(workspaces);
+  }
 
+  private async writeAndonFiles(workspaces: Workspace[], mirror: boolean): Promise<void> {
     // Mirror status to ~/.cache/claude-andon/sessions/nakhoda-<id>.json (atomic write)
     try {
       if (mirror) await fs.mkdir(this.andonDir, { recursive: true });
@@ -318,12 +326,7 @@ export class OpsManager {
         const safeId = w.id.replace(/[^A-Za-z0-9._-]/g, "_");
         const filename = `nakhoda-${safeId}.json`;
         keepFiles.add(filename);
-        const state =
-          w.status === "blocked" || w.status === "error" || w.needsAttention
-            ? "red"
-            : w.status === "working"
-              ? "yellow"
-              : "green";
+        const state = andonLamp(w);
         const body = JSON.stringify({
           id: `nakhoda-${w.id}`,
           state,
@@ -350,14 +353,6 @@ export class OpsManager {
     } catch {
       // Non-fatal if cache directory is unavailable in sandboxed mode
     }
-
-    return {
-      lamp,
-      blockedCount,
-      workingCount,
-      totalCount: workspaces.length,
-      bridgeDir: this.andonDir,
-    };
   }
 
   async readBgJobs(): Promise<BgJobItem[]> {

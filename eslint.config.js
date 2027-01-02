@@ -89,8 +89,8 @@ export default tseslint.config(
     rules: reactHooks.configs["recommended-latest"].rules,
   },
   {
-    // Build/tool config files live outside every tsconfig `include`, so type-aware rules can't run on them.
-    files: ["*.js", "**/vite.config.ts", "**/vitest.config.ts", "**/*.config.{js,mjs,cjs}"],
+    // Build/tool config files and plain-JS scripts live outside every tsconfig `include`, so type-aware rules can't run on them.
+    files: ["*.js", "scripts/**/*.mjs", "**/vite.config.ts", "**/vitest.config.ts", "**/*.config.{js,mjs,cjs}"],
     extends: [tseslint.configs.disableTypeChecked],
     languageOptions: { globals: globals.node },
   },

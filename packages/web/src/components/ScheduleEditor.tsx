@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
-import type { AgentEngine, DeliveryChannelInfo, ScheduleNotifyOn, ScheduledPrompt } from "@nakhoda/shared";
+import type { AgentEngine, DeliveryChannelInfo, NakhodaSettings, ScheduleNotifyOn, ScheduledPrompt, Space } from "@nakhoda/shared";
 import { api, type SchedulePatch } from "../api";
-import { EngineSelect } from "./EngineSelect";
+import { BLOCKED_ENGINE_HINT, EngineSelect, engineBlocked } from "./EngineSelect";
+import { SpaceSelect, knownSpace } from "./SpaceSelect";
 
 const PATCH_KEYS = ["name", "cron", "prompt", "engine", "deliver", "notifyOn"] as const;
 
@@ -71,18 +72,34 @@ interface EditorProps {
   channels: DeliveryChannelInfo[];
   accounts: string[];
   defaultAccount: string | null;
+  spaces?: Space[];
+  engineSpaces?: NakhodaSettings["engineSpaces"];
   onSubmit: (patch: SchedulePatch) => Promise<void>;
   onClose: () => void;
 }
 
 /** Sends only changed fields so the server validates exactly what the user touched. */
-export function ScheduleEditor({ schedule, channels, accounts, defaultAccount, onSubmit, onClose }: EditorProps) {
+export function ScheduleEditor({
+  schedule,
+  channels,
+  accounts,
+  defaultAccount,
+  spaces = [],
+  engineSpaces,
+  onSubmit,
+  onClose,
+}: EditorProps) {
   const [name, setName] = useState(schedule.name);
   const [cron, setCron] = useState(schedule.cron);
   const [prompt, setPrompt] = useState(schedule.prompt);
   const [engine, setEngine] = useState<AgentEngine>(schedule.engine);
   const [deliver, setDeliver] = useState<string[]>(schedule.deliver ?? []);
   const [notifyOn, setNotifyOn] = useState<ScheduleNotifyOn>(schedule.notifyOn ?? "always");
+  const [pickedSpace, setSpace] = useState(schedule.spaceId ?? "");
+  const space = knownSpace(spaces, pickedSpace);
+  const blocked = (e: AgentEngine) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount);
+  // A run aimed at a workspace or a crew member does not use the schedule's own engine.
+  const cannotRun = !schedule.targetWorkspaceId && !schedule.targetCrewId && blocked(engine);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -102,14 +119,12 @@ export function ScheduleEditor({ schedule, channels, accounts, defaultAccount, o
     const patch = Object.fromEntries(
       PATCH_KEYS.filter((k) => !sameValue(draft[k], original[k])).map((k) => [k, draft[k]])
     ) as SchedulePatch;
-    if (Object.keys(patch).length === 0) {
-      onClose();
-      return;
-    }
     setSaving(true);
     setError(null);
     try {
-      await onSubmit(patch);
+      // The engine first: the move is checked against it.
+      if (Object.keys(patch).length > 0) await onSubmit(patch);
+      if (space !== knownSpace(spaces, schedule.spaceId ?? "")) await api.moveWorkspaceToSpace(schedule.id, space || null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -132,11 +147,13 @@ export function ScheduleEditor({ schedule, channels, accounts, defaultAccount, o
           value={engine}
           onChange={setEngine}
           accounts={accounts}
+          blocked={blocked}
           shell
           shellLabel="Shell command"
           ariaLabel="Engine"
           className={input}
         />
+        <SpaceSelect spaces={spaces} value={space} onChange={setSpace} ariaLabel="Space" className={input} />
         <span>Deliver:</span>
         {channelIds.length === 0 && <span className="text-slate-500">no channels configured</span>}
         {channelIds.map((id) => (
@@ -155,6 +172,7 @@ export function ScheduleEditor({ schedule, channels, accounts, defaultAccount, o
           <option value="failure">on failure</option>
         </select>
       </div>
+      {cannotRun && <p role="status" className="text-amber-300">{BLOCKED_ENGINE_HINT}</p>}
       {error && <div className="rounded bg-rose-500/10 px-2 py-1 text-rose-300">{error}</div>}
       <div className="flex justify-end gap-2">
         <button onClick={onClose} className="rounded px-2 py-0.5 text-slate-400 hover:bg-slate-800">
@@ -162,7 +180,7 @@ export function ScheduleEditor({ schedule, channels, accounts, defaultAccount, o
         </button>
         <button
           onClick={() => void save()}
-          disabled={saving}
+          disabled={saving || cannotRun}
           className="rounded bg-indigo-600 px-2 py-0.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
         >
           {saving ? "Saving…" : "Save"}

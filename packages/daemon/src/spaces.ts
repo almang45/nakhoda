@@ -1,28 +1,34 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { SPACE_COLORS, type NakhodaSettings, type Space, type Workspace } from "@nakhoda/shared";
 import { CLAUDE_PROFILE_PATTERN, ValidationError } from "./runtime/engines.js";
 import { NotFoundError } from "./knowledgeRoutes.js";
-import { logEvent } from "./log.js";
+import { errorCode, logEvent } from "./log.js";
+import { assertDirectory, normalizeWorkdir } from "./settings.js";
 
 export const MAX_SPACES = 32;
 const MAX_NAME_LENGTH = 40;
-const SPACE_KEYS = new Set(["name", "color", "account"]);
+const SPACE_KEYS = new Set(["name", "color", "account", "folder"]);
 // Control and bidi-override characters would let a name spoof the sidebar or the CLI listing.
 const UNSAFE_NAME_CHARS = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+const LINE_SEPARATORS = /[\p{Zl}\p{Zp}]/u;
 
 export interface SpaceInput {
   name?: string;
   color?: string;
   account?: string | null;
+  folder?: string | null;
 }
 
-export function parseSpaceName(value: unknown): string {
+/** `saved`: names from before line separators were refused; refusing one now would drop the space. */
+export function parseSpaceName(value: unknown, saved = false): string {
   if (typeof value !== "string") throw new ValidationError("Space name must be a string");
   const name = value.trim();
   if (name.length === 0 || name.length > MAX_NAME_LENGTH) {
     throw new ValidationError(`Space name must be 1-${MAX_NAME_LENGTH} characters`);
   }
-  if (UNSAFE_NAME_CHARS.test(name)) throw new ValidationError("Space name must not contain control characters");
+  if (UNSAFE_NAME_CHARS.test(name) || (!saved && LINE_SEPARATORS.test(name))) throw new ValidationError("Space name must not contain control characters or line separators");
   return name;
 }
 
@@ -46,6 +52,15 @@ function parseSpaceAccount(value: unknown, accounts: string[]): string | null {
   return value;
 }
 
+/** An absolute folder, or null for none; whether it exists is checked when it is set. */
+function parseSpaceFolder(value: unknown): string | null {
+  if (value === null || value === "") return null;
+  const folder = normalizeWorkdir(value);
+  // It is shown to agents, one line per space.
+  if (!folder || UNSAFE_NAME_CHARS.test(folder) || LINE_SEPARATORS.test(folder)) throw new ValidationError("Space folder must be an absolute path (or start with ~/), or null");
+  return folder;
+}
+
 /** Validates a create/PATCH body; every field is checked before any is applied. */
 export function parseSpaceInput(body: Record<string, unknown>, accounts: string[]): SpaceInput {
   const unknownKeys = Object.keys(body).filter((k) => !SPACE_KEYS.has(k));
@@ -54,14 +69,41 @@ export function parseSpaceInput(body: Record<string, unknown>, accounts: string[
   if ("name" in body) input.name = parseSpaceName(body.name);
   if ("color" in body) input.color = parseSpaceColor(body.color);
   if ("account" in body) input.account = parseSpaceAccount(body.account, accounts);
+  if ("folder" in body) input.folder = parseSpaceFolder(body.folder);
   return input;
+}
+
+/** A damaged folder costs the space only its folder. */
+function persistedFolder(value: unknown): string | undefined {
+  try {
+    return parseSpaceFolder(value ?? null) ?? undefined;
+  } catch {
+    logEvent("warn", "spaces", "invalid_folder_dropped");
+    return undefined;
+  }
+}
+
+/** Whether `dir` is `root` or in it; both are real paths. */
+const isWithin = (root: string, dir: string): boolean => {
+  const rel = path.relative(root, dir);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`);
+};
+
+async function realFolder(dir: string): Promise<string | null> {
+  try {
+    return await fs.realpath(dir);
+  } catch (err) {
+    // For example on a volume that is not mounted.
+    logEvent("info", "spaces", "folder_unavailable", { code: errorCode(err) });
+    return null;
+  }
 }
 
 function isPersistedSpace(raw: unknown): raw is Space {
   if (typeof raw !== "object" || raw === null) return false;
   const s = raw as Record<string, unknown>;
   try {
-    parseSpaceName(s.name);
+    parseSpaceName(s.name, true);
   } catch {
     return false;
   }
@@ -93,17 +135,24 @@ export function normalizeSpaces(raw: unknown): Space[] {
     }
     ids.add(entry.id);
     names.add(entry.name.toLowerCase());
-    spaces.push({ id: entry.id, name: entry.name, color: entry.color, account: entry.account, createdAt: entry.createdAt });
+    const folder = persistedFolder(entry.folder);
+    spaces.push({ id: entry.id, name: entry.name, color: entry.color, account: entry.account, ...(folder ? { folder } : {}), createdAt: entry.createdAt });
   }
   if (dropped > 0) logEvent("warn", "spaces", "invalid_spaces_dropped", { count: dropped });
   return spaces;
 }
 
+/** A child shares its parent's space; only the pinned Orchestrator has children in other spaces. */
+export function mayBeUnder(parent: Pick<Workspace, "id" | "spaceId">, spaceId: string | null | undefined, orchestratorId: string | undefined): boolean {
+  return parent.id === orchestratorId || (parent.spaceId ?? null) === (spaceId ?? null);
+}
+
 /**
  * Clears dangling space ids and makes every child share its root's space, so a tree is never split
- * across sidebar groups. Expects parentIds already normalized (no cycles). Returns how many changed.
+ * across sidebar groups; a child of the pinned Orchestrator is a root here. Expects parentIds already normalized
+ * (no cycles). Returns how many changed.
  */
-export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[]): number {
+export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[], orchestratorId?: string): number {
   const spaceIds = new Set(spaces.map((s) => s.id));
   const byId = new Map(workspaces.map((w) => [w.id, w]));
   let changed = 0;
@@ -114,7 +163,7 @@ export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[
     }
   }
   for (const ws of workspaces) {
-    const want = rootOf(ws, byId).spaceId ?? null;
+    const want = rootOf(ws, byId, orchestratorId).spaceId ?? null;
     if ((ws.spaceId ?? null) !== want) {
       ws.spaceId = want;
       changed++;
@@ -123,10 +172,10 @@ export function normalizeWorkspaceSpaces(workspaces: Workspace[], spaces: Space[
   return changed;
 }
 
-function rootOf(ws: Workspace, byId: Map<string, Workspace>): Workspace {
+function rootOf(ws: Workspace, byId: Map<string, Workspace>, orchestratorId: string | undefined): Workspace {
   let cur = ws;
   const seen = new Set<string>([ws.id]);
-  while (cur.parentId) {
+  while (cur.parentId && cur.parentId !== orchestratorId) {
     const parent = byId.get(cur.parentId);
     if (!parent || seen.has(parent.id)) break;
     seen.add(parent.id);
@@ -154,6 +203,7 @@ export function settingsForSpace<T extends Pick<NakhodaSettings, "defaultClaudeA
 export interface SpaceStoreState {
   spaces: Space[];
   workspaces: Workspace[];
+  settings: Pick<NakhodaSettings, "orchestrator">;
 }
 
 export interface SpaceServiceDeps {
@@ -193,7 +243,8 @@ export class SpaceService {
   async create(body: Record<string, unknown>): Promise<Space> {
     if (!("name" in body)) throw new ValidationError("Space name is required");
     const input = parseSpaceInput(body, await this.deps.accounts());
-    return this.add(input.name ?? "", input.color, input.account ?? null);
+    if (input.folder) await assertDirectory(input.folder, "Space folder");
+    return this.add(input.name ?? "", input.color, input.account ?? null, input.folder ?? undefined);
   }
 
   async update(ref: string, body: Record<string, unknown>): Promise<Space> {
@@ -201,11 +252,16 @@ export class SpaceService {
     const accounts = await this.deps.accounts();
     // Keeping an account whose profile has since disappeared must not block renaming or recolouring.
     const allowed = space.account && !accounts.includes(space.account) ? [...accounts, space.account] : accounts;
-    const input = parseSpaceInput(body, allowed);
+    // The dialog always sends the name, also one saved before line separators were refused.
+    const { name, ...others } = body;
+    const input = parseSpaceInput(name === space.name ? others : body, allowed);
+    // One that was set may be on an unmounted volume, which must not block a rename.
+    if (input.folder && input.folder !== space.folder) await assertDirectory(input.folder, "Space folder");
     if (input.name !== undefined) this.assertNameFree(input.name, space.id);
     if (input.name !== undefined) space.name = input.name;
     if (input.color !== undefined) space.color = input.color;
     if (input.account !== undefined) space.account = input.account;
+    if (input.folder !== undefined) space.folder = input.folder ?? undefined;
     this.changed();
     logEvent("info", "spaces", "space_updated", { id: space.id, fields: Object.keys(input) });
     return space;
@@ -226,14 +282,21 @@ export class SpaceService {
     return { ok: true, moved: moved.length };
   }
 
-  /** Moves a root workspace and its whole subtree; children cannot leave their parent's space. */
-  move(workspace: Workspace, spaceRef: string | null): Workspace[] {
-    if (workspace.parentId) {
+  /** Moves a root workspace, or a child of the pinned Orchestrator, with its whole subtree; other children cannot leave their parent's space. `check` throws for one that may not move; `detach` lets a child leave its parent. */
+  move(
+    workspace: Workspace,
+    spaceRef: string | null,
+    { check, detach = false }: { check?: (ws: Workspace, spaceId: string | null) => void; detach?: boolean } = {}
+  ): Workspace[] {
+    const bound = Boolean(workspace.parentId) && workspace.parentId !== this.orchestratorId();
+    if (bound && !detach) {
       throw new ValidationError(`"${workspace.name}" is a child agent; move its root workspace instead`);
     }
     const space = this.resolveOptional(spaceRef);
     const target = space?.id ?? null;
     const moved = this.subtree(workspace).filter((w) => (w.spaceId ?? null) !== target);
+    for (const ws of moved) check?.(ws, target);
+    if (bound) workspace.parentId = null;
     for (const ws of moved) {
       ws.spaceId = target;
       ws.updatedAt = Date.now();
@@ -241,6 +304,20 @@ export class SpaceService {
     }
     if (moved.length > 0) this.deps.save();
     return moved;
+  }
+
+  /** The space whose folder holds `dir` on disk, the deepest one when several do; the first of the list for the same folder. */
+  async forFolder(dir: string): Promise<Space | null> {
+    const spaces = this.list().filter((s) => s.folder);
+    const real = spaces.length > 0 ? await realFolder(dir) : null;
+    if (real === null) return null;
+    let found: { id: string; root: string } | undefined;
+    for (const { id, folder = "" } of spaces) {
+      const root = await realFolder(folder);
+      if (root !== null && isWithin(root, real) && root.length > (found?.root.length ?? 0)) found = { id, root };
+    }
+    // Asked again: it may have been deleted meanwhile.
+    return this.list().find((s) => s.id === found?.id) ?? null;
   }
 
   /** Space for an import labelled `name`, created on first use; null when none fits or the cap is reached. */
@@ -255,7 +332,7 @@ export class SpaceService {
     return this.add(name, undefined, null);
   }
 
-  private add(name: string, color: string | undefined, account: string | null): Space {
+  private add(name: string, color: string | undefined, account: string | null, folder?: string): Space {
     this.assertNameFree(name);
     const state = this.deps.state();
     if (state.spaces.length >= MAX_SPACES) throw new ValidationError(`At most ${MAX_SPACES} spaces`);
@@ -264,6 +341,7 @@ export class SpaceService {
       name,
       color: color ?? this.nextColor(),
       account,
+      ...(folder ? { folder } : {}),
       createdAt: Date.now(),
     };
     state.spaces = [...state.spaces, space];
@@ -283,13 +361,20 @@ export class SpaceService {
     return SPACE_COLORS.find((c) => !used.has(c)) ?? SPACE_COLORS[this.list().length % SPACE_COLORS.length];
   }
 
+  private orchestratorId(): string | undefined {
+    return this.deps.state().settings.orchestrator?.workspaceId;
+  }
+
+  /** What moves with `root`. The pinned Orchestrator leaves its children in other spaces, and those the user opened, where they are. */
   private subtree(root: Workspace): Workspace[] {
+    const stays = (child: Workspace): boolean =>
+      child.parentId === this.orchestratorId() && (child.adopted === true || (child.spaceId ?? null) !== (root.spaceId ?? null));
     const all = this.deps.state().workspaces;
     const out: Workspace[] = [root];
     const seen = new Set<string>([root.id]);
     // out doubles as the BFS queue: each visited workspace appends its unseen children.
     for (let i = 0; i < out.length; i++) {
-      for (const child of all.filter((w) => w.parentId === out[i].id && !seen.has(w.id))) {
+      for (const child of all.filter((w) => w.parentId === out[i].id && !seen.has(w.id) && !stays(w))) {
         seen.add(child.id);
         out.push(child);
       }

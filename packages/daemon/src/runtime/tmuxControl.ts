@@ -20,6 +20,8 @@ export interface TmuxControlOptions {
   socketName: string;
   sessionName: string;
   env: NodeJS.ProcessEnv;
+  /** The user pressed Enter in the terminal. */
+  onEnter?: () => void;
 }
 
 type TerminalFrame =
@@ -216,7 +218,9 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
           syncing = false;
           decoder = new StringDecoder("utf8");
           if (!capture.ok || !state.ok) {
-            log("warn", "snapshot_failed", { pane, reply: [...capture.lines, ...state.lines].join(" ").slice(0, 200) });
+            // A capture that worked holds the screen, which is not for the log.
+            const reply = [capture, state].flatMap((r) => (r.ok ? [] : r.lines)).join(" ").slice(0, 200);
+            log("warn", "snapshot_failed", { pane, reply });
             return;
           }
           const fields = (state.lines[0] ?? "").split(" ");
@@ -399,7 +403,7 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
     if (detaching) return;
     const detail = stderr.trim();
     if (code !== 0 || detail) {
-      log("warn", "control_client_exited", { code, signal, stderr: detail.slice(0, 500) });
+      log("warn", "control_client_exited", { code, signal, error: detail.slice(0, 500) });
       finish({ type: "error", message: detail || `tmux control client exited with code ${code ?? signal}` });
     } else {
       finish({ type: "exit", code: 0, reason: "session ended" });
@@ -413,13 +417,14 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
   ws.on("message", (raw) => {
     let msg: { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
     try {
-      msg = JSON.parse(raw.toString()) as typeof msg;
+      msg = (JSON.parse(raw.toString()) ?? {}) as typeof msg;
     } catch (err) {
       log("debug", "malformed_frame", { error: errorMessage(err) });
       return;
     }
     if (msg.type === "input" && typeof msg.data === "string") {
       if (msg.data) sendInput(Buffer.from(msg.data, "utf8"));
+      if (msg.data.includes("\r")) options.onEnter?.();
     } else if (
       msg.type === "resize" &&
       Number.isInteger(msg.cols) &&
@@ -429,10 +434,6 @@ export function attachTmuxControl(ws: WebSocket, options: TmuxControlOptions): T
     ) {
       resize(Math.min(msg.cols as number, MAX_DIMENSION), Math.min(msg.rows as number, MAX_DIMENSION));
     }
-  });
-
-  ws.on("error", (err) => {
-    log("warn", "ws_error", { error: err.message });
   });
 
   /** Detach only: EOF on stdin makes the control client leave; the session itself is never touched. */

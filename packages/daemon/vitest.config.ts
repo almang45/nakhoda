@@ -3,7 +3,11 @@ import { defineConfig } from "vitest/config";
 
 // Cron math is local-time based; pin the zone so results don't depend on the runner's locale.
 process.env.TZ = "UTC";
+// Run inside a tmux pane, a test (or a process it starts) must not find that pane and change it.
+delete process.env.TMUX;
+delete process.env.TMUX_PANE;
 
+const mapSrc = fileURLToPath(new URL("../map/src/index.ts", import.meta.url));
 const sharedSrc = (file: string): string =>
   fileURLToPath(new URL(`../shared/src/${file}`, import.meta.url));
 
@@ -13,6 +17,7 @@ export default defineConfig({
     alias: [
       { find: /^@nakhoda\/shared\/paths$/, replacement: sharedSrc("paths.ts") },
       { find: /^@nakhoda\/shared$/, replacement: sharedSrc("index.ts") },
+      { find: /^@nakhoda\/map$/, replacement: mapSrc },
     ],
   },
   test: {
@@ -22,8 +27,8 @@ export default defineConfig({
     unstubEnvs: true,
     coverage: {
       provider: "v8",
-      // shared/src/paths.ts is Node-only and exercised here through the alias above; shared has no test runner.
-      include: ["src/**/*.ts", "../shared/src/paths.ts"],
+      // Shared modules are exercised here through the alias above; shared has no test runner.
+      include: ["src/**/*.ts", "../shared/src/paths.ts", "../shared/src/keymap.ts"],
       allowExternal: true,
       // Sonar runs from the repo root, so lcov paths must be repo-relative (packages/daemon/src/...).
       reporter: ["text", "text-summary", ["lcov", { projectRoot: "../.." }], "json-summary"],

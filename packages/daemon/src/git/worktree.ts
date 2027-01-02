@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { WorkspaceWorktree } from "@nakhoda/shared";
+import type { WorkspaceWorktree, WorktreeCheckout } from "@nakhoda/shared";
 import { ValidationError } from "../runtime/engines.js";
 import { errorCode, errorMessage, logEvent } from "../log.js";
 import { GitCommandError, runGit, tryGit } from "./gitExec.js";
@@ -125,7 +125,7 @@ export async function createNakhodaWorktree(opts: {
   const repoRoot = await mainWorktreeOf(top);
 
   // Slug/branch selection is check-then-create: serialize it per repository within the daemon.
-  const worktree = await serialized(`worktree:${repoRoot}`, () => addWorktree(repoRoot, baseCommit, opts));
+  const worktree = await withWorktreeLock(repoRoot, () => addWorktree(repoRoot, baseCommit, opts));
   logEvent("info", "git", "worktree_created", { repo: repoRoot, from: top, path: worktree.path, branch: worktree.branch, baseCommit });
   return { worktree, agentCwd: await agentCwdIn(worktree, opts.cwd) };
 }
@@ -178,16 +178,108 @@ export async function agentCwdIn(wt: WorkspaceWorktree, cwd: string): Promise<st
 
 /** True when the worktree directory exists and git still lists it for its repo. */
 export async function isRegisteredWorktree(wt: WorkspaceWorktree): Promise<boolean> {
-  if (!(await pathExists(wt.repoRoot)) || !(await pathExists(wt.path))) return false;
-  const listing = await tryGit(["worktree", "list", "--porcelain"], { cwd: wt.repoRoot });
-  if (!listing) return false;
-  const target = await fs.realpath(wt.path);
-  for (const line of listing.split("\n")) {
-    if (!line.startsWith("worktree ")) continue;
-    const listed = line.slice("worktree ".length);
-    if (listed === wt.path || listed === target) return true;
+  return (await pathExists(wt.path)) && (await worktreeCheckout(wt)) !== null;
+}
+
+/** What git lists as checked out in the worktree, also when its folder was deleted by hand; null when it is not listed. */
+export async function worktreeCheckout(wt: WorkspaceWorktree): Promise<WorktreeCheckout | null> {
+  if (!(await pathExists(wt.repoRoot))) return null;
+  const listing = await tryGit(LIST_WORKTREES, { cwd: wt.repoRoot });
+  const target = (await pathExists(wt.path)) ? await fs.realpath(wt.path) : wt.path;
+  const entry = listedWorktrees(listing ?? "").find((e) => e.path === wt.path || e.path === target);
+  return entry ? { commit: entry.commit, ...(entry.branch ? { branch: entry.branch } : {}) } : null;
+}
+
+const LIST_WORKTREES = ["worktree", "list", "--porcelain"];
+
+interface ListedWorktree extends WorktreeCheckout {
+  path: string;
+  /** Why it is locked, "" when nobody said. */
+  locked?: string;
+}
+
+function listedWorktrees(listing: string): ListedWorktree[] {
+  return listing.split("\n\n").flatMap((block) => {
+    const fields = new Map(block.split("\n").map((l): [string, string] => [l.split(" ", 1)[0], l.slice(l.indexOf(" ") + 1)]));
+    const listed = fields.get("worktree");
+    if (!listed) return [];
+    const branch = fields.get("branch")?.replace(/^refs\/heads\//, "");
+    const locked = fields.get("locked");
+    return [{ path: listed, commit: fields.get("HEAD") ?? "", ...(branch ? { branch } : {}), ...(locked === undefined ? {} : { locked: locked === "locked" ? "" : locked }) }];
+  });
+}
+
+/** Whether `dir` is `parent` or inside it on disk, also through a symlink; true when that cannot be told. */
+export async function isInside(dir: string, parent: string): Promise<boolean> {
+  try {
+    const rel = path.relative(await realOrGiven(parent), await realOrGiven(dir));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  } catch (err) {
+    logEvent("warn", "git", "path_unresolved", { dir, parent, error: errorMessage(err) });
+    return true;
   }
-  return false;
+}
+
+/** What is gone is compared as it was given, below the folder that is still there. */
+async function realOrGiven(p: string): Promise<string> {
+  try {
+    return await fs.realpath(p);
+  } catch (err) {
+    const parent = path.dirname(p);
+    if (errorCode(err) !== "ENOENT" || parent === p) throw err;
+    return path.join(await realOrGiven(parent), path.basename(p));
+  }
+}
+
+/** Removing a worktree deletes the ones inside it as well, and git does not ask: their folder is ignored more often than not. */
+async function lockedOrNested(wt: WorkspaceWorktree): Promise<string | undefined> {
+  const own = await fs.realpath(wt.path);
+  for (const entry of listedWorktrees(await runGit(LIST_WORKTREES, { cwd: wt.repoRoot }))) {
+    if (entry.path === wt.path || entry.path === own) {
+      if (entry.locked !== undefined) return `it is locked${entry.locked ? ` (${entry.locked})` : ""}`;
+    } else if ((await pathExists(entry.path)) && (await isInside(entry.path, own))) {
+      return `another worktree is inside it (${entry.path}). Move or remove that one first.`;
+    }
+  }
+  return undefined;
+}
+
+async function contains(repo: string, tip: string, commit: string): Promise<boolean> {
+  return (await tryGit(["merge-base", "--is-ancestor", commit, tip], { cwd: repo })) !== null;
+}
+
+/** Shared by whoever removes or restores a worktree of the repo, so neither acts on a half-done change of the other. */
+export function withWorktreeLock<T>(repoRoot: string, fn: () => Promise<T>): Promise<T> {
+  return serialized(`worktree:${repoRoot}`, fn);
+}
+
+/**
+ * Makes sure the worktree is there with what the agent had checked out, restoring a removed one at its old path.
+ * False when that is impossible: path taken, branch used elsewhere or rewritten, commit gone.
+ */
+export async function reopenWorktree(wt: WorkspaceWorktree, was: WorktreeCheckout): Promise<boolean> {
+  return withWorktreeLock(wt.repoRoot, async () => {
+    const now = await worktreeCheckout(wt);
+    const exists = await pathExists(wt.path);
+    if (now && exists) return now.branch === was.branch && (await contains(wt.repoRoot, now.commit, was.commit));
+    if (exists || !(await pathExists(wt.repoRoot))) return false;
+    let target = ["--detach", "--", wt.path, was.commit];
+    if (was.branch) {
+      const known = await branchExists(wt.repoRoot, was.branch);
+      if (known && !(await contains(wt.repoRoot, `refs/heads/${was.branch}`, was.commit))) return false;
+      target = known ? ["--", wt.path, was.branch] : ["-b", was.branch, "--", wt.path, was.commit];
+    }
+    try {
+      // Its folder was deleted by hand: git refuses to add the path again while it still lists it.
+      if (now) await runGit(["worktree", "remove", "--", wt.path], { cwd: wt.repoRoot });
+      await runGit(["worktree", "add", ...target], { cwd: wt.repoRoot, timeoutMs: WORKTREE_ADD_TIMEOUT_MS });
+    } catch (err) {
+      logEvent("warn", "git", "worktree_reopen_failed", { path: wt.path, ...was, error: errorMessage(err) });
+      return false;
+    }
+    logEvent("info", "git", "worktree_reopened", { path: wt.path, ...was });
+    return true;
+  });
 }
 
 export interface WorktreeCleanupResult {
@@ -196,28 +288,47 @@ export interface WorktreeCleanupResult {
   warning?: string;
 }
 
-/** Remove a Nakhoda worktree only when it has no uncommitted or untracked changes; never forces. */
-export async function removeNakhodaWorktree(wt: WorkspaceWorktree): Promise<WorktreeCleanupResult> {
+export interface WorktreeRemovalRule {
+  /** Also keep one whose commits are on no remote. */
+  requirePushed?: boolean;
+}
+
+/** Why the worktree has to stay; undefined when nothing in it would be lost. Whatever git cannot answer keeps it. */
+export async function worktreeKeepReason(wt: WorkspaceWorktree, { requirePushed }: WorktreeRemovalRule = {}): Promise<string | undefined> {
+  if (!(await pathExists(wt.path))) return undefined;
+  try {
+    const reason = await lockedOrNested(wt);
+    if (reason) return reason;
+  } catch (err) {
+    return `cannot tell whether another worktree is inside it (${errorMessage(err)})`;
+  }
+  try {
+    const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], { cwd: wt.path });
+    const dirty = status.split("\n").filter(Boolean).length;
+    if (dirty > 0) return `${dirty} uncommitted change(s). Commit or discard them, then run git worktree remove.`;
+  } catch (err) {
+    return `cannot read its status (${errorMessage(err)})`;
+  }
+  if (!requirePushed) return undefined;
+  try {
+    const out = await runGit(["rev-list", "--count", "HEAD", `^${wt.baseCommit}`, "--not", "--remotes"], { cwd: wt.path });
+    const unpushed = Number(out.trim());
+    return unpushed === 0 ? undefined : `${unpushed} commit(s) that are on no remote. Push them, then run git worktree remove.`;
+  } catch (err) {
+    return `cannot tell whether its commits are pushed (${errorMessage(err)})`;
+  }
+}
+
+/** Remove a Nakhoda worktree only when `worktreeKeepReason` has nothing against it; never forces. */
+export async function removeNakhodaWorktree(wt: WorkspaceWorktree, rule?: WorktreeRemovalRule): Promise<WorktreeCleanupResult> {
   if (!(await pathExists(wt.path))) {
     // Already deleted by hand: drop git's stale bookkeeping for it.
     await runGit(["worktree", "prune"], { cwd: wt.repoRoot });
     return { removed: true, branchDeleted: await deleteBranchIfUnused(wt) };
   }
 
-  let status: string;
-  try {
-    status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], { cwd: wt.path });
-  } catch (err) {
-    return { removed: false, branchDeleted: false, warning: `Kept worktree ${wt.path}: cannot read its status (${errorMessage(err)})` };
-  }
-  const dirty = status.split("\n").filter(Boolean).length;
-  if (dirty > 0) {
-    return {
-      removed: false,
-      branchDeleted: false,
-      warning: `Kept worktree ${wt.path} (branch ${wt.branch}): ${dirty} uncommitted change(s). Commit or discard them, then run git worktree remove.`,
-    };
-  }
+  const keep = await worktreeKeepReason(wt, rule);
+  if (keep) return { removed: false, branchDeleted: false, warning: `Kept worktree ${wt.path} (branch ${wt.branch}): ${keep}` };
 
   try {
     await runGit(["worktree", "remove", "--", wt.path], { cwd: wt.repoRoot });

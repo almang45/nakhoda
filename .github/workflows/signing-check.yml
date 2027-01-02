@@ -1,0 +1,56 @@
+name: macOS signing check
+
+# Exercises the real signing secrets, keychain and codesign before a release tag does.
+# Read-only: no tauri-action and no release access, so it cannot touch a release.
+on:
+  pull_request:
+    paths:
+      - .github/scripts/import-self-signed-cert.sh
+      - .github/workflows/signing-check.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: Sign a binary and a dmg
+    # Fork PRs get no secrets.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Import the certificate
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEYCHAIN_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          [ -n "${APPLE_CERTIFICATE}" ] || { echo "::warning::No APPLE_CERTIFICATE secret; nothing to check."; exit 0; }
+          kind="$(.github/scripts/import-self-signed-cert.sh)"
+          echo "macOS signing certificate: ${kind}"
+          [ "${kind}" = self-signed ] || exit 0
+          echo "SIGN_CHECK=1" >> "${GITHUB_ENV}"
+
+      # A separate step without --keychain, as the bundler signs: the search list and unlock must carry over.
+      - name: Sign as the bundler does
+        if: env.SIGN_CHECK == '1'
+        run: |
+          set -euo pipefail
+          mkdir "${RUNNER_TEMP}/s" && cp /bin/ls "${RUNNER_TEMP}/s/probe"
+          codesign --force -s "${APPLE_SIGNING_IDENTITY}" "${RUNNER_TEMP}/s/probe"
+          hdiutil create -quiet -srcfolder "${RUNNER_TEMP}/s" "${RUNNER_TEMP}/probe.dmg"
+          codesign --force -s "${APPLE_SIGNING_IDENTITY}" "${RUNNER_TEMP}/probe.dmg"
+          codesign --verify -v "${RUNNER_TEMP}/s/probe" "${RUNNER_TEMP}/probe.dmg"
+          # Captured first: grep -q closing the pipe early would fail codesign under pipefail.
+          requirement="$(codesign -d -r- "${RUNNER_TEMP}/s/probe" 2>&1)"
+          echo "${requirement}"
+          grep -Eq 'certificate (leaf|root) = H"' <<< "${requirement}" \
+            || { echo "::error::the designated requirement does not pin the certificate"; exit 1; }

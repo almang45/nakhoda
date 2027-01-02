@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Space, Workspace } from "@nakhoda/shared";
 import { formatTreeLines } from "./hierarchyCommands.js";
 
@@ -8,8 +9,8 @@ interface CommandIo {
 }
 
 const SPACE_USAGE =
-  "Usage: nakhoda space [list] | add <name> [--color #hex] [--account NAME] | " +
-  "edit <space> [--name NAME] [--color #hex] [--account NAME|none] | rm <space> | move <workspace> <space|none>";
+  "Usage: nakhoda space [list] | add <name> [--color #hex] [--account NAME] [--folder DIR] | " +
+  "edit <space> [--name NAME] [--color #hex] [--account NAME|none] [--folder DIR|none] | rm <space> | move <workspace|job-id|schedule-id> <space|none>";
 
 /** `nakhoda list`: tree lines grouped under one header per space, "No space" last; flat when there are no spaces. */
 export function formatSpaceGroups(list: Workspace[], spaces: Space[]): string[] {
@@ -29,24 +30,25 @@ export function formatSpaceGroups(list: Workspace[], spaces: Space[]): string[] 
   return lines;
 }
 
-/** Flag values for add/edit; "none" (or "") for --account clears it back to the global default. */
+/** Flag values for add/edit; "none" (or "") clears the account (back to the global default) or the folder. */
 function parseFlags(argv: string[]): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = argv[i + 1];
-    if (!["--name", "--color", "--account"].includes(flag) || value === undefined) {
+    if (!["--name", "--color", "--account", "--folder"].includes(flag) || value === undefined) {
       throw new Error(`Unexpected argument: ${flag}\n${SPACE_USAGE}`);
     }
     const key = flag.slice(2);
-    fields[key] = key === "account" && value === "none" ? null : value;
+    const clears = (key === "account" || key === "folder") && (value === "none" || value === "");
+    fields[key] = clears ? null : key === "folder" ? path.resolve(value) : value;
     i++;
   }
   return fields;
 }
 
 function describeSpace(s: Space): string {
-  return `${s.id.padEnd(12)} ${s.color} ${s.name}${s.account ? ` · claude: ${s.account}` : ""}`;
+  return `${s.id.padEnd(12)} ${s.color} ${s.name}${s.account ? ` · claude: ${s.account}` : ""}${s.folder ? ` · ${s.folder}` : ""}`;
 }
 
 /** Handles `nakhoda space ...`; returns false for any other command. */
@@ -86,8 +88,8 @@ export async function runSpaceCommand(argv: string[], call: SocketCall, io: Comm
     const [workspace, target] = [argv[2], argv[3]];
     if (!workspace || !target) throw new Error(SPACE_USAGE);
     const space = target === "none" ? null : target;
-    const moved = (await call("space.move", { workspace, space })) as Workspace[];
-    io.log(moved.length === 0 ? `${workspace} is already there` : `Moved ${moved.map((w) => w.name).join(", ")} to ${space ?? "No space"}`);
+    const moved = (await call("space.move", { workspace, space })) as Array<{ name?: string; title?: string }>;
+    io.log(moved.length === 0 ? `${workspace} is already there` : `Moved ${moved.map((w) => w.name ?? w.title).join(", ")} to ${space ?? "No space"}`);
     return true;
   }
   throw new Error(SPACE_USAGE);

@@ -14,6 +14,11 @@ export function optionalSpaceRef(value: unknown): string | undefined {
   return parseSpaceRef(value) ?? undefined;
 }
 
+/** For a job, where "No space" (null) is a choice of its own: without one its folder decides. */
+export function jobSpaceRef(value: unknown): string | null | undefined {
+  return value === undefined ? undefined : parseSpaceRef(value);
+}
+
 /**
  * REST routes for spaces and moving workspaces between them. Returns null when the path is not one
  * of ours. Errors are ValidationError (400) / NotFoundError (404), mapped by server.ts.
@@ -41,7 +46,7 @@ export async function handleSpaceRoute(
   const moveMatch = /^\/api\/workspaces\/([^/]+)\/space$/.exec(pathname);
   if (moveMatch && method === "POST") {
     const body = await readBody();
-    const moved = harness.moveWorkspaceToSpace(decodeURIComponent(moveMatch[1]), parseSpaceRef(body.space));
+    const moved = harness.moveToSpace(decodeURIComponent(moveMatch[1]), parseSpaceRef(body.space));
     return { status: 200, data: moved };
   }
 
@@ -66,7 +71,7 @@ export async function handleSpaceSocketCommand(
     case "space.rm":
       return harness.spaces.remove(requireRef(args.target));
     case "space.move":
-      return harness.moveWorkspaceToSpace(requireRef(args.workspace), parseSpaceRef(args.space));
+      return harness.moveToSpace(requireRef(args.workspace), parseSpaceRef(args.space));
     default:
       return NOT_HANDLED;
   }
@@ -84,7 +89,7 @@ function requireRef(value: unknown): string {
 /** Only the editable fields the CLI actually passed, so an update leaves the rest unchanged. */
 function fieldsOf(args: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  for (const key of ["name", "color", "account"]) {
+  for (const key of ["name", "color", "account", "folder"]) {
     if (args[key] !== undefined) out[key] = args[key];
   }
   return out;

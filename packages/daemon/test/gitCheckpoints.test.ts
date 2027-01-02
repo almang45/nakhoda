@@ -7,6 +7,7 @@ import {
   createCheckpoint,
   deleteAllCheckpoints,
   listCheckpoints,
+  moveCheckpoints,
   normalizeLabel,
   parseCheckpointId,
   pruneCheckpoints,
@@ -52,6 +53,19 @@ describe("git worktrees and checkpoints", { timeout: 30_000 }, () => {
 
   afterEach(async () => {
     await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it("moves checkpoints before the new workspace's own, whatever ids those have", async () => {
+    for (const label of ["a", "b", "c"]) await createCheckpoint(repo, "ws-old", label);
+    for (const label of ["x", "y"]) await createCheckpoint(repo, "ws-new", label);
+    // Pruned earlier, so ids 1 and 2 of the old one and id 1 of the new one are free.
+    await pruneCheckpoints(repo, "ws-old", 1);
+    await pruneCheckpoints(repo, "ws-new", 1);
+    await moveCheckpoints(repo, "ws-old", "ws-new");
+    expect((await listCheckpoints(repo, "ws-new")).map((c) => [c.id, c.label])).toEqual([[3, "c"], [5, "y"]]);
+    expect(await listCheckpoints(repo, "ws-old")).toEqual([]);
+    await moveCheckpoints(repo, "ws-old", "ws-new");
+    expect(await listCheckpoints(repo, "ws-new")).toHaveLength(2);
   });
 
   describe("worktrees", () => {

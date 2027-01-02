@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AgentEngine } from "@nakhoda/shared";
+import type { AgentEngine, NakhodaSettings, Space } from "@nakhoda/shared";
 
 export interface EngineChoiceOptions {
   /** Claude profiles discovered by the daemon (~/.claude-<name>, NAKHODA_ACCOUNTS or config.json). */
@@ -64,7 +64,26 @@ export function engineChoices(opts: EngineChoiceOptions, current?: AgentEngine):
   return values.map((value) => ({ value, label: engineLabel(value, opts.shellLabel, opts.defaultAccount) }));
 }
 
+/** Whether the daemon would refuse an engine in a space (undefined: no space). Only a hint: the daemon decides. */
+export function engineBlocked(
+  engine: AgentEngine,
+  engineSpaces: NakhodaSettings["engineSpaces"],
+  space?: Space,
+  defaultAccount?: string | null
+): boolean {
+  const account = space?.account ?? defaultAccount;
+  const runsOn: AgentEngine = engine === "claude" && account ? `claude:${account}` : engine;
+  const allowed = engineSpaces?.[runsOn];
+  return allowed !== undefined && !(space && allowed.includes(space.id));
+}
+
+export const BLOCKED_ENGINE_HINT = "This engine is not allowed here, so every run would be refused. Choose another engine or space.";
+
 interface Props extends EngineChoiceOptions {
+  /** Engines to grey out: not allowed in the chosen space. */
+  blocked?: (engine: AgentEngine) => boolean;
+  /** Keep greyed engines selectable, for a choice that also counts in other spaces. */
+  allowBlocked?: boolean;
   value: AgentEngine;
   onChange: (engine: AgentEngine) => void;
   className?: string;
@@ -72,7 +91,7 @@ interface Props extends EngineChoiceOptions {
   ariaLabel?: string;
 }
 
-export function EngineSelect({ value, onChange, className, id, ariaLabel, ...opts }: Readonly<Props>) {
+export function EngineSelect({ value, onChange, className, id, ariaLabel, blocked, allowBlocked, ...opts }: Readonly<Props>) {
   return (
     <select
       id={id}
@@ -81,11 +100,15 @@ export function EngineSelect({ value, onChange, className, id, ariaLabel, ...opt
       onChange={(e) => onChange(e.target.value as AgentEngine)}
       className={className}
     >
-      {engineChoices(opts, value).map((c) => (
-        <option key={c.value} value={c.value}>
-          {c.label}
-        </option>
-      ))}
+      {engineChoices(opts, value).map((c) => {
+        const off = blocked?.(c.value) ?? false;
+        return (
+          <option key={c.value} value={c.value} disabled={off && !allowBlocked} className={off ? "text-slate-500" : undefined}>
+            {c.label}
+            {off ? " (not allowed here)" : ""}
+          </option>
+        );
+      })}
     </select>
   );
 }

@@ -28,10 +28,10 @@ describe("trimHookPayload", () => {
       session_id: "s1",
       tool_name: "Write",
       tool_input: { file_path: "/a", content: long, edits: [long], n: 3 },
-      transcript_path: "/secret",
+      agent_transcript_path: "/secret",
       message: long,
     });
-    expect(payload).not.toHaveProperty("transcript_path");
+    expect(payload).not.toHaveProperty("agent_transcript_path");
     expect(payload).not.toHaveProperty("command_sha256");
     const input = payload.tool_input as Record<string, unknown>;
     expect(input.file_path).toBe("/a");
@@ -39,6 +39,21 @@ describe("trimHookPayload", () => {
     expect(input.edits).toBe("[omitted: too large]");
     expect(input.n).toBe(3);
     expect(payload.message).toHaveLength(4000);
+  });
+
+  it("forwards the end of a turn: transcript, capped reply, and whether sub-agents still run", () => {
+    const stop = (tasks: unknown) =>
+      trimHookPayload({ hook_event_name: "Stop", transcript_path: "/t/s.jsonl", last_assistant_message: "r".repeat(40_000), background_tasks: tasks });
+    expect(stop([])).toEqual({
+      hook_event_name: "Stop",
+      transcript_path: "/t/s.jsonl",
+      last_assistant_message: "r".repeat(32_000),
+      agents_running: false,
+    });
+    expect(stop([null, { type: "shell" }]).agents_running).toBe(false);
+    expect(stop([{ type: "subagent", description: "secret" }])).toMatchObject({ agents_running: true });
+    expect(stop([{ type: "subagent" }])).not.toHaveProperty("background_tasks");
+    expect(stop(undefined)).not.toHaveProperty("agents_running");
   });
 
   it("hashes the full Bash command before trimming it for display", () => {

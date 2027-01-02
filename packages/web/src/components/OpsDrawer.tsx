@@ -4,31 +4,46 @@ import {
   Bot,
   Briefcase,
   GitBranch,
+  LoaderCircle,
   Play,
   RefreshCw,
   Terminal,
   X,
 } from "lucide-react";
 import { api } from "../api";
+import type { InFlight } from "../inFlight";
 
 interface Props {
   ops: OpsSnapshot | null;
   onClose: () => void;
   onRefresh: () => void;
+  /** App-owned launch guard: it must outlive the drawer, which unmounts on close. */
+  inFlight: InFlight;
   onSpawnWorkspace: (opts: {
     name: string;
     engine: AgentEngine;
     backend: RuntimeBackend;
     cwd: string;
-  }) => void;
+  }) => Promise<void>;
 }
 
 type DrawerTab = "worktrees" | "jobs" | "bots";
 
 const TAB_MOD: Record<DrawerTab, BuiltinModId> = { worktrees: "worktrees", jobs: "bgJobs", bots: "bots" };
 
-export function OpsDrawer({ ops, onClose, onRefresh, onSpawnWorkspace }: Props) {
+export function OpsDrawer({ ops, onClose, onRefresh, inFlight, onSpawnWorkspace }: Props) {
   const [picked, setPicked] = useState<DrawerTab>("worktrees");
+  const [spawnError, setSpawnError] = useState<string | null>(null);
+  const { pending, run } = inFlight;
+  const spawn = (key: string, opts: Parameters<Props["onSpawnWorkspace"]>[0]) =>
+    void run(key, async () => {
+      setSpawnError(null);
+      try {
+        await onSpawnWorkspace(opts);
+      } catch (err) {
+        setSpawnError(err instanceof Error ? err.message : String(err));
+      }
+    });
   const off = new Set(ops?.disabledMods ?? []);
   const tabs = (
     [
@@ -83,6 +98,9 @@ export function OpsDrawer({ ops, onClose, onRefresh, onSpawnWorkspace }: Props) 
         )}
         {tab === "worktrees" && (
           <>
+            {spawnError && (
+              <div className="rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-300">{spawnError}</div>
+            )}
             {(ops?.worktrees ?? []).length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-800 p-4 text-center text-slate-500">
                 No <code className="text-slate-300">.claude/worktrees</code> or{" "}
@@ -123,30 +141,45 @@ export function OpsDrawer({ ops, onClose, onRefresh, onSpawnWorkspace }: Props) 
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             onClick={() =>
-                              onSpawnWorkspace({
+                              spawn(`${w.path}:shell`, {
                                 name: `${repo.name}:${w.branch || w.head}`,
                                 engine: "shell",
                                 backend: "tmux",
                                 cwd: w.path,
                               })
                             }
+                            disabled={pending !== null}
                             title="Open tmux shell here"
-                            className="rounded border border-slate-700 bg-slate-800 px-1.5 py-1 text-[10px] text-slate-200 hover:bg-slate-700"
+                            aria-busy={pending === `${w.path}:shell`}
+                            className="rounded border border-slate-700 bg-slate-800 px-1.5 py-1 text-[10px] text-slate-200 hover:bg-slate-700 disabled:cursor-wait disabled:opacity-60"
                           >
-                            <Terminal className="h-3 w-3" />
+                            {pending === `${w.path}:shell` ? (
+                              <LoaderCircle className="h-3 w-3 animate-spin" aria-label="Launching…" />
+                            ) : (
+                              <Terminal className="h-3 w-3" />
+                            )}
                           </button>
                           <button
                             onClick={() =>
-                              onSpawnWorkspace({
+                              spawn(`${w.path}:agent`, {
                                 name: `${repo.name}:${w.branch || w.head}`,
                                 engine: repo.account ? (`claude:${repo.account}` as AgentEngine) : "claude",
                                 backend: "chat",
                                 cwd: w.path,
                               })
                             }
-                            className="flex items-center gap-1 rounded bg-indigo-600 px-2 py-1 text-[10px] font-medium text-white hover:bg-indigo-500"
+                            disabled={pending !== null}
+                            className="flex items-center gap-1 rounded bg-indigo-600 px-2 py-1 text-[10px] font-medium text-white hover:bg-indigo-500 disabled:cursor-wait disabled:opacity-60"
                           >
-                            <Play className="h-2.5 w-2.5" /> Agent
+                            {pending === `${w.path}:agent` ? (
+                              <>
+                                <LoaderCircle className="h-2.5 w-2.5 animate-spin" aria-hidden /> Launching…
+                              </>
+                            ) : (
+                              <>
+                                <Play className="h-2.5 w-2.5" /> Agent
+                              </>
+                            )}
                           </button>
                         </div>
                       </div>

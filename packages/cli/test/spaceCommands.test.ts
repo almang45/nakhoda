@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Space, Workspace } from "@nakhoda/shared";
 import { describe, expect, it, vi } from "vitest";
 import { formatSpaceGroups, runSpaceCommand } from "../src/spaceCommands.js";
@@ -72,6 +73,16 @@ describe("runSpaceCommand", () => {
     expect(edit.call).toHaveBeenCalledWith("space.update", { target: "Work", name: "Job", account: null });
   });
 
+  it("sets a space's folder from a path, and clears it with none", async () => {
+    const add = run(["space", "add", "Work", "--folder", "some/dir"], { ...work, folder: "/srv/work" });
+    await add.done;
+    expect(add.call).toHaveBeenCalledWith("space.add", { name: "Work", folder: path.resolve("some/dir") });
+    expect(add.lines[0]).toMatch(/ · \/srv\/work$/);
+    const edit = run(["space", "edit", "Work", "--folder", "none"], work);
+    await edit.done;
+    expect(edit.call).toHaveBeenCalledWith("space.update", { target: "Work", folder: null });
+  });
+
   it("removes and moves", async () => {
     const rm = run(["space", "rm", "Work"], { ok: true, moved: 2 });
     await rm.done;
@@ -85,6 +96,10 @@ describe("runSpaceCommand", () => {
     await mv.done;
     expect(mv.call).toHaveBeenCalledWith("space.move", { workspace: "boss", space: "Work" });
     expect(mv.lines).toEqual(["Moved boss, kid to Work"]);
+
+    const job = run(["space", "move", "job-1", "Work"], [{ id: "job-1", title: "Fix" }]);
+    await job.done;
+    expect(job.lines).toEqual(["Moved Fix to Work"]);
 
     const none = run(["space", "mv", "boss", "none"], []);
     await none.done;

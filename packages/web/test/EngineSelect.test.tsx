@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EngineSelect, engineChoices, engineLabel, preferredEngine, useEngineChoice } from "../src/components/EngineSelect";
+import { EngineSelect, engineBlocked, engineChoices, engineLabel, preferredEngine, useEngineChoice } from "../src/components/EngineSelect";
 
 afterEach(cleanup);
 
@@ -16,6 +16,36 @@ describe("engineLabel", () => {
 
   it("uses a custom shell label", () => {
     expect(engineLabel("shell", "Shell command")).toBe("Shell command");
+  });
+});
+
+describe("engineBlocked", () => {
+  const work = { id: "sp-1", name: "Work", color: "#6366f1", account: null, createdAt: 0 };
+  const limits = { "claude:work": ["sp-1"] };
+
+  it("blocks a listed engine outside its spaces, also without a space, and nothing else", () => {
+    expect(engineBlocked("claude:work", limits, work)).toBe(false);
+    expect(engineBlocked("claude:work", limits, { ...work, id: "sp-2" })).toBe(true);
+    expect(engineBlocked("claude:work", limits)).toBe(true);
+    expect(engineBlocked("claude:home", limits)).toBe(false);
+    expect(engineBlocked("claude:work", undefined)).toBe(false);
+  });
+
+  it("counts plain claude as the space's account, else the default one", () => {
+    expect(engineBlocked("claude", limits, undefined, "work")).toBe(true);
+    expect(engineBlocked("claude", limits, undefined, null)).toBe(false);
+    expect(engineBlocked("claude", limits, { ...work, id: "sp-2", account: "home" }, "work")).toBe(false);
+    expect(engineBlocked("claude", { claude: ["sp-1"] }, undefined, "work")).toBe(false);
+  });
+
+  it("greys a blocked option out, and keeps it selectable when asked", () => {
+    const props = { accounts: ["home", "work"], value: "claude:home" as const, onChange: vi.fn(), blocked: (e: string) => e === "claude:work" };
+    const { rerender } = render(<EngineSelect {...props} />);
+    const option = () => screen.getByRole<HTMLOptionElement>("option", { name: "Claude (work) (not allowed here)" });
+    expect(option().disabled).toBe(true);
+    expect(screen.getByRole<HTMLOptionElement>("option", { name: "Claude (home)" }).disabled).toBe(false);
+    rerender(<EngineSelect {...props} allowBlocked />);
+    expect(option().disabled).toBe(false);
   });
 });
 

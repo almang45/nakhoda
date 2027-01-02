@@ -1,0 +1,17 @@
+{
+  "arm": "B",
+  "rep": 1,
+  "repo": "https://github.com/apache/commons-lang.git",
+  "tag": "rel/commons-lang-3.17.0",
+  "sha": "29ccc7665f3bc5d84155a3092ab2209a053324e6",
+  "nakhoda": "0000000000000000000000000000000000000000",
+  "claude": "2.1.0 (Claude Code)",
+  "date": "2026-12-21T00:00:00Z",
+  "prompts": 3,
+  "settings": {
+    "projectMap": true,
+    "projectBrief": true
+  },
+  "promptsFile": "prompts.txt",
+  "account": "acct-a"
+}

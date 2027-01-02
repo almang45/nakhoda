@@ -1,20 +1,30 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  AgentEngine,
   DeliveryChannelsState,
+  NakhodaSettings,
   ScheduleNotifyOn,
   ScheduledPrompt,
+  Space,
 } from "@nakhoda/shared";
 import { Clock, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
+import { isRepeatClick, useScheduleActions } from "../scheduleActions";
 import { ChannelsPanel } from "./ChannelsPanel";
-import { EngineSelect, engineLabel, useEngineChoice } from "./EngineSelect";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { BLOCKED_ENGINE_HINT, EngineSelect, engineBlocked, engineLabel, useEngineChoice } from "./EngineSelect";
 import { ScheduleEditor, useScheduleEdits } from "./ScheduleEditor";
 import { SkillsPanel } from "./SkillsPanel";
+import { SpaceSelect, knownSpace } from "./SpaceSelect";
 
 interface Props {
   schedules: ScheduledPrompt[];
   accounts: string[];
   defaultAccount: string | null;
+  spaces?: Space[];
+  /** Space being viewed; new entries start in it. */
+  currentSpaceId?: string;
+  engineSpaces?: NakhodaSettings["engineSpaces"];
 }
 
 const STATUS_STYLE: Record<NonNullable<ScheduledPrompt["lastStatus"]>, string> = {
@@ -54,18 +64,40 @@ function ScheduleRunInfo({ s }: { s: ScheduledPrompt }) {
   );
 }
 
-export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Props) {
+export function SchedulesSkillsView({
+  schedules,
+  accounts,
+  defaultAccount,
+  spaces = [],
+  currentSpaceId = "",
+  engineSpaces,
+}: Props) {
+  const [pickedSpace, setPickedSpace] = useState<string | null>(null);
+  const space = knownSpace(spaces, pickedSpace ?? currentSpaceId);
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * 1-5");
   const [prompt, setPrompt] = useState("");
   const [engine, setEngine] = useEngineChoice(accounts, defaultAccount);
+  const blocked = (e: AgentEngine) => engineBlocked(e, engineSpaces, spaces.find((s) => s.id === space), defaultAccount);
   const [deliver, setDeliver] = useState<string[]>([]);
   const [notifyOn, setNotifyOn] = useState<ScheduleNotifyOn>("always");
   const [channels, setChannels] = useState<DeliveryChannelsState | null>(null);
   const [channelsError, setChannelsError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const { error: actionError, run, toggle, runNow } = useScheduleActions(schedules);
   const [editingId, setEditingId] = useState<string | null>(null);
   const { view: shownSchedules, submit: submitEdit } = useScheduleEdits(schedules);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Looked up, so the question goes away with a schedule that is deleted elsewhere.
+  const deleting = shownSchedules.find((s) => s.id === deletingId);
+  const list = useRef<HTMLElement | null>(null);
+  /** The schedule in the question, until it is gone or kept. */
+  const asked = useRef<string | null>(null);
+  useEffect(() => {
+    if (asked.current === null || shownSchedules.some((s) => s.id === asked.current)) return;
+    asked.current = null;
+    // Its Delete button had the focus.
+    if (document.activeElement === document.body) list.current?.focus();
+  }, [shownSchedules]);
 
   const loadChannels = useCallback((reload: boolean) => {
     api
@@ -79,15 +111,6 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
 
   useEffect(() => loadChannels(false), [loadChannels]);
 
-  const run = async (fn: () => Promise<unknown>) => {
-    try {
-      setActionError(null);
-      await fn();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleAdd = () =>
     run(async () => {
       if (!name.trim() || !prompt.trim()) return;
@@ -98,6 +121,7 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
         engine,
         deliver: deliver.length ? deliver : undefined,
         notifyOn: deliver.length ? notifyOn : undefined,
+        space: space || undefined,
       });
       setName("");
       setPrompt("");
@@ -166,25 +190,35 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
               value={engine}
               onChange={setEngine}
               accounts={accounts}
+              blocked={blocked}
               shell
               shellLabel="Shell command"
               ariaLabel="Engine"
-              className="rounded border border-slate-700 bg-black/40 px-2.5 py-1.5 text-slate-200"
+              className="min-w-0 rounded border border-slate-700 bg-black/40 px-2.5 py-1.5 text-slate-200"
+            />
+            <SpaceSelect
+              spaces={spaces}
+              value={space}
+              onChange={setPickedSpace}
+              ariaLabel="Space"
+              className="min-w-0 rounded border border-slate-700 bg-black/40 px-2.5 py-1.5 text-slate-200"
             />
             <button
               onClick={() => void handleAdd()}
-              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500"
+              disabled={blocked(engine)}
+              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" /> Add Schedule
             </button>
           </div>
+          {blocked(engine) && <p role="status" className="text-[11px] text-amber-300">{BLOCKED_ENGINE_HINT}</p>}
         </div>
 
         {actionError && (
           <div className="mb-2 rounded bg-rose-500/10 px-2 py-1 text-[11px] text-rose-300">{actionError}</div>
         )}
 
-        <div className="space-y-2 overflow-y-auto">
+        <section ref={list} tabIndex={-1} aria-label="Schedules" className="space-y-2 overflow-y-auto rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500">
           {shownSchedules.length === 0 ? (
             <div className="text-center text-xs text-slate-500 py-8">
               No scheduled prompts yet.
@@ -205,7 +239,7 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => void run(() => api.runScheduleNow(s.id))}
+                      onClick={(e) => void runNow(s, e)}
                       disabled={s.lastStatus === "running"}
                       title="Run now"
                       className="rounded bg-emerald-600/20 border border-emerald-500/30 px-2 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-600/30 flex items-center gap-1 disabled:opacity-50"
@@ -213,7 +247,7 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
                       <Play className="h-2.5 w-2.5" /> Run
                     </button>
                     <button
-                      onClick={() => void run(() => (s.enabled ? api.pauseSchedule(s.id) : api.resumeSchedule(s.id)))}
+                      onClick={(e) => void toggle(s, e)}
                       title={s.enabled ? "Pause" : "Resume"}
                       className={`rounded px-2 py-0.5 text-[10px] ${
                         s.enabled
@@ -231,7 +265,13 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
                     <button
-                      onClick={() => void run(() => api.deleteSchedule(s.id))}
+                      onClick={(e) => {
+                        if (isRepeatClick(e)) return;
+                        asked.current = s.id;
+                        setDeletingId(s.id);
+                      }}
+                      title="Delete"
+                      aria-label={`Delete schedule ${s.name}`}
                       className="text-slate-500 hover:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -246,6 +286,8 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
                     channels={channels?.channels ?? []}
                     accounts={accounts}
                     defaultAccount={defaultAccount}
+                    spaces={spaces}
+                    engineSpaces={engineSpaces}
                     onSubmit={(patch) => submitEdit(s.id, patch)}
                     onClose={() => setEditingId(null)}
                   />
@@ -253,7 +295,7 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
               </div>
             ))
           )}
-        </div>
+        </section>
       </div>
 
       <div className="flex flex-col gap-5">
@@ -261,6 +303,22 @@ export function SchedulesSkillsView({ schedules, accounts, defaultAccount }: Pro
 
         <SkillsPanel />
       </div>
+
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete schedule "${deleting.name}"?`}
+          text="It will not run again, and its prompt and settings are lost. The result of a run that is going on is not delivered."
+          action="Delete"
+          onCancel={() => {
+            asked.current = null;
+            setDeletingId(null);
+          }}
+          onConfirm={() => {
+            setDeletingId(null);
+            void run(() => api.deleteSchedule(deleting.id));
+          }}
+        />
+      )}
     </div>
   );
 }

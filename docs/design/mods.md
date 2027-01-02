@@ -159,6 +159,10 @@ API:
   workspace right-click menu (the same menu as "Move to space").
 - A Mods page under Settings lists each mod with its state (enabled, disabled, invalid, changed since
   approval), last run, last error and stderr tail, plus enable/disable and re-approve buttons.
+- Not to be confused with UI actions (`ACTION_IDS` / `UiAction` in `@nakhoda/shared` and `packages/web/src/keymap/`):
+  those are web UI commands bound to keys and listed in the command palette, while a mod action (`ModAction`)
+  is an argv template the daemon runs. A mod action may later appear in the palette as `mod.<id>.<action>`;
+  that wiring is not built yet.
 
 ## Examples (all live outside this repo)
 

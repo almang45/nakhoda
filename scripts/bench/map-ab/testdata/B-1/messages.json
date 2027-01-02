@@ -1,0 +1,23 @@
+[
+  {
+    "role": "tool",
+    "toolName": "mcp__nakhoda-map__find_symbol",
+    "id": "m0",
+    "timestamp": 1000,
+    "content": "x"
+  },
+  {
+    "role": "tool",
+    "toolName": "mcp__nakhoda-map__outline",
+    "id": "m1",
+    "timestamp": 1001,
+    "content": "x"
+  },
+  {
+    "role": "tool",
+    "toolName": "mcp__nakhoda-map__find_symbol",
+    "id": "m2",
+    "timestamp": 1002,
+    "content": "x"
+  }
+]

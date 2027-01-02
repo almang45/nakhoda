@@ -1,4 +1,4 @@
-import type { Space, Workspace } from "@nakhoda/shared";
+import { type Space, type Workspace, hasUnseenError } from "@nakhoda/shared";
 import type { WorkspaceTreeRow } from "./workspaceTree";
 
 /** Sidebar filter: every workspace, only unassigned ones, or one space by id. */
@@ -15,7 +15,7 @@ export interface SpaceSection {
 
 export interface SpaceCounts {
   total: number;
-  /** Blocked, needing attention or unread: what the orange marker on a space chip means. */
+  /** Those that `needsYou`: what the orange marker on a space chip means. */
   attention: number;
 }
 
@@ -24,8 +24,9 @@ function inSpace(w: Workspace, spaceId: string | null, known: Set<string>): bool
   return own === spaceId;
 }
 
+/** A crew job's unread result waits in the Requests view, so only a question or an error not seen yet counts here. */
 export function needsYou(w: Workspace): boolean {
-  return w.needsAttention || w.status === "blocked" || w.unread > 0;
+  return w.needsAttention || w.status === "blocked" || (w.jobId ? hasUnseenError(w) : w.unread > 0);
 }
 
 export function filterBySpace(list: Workspace[], filter: SpaceFilter, spaces: Space[]): Workspace[] {
@@ -81,5 +82,55 @@ export function saveSpaceFilter(filter: SpaceFilter): void {
     window.localStorage.setItem(STORAGE_KEY, filter);
   } catch (err) {
     console.warn("[nakhoda] could not persist the space filter", err);
+  }
+}
+
+const COLLAPSED_KEY = "nakhoda.collapsedSpaces";
+const EXPANDED_TREES_KEY = "nakhoda.expandedTrees";
+const SHOW_CREW_JOBS_KEY = "nakhoda.showCrewJobs";
+
+/** Crew job workspaces live in the Requests view; the sidebar keeps one only while it `needsYou`. */
+export function isQuietCrewJob(w: Workspace): boolean {
+  return !!w.jobId && !needsYou(w) && (w.pendingApprovals ?? []).length === 0;
+}
+
+function loadKeySet(storageKey: string): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
+    return new Set(Array.isArray(stored) ? stored.filter((k): k is string => typeof k === "string") : []);
+  } catch {
+    // Disabled storage or a hand-edited value: start with everything open.
+    return new Set();
+  }
+}
+
+function saveKeySet(storageKey: string, keys: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify([...keys]));
+  } catch (err) {
+    console.warn(`[nakhoda] could not persist ${storageKey}`, err);
+  }
+}
+
+/** Section keys (space id or "none") folded in the grouped sidebar. */
+export const loadCollapsedSpaces = (): Set<string> => loadKeySet(COLLAPSED_KEY);
+export const saveCollapsedSpaces = (keys: ReadonlySet<string>): void => saveKeySet(COLLAPSED_KEY, keys);
+/** Parent workspace ids whose child agents are shown in the sidebar; every other parent hides them. */
+export const loadExpandedTrees = (): Set<string> => loadKeySet(EXPANDED_TREES_KEY);
+export const saveExpandedTrees = (ids: ReadonlySet<string>): void => saveKeySet(EXPANDED_TREES_KEY, ids);
+
+export function loadShowCrewJobs(): boolean {
+  try {
+    return window.localStorage.getItem(SHOW_CREW_JOBS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveShowCrewJobs(show: boolean): void {
+  try {
+    window.localStorage.setItem(SHOW_CREW_JOBS_KEY, show ? "1" : "0");
+  } catch (err) {
+    console.warn("[nakhoda] could not persist the crew job toggle", err);
   }
 }

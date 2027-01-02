@@ -20,6 +20,7 @@ vi.mock("../src/ops/index.js", async () => ({
 
 const { NakhodaHarness } = await import("../src/harness.js");
 const { ValidationError } = await import("../src/runtime/engines.js");
+const { AgentPaneError } = await import("../src/runtime/paneLifecycle.js");
 const { listCheckpoints } = await import("../src/git/checkpoints.js");
 
 type Harness = InstanceType<typeof NakhodaHarness>;
@@ -98,6 +99,15 @@ describe("NakhodaHarness git worktrees & checkpoints", { timeout: 30_000 }, () =
     expect(await listCheckpoints(repo, dirty.id)).toHaveLength(1);
   });
 
+  it("names a kept child worktree by its session title in the parent's removal warning", async () => {
+    const parent = await harness.createWorkspace({ name: "boss", engine: "shell", backend: "tmux", cwd: repo });
+    const child = await harness.createWorkspace({ name: "kid", engine: "shell", backend: "tmux", cwd: repo, worktree: true, parent: parent.id });
+    harness.store.getState().workspaces.find((w) => w.id === child.id)!.title = "fix login";
+    await fs.writeFile(path.join(child.cwd, "wip.txt"), "wip\n");
+    const res = await harness.removeWorkspace(parent.id);
+    expect(res.warning).toMatch(/^fix login: Kept worktree .*uncommitted/);
+  });
+
   it("deletes checkpoint refs of a removed non-worktree workspace", async () => {
     const ws = await harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: repo });
     await harness.checkpointWorkspace(ws.id, "one");
@@ -169,6 +179,14 @@ describe("NakhodaHarness git worktrees & checkpoints", { timeout: 30_000 }, () =
     await expect(harness.rollbackWorkspace(ws.id, cp.id)).rejects.toThrow(/is working/);
     expect(await fs.readFile(path.join(ws.cwd, "file.txt"), "utf8")).toBe("broken\n");
 
+    // Its process refused the signal: it may still write files.
+    vi.mocked(chat().interrupt).mockReturnValueOnce(false);
+    await expect(harness.rollbackWorkspace(ws.id, cp.id, { force: true })).rejects.toThrow(/could not be stopped/);
+    expect(await fs.readFile(path.join(ws.cwd, "file.txt"), "utf8")).toBe("broken\n");
+
+    // The command has ended; only something it started runs on.
+    vi.mocked(chat().interrupt).mockReturnValueOnce(false);
+    vi.mocked(chat().afterUndelivered).mockResolvedValueOnce("exited");
     const res = await harness.rollbackWorkspace(ws.id, cp.id, { force: true });
     expect(chat().interrupt).toHaveBeenCalledWith(ws.id);
     expect(await fs.readFile(path.join(ws.cwd, "file.txt"), "utf8")).toBe("v1\n");
@@ -176,6 +194,21 @@ describe("NakhodaHarness git worktrees & checkpoints", { timeout: 30_000 }, () =
     expect(res.preRollback.label).toContain("pre-rollback");
     expect(git(ws.cwd, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("nakhoda/agent");
     expect(ws.messages.at(-1)?.content).toMatch(/Rolled back files to checkpoint #1/);
+  });
+
+  it("rolls back with force although the agent's pane is unknown, but not after another failed Stop", async () => {
+    const ws = await harness.createWorkspace({ name: "agent", engine: "claude", backend: "tmux", cwd: repo });
+    const cp = await harness.checkpointWorkspace(ws.id, "good");
+    const file = path.join(repo, "file.txt");
+    await fs.writeFile(file, "broken\n");
+    ws.status = "working";
+    tmux().interrupt.mockRejectedValueOnce(new Error("tmux timed out"));
+    await expect(harness.rollbackWorkspace(ws.id, cp.id, { force: true })).rejects.toThrow("timed out");
+    tmux().interrupt.mockRejectedValue(new AgentPaneError("unknown"));
+    await expect(harness.rollbackWorkspace(ws.id, cp.id)).rejects.toThrow(/is working/);
+    expect(await fs.readFile(file, "utf8")).toBe("broken\n");
+    await harness.rollbackWorkspace(ws.id, cp.id, { force: true });
+    expect(await fs.readFile(file, "utf8")).toBe("v1\n");
   });
 
   it("reports an unknown workspace as a validation error", async () => {

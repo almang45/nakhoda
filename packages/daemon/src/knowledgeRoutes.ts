@@ -86,6 +86,20 @@ async function routeKnowledge(
     }
   }
 
+  if (pathname === "/api/template-updates" && method === "GET") return { status: 200, data: await harness.templates.updates() };
+
+  const builtInMatch = /^\/api\/templates\/([^/]+)\/(diff|take|dismiss)$/.exec(pathname);
+  if (builtInMatch) {
+    const slug = assertTemplateSlug(decodeURIComponent(builtInMatch[1]));
+    const action = builtInMatch[2];
+    if (method === "GET" && action === "diff") return { status: 200, data: { diff: await harness.templates.diffBuiltIn(slug) } };
+    if (method === "POST" && action === "take") return { status: 200, data: { backup: await harness.templates.takeBuiltIn(slug) } };
+    if (method === "POST" && action === "dismiss") {
+      await harness.templates.dismissUpdate(slug);
+      return { status: 200, data: { ok: true } };
+    }
+  }
+
   const templateMatch = /^\/api\/templates\/([^/]+)$/.exec(pathname);
   if (templateMatch) {
     const slug = assertTemplateSlug(decodeURIComponent(templateMatch[1]));
@@ -143,6 +157,15 @@ export async function handleKnowledgeSocketCommand(
       return harness.templates.list();
     case "template.show":
       return harness.templates.require(assertTemplateSlug(args.slug));
+    case "template.updates":
+      return harness.templates.updates();
+    case "template.diff":
+      return { diff: await harness.templates.diffBuiltIn(assertTemplateSlug(args.slug)) };
+    case "template.take":
+      return { backup: await harness.templates.takeBuiltIn(assertTemplateSlug(args.slug)) };
+    case "template.dismiss":
+      await harness.templates.dismissUpdate(assertTemplateSlug(args.slug));
+      return { ok: true };
     case "memory.show":
       return harness.memory.read(parseMemoryKind(args.kind ?? "MEMORY"));
     case "memory.path": {
@@ -152,8 +175,10 @@ export async function handleKnowledgeSocketCommand(
       return { path: harness.memory.pathFor(kind) };
     }
     case "memory.append": {
-      const source = typeof args.fromWorkspace === "string" ? args.fromWorkspace : "cli";
-      return harness.memory.append(parseMemoryKind(args.kind), args.text, source);
+      const kind = parseMemoryKind(args.kind);
+      return typeof args.fromWorkspace === "string"
+        ? harness.appendOwnMemory(kind, args.text, args.fromWorkspace)
+        : harness.memory.append(kind, args.text, "cli");
     }
     case "search":
       return harness.searchTranscripts(validateSearchQuery(args.query), parseSearchLimit(args.n));

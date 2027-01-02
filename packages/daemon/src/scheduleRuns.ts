@@ -1,5 +1,6 @@
 import type { ScheduledPrompt, Workspace } from "@nakhoda/shared";
 import type { RunOutcomeStatus } from "./delivery/index.js";
+import { lostItsPane } from "./agentStatus/statusMapping.js";
 import { cleanExcerpt } from "./delivery/format.js";
 import { errorMessage, logEvent } from "./log.js";
 import { ValidationError } from "./runtime/engines.js";
@@ -184,10 +185,11 @@ export class ScheduleRunTracker {
       this.complete(run, { status: "error", text: "Workspace was removed before the run finished" });
       return;
     }
-    if (ws.status === "working") return;
+    if (ws.status === "working" || lostItsPane(ws)) return;
+    const status = ws.status === "error" ? "error" : "ok";
     run.polling = true;
     void this.captureTail(ws)
-      .then((text) => this.complete(run, { status: "ok", text }))
+      .then((text) => this.complete(run, { status, text }))
       .finally(() => {
         run.polling = false;
       });

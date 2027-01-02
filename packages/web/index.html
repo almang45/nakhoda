@@ -6,6 +6,8 @@
     <meta name="theme-color" content="#090b10" />
     <!-- The login URL carries ?token=; keep it out of Referer headers. -->
     <meta name="referrer" content="no-referrer" />
+    <!-- Links in agent text must not cause any lookup before they are clicked. -->
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
     <link rel="icon" type="image/png" href="/icon-192.png" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />

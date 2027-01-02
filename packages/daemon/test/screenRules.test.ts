@@ -24,6 +24,7 @@ describe("screen rules", () => {
   it.each([
     ["claude", "Bash command\n  rm -rf dist\nDo you want to proceed?\n❯ 1. Yes", "claude", "blocked", "claude:permission-prompt"],
     ["claude", " ❯ No, exit\n   Yes, I trust this folder\n enter to confirm · esc to cancel", "claude", "blocked", "claude:trust-dialog"],
+    ["claude", " ❯ No, exit\n   Yes, I trust this repository\n enter to confirm · esc to cancel", "claude", "blocked", "claude:trust-dialog"],
     ["claude", "✻ Thinking… (esc to interrupt)", "claude", "working", "claude:spinner"],
     ["claude", "⎿ API Error: 529 overloaded", "claude", "error", "claude:api-error"],
     ["claude", "● Done. All tests pass.\n> ", "claude", "done", "claude:quiet"],

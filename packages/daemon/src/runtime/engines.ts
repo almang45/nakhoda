@@ -132,9 +132,9 @@ export function strippedEnvVars(): string[] {
   return stripped;
 }
 
-/** The subset of an agent env that tmux sessions need explicitly set. */
-export function sessionEnv(env: Record<string, string>): Record<string, string> {
-  const picked: Record<string, string> = {};
+/** The subset of an agent env that tmux sessions need explicitly set, plus the crew env (Nakhoda's keys win). */
+export function sessionEnv(env: Record<string, string>, crewEnv?: Record<string, string>): Record<string, string> {
+  const picked: Record<string, string> = { ...crewEnv };
   for (const key of SESSION_ENV_KEYS) {
     if (env[key] !== undefined) picked[key] = env[key];
   }
@@ -151,14 +151,24 @@ export function wrapCommandEnv(
   return ["env", ...options.unset.flatMap((key) => ["-u", key]), ...set, ...command];
 }
 
+/** The config folder of a named Claude account; plain `claude` keeps the inherited one. */
+export function claudeAccountEnv(engine: AgentEngine): Record<string, string> {
+  const profile = claudeProfileFromEngine(engine);
+  return profile ? { CLAUDE_CONFIG_DIR: path.join(os.homedir(), `.claude-${profile}`) } : {};
+}
+
 export function buildAgentEnv(options: {
   engine: AgentEngine;
+  /** What picks the engine's account, from its adapter, which this file cannot import. The default knows only Claude's. */
+  accountEnv?: Record<string, string>;
   workspaceId: string;
   /** Set for child agents so `nakhoda report` and scripts can see who spawned them. */
   parentId?: string | null;
   socketPath: string;
   serverUrl: string;
   cliBinDir?: string;
+  /** Crew member env (validated by parseCrewEnv); everything Nakhoda sets below wins over it. */
+  crewEnv?: Record<string, string>;
 }): Record<string, string> {
   const home = os.homedir();
   const basePath = [
@@ -177,6 +187,7 @@ export function buildAgentEnv(options: {
   }
 
   for (const key of strippedEnvVars()) delete env[key];
+  Object.assign(env, options.crewEnv);
 
   env.PATH = basePath;
   env.TERM = env.TERM || "xterm-256color";
@@ -187,12 +198,7 @@ export function buildAgentEnv(options: {
   delete env.NAKHODA_PARENT;
   if (options.parentId) env.NAKHODA_PARENT = options.parentId;
 
-  const profile = claudeProfileFromEngine(options.engine);
-  if (profile) {
-    env.CLAUDE_CONFIG_DIR = path.join(home, `.claude-${profile}`);
-  }
-
-  return env;
+  return Object.assign(env, options.accountEnv ?? claudeAccountEnv(options.engine));
 }
 
 /** Extra `claude` args that load Nakhoda's hook settings on top of the user's own (never replacing them). */
@@ -200,10 +206,55 @@ export function claudeSettingsArgs(settingsPath: string | null | undefined): str
   return settingsPath ? ["--settings", settingsPath] : [];
 }
 
-export function engineCommand(engine: AgentEngine, opts: { claudeSettingsPath?: string | null } = {}): string[] {
+/** `--mcp-config` takes a list; the `=` form binds exactly one path, so a following prompt or flag is never read as another config. */
+export function claudeMcpArgs(configPath: string | null | undefined): string[] {
+  return configPath ? [`--mcp-config=${configPath}`] : [];
+}
+
+const MAX_SESSION_LABEL_CHARS = 80;
+
+/** One printable line for `claude --name`: control and bidi characters out, capped on code points. */
+export function sessionLabel(name: string): string {
+  const chars = Array.from(name.replace(/\p{Bidi_Control}/gu, "").replace(/[\s\p{Cc}]+/gu, " ").trim());
+  return chars.length > MAX_SESSION_LABEL_CHARS ? `${chars.slice(0, MAX_SESSION_LABEL_CHARS - 1).join("").trimEnd()}…` : chars.join("");
+}
+
+/** The name `claude agents` and /resume show; the `=` form keeps a label starting with "-" from being read as a flag. */
+export function claudeNameArgs(name: string | undefined, remoteControl = false): string[] {
+  const label = sessionLabel(name ?? "");
+  if (!label) return [];
+  // `claude agents` lists the first name, the Claude apps the second.
+  return [`--name=${label}`, ...(remoteControl ? [`--remote-control=${label}`] : [])];
+}
+
+/** A crew member's launch settings, already validated (crewEdit.ts parsers). */
+export interface CrewLaunch {
+  env?: Record<string, string>;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+}
+
+/** `=` form with one comma list: both flags are variadic and would swallow a following prompt or flag. */
+export function claudeToolArgs(launch: CrewLaunch | undefined): string[] {
+  const args: string[] = [];
+  if (launch?.allowedTools?.length) args.push(`--allowedTools=${launch.allowedTools.join(",")}`);
+  if (launch?.disallowedTools?.length) args.push(`--disallowedTools=${launch.disallowedTools.join(",")}`);
+  return args;
+}
+
+export function engineCommand(
+  engine: AgentEngine,
+  opts: { claudeSettingsPath?: string | null; claudeMcpConfigPath?: string | null; name?: string; remoteControl?: boolean; crew?: Pick<CrewLaunch, "allowedTools" | "disallowedTools"> } = {}
+): string[] {
   const home = os.homedir();
   const profile = claudeProfileFromEngine(engine);
-  const settings = claudeSettingsArgs(opts.claudeSettingsPath);
+  const settings = [
+    ...claudeMcpArgs(opts.claudeMcpConfigPath),
+    ...claudeSettingsArgs(opts.claudeSettingsPath),
+    ...claudeToolArgs(opts.crew),
+    ...claudeNameArgs(opts.name, opts.remoteControl),
+  ];
+  // Crew env never goes here: a command line shows in ps, pane_start_command and "Command failed" errors (tmux gets it via -e).
   if (profile) {
     return ["env", `CLAUDE_CONFIG_DIR=${path.join(home, `.claude-${profile}`)}`, "claude", ...settings];
   }

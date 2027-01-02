@@ -2,6 +2,11 @@
 @plugin "@tailwindcss/typography";
 @import "@xterm/xterm/css/xterm.css";
 
+@theme {
+  /* Sidebar and top bar fit side by side from here on; also the smallest window of the desktop app. */
+  --breakpoint-beside: 60rem;
+}
+
 @layer base {
   html,
   body,
@@ -10,6 +15,54 @@
     overflow: hidden;
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", system-ui, sans-serif;
   }
+}
+
+/* Markdown of agents, wherever it is shown: no literal backticks around code, and no heading larger than the page's own. */
+.prose :is(code)::before,
+.prose :is(code)::after {
+  content: none;
+}
+.prose :is(h1, h2) {
+  font-size: 1.05em;
+  margin: 1em 0 0.4em;
+}
+.prose :is(h3, h4) {
+  font-size: 1em;
+  margin: 0.8em 0 0.3em;
+}
+
+/* The strip with the Copy button stays at the top while a long block scrolls; a wide one scrolls inside the pre. */
+.code-block {
+  position: relative;
+  margin: 1em 0;
+  border-radius: 0.5rem;
+  background: #070a0f;
+}
+.code-block > pre {
+  margin: 0;
+  padding: 0 0.8em 0.8em;
+  background: transparent;
+}
+.code-bar {
+  position: sticky;
+  /* Sticks inside the padding of what scrolls; --code-top is that padding, taken back so that no code shows above. */
+  top: var(--code-top, 0);
+  display: flex;
+  justify-content: flex-end;
+  border-radius: inherit;
+  background: inherit;
+}
+.code-bar button {
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.375rem;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  color: #cbd5e1;
+  opacity: 0.65;
+  cursor: pointer;
+}
+.code-bar button:is(:hover, :focus-visible) {
+  opacity: 1;
 }
 
 /* Custom sleek scrollbars */

@@ -1,8 +1,38 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "@nakhoda/shared";
-import { applyPaneTitles, cleanPaneTitle } from "../src/runtime/paneTitle.js";
+import { applyPaneTitles, cleanPaneTitle, endsWithUserShell, isInteractiveShell } from "../src/runtime/paneTitle.js";
 
 const hosts = new Set(["box.local", "box", "localhost"]);
+
+describe("isInteractiveShell", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ["/bin/zsh", true],
+    ["-bash", true],
+    ["fish -l", true],
+    ["/bin/sh /opt/agent/claude --x", false],
+    ["/bin/sh -e /opt/agent/claude", false],
+    ["claude --resume=1", false],
+  ])("%j: %s", (command, shell) => {
+    expect(isInteractiveShell(command)).toBe(shell);
+  });
+
+  it.each([
+    ["/bin/sh /opt/my shell", true, true],
+    ["/bin/bash -e /opt/my shell", true, true],
+    ["/opt/my shell", true, false],
+    ["python3 /opt/my shell", false, true],
+    ["claude --tool /opt/my shell", false, true],
+    ["/bin/sh /opt/agent/claude /opt/my shell", false, true],
+    ["/bin/sh /opt/my shell-agent", false, false],
+    ["claude --append-system-prompt use /opt/my shell for scripts", false, false],
+  ])("with a script as $SHELL, %j: shell %s, ends with it %s", (command, shell, last) => {
+    vi.stubEnv("SHELL", "/opt/my shell");
+    expect(isInteractiveShell(command)).toBe(shell);
+    expect(endsWithUserShell(command)).toBe(last);
+  });
+});
 
 describe("cleanPaneTitle", () => {
   it.each([
@@ -55,6 +85,31 @@ describe("applyPaneTitles", () => {
     expect(chat.title).toBeUndefined();
   });
 
+  it("names a raw shell after its foreground program and by its own name back at the prompt", () => {
+    const shell = ws("s", { engine: "shell" });
+    expect(applyPaneTitles([shell], [{ name: "jd-s", currentCommand: "caffeinate" }], hosts)).toEqual([shell]);
+    expect(shell.title).toBe("caffeinate");
+
+    expect(applyPaneTitles([shell], [{ name: "jd-s", currentCommand: "caffeinate" }], hosts)).toEqual([]);
+
+    expect(applyPaneTitles([shell], [{ name: "jd-s", currentCommand: "-bash" }], hosts)).toEqual([shell]);
+    expect(shell.title).toBeUndefined();
+  });
+
+  it("names a raw shell running Claude Code after its session, not its version", () => {
+    const shell = ws("s", { engine: "shell" });
+    const poll = (title: string, currentCommand = "2.1.348") =>
+      applyPaneTitles([shell], [{ name: "jd-s", title, currentCommand }], hosts);
+    poll("✳ Claude Code");
+    expect(shell.title).toBe("claude");
+    poll("✳ Fix login");
+    expect(shell.title).toBe("Fix login");
+    // A placeholder between turns keeps the last real name.
+    expect(poll("✳ Claude Code")).toEqual([]);
+    poll("✳ Fix login", "bash");
+    expect(shell.title).toBeUndefined();
+  });
+
   it("keeps a raw shell's own name but titles a Herdr import of an agent", () => {
     const shell = ws("s", { engine: "shell" });
     const herdrShell = ws("z", { engine: "shell", herdr: { address: "t5", shell: true } });
@@ -62,8 +117,8 @@ describe("applyPaneTitles", () => {
     const changed = applyPaneTitles(
       [shell, herdrShell, herdr],
       [
-        { name: "jd-s", title: "me@box: ~/repo" },
-        { name: "jd-z", title: "me@box: ~/repo" },
+        { name: "jd-s", title: "me@box: ~/repo", currentCommand: "zsh" },
+        { name: "jd-z", title: "me@box: ~/repo", currentCommand: "bash" },
         { name: "jd-h", title: "✳ Orchestrator plugin" },
       ],
       hosts

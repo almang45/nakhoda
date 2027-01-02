@@ -354,8 +354,8 @@ describe("spaces API", () => {
     const added = await socketCommand(sock, { cmd: "space.add", args: { name: "Work", color: "#ef4444" } });
     expect(added).toMatchObject({ ok: true, data: { name: "Work", color: "#ef4444", account: null } });
 
-    const updated = await socketCommand(sock, { cmd: "space.update", args: { target: "Work", account: "work" } });
-    expect(updated).toMatchObject({ ok: true, data: { name: "Work", account: "work" } });
+    const updated = await socketCommand(sock, { cmd: "space.update", args: { target: "Work", account: "work", folder: home } });
+    expect(updated).toMatchObject({ ok: true, data: { name: "Work", account: "work", folder: home } });
 
     const created = await socketCommand(sock, { cmd: "new", args: { engine: "agy", backend: "tmux", space: "Work" } });
     const wsId = (created.data as Workspace).id;

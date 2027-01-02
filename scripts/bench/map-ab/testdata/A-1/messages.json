@@ -1,0 +1,28 @@
+[
+  {
+    "role": "user",
+    "id": "m0",
+    "timestamp": 1000,
+    "content": "q"
+  },
+  {
+    "role": "tool",
+    "toolName": "mcp__nakhoda-map__find_symbol",
+    "id": "m1",
+    "timestamp": 1001,
+    "content": "x"
+  },
+  {
+    "role": "tool",
+    "toolName": "Read",
+    "id": "m2",
+    "timestamp": 1002,
+    "content": "y"
+  },
+  {
+    "role": "assistant",
+    "id": "m3",
+    "timestamp": 1003,
+    "content": "a"
+  }
+]

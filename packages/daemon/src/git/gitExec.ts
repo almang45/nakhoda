@@ -15,7 +15,9 @@ export class GitCommandError extends Error {
     readonly exitCode: number | string | null,
     cause: unknown
   ) {
-    super(`git ${args.join(" ")} failed: ${stderr.trim() || errorMessage(cause)}`);
+    // A -m value is a checkpoint label or commit message, which has no place in an error or a log.
+    const shown = args.map((arg, i) => (args[i - 1] === "-m" ? "…" : arg)).join(" ");
+    super(`git ${shown} failed: ${stderr.trim() || errorMessage(cause)}`);
   }
 }
 
@@ -25,6 +27,8 @@ export interface GitRunOptions {
   timeoutMs?: number;
   /** Written to git's stdin, for --stdin / --pathspec-from-file=- lists too long for argv. */
   input?: string;
+  /** A non-zero exit that is an answer, e.g. 1 from `diff --no-index` when the files differ. */
+  okExitCode?: number;
 }
 
 function gitEnv(extra: Record<string, string> | undefined): NodeJS.ProcessEnv {
@@ -68,8 +72,8 @@ export async function runGit(args: readonly string[], opts: GitRunOptions): Prom
         encoding: "utf8",
       },
       (err, stdout, stderr) => {
-        if (err) {
-          const code = (err as NodeJS.ErrnoException & { code?: number | string }).code ?? null;
+        const code = (err as { code?: number | string } | null)?.code ?? null;
+        if (err && (code === null || code !== opts.okExitCode)) {
           reject(new GitCommandError(args, stderr, code, err));
           return;
         }

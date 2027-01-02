@@ -108,11 +108,11 @@ export function buildHookSettings(commandPrefix: string, approvalTimeoutMs: numb
 }
 
 /** Writes the settings file owner-only (dir 0700, file 0600) via rename, so Claude never reads a partial file. */
-export async function writeHookSettings(dataDir: string, settings: ClaudeHookSettings): Promise<string> {
+export async function writeHookSettings(dataDir: string, settings: object, name = HOOK_SETTINGS_FILE): Promise<string> {
   const dir = path.join(dataDir, HOOK_SETTINGS_DIR);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   await fs.chmod(dir, 0o700);
-  const file = path.join(dir, HOOK_SETTINGS_FILE);
+  const file = path.join(dir, name);
   const tmp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   await fs.chmod(tmp, 0o600);
