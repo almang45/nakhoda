@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GoalDecision, GoalPage, GoalRecord, WorkRequest, Workspace } from "@nakhoda/shared";
-import { MAX_DECISIONS, MAX_REPORTS, trimHistory } from "../src/goalRecord.js";
+import { MAX_DECISIONS, MAX_REPORTS, repairRecords, trimHistory } from "../src/goalRecord.js";
 import { answerCommand } from "../src/orchestratorCommands.js";
 import { handleRequestSocketCommand } from "../src/requestRoutes.js";
 import { needsYou, requestsView } from "../src/requestLanes.js";
@@ -482,6 +482,35 @@ describe("what became of an answer", () => {
     await vi.waitFor(() => expect(now()).toBe(c.restarted));
     await new Promise((r) => setTimeout(r, 20));
     expect([now(), copies(lead.id)]).toEqual([c.restarted, 1]);
+  });
+
+  it.each(cases)("%s: an open page of a closed goal reads again", async (_what, c) => {
+    const shown = () => h().goals.page(goal.id).requests[0].card.goal!.updatedAt;
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => ++clock);
+    const lead = await openLead();
+    if (c.second) await openLead();
+    if (!c.chat) Object.assign(lead, { backend: "tmux", externalRef: "nk-lead", status: "done" });
+    const d = ask(lead);
+    c.first();
+    const given = answer(d);
+    h().requests.close(goal.id, "done");
+    const before = shown();
+    await given;
+    expect(shown()).toBe(d.deliveryAt);
+    expect(shown()).toBeGreaterThan(before);
+  });
+
+  it("tells an open page of a closed goal that a restart cut its answer off", async () => {
+    const d = ask(await openLead());
+    await answer(d);
+    h().requests.close(goal.id, "done");
+    const before = h().goals.page(goal.id).requests[0].card.goal!.updatedAt;
+    d.delivery = "sending";
+    await new Promise((r) => setTimeout(r, 2));
+    repairRecords(state().requests);
+    expect(d.delivery).toBe("unknown");
+    expect(h().goals.page(goal.id).requests[0].card.goal!.updatedAt).toBeGreaterThan(before);
   });
 
   it("does not start a Lead again that was just stopped, and goes out once it has worked", async () => {

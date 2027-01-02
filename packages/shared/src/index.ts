@@ -396,6 +396,8 @@ export interface GoalDecision {
   delivery?: AnswerDelivery;
   /** Asked again because its first answer was damaged on disk, and that one may have reached the Lead. Stays once it is answered again. */
   earlierAnswer?: true;
+  /** When `delivery` changed last, once it is more than stored. */
+  deliveryAt?: number;
 }
 
 /** One `nakhoda report` of a Lead. */

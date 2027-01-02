@@ -165,6 +165,7 @@ export function repairRecords(requests: WorkRequest[]): boolean {
       if (d.delivery !== "sending") continue;
       // The daemon ended while it was typed.
       d.delivery = "unknown";
+      d.deliveryAt = Date.now();
       changed = true;
       logEvent("warn", "goals", "answer_delivery_unknown", { requestId: request.id, decisionId: d.id });
     }

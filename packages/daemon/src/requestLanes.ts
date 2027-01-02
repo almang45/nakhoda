@@ -203,8 +203,8 @@ function requestGoal(goal: Goal, crew: LaneState["crew"], needsOf: (id: string) 
     agentIds: agents.map((w) => w.id),
     agentsWorking: agents.filter((w) => w.status === "working").length,
     ...(gone ? { leadGone: true as const } : {}),
-    // A closed request keeps its time, so a report or an answer to it counts here: an open page reads again by this.
-    updatedAt: Math.max(...all.map((g) => g.request.updatedAt), ...jobs.map((j) => j.updatedAt), record?.reports?.at(-1)?.at ?? 0, ...(record?.decisions ?? []).map((d) => d.answeredAt ?? 0)),
+    // A closed request keeps its time, so a report, an answer to it and what became of that count here: an open page reads again by this.
+    updatedAt: Math.max(...all.map((g) => g.request.updatedAt), ...jobs.map((j) => j.updatedAt), record?.reports?.at(-1)?.at ?? 0, ...(record?.decisions ?? []).map((d) => d.deliveryAt ?? d.answeredAt ?? 0)),
   };
 }
 
