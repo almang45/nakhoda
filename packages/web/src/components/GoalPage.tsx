@@ -389,6 +389,18 @@ function historyLines({ history, requests, record }: Goal, crew: CrewMember[]): 
   });
 }
 
+/** The first line of a long text that says something, without Markdown marks; its heading when there is no other. */
+function preview(text: string): string {
+  const lines = text.split("\n").map((l) => l.trim()).filter((l) => /[\p{L}\p{N}]/u.test(l) && !l.startsWith("```"));
+  const line = lines.find((l) => !/^#{1,6}\s/.test(l)) ?? lines[0] ?? "";
+  return line
+    .slice(0, 4 * LONG_TEXT)
+    .replace(/^(?:#{1,6}|[-*+>]|\d+[.)])\s+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|~~|`)(.+?)\1/g, "$2")
+    .slice(0, LONG_TEXT);
+}
+
 function Line({ line: { key, at, kind, who, what, text = "" } }: Readonly<{ line: HistoryLine }>) {
   const [open, setOpen] = useKept(`history:${key}`, false);
   const long = text.length > LONG_TEXT || text.trim().includes("\n");
@@ -402,7 +414,7 @@ function Line({ line: { key, at, kind, who, what, text = "" } }: Readonly<{ line
         <p className="[overflow-wrap:anywhere]">
           <strong className="font-semibold text-slate-100">{who}</strong>
           {what && ` · ${what}`}
-          {text && !open && ` · ${long ? `${text.trim().split("\n")[0].slice(0, LONG_TEXT)} …` : text}`}
+          {text && !open && ` · ${long ? `${preview(text)} …` : text}`}
         </p>
         {long && (
           <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${open ? "Less" : "All"} of the ${kind.toLowerCase()} of ${who}, ${dateTime(at)}`} className={`text-[11px] ${LINK_BUTTON}`}>

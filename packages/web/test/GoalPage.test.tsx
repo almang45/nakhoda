@@ -405,6 +405,15 @@ describe("the history", () => {
     expect([...document.querySelectorAll("a[href]")].map((a) => a.getAttribute("href"))).toEqual(["https://example.com/a"]);
   });
 
+  it.each([
+    ["## Done\n\n- **Fixed** the `login`, see [the PR](https://example.com/7)\n- more", "Fixed the login, see the PR …"],
+    ["# Only a heading\n\n---\n## Next", "Only a heading …"],
+    ["Uses snake_case and 2 * 3 * 4\nmore", "Uses snake_case and 2 * 3 * 4 …"],
+  ])("previews a long text by its first line that says something: %j", async (text, line) => {
+    await show({ history: [{ kind: "report", at: now, by: lead, text }] });
+    expect(within(region("History")).getByRole("listitem").querySelector("p")?.textContent).toBe(`Bima · ${line}`);
+  });
+
   it("names a round that runs or failed, and someone who left", async () => {
     await show({
       jobs: [job("j2", { crewId: "gone", rounds: [round(1, { failed: true, resultText: "No connection" }), round(2, { kind: "re-review", endedAt: undefined, resultText: undefined })] })],
