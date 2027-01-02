@@ -495,7 +495,7 @@ describe("decisions on a request", () => {
     if (asked) fireEvent.click(dialog.getByRole("checkbox"));
     vi.mocked(api.settleRequest).mockResolvedValueOnce({ closed: 0, warnings: [] });
     fireEvent.click(dialog.getByRole("button", { name: "Approve and close" }));
-    expect(api.settleRequest).toHaveBeenCalledWith("a", expect.objectContaining({ waiting: asked ? waiting : [] }));
+    expect(api.settleRequest).toHaveBeenCalledWith("a", expect.objectContaining({ waiting }), asked);
     await settled();
   });
 
@@ -518,11 +518,27 @@ describe("decisions on a request", () => {
     vi.mocked(api.getSettlePlan).mockResolvedValueOnce(plan({ decision: "cancel", running: both }));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel the request" }));
     await dialog.findByText("Tester");
-    expect(vi.mocked(api.settleRequest).mock.calls).toEqual([["a", expect.objectContaining({ running: [{ id: "ws-1", name: "Builder" }] })]]);
+    expect(vi.mocked(api.settleRequest).mock.calls).toEqual([["a", expect.objectContaining({ running: [{ id: "ws-1", name: "Builder" }] }), false]]);
     await waitFor(() => expect(dialog.getByRole("button", { name: "Cancel the request" }).getAttribute("aria-disabled")).toBe("false"));
     fireEvent.click(dialog.getByRole("button", { name: "Cancel the request" }));
     expect(await dialog.findByText("kept /repo/wt-b")).toBeTruthy();
-    expect(api.settleRequest).toHaveBeenLastCalledWith("a", expect.objectContaining({ decision: "cancel", running: both }));
+    expect(api.settleRequest).toHaveBeenLastCalledWith("a", expect.objectContaining({ decision: "cancel", running: both }), false);
+  });
+
+  it("keeps the text that was typed to send it back when the plan has changed", async () => {
+    vi.mocked(api.getSettlePlan).mockResolvedValue(plan({ decision: "cancel" }));
+    vi.mocked(api.settleRequest).mockRejectedValueOnce(Object.assign(new Error("Also unfinished now: Index."), { code: "settle_changed" }));
+    render(list([card("a", { orchestrator: "Lead" })]));
+    await openCards("a");
+    fireEvent.click(button("Send back request Request a"));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Use the other API" } });
+    fireEvent.click(button("Cancel request Request a"));
+    await screen.findByText(/Nothing is merged/);
+    fireEvent.click(button("Cancel the request"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Also unfinished now: Index.");
+    await screen.findByText(/Nothing is merged/);
+    fireEvent.click(button("Go back"));
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe("Use the other API");
   });
 
   it("stays open with its result when the card moves away meanwhile, and keeps the focus", async () => {

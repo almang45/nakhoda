@@ -190,7 +190,7 @@ describe.each(["chat", "tmux"] as const)("children of the pinned Orchestrator, o
       harness.adoptWorkspaces({ workspaces: [ws.id], request: request.id });
       expect(ws.requestId).toBe(request.id);
       expect((await harness.settler.plan(request.id, "cancel")).closing).toEqual([]);
-      await harness.settler.settle(request.id, "cancel", { stop: [], approve: [] });
+      await harness.settler.settle(request.id, "cancel", { shown: {} });
       expect(harness.findWorkspace(ws.id)).toBe(ws);
       await harness.removeWorkspace(lead.id);
       expect(ws).toMatchObject({ parentId: null, spaceId: home.id });

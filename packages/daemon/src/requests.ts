@@ -488,7 +488,12 @@ export interface RequestHost {
   callingAgent(ref: string | undefined): Workspace | undefined;
   /** The user's decision on it is being carried out. */
   isSettling(requestId: string): boolean;
+  /** Throws while the workspace is being closed by such a decision. */
+  assertMayStart(ws: Workspace): void;
 }
+
+export const beingClosed = (r: WorkRequest): ValidationError =>
+  new ValidationError(`Request ${r.id} (${r.title}) is being closed, so nothing new can start for it or by its agents now. Nothing was started. What is still open afterwards takes work again`);
 
 export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
 
@@ -521,20 +526,25 @@ export class RequestService {
   /** The request new work joins: only an open one takes more. */
   requireOpen(id: string): WorkRequest {
     const request = this.require(id);
+    if (this.host.isSettling(id)) throw beingClosed(request);
     if (!isOpenRequest(request)) throw new ValidationError(`Request ${id} is ${request.status}; create a new one`);
-    if (this.host.isSettling(id)) throw new ValidationError(`Request ${id} is being closed already`);
     return request;
   }
 
-  /** The newest open request this workspace routes, else the one it works for itself; for a Lead that outlived its part, the goal of that. */
+  /** The newest open request this workspace routes, else the one it works for itself; for a Lead that outlived its part, the goal of that.
+   * Refuses while that one is being closed: without a request the work would outlive the decision. */
   activeFor(ws: Workspace | undefined): WorkRequest | undefined {
     if (!ws) return undefined;
-    const takesWork = (r: WorkRequest): boolean => !r.synthetic && isOpenRequest(r) && !this.host.isSettling(r.id);
-    const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && takesWork(r));
-    if (own) return own;
+    const leads = leadsRequests(ws, this.host.state());
+    const closing = (r: WorkRequest): boolean => this.host.isSettling(r.id);
+    // Who only routes requests, like the Orchestrator, goes on with the next one.
+    const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && (closing(r) ? leads : isOpenRequest(r)));
     const joined = this.find(ws.requestId);
-    const request = joined && !isOpenRequest(joined) && leadsRequests(ws, this.host.state()) ? this.mainOf(ws) : joined;
-    return request && takesWork(request) ? request : undefined;
+    const outlived = joined && leads && !isOpenRequest(joined) && !closing(joined);
+    const request = own ?? (outlived ? this.mainOf(ws) : joined);
+    if (!request || request.synthetic) return undefined;
+    if (closing(request)) throw beingClosed(request);
+    return isOpenRequest(request) ? request : undefined;
   }
 
   /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
@@ -628,6 +638,7 @@ export class RequestService {
     const title = parseLine(opts.title, "title", MAX_TITLE_CHARS);
     const orchestrator = opts.fromWorkspace ? this.host.findWorkspace(opts.fromWorkspace) : undefined;
     if (opts.fromWorkspace && !orchestrator) logEvent("warn", "requests", "orchestrator_gone", { workspaceId: opts.fromWorkspace });
+    if (orchestrator) this.host.assertMayStart(orchestrator);
     const state = this.host.state();
     const lead = orchestrator && leadsRequests(orchestrator, state) ? orchestrator : undefined;
     let main: WorkRequest | undefined;
@@ -636,8 +647,9 @@ export class RequestService {
       this.assertMayChangeGoal(main, opts.fromWorkspace);
     } else if (opts.parentRequestId === undefined && lead) {
       main = this.mainOf(lead);
+      if (main && this.host.isSettling(main.id)) throw beingClosed(main);
       // A closed one takes no more work.
-      if (main && (!isOpenRequest(main) || this.host.isSettling(main.id))) main = undefined;
+      if (main && !isOpenRequest(main)) main = undefined;
     }
     const now = Date.now();
     const request: WorkRequest = {

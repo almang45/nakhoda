@@ -345,9 +345,9 @@ export const api = {
   /** `goal`: for the main request with all its parts. */
   getSettlePlan: (id: string, decision: SettleDecision, goal: boolean) =>
     req<SettlePlan>(`/api/requests/${encodeURIComponent(id)}/settle?decision=${decision}${goal ? "&goal=true" : ""}`),
-  /** Carries out the plan the user saw, with the rounds left in `waiting` dropped; rejects with code "settle_changed" when it would do something else by now. */
-  settleRequest: (id: string, { decision, requests, running, approving, waiting }: SettlePlan) =>
-    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision, requests: requests?.map((r) => r.id), stop: running.map((r) => r.id), approve: approving.map((j) => j.id), discard: waiting.map(({ id: jobId, round }) => ({ id: jobId, round })) }) }),
+  /** Carries out the plan the user saw; `drop`: with the rounds that wait dropped. Rejects with code "settle_changed" when it would do something else by now. */
+  settleRequest: (id: string, shown: SettlePlan, drop: boolean) =>
+    req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision: shown.decision, shown, discard: drop ? shown.waiting : [] }) }),
   sendBackRequest: (id: string, message: string) =>
     req<{ queued: boolean }>(`/api/requests/${encodeURIComponent(id)}/send-back`, { method: "POST", body: JSON.stringify({ message }) }),
 

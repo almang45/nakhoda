@@ -1,7 +1,7 @@
 import type { NakhodaHarness } from "./harness.js";
 import type { RouteResult } from "./knowledgeRoutes.js";
 import { parseRequestStatus, parseSource } from "./requests.js";
-import { parseDecision, parseDiscards, parseIds } from "./requestSettle.js";
+import { parseDecision, parseDiscards, parseShown } from "./requestSettle.js";
 import { ValidationError } from "./runtime/engines.js";
 
 /** An explicit request id; absent means "the caller's active request". */
@@ -47,9 +47,7 @@ export async function handleRequestRoute(
   if (method !== "POST") return null;
   const body = await readBody();
   if (action === "settle") {
-    // Only the confirmation of a whole goal names requests.
-    const goal = body.requests === undefined ? {} : { requests: parseIds(body.requests, "requests") };
-    const confirmed = { ...goal, stop: parseIds(body.stop, "stop"), approve: parseIds(body.approve, "approve"), discard: parseDiscards(body.discard) };
+    const confirmed = { shown: parseShown(body.shown), discard: parseDiscards(body.discard) };
     return { status: 200, data: await harness.settler.settle(id, parseDecision(body.decision), confirmed) };
   }
   if (action === "send-back") return { status: 200, data: await harness.settler.sendBack(id, body.message) };

@@ -207,7 +207,7 @@ describe("a decision on the whole goal", () => {
     expect(dialog.getByText(/Nothing is merged/)).toBeTruthy();
     fireEvent.click(dialog.getByRole("button", { name: "Approve and close all" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(api.settleRequest).toHaveBeenCalledWith("g", given);
+    expect(api.settleRequest).toHaveBeenCalledWith("g", given, false);
   });
 
   it("names the one part that closes when the main request is closed already", async () => {

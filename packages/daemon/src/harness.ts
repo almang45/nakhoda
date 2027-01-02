@@ -662,6 +662,7 @@ export class NakhodaHarness {
       findWorkspace: (ref) => this.findWorkspace(ref),
       callingAgent: (ref) => this.callingAgent(ref),
       isSettling: (requestId) => this.settler.isSettling(requestId),
+      assertMayStart: (ws) => this.settler.assertMayStart(ws),
     });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
@@ -2247,6 +2248,8 @@ export class NakhodaHarness {
       // Adopting is no start: the user's own sessions may go anywhere.
       if (!opts.adopted) this.assertRoute(opts.creator, this.startTarget(opts, opts.crewId ? "crew" : "other"));
       const parent = opts.parent ? this.hierarchy.resolveParent(opts.parent, opts) : undefined;
+      // A job is asked about by its own request, and the user's own session outlives the parent.
+      if (!opts.jobId && !opts.adopted) this.settler.assertMayStart(parent);
       const ws = await this.underWay(parent, (above) => this.launchWorkspace(opts, above, timed, launch));
       ok = true;
       return ws;
@@ -2466,6 +2469,11 @@ export class NakhodaHarness {
         ws.adopted = undefined;
       }
       this.assertEngineAllowed(this.engineRefusal(engine, ws.spaceId, { moveId }), { workspaceId: id });
+      // The decision on its request looked at the workspaces that were listed by then.
+      if (!opts.jobId) {
+        if (ws.requestId) this.requests.requireOpen(ws.requestId);
+        if (!opts.adopted) this.settler.assertMayStart(under);
+      }
       // Its crew member can be removed until it is listed.
       this.crewLaunchFor(ws);
     } catch (err) {
@@ -2952,6 +2960,8 @@ export class NakhodaHarness {
    */
   private assertRoute(fromWorkspace: string | undefined, to: RouteTarget): void {
     const caller = this.callingAgent(fromWorkspace);
+    // Without an id it is no message but something to start.
+    if (to.id === undefined) this.settler.assertMayStart(caller);
     const kind = caller && this.routeKind(caller);
     if (!caller || !kind || !to.kind) return;
     // The two differ when the job could not open under who gave it, for example at the child limit.
@@ -3522,7 +3532,7 @@ export class NakhodaHarness {
     // Before the kill, while the scrollback still exists; a failed snapshot must not block removal.
     await this.saveTranscript(ws);
     const left = settled && this.settler.claim(ws, settled);
-    if (left) return left;
+    if (left !== undefined) return left;
     if (ws.backend === "tmux" && ws.externalRef) {
       await this.cutTmuxTurn(ws, INTERRUPTED);
       await this.tmux.killSession(ws.externalRef);
@@ -4883,6 +4893,8 @@ export class NakhodaHarness {
       if (!opts.parentImplicit) throw new ValidationError(`Parent workspace not found: ${opts.parent}`);
       logEvent("warn", "harness", "job_implicit_parent_gone", { parent: opts.parent });
     }
+    // Again: the closing can have begun meanwhile.
+    for (const ws of [parent, this.callingAgent(opts.fromWorkspace)]) this.settler.assertMayStart(ws);
     const request = opts.request ? this.requests.requireOpen(opts.request) : this.requests.activeFor(parent);
     // A request without a source is work of its own: the parent's ticket is not its ticket.
     const source = opts.source ?? (request ?? parent)?.source;
@@ -5755,6 +5767,8 @@ export class NakhodaHarness {
     try {
       const { workspace, text } = await this.resolveScheduleTarget(sched);
       run.attach(workspace.id);
+      // The turn would keep it open; its next run finds another workspace.
+      this.settler.assertMayStart(workspace);
       await this.sendMessage(workspace.id, text, { onTurnEnd: (outcome) => run.finish(outcome) });
       run.dispatched();
     } catch (err) {

@@ -127,7 +127,7 @@ export function SettleDialog({ card, choice, fallback, onClose }: Readonly<Props
     setBusy(true);
     setError(null);
     try {
-      const done = await api.settleRequest(card.id, { ...agreed, waiting: drop ? agreed.waiting : [] });
+      const done = await api.settleRequest(card.id, agreed, drop);
       if (done.warnings.length === 0 && !done.stillOpen) onClose();
       else setResult(done);
     } catch (err) {

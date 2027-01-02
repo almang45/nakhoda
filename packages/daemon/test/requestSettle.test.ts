@@ -39,10 +39,18 @@ describe("settling a request", { timeout: 30_000 }, () => {
     return { status: res.status, body: (await res.json()) as T & { error?: string } };
   };
   const plan = (decision: string) => api<SettlePlan>(`/api/requests/${request.id}/settle?decision=${decision}`);
-  /** Confirms what the plan shows right now; `approve` replaces the jobs it names. */
-  const settle = async (decision: string, stop?: string[], approve?: string[]) => {
-    const shown = approve ?? (await plan("approve")).body.approving?.map((j) => j.id);
-    return api<SettleResult>(`/api/requests/${request.id}/settle`, { decision, stop, approve: shown });
+  /** Confirms what the plan shows right now, but of the running agents only those in `stop`. */
+  const settle = async (decision: string, stop: string[] = []) => {
+    const shown = (await plan(decision)).body;
+    return api<SettleResult>(`/api/requests/${request.id}/settle`, { decision, shown: { ...shown, running: shown.running?.filter((w) => stop.includes(w.id)) } });
+  };
+  /** Runs `during` once, while the first agent of a decision is being closed. */
+  const whileClosing = (during: () => Promise<void>): void => {
+    const close = harness().removeWorkspace.bind(harness());
+    vi.spyOn(harness(), "removeWorkspace").mockImplementationOnce(async (id, how) => {
+      await during();
+      return close(id, how);
+    });
   };
   const turnsOf = (ws: Workspace): RecordedTurn[] => (harness().chat as unknown as MockChatRunner).turns.filter((t) => t.workspace.id === ws.id);
   const finish = (ws: Workspace): void => {
@@ -186,7 +194,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
     }
     await quietLead(2);
     for (const { job: j } of [waits, other]) j.pendingRound = { kind: "fix", feedback: `redo ${j.title}` };
-    const post = (discard: unknown) => api<SettleResult>(`/api/requests/${request.id}/settle`, { decision: "approve", approve: [], discard });
+    const post = (discard: unknown) => api<SettleResult>(`/api/requests/${request.id}/settle`, { decision: "approve", shown: planned, discard });
 
     const planned = (await plan("approve")).body;
     expect(planned.approving).toEqual([]);
@@ -259,7 +267,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
     const { ws: late } = await job("late");
     expect((await plan("cancel")).body.running.map((r) => r.id).sort()).toEqual([ws.id, late.id].sort());
 
-    expect(await settle("cancel", [ws.id])).toMatchObject({ status: 409, body: { error: expect.stringMatching(/late.*Confirm again/) } });
+    expect(await settle("cancel", [ws.id])).toMatchObject({ status: 409, body: { error: expect.stringMatching(/Also running now: [^.]*late.*confirm again/) } });
     expect(harness().findWorkspace(ws.id)?.status).toBe("working");
     expect(harness().chat.interrupt).not.toHaveBeenCalled();
 
@@ -335,11 +343,57 @@ describe("settling a request", { timeout: 30_000 }, () => {
   it("accepts only the jobs the user was shown", async () => {
     const a = await job("a");
     finish(a.ws);
-    const shown = (await plan("approve")).body.approving.map((j) => j.id);
+    const shown = (await plan("approve")).body;
     const b = await job("b");
     finish(b.ws);
-    expect(await settle("approve", [], shown)).toMatchObject({ status: 409, body: { code: "settle_changed" } });
+    expect(await api(`/api/requests/${request.id}/settle`, { decision: "approve", shown })).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringContaining("Also in review now: b.") } });
     expect([a.job.status, b.job.status, request.status]).toEqual(["review", "review", "active"]);
+  });
+
+  describe.each([
+    ["a single request", false],
+    ["a goal", true],
+  ])("what came after the plan, for %s", (_, goal) => {
+    const url = (decision = "") => `/api/requests/${request.id}/settle${decision && `?decision=${decision}${goal ? "&goal=true" : ""}`}`;
+    /** Where the work is: in a part of the goal, or in the request itself. */
+    const place = () => (goal ? harness().requests.create({ title: "part", parentRequestId: request.id }).id : request.id);
+
+    it.each(["approve", "cancel"])("%s asks again about a job that was added, and says nothing of what went away", async (decision) => {
+      const at = place();
+      const a = await job("a", { request: at });
+      finish(a.ws);
+      const shown = (await api<SettlePlan>(url(decision))).body;
+      const late = await job("late", { request: at, autoStart: false });
+      expect(await api(url(), { decision, shown })).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringContaining("Also unfinished now: late.") } });
+      expect([a.job.status, late.job.status, harness().requests.require(at).status, request.status]).toEqual(["review", "todo", "active", "active"]);
+      expect(harness().findWorkspace(a.ws.id)).toBeTruthy();
+
+      const again = (await api<SettlePlan>(url(decision))).body;
+      expect(again.unfinished.map((j) => j.title)).toContain("late");
+      await harness().removeWorkspace(a.ws.id);
+      expect(await api(url(), { decision, shown: again })).toMatchObject({ status: 200, body: { closed: 0 } });
+    });
+
+    it("asks again about an idle agent that opened, and about a worktree that would go now", async () => {
+      const at = place();
+      const a = await job("a", { request: at });
+      finish(a.ws);
+      const shown = (await api<SettlePlan>(url("approve"))).body;
+      const late = await harness().createWorkspace({ name: "late", engine: "claude", backend: "chat", cwd: repo, request: at });
+      expect(await api(url(), { decision: "approve", shown })).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringContaining("Also closed by this: late.") } });
+      await harness().removeWorkspace(late.id);
+      const kept = { ...shown, worktrees: shown.worktrees.map((w) => ({ ...w, keep: "it has changes" })) };
+      expect((await api(url(), { decision: "approve", shown: kept })).body.error).toContain(`Worktree also removed by this: ${a.ws.worktree?.path}.`);
+      expect((await api(url(), { decision: "approve", shown })).status).toBe(200);
+    });
+
+    it("does nothing for a page that does not say what it showed", async () => {
+      const a = await job("a", { request: place() });
+      finish(a.ws);
+      const old = { decision: "approve", stop: [], approve: [a.job.id], ...(goal ? { requests: [a.job.requestId, request.id] } : {}) };
+      expect(await api(url(), old)).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringMatching(/older than Nakhoda: reload it/) } });
+      expect([a.job.status, request.status]).toEqual(["review", "active"]);
+    });
   });
 
   it("keeps the agents it closes silent while another request is settled", async () => {
@@ -350,7 +404,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
     let silent: boolean | undefined;
     vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
       const result = await close(id, how);
-      await harness().settler.settle(other.id, "cancel", { stop: [], approve: [] });
+      await harness().settler.settle(other.id, "cancel", { shown: {} });
       silent = harness().settler.closes(id);
       return result;
     });
@@ -388,6 +442,23 @@ describe("settling a request", { timeout: 30_000 }, () => {
     // By itself it still can: the user asked for that job.
     await harness().startJob(b.job.id);
     expect(b.job.status).toBe("in_progress");
+  });
+
+  it("lets its Lead start nothing meanwhile, and start again when it was left open", async () => {
+    const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: request.id });
+    const member = await harness().hireCrew({ name: "builder", role: "dev", engine: "claude", defaultCwd: repo });
+    const add = () => harness().addJob({ title: "late", instructions: "do it", crewId: member.id, parent: boss.id, parentImplicit: true, fromWorkspace: boss.id });
+    const shown = (await plan("cancel")).body;
+    whileClosing(async () => {
+      await expect(add()).rejects.toThrow(/is being closed/);
+      expect(() => harness().requests.create({ title: "late", fromWorkspace: boss.id })).toThrow(/is being closed/);
+      throw new Error("tmux hung");
+    });
+    const before = harness().requests.list().length;
+    expect((await api<SettleResult>(`/api/requests/${request.id}/settle`, { decision: "cancel", shown })).body).toMatchObject({ closed: 0, warnings: [expect.stringMatching(/^boss: could not be closed/)] });
+    expect([harness().store.getState().jobs.length, harness().requests.list().length]).toEqual([0, before]);
+    harness().requests.reopen(request.id, "active");
+    expect((await add()).requestId).toBe(request.id);
   });
 
   it("asks again before each agent of a tree, and keeps what is above one that started", async () => {
@@ -555,7 +626,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
       const working = status === "working";
       expect(await planOf(one.id, decision)).toEqual({ running: ends && working ? [boss.id] : [], closing: ends ? [boss.id] : [] });
 
-      const { status: code, body } = await api<SettleResult>(`/api/requests/${one.id}/settle`, { decision, stop: ends && working && decision === "cancel" ? [boss.id] : [], approve: [] });
+      const { status: code, body } = await api<SettleResult>(`/api/requests/${one.id}/settle`, { decision, shown: (await api(`/api/requests/${one.id}/settle?decision=${decision}`)).body });
       const refused = ends && working && decision === "approve";
       expect(code).toBe(refused ? 409 : 200);
       if (!refused) expect(body.closed).toBe(ends ? 1 : 0);
@@ -574,10 +645,10 @@ describe("settling a request", { timeout: 30_000 }, () => {
       const member = await harness().hireCrew({ name: "M", role: "dev", engine: "claude", defaultCwd: repo });
       await harness().addJob({ title: "J", instructions: "x", crewId: member.id, request: two.id, parent: boss.id, autoStart: false });
       expect([(await planOf(one.id)).closing, (await planOf(two.id)).closing]).toEqual([[], []]);
-      await harness().settler.settle(one.id, "approve", { stop: [], approve: [] });
+      await harness().settler.settle(one.id, "approve", { shown: {} });
       expect(harness().findWorkspace(boss.id)).toBeTruthy();
       expect([(await planOf(two.id)).closing, (await planOf(request.id)).closing]).toEqual([[boss.id], [boss.id]]);
-      await harness().settler.settle(two.id, "cancel", { stop: [], approve: [] });
+      await harness().settler.settle(two.id, "cancel", { shown: await harness().settler.plan(two.id, "cancel") });
       expect(harness().findWorkspace(boss.id)).toBeUndefined();
     });
 
@@ -594,7 +665,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
       }
       expect((await planOf(one.id, "cancel")).closing).toEqual([boss.id]);
       given.status = "review";
-      expect((await api(`/api/requests/${one.id}/settle`, { decision: "cancel", stop: [boss.id] })).body.error).toMatch(/is done/);
+      expect((await api(`/api/requests/${one.id}/settle`, { decision: "cancel", shown: {} })).body.error).toMatch(/is done/);
       expect(harness().findWorkspace(boss.id)).toBeTruthy();
       request.status = "cancelled";
       expect(harness().requests.closesWith(boss, new Set([one.id]))).toBe(true);
@@ -604,13 +675,10 @@ describe("settling a request", { timeout: 30_000 }, () => {
   describe("a whole goal", () => {
     const goalPlan = (decision: string, id = request.id) => api<SettlePlan>(`/api/requests/${id}/settle?decision=${decision}&goal=true`);
     /** Confirms exactly what the plan shows. */
-    const confirm = (shown: SettlePlan, over: Record<string, unknown> = {}) =>
+    const confirm = (shown: SettlePlan, over: Partial<SettlePlan> = {}) =>
       api<SettleResult>(`/api/requests/${request.id}/settle`, {
         decision: shown.decision,
-        requests: shown.requests?.map((r) => r.id),
-        stop: shown.running.map((w) => w.id),
-        approve: shown.approving.map((j) => j.id),
-        ...over,
+        shown: { ...shown, ...over },
       });
     const part = (title: string) => harness().requests.create({ title, parentRequestId: request.id });
     const openBoss = async (id = request.id) => {
@@ -632,16 +700,19 @@ describe("settling a request", { timeout: 30_000 }, () => {
       if (harness().chat.isRunning(boss.id)) finish(boss);
       return { one, two, over, idle, boss, jobs };
     };
-    const statuses = (...list: WorkRequest[]) => list.map((r) => r.status);
-
-    it("names everything it touches, closes the parts before the main request and the Lead last, and merges nothing", async () => {
-      const { one, two, over, idle, boss, jobs } = await goal();
-      await vi.waitFor(() => {
+    /** Lets the Lead read the results of both jobs, so that it is idle from here on. */
+    const quietBoss = (boss: Workspace) =>
+      vi.waitFor(() => {
         if (harness().chat.isRunning(boss.id)) finish(boss);
         harness().hierarchy.flushQueued();
         expect(harness().chat.isRunning(boss.id)).toBe(false);
         expect(boss.messages.flatMap((m) => m.notes ?? []).filter((n) => n.kind === "review")).toHaveLength(2);
       });
+    const statuses = (...list: WorkRequest[]) => list.map((r) => r.status);
+
+    it("names everything it touches, closes the parts before the main request and the Lead last, and merges nothing", async () => {
+      const { one, two, over, idle, boss, jobs } = await goal();
+      await quietBoss(boss);
       const head = git(repo, "rev-parse", "main");
       const shown = (await goalPlan("approve")).body;
       expect(shown.requests).toEqual([
@@ -677,9 +748,9 @@ describe("settling a request", { timeout: 30_000 }, () => {
       const shown = (await goalPlan("cancel")).body;
       expect(shown.running.map((w) => w.id).sort()).toEqual(jobs.map((j) => j.ws.id).sort());
       const late = part("late");
-      expect(await confirm(shown)).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringMatching(/Other parts are open now/) } });
+      expect(await confirm(shown)).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringContaining("Also open now: late.") } });
       const again = (await goalPlan("cancel")).body;
-      expect(await confirm(again, { stop: [jobs[0].ws.id] })).toMatchObject({ status: 409, body: { error: expect.stringContaining("second") } });
+      expect(await confirm(again, { running: again.running.filter((w) => w.id === jobs[0].ws.id) })).toMatchObject({ status: 409, body: { error: expect.stringContaining("second") } });
       expect(statuses(one, two, late, request)).toEqual(["active", "active", "active", "active"]);
       expect((await confirm(again)).body.closed).toBe(3);
       expect(statuses(one, two, late, request)).toEqual(["cancelled", "cancelled", "cancelled", "cancelled"]);
@@ -708,8 +779,8 @@ describe("settling a request", { timeout: 30_000 }, () => {
         await harness().startJob(queued.job.id).catch((err: Error) => refused.push(err.message));
         for (const open of [request.id, two.id]) expect(() => harness().requests.requireOpen(open)).toThrow();
         expect(() => part("new")).toThrow();
-        expect(harness().requests.activeFor(boss)).toBeUndefined();
-        await expect(harness().settler.settle(two.id, "cancel", { stop: [], approve: [] })).rejects.toThrow(/being closed already/);
+        expect(() => harness().requests.activeFor(boss)).toThrow(/is being closed/);
+        await expect(harness().settler.settle(two.id, "cancel", { shown: {} })).rejects.toThrow(/being closed already/);
         return close(id, how);
       });
       const out = (await confirm(shown)).body;
@@ -720,14 +791,111 @@ describe("settling a request", { timeout: 30_000 }, () => {
       expect([queued.job.status, jobs[0].job.status]).toEqual(["todo", "failed"]);
     });
 
+    it("refuses what its Lead, an agent below it or a schedule starts meanwhile, by any way, and nothing of another goal", async () => {
+      const { boss, jobs } = await goal();
+      const other = harness().requests.create({ title: "Other", fromWorkspace: lead.id });
+      const otherBoss = await openBoss(other.id);
+      const member = await harness().hireCrew({ name: "builder", role: "dev", engine: "claude", defaultCwd: repo });
+      await quietBoss(boss);
+      const helper = await harness().createWorkspace({ name: "helper", engine: "claude", backend: "chat", cwd: repo, parent: boss.id });
+      const sched = harness().addSchedule({ name: "nightly", cron: "0 3 * * *", prompt: "go", engine: "claude", targetWorkspaceId: boss.id });
+      const shown = (await goalPlan("cancel")).body;
+      const before = { ...harness().store.getState() };
+      const workspaces = before.workspaces.map((w) => w.id);
+      const requests = before.requests.length;
+      const task = { title: "late", instructions: "do it", crewId: member.id };
+      const spec = { engine: "claude", backend: "chat", cwd: repo } as const;
+      const errors: string[] = [];
+      whileClosing(async () => {
+        for (const from of [boss, helper]) {
+          for (const start of [
+            () => harness().addJob({ ...task, parent: from.id, parentImplicit: true, fromWorkspace: from.id }),
+            () => harness().addJob({ ...task, fromWorkspace: from.id, request: other.id }),
+            () => harness().createWorkspace({ ...spec, parent: from.id, creator: from.id }),
+            () => harness().createWorkspace({ ...spec, creator: from.id }),
+            async () => harness().requests.create({ title: "late", fromWorkspace: from.id }),
+            async () => harness().requests.create({ title: "late", fromWorkspace: from.id, parentRequestId: null }),
+          ]) {
+            await expect(start()).rejects.toThrow(/Login\) is being closed/);
+          }
+          for (const [path, body] of [
+            ["/api/jobs", { ...task, parent: from.id }],
+            ["/api/workspaces", { ...spec, parent: from.id }],
+            ["/api/requests", { title: "late", fromWorkspace: from.id }],
+          ] as const) {
+            const { status, body: answer } = await api(path, body);
+            errors.push(`${status} ${answer.error}`);
+          }
+        }
+        await harness().triggerSchedule(sched.id);
+        expect(sched).toMatchObject({ lastStatus: "error", lastError: expect.stringMatching(/is being closed/) });
+        // Another goal goes on, also for the Orchestrator, who made both.
+        expect((await harness().addJob({ ...task, title: "elsewhere", parent: otherBoss.id, fromWorkspace: otherBoss.id })).requestId).toBe(other.id);
+        expect(harness().requests.activeFor(lead)?.id).toBe(other.id);
+      });
+      const out = (await confirm(shown)).body;
+      expect(errors).toHaveLength(6);
+      for (const e of errors) expect(e).toMatch(/^400 .*is being closed/);
+      expect(out).toMatchObject({ closed: shown.closing.length, warnings: [] });
+      expect(harness().store.getState().jobs.map((j) => j.title)).not.toContain("late");
+      expect(harness().requests.list()).toHaveLength(requests);
+      const elsewhere = harness().store.getState().jobs.find((j) => j.title === "elsewhere");
+      const closed = new Set(shown.closing.map((w) => w.id));
+      expect(harness().store.getState().workspaces.map((w) => w.id).sort()).toEqual([...workspaces.filter((id) => !closed.has(id)), elsewhere?.workspaceId].sort());
+      expect(jobs.map((j) => harness().findWorkspace(j.ws.id))).toEqual([undefined, undefined]);
+    });
+
+    it("calls off an agent whose launch the closing came in between of", async () => {
+      const { boss } = await goal();
+      await quietBoss(boss);
+      const load = harness().templates.require.bind(harness().templates);
+      let goOn = (): void => undefined;
+      vi.spyOn(harness().templates, "require").mockImplementationOnce(async (slug) => {
+        await new Promise<void>((resolve) => (goOn = resolve));
+        return load(slug);
+      });
+      const launch = harness().createWorkspace({ name: "late", templateSlug: "reviewer", backend: "chat", cwd: repo, parent: boss.id, creator: boss.id });
+      const shown = (await goalPlan("cancel")).body;
+      whileClosing(async () => {
+        goOn();
+        await expect(launch).rejects.toThrow(/is being closed/);
+      });
+      expect(await confirm(shown)).toMatchObject({ status: 200, body: { warnings: [] } });
+      expect([harness().findWorkspace("late"), harness().findWorkspace(boss.id)]).toEqual([undefined, undefined]);
+    });
+
+    it("tries and names each agent once, also when its turn ends between the two passes", async () => {
+      const { boss, jobs } = await goal();
+      await quietBoss(boss);
+      const helper = await harness().createWorkspace({ name: "helper", engine: "claude", backend: "chat", cwd: repo, parent: boss.id });
+      const shown = (await goalPlan("approve")).body;
+      const [busy, hung] = jobs.map((j) => j.ws);
+      const close = harness().removeWorkspace.bind(harness());
+      const tried: string[] = [];
+      vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+        tried.push(id);
+        if (id === hung.id) throw new Error("tmux hung");
+        const ws = [busy, helper].find((w) => w.id === id);
+        if (ws) ws.status = "working";
+        const result = await close(id, how);
+        if (ws) ws.status = "idle";
+        return result;
+      });
+      const { closed, warnings } = (await confirm(shown)).body;
+      expect(tried.sort()).toEqual([busy.id, hung.id, helper.id, boss.id].sort());
+      expect(closed).toBe(0);
+      expect(warnings.sort()).toEqual([
+        "boss: left open, helper below it is still open",
+        expect.stringMatching(/^first: .*left open, it started again meanwhile$/),
+        "helper: left open, it started again meanwhile",
+        expect.stringMatching(/^second: .*could not be closed \(tmux hung\)$/),
+      ]);
+      expect([busy, hung, helper, boss].every((w) => harness().findWorkspace(w.id))).toBe(true);
+    });
+
     it("keeps a part that fails open with the main request and the Lead, says so, and does the rest when repeated", async () => {
       const { one, two, idle, boss, jobs } = await goal();
-      await vi.waitFor(() => {
-        if (harness().chat.isRunning(boss.id)) finish(boss);
-        harness().hierarchy.flushQueued();
-        expect(harness().chat.isRunning(boss.id)).toBe(false);
-        expect(boss.messages.flatMap((m) => m.notes ?? []).filter((n) => n.kind === "review")).toHaveLength(2);
-      });
+      await quietBoss(boss);
       request.status = "needs_decision";
       two.status = "needs_decision";
       const review = harness().reviewJob.bind(harness());
@@ -805,7 +973,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
       expect((await goalPlan("approve", one.id)).body.error).toMatch(/is a part of/);
       const alone = (await api<SettlePlan>(`/api/requests/${one.id}/settle?decision=approve`)).body;
       expect(alone).not.toHaveProperty("requests");
-      expect((await api(`/api/requests/${one.id}/settle`, { decision: "approve", approve: alone.approving.map((j) => j.id) })).status).toBe(200);
+      expect((await api(`/api/requests/${one.id}/settle`, { decision: "approve", shown: alone })).status).toBe(200);
       expect(statuses(one, two, request)).toEqual(["done", "active", "active"]);
     });
 
@@ -821,7 +989,7 @@ describe("settling a request", { timeout: 30_000 }, () => {
 
   it("refuses a closed or synthetic request, a job that is being started, and bad input", async () => {
     expect((await settle("merge")).status).toBe(400);
-    expect((await api(`/api/requests/${request.id}/settle`, { decision: "cancel", stop: "ws-1" })).status).toBe(400);
+    expect((await api(`/api/requests/${request.id}/settle`, { decision: "cancel", shown: { closing: ["ws-1"] } })).status).toBe(400);
     const { job: starting, ws } = await job("starting");
     starting.workspaceId = undefined;
     expect((await settle("cancel", [ws.id])).body.error).toMatch(/is being started/);
