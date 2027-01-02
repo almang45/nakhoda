@@ -121,7 +121,6 @@ export const RequestList = memo(function RequestList({ view, target, ...shared }
         <GoalCard
           key={c.card.id}
           board={c}
-         
           shown={shown && holds(c, shown.requestId) ? { ...shown, ref: arrive } : undefined}
           onShow={setShown}
           onDecide={(card, choice) => setDeciding({ card, choice })}

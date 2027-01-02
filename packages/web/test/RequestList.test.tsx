@@ -579,6 +579,34 @@ describe("decisions on a request", () => {
     expect(dialog.getByText(/files git ignores/)).toBeTruthy();
   });
 
+  it.each(["request", "job"])("keeps the focus while a %s is sent back, then gives it to what was sent back", async (what) => {
+    const call = what === "job" ? vi.mocked(api.reviewJob) : vi.mocked(api.sendBackRequest);
+    let end = { resolve: (_: never): void => undefined, reject: (_: Error): void => undefined };
+    call.mockImplementation(() => new Promise<never>((resolve, reject) => (end = { resolve, reject })));
+    vi.mocked(api.getRequest).mockResolvedValue({ ...card("a"), jobs: [job("j", { workspaceId: "ws-live" })] });
+    render(list([card("a", { orchestrator: "Lead" })]));
+    fireEvent.click(button("Request a"));
+    await screen.findByRole("button", { name: "Send back Job j" });
+    await settled();
+    fireEvent.click(button(what === "job" ? "Send back Job j" : "Send back request Request a"));
+    fireEvent.change(screen.getByLabelText("What should be changed?"), { target: { value: "Smaller" } });
+    const submit = button("Send feedback");
+    submit.focus();
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect([submit.disabled, submit.getAttribute("aria-disabled")]).toEqual([false, "true"]);
+    await act(async () => end.reject(new Error("offline")));
+    expect(document.activeElement).toBe(submit);
+    expect(call).toHaveBeenCalledTimes(1);
+    fireEvent.click(submit);
+    const scope = submit.closest("[data-scope]");
+    await act(async () => end.resolve({ queued: false } as never));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(screen.queryByLabelText("What should be changed?")).toBeNull();
+    expect(document.activeElement).toBe(scope);
+    expect(scope?.textContent).toContain(what === "job" ? "Job j" : "Sent to Lead.");
+  });
+
   it("keeps what was typed and opened when the card changes lane or its Orchestrator goes", async () => {
     vi.mocked(api.getRequest).mockResolvedValue({ ...card("a"), jobs: [job("j", { workspaceId: "ws-live" })] });
     const boxes = () => screen.getAllByLabelText<HTMLTextAreaElement>("What should be changed?").map((b) => b.value);

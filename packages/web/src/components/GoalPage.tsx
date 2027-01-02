@@ -5,6 +5,7 @@ import { useAgentLinks } from "../agentLinks";
 import { api } from "../api";
 import { useKept } from "../kept";
 import { ACTION_BUTTON, APPROVE_BUTTON, FOCUS_RING, LINK_BUTTON, NEED_LABELS, boardCards, cost, dateTime, needYou, words, type BoardCard } from "../requestText";
+import { isTime } from "../time";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ago } from "./BackgroundAgentsDialog";
 import { FeedbackForm, feedbackFormId } from "./FeedbackForm";
@@ -17,7 +18,7 @@ import { SettleDialog, type Choice } from "./SettleDialog";
 
 const HISTORY_PAGE = 20;
 const LONG_TEXT = 160;
-const when = (ms: number): string => `${dateTime(ms)} (${ago(ms)})`;
+const when = (ms: number): string => (isTime(ms) ? `${dateTime(ms)} (${ago(ms)})` : dateTime(ms));
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 /** Its links open beside the app, as those of every agent text. */
 function AgentText({ source }: Readonly<{ source: string }>) {
@@ -62,20 +63,22 @@ function Warning({ children }: Readonly<{ children: ReactNode }>) {
   );
 }
 
+/** Only then it is certain who gets an answer: that of the Orchestrator, or of a Lead that was replaced, may go to another one. */
+const isLead = (askedBy: GoalDecision["askedBy"], card: RequestCard): boolean => askedBy.workspaceId === card.lead?.workspaceId;
+
 /** What is known about the way of an answer to who asked. */
 function Delivery({ decision, card, leadGone }: Readonly<{ decision: GoalDecision; card: RequestCard; leadGone: boolean }>) {
   const { delivery, askedBy } = decision;
-  // Another Lead may have taken it since; then no name is certain.
-  const to = askedBy.workspaceId === card.lead?.workspaceId ? askedBy.name : "the Lead";
+  const to = isLead(askedBy, card) && askedBy.name;
   switch (delivery) {
     case "sent":
-      return <span className="text-slate-400">Sent to {to}.</span>;
+      return <span className="text-slate-400">Sent{to && ` to ${to}`}.</span>;
     case "sending":
-      return <span className="text-slate-400">Being sent to {to}.</span>;
+      return <span className="text-slate-400">Being sent{to && ` to ${to}`}.</span>;
     case "waiting":
-      return <span className="text-amber-300">Not sent yet: it waits until {to} can take it, for example when the current turn ends.</span>;
+      return <span className="text-amber-300">Not sent yet: it waits until {to || "the agent it is for"} can take it, for example when the current turn ends.</span>;
     case "unknown":
-      return <Warning>It is not certain that {to} received this answer: sending it was cut off. It is not sent again. It is kept in the history.</Warning>;
+      return <Warning>It is not certain that {to || "anybody"} received this answer: sending it was cut off. It is not sent again. It is kept in the history.</Warning>;
     case "nobody":
       return <Warning>Nobody received this answer: {leadGone ? `${card.lead?.name ?? askedBy.name}'s session is closed` : "no agent could take it"}. It is kept in the history.</Warning>;
     default:
@@ -88,10 +91,12 @@ interface DecisionProps {
   card: RequestCard;
   /** Nobody is there to receive an answer. */
   nobody: boolean;
+  /** Who asked is still there, so it gets the answer. */
+  askerOpen: boolean;
   onAnswered: () => Promise<void>;
 }
 
-function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps>) {
+function Decision({ decision, card, nobody, askerOpen, onAnswered }: Readonly<DecisionProps>) {
   const { id, question, reason, askedBy, askedAt, answer, answerReason } = decision;
   const key = `decision:${id}`;
   const [asking, setAsking] = useKept(`asking:${key}`, false);
@@ -133,7 +138,7 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
       </p>
       {decision.earlierAnswer && (
         <p className="text-[11px] text-amber-300">
-          An earlier answer was damaged on disk and may have reached {card.lead?.name ?? askedBy.name}. {answer ? "This one replaces it." : canAnswer && "Your new answer replaces it."}
+          An earlier answer was damaged on disk and may have {isLead(askedBy, card) ? `reached ${askedBy.name}` : "been received"}. {answer ? "This one replaces it." : canAnswer && "Your new answer replaces it."}
         </p>
       )}
       {canAnswer && nobody && <p className="text-[11px] text-amber-300">{card.lead?.name ?? askedBy.name}&apos;s session is closed since then: an answer is kept, but nobody receives it.</p>}
@@ -161,7 +166,7 @@ function Decision({ decision, card, nobody, onAnswered }: Readonly<DecisionProps
           send="Refuse it"
           optional
           maxLength={2000}
-          hint={nobody ? "It is kept, but nobody receives it." : `Goes to ${askedBy.name} and costs one turn there.`}
+          hint={nobody ? "It is kept, but nobody receives it." : askerOpen ? `Goes to ${askedBy.name} and costs one turn there.` : "Goes to the Lead and costs one turn there."}
           onSend={(text) => send("refuse", text || undefined)}
         />
       )}
@@ -414,7 +419,7 @@ function Line({ line: { key, at, kind, who, what, text = "" } }: Readonly<{ line
   const long = text.length > LONG_TEXT || text.trim().includes("\n");
   return (
     <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-slate-800 py-2 first:border-t-0 @2xl:grid-cols-[6.5rem_4rem_minmax(0,1fr)]">
-      <time dateTime={new Date(at).toISOString()} className="text-[11px] text-slate-400">
+      <time dateTime={isTime(at) ? new Date(at).toISOString() : undefined} className="text-[11px] text-slate-400">
         {dateTime(at)}
       </time>
       <span className="text-[11px] text-slate-300">{kind}</span>
@@ -478,7 +483,8 @@ function useKeptFocus() {
 /** Read again with every change of the goal that the view shows. */
 function useGoal(id: string, view: RequestsView | null) {
   const [goal, setGoal] = useState<Goal | null>(null);
-  const [gone, setGone] = useState(false);
+  /** "outdated": the daemon is from before this page, as after an update of the app alone. */
+  const [missing, setMissing] = useState<"gone" | "outdated" | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Decisions that could be answered during this visit: what became of them stays in sight, with a text that was typed. */
   const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
@@ -494,26 +500,28 @@ function useGoal(id: string, view: RequestsView | null) {
       (next) => {
         if (!isNewest()) return;
         setGoal(next);
-        setGone(false);
+        setMissing(null);
         setError(null);
         const open = next.record?.decisions?.filter((d) => !d.answer && isOpen(next.requests[0].card)).map((d) => d.id) ?? [];
         setSeen((now) => (open.every((o) => now.has(o)) ? now : new Set([...now, ...open])));
       },
       (err: unknown) => {
         if (!isNewest()) return;
-        const unknown = (err as { status?: number }).status === 404;
-        setGone(unknown);
-        setError(unknown ? null : messageOf(err));
+        const isGone = messageOf(err).startsWith("Request not found");
+        // An older daemon answers any address that it does not know like this.
+        const is404 = (err as { status?: number }).status === 404;
+        setMissing(is404 ? (isGone ? "gone" : "outdated") : null);
+        setError(is404 ? null : messageOf(err));
       }
     );
   }, [id]);
   const version = useMemo(() => JSON.stringify(view && boardCards(view).find(({ card, parts }) => [card, ...parts].some((c) => c.id === id))), [view, id]);
   // After an error also with any other news, as after a restart of the daemon.
-  const retry = error ? view : null;
+  const retry = error || missing === "outdated" ? view : null;
   useEffect(() => {
     void read();
   }, [read, version, retry]);
-  return { goal, gone, error, seen, read };
+  return { goal, missing, error, seen, read };
 }
 
 interface Props extends Shared {
@@ -523,9 +531,11 @@ interface Props extends Shared {
   onBack: () => void;
 }
 
+const MISSING_TITLE = { gone: "No request with this id", outdated: "The running Nakhoda is too old for this page" };
+
 /** Everything about one goal, or one request without a Lead, on a page with its own address. */
 export const GoalPage = memo(function GoalPage({ id, view, onBack, ...shared }: Readonly<Props>) {
-  const { goal, gone, error, seen, read } = useGoal(id, view);
+  const { goal, missing, error, seen, read } = useGoal(id, view);
   const root = useRef<HTMLDivElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const keptFocus = useKeptFocus();
@@ -533,11 +543,11 @@ export const GoalPage = memo(function GoalPage({ id, view, onBack, ...shared }: 
     void readPulls(id);
   }, [id]);
   const board = useMemo(() => goal && boardCards({ cards: goal.requests.map((r) => r.card), other: [] })[0], [goal]);
-  const arrived = Boolean(board) || gone;
+  const arrived = Boolean(board) || missing !== null;
   useEffect(() => {
     if (arrived && document.activeElement === document.body) title.current?.focus();
   }, [arrived]);
-  const heading = gone ? "No request with this id" : (board?.card.title ?? "Request");
+  const heading = missing ? MISSING_TITLE[missing] : (board?.card.title ?? "Request");
   return (
     <div ref={root} {...keptFocus} className="@container mx-auto max-w-6xl space-y-3">
       <button onClick={onBack} className={`flex items-center gap-1.5 text-xs ${LINK_BUTTON}`}>
@@ -546,10 +556,13 @@ export const GoalPage = memo(function GoalPage({ id, view, onBack, ...shared }: 
       <h1 ref={title} tabIndex={-1} className="text-lg font-semibold text-slate-100 outline-none [overflow-wrap:anywhere]">
         {heading}
       </h1>
-      {gone && (
+      {missing === "gone" && (
         <p className="text-xs text-slate-400 [overflow-wrap:anywhere]">
           <span className="font-mono text-slate-200">{id}</span> is not in this daemon. It may have been removed, or the link is from another machine.
         </p>
+      )}
+      {missing === "outdated" && (
+        <p className="text-xs text-slate-400">The Nakhoda that runs on this machine is older than this page and cannot show it. Restart it, or update it if that does not help. The list of requests still works.</p>
       )}
       {error && (
         <p role="alert" className="break-words text-xs text-rose-300">
@@ -560,7 +573,7 @@ export const GoalPage = memo(function GoalPage({ id, view, onBack, ...shared }: 
         </p>
       )}
       {!arrived && !error && <p className="text-xs text-slate-400">Loading…</p>}
-      {!gone && goal && board && <Sections goal={goal} board={board} seen={seen} onChanged={read} {...shared} />}
+      {!missing && goal && board && <Sections goal={goal} board={board} seen={seen} onChanged={read} {...shared} />}
     </div>
   );
 });
@@ -612,7 +625,7 @@ function Sections({ goal, board, seen, onChanged, ...shared }: Readonly<Sections
         {(count > 0 || decisions.length > 0) && (
           <ul className="divide-y divide-slate-800">
             {decisions.map((d) => (
-              <Decision key={d.id} decision={d} card={card} nobody={nobody(d)} onAnswered={onChanged} />
+              <Decision key={d.id} decision={d} card={card} nobody={nobody(d)} askerOpen={isLead(d.askedBy, card) || shared.agents.has(d.askedBy.workspaceId)} onAnswered={onChanged} />
             ))}
             {others.map((n) => {
               const of = cardOf(n);

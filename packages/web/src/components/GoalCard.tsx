@@ -312,7 +312,6 @@ function Opened({ board, byParts, needs, shown, onDecide, ...shared }: Readonly<
                 card={of}
                 isMain={of === card}
                 needs={needsOfRow(needs, of, card)}
-               
                 shown={isShown(of.id) ? shown : undefined}
                 onDecide={onDecide}
                 {...shared}

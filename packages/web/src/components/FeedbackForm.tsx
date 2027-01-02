@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useKept } from "../kept";
 
 /** For `aria-controls` of the button that opens the form. */
@@ -28,6 +28,14 @@ export function FeedbackForm({ id, hint, label = "What should be changed?", send
     if (!el || (active && !active.contains(el) && active.getAttribute("aria-controls") !== el.form?.id)) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  // Sent from the keyboard, the form closes under the focus. Before it is removed, as nothing knows afterwards where the focus was.
+  useLayoutEffect(() => {
+    const form = box.current?.form;
+    const scope = form?.closest<HTMLElement>("[data-scope]");
+    return () => {
+      if (form?.contains(document.activeElement)) scope?.focus();
+    };
   }, []);
   const send = async () => {
     if (busy || (!optional && !text.trim())) return;
@@ -59,7 +67,8 @@ export function FeedbackForm({ id, hint, label = "What should be changed?", send
       />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] text-slate-400">{hint}</span>
-        <button type="submit" disabled={busy || (!optional && !text.trim())} className="rounded bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-40">
+        {/* Not `disabled` while it is sent: that would drop the focus. */}
+        <button type="submit" disabled={!busy && !optional && !text.trim()} aria-disabled={busy} className="rounded bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-40 aria-disabled:opacity-40">
           {sendLabel}
         </button>
       </div>

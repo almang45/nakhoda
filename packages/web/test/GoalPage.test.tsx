@@ -154,6 +154,32 @@ describe("the page of a goal", () => {
     expect(region("Needs you")).toBeTruthy();
   });
 
+  it("says that the daemon is older when it does not know the address, and reads again once it is back", async () => {
+    vi.mocked(api.getGoal).mockRejectedValue(Object.assign(new Error("Not found"), { status: 404 }));
+    const view = viewOf(goalPage());
+    const { rerender } = render(element(view));
+    await settled();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "The running Nakhoda is too old for this page" }));
+    expect(document.body.textContent).toMatch(/Restart it, or update it/);
+    expect(document.body.textContent).not.toContain("removed");
+    await click("Requests");
+    expect(onBack).toHaveBeenCalledOnce();
+    vi.mocked(api.getGoal).mockResolvedValue(goalPage());
+    rerender(element({ ...view }));
+    await settled();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Title g");
+  });
+
+  it("shows the rest when a time is none", async () => {
+    await show({
+      main: { createdAt: 1e300 },
+      record: { missing: { items: [], updatedAt: 1e300, by: lead, partsChanged: 0 } },
+      history: [{ kind: "report", at: 1e300, by: lead, text: "Half done" }],
+    });
+    expect(region("History").textContent).toContain("unknown timeReportBima · Half done");
+    expect(region("Origin").textContent).toContain("Asked onunknown time");
+  });
+
   it("asks for the state of its PRs once, not with each update", async () => {
     const { update } = await show();
     await update({ record: { goal: "Other" } });
@@ -243,6 +269,39 @@ describe("a decision on the page", () => {
       ["g", "d1", "refuse", "Not now"],
       ["g", "d2", "refuse", undefined],
     ]);
+  });
+
+  it.each([true, false])("keeps the focus while a refusal is sent, and sends a double Enter once (taken: %s)", async (taken) => {
+    let end = (): void => undefined;
+    vi.mocked(api.answerDecision).mockImplementation(() => new Promise((resolve, reject) => (end = () => (taken ? resolve(question("d1")) : reject(new Error("Disk full"))))));
+    await show(open("d1"));
+    await click("Refuse: Question d1?");
+    await click("Refuse it");
+    fireEvent.click(button("Refuse it"));
+    expect([button("Refuse it").disabled, button("Refuse it").getAttribute("aria-disabled")]).toEqual([false, "true"]);
+    expect(document.activeElement).toBe(button("Refuse it"));
+    vi.mocked(api.getGoal).mockResolvedValue(goalPage(taken ? answered({ answer: "refuse", delivery: "sent" }) : open("d1")));
+    await act(async () => end());
+    expect(api.answerDecision).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(taken ? screen.getByText("Question d1?").closest("li") : button("Refuse it"));
+  });
+
+  it("names no receiver of an answer to the Orchestrator's question, which a Lead may have got", async () => {
+    const askedBy = { workspaceId: "ws-orch", name: "Orla" };
+    const asked = (over: Partial<GoalDecision>): Given => ({ record: { decisions: [question("d1", { askedBy, ...over })] } });
+    let at = 0;
+    const { update } = await show({ needs: asks("d1"), ...asked({ earlierAnswer: true }) });
+    expect(region("Needs you").textContent).toContain("An earlier answer was damaged on disk and may have been received.");
+    for (const [delivery, text] of [
+      ["sent", "ApprovedSent."],
+      ["sending", "Being sent."],
+      ["waiting", "it waits until the agent it is for can take it"],
+      ["unknown", "It is not certain that anybody received this answer"],
+    ] as const) {
+      await update({ ...asked({ answer: "approve", answeredAt: now, delivery }), goal: { updatedAt: now + (at += 1) } });
+      expect(region("Needs you").textContent).toContain(text);
+      expect(region("Needs you").textContent).not.toMatch(/the Lead|to Bima|until Bima/);
+    }
   });
 
   it("keeps the typed reason and the focus while the page updates", async () => {
