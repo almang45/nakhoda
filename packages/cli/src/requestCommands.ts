@@ -12,7 +12,7 @@ const REQUEST_USAGE = [
   "       nakhoda request show <id> [--json]",
   "       nakhoda request done|cancel <id> [summary]",
   "       nakhoda request link <id> pr:owner/repo#N | issue:<ref> | branch:<name> | url:<URL>",
-  "  what a Lead makes is a part of the request it was opened for; --parent names another, --no-parent makes a request of its own",
+  "  what a Lead makes is a part of the request it was opened for; --parent names another it leads, --no-parent makes a request of its own",
   "  jobs and agents started from a workspace join its newest open request; --request <id> picks another",
 ].join("\n");
 
@@ -46,6 +46,8 @@ function describeRound(r: JobRound): string {
   return `    ${r.round}. ${r.kind} (${state})${first ? `: ${oneLine(first).slice(0, 120)}` : ""}${r.freshReason ? ` [new session: ${oneLine(r.freshReason)}]` : ""}`;
 }
 
+const describePart = (p: NonNullable<RequestDetail["parts"]>[number]): string => oneLine(`  part ${p.requestId}  ${p.state.replaceAll("_", " ").padEnd(11)} ${p.title}`);
+
 function printDetail(d: RequestDetail, io: CommandIo): void {
   io.log(describe(d));
   if (d.source?.url) io.log(oneLine(`  source: ${d.source.url}`));
@@ -54,6 +56,7 @@ function printDetail(d: RequestDetail, io: CommandIo): void {
     const pull = l.pull ? ` (${l.pull.state}${l.pull.ci ? `, CI ${l.pull.ci}` : ""})` : "";
     io.log(oneLine(`  ${l.kind}: ${l.ref}${l.url && l.url !== l.ref ? ` ${l.url}` : ""}${pull}`));
   }
+  for (const p of d.parts ?? []) io.log(describePart(p));
   for (const j of d.jobs) {
     io.log(oneLine(`  ${j.id}  ${j.status.padEnd(11)} ${j.crewId}  ${j.title}`));
     for (const r of j.rounds ?? []) io.log(describeRound(r));
@@ -61,8 +64,11 @@ function printDetail(d: RequestDetail, io: CommandIo): void {
   if (d.summary) io.log(`\n${d.summary.split("\n").map(oneLine).join("\n")}`);
 }
 
-/** Closing a request leaves its jobs as they are, so whoever closes it is told which ones still need a decision. */
-function printOpenJobs(d: RequestDetail, io: CommandIo): void {
+/** Closing a request leaves its parts and jobs as they are, so whoever closes it is told which ones still need a decision. */
+function printStillOpen(d: RequestDetail, io: CommandIo): void {
+  const parts = (d.parts ?? []).filter((p) => p.status === "active" || p.status === "needs_decision");
+  if (parts.length > 0) io.log("still open; closing the request did not close these parts:");
+  for (const p of parts) io.log(describePart(p));
   const open = d.jobs.filter((j) => j.status !== "done" && j.status !== "failed");
   if (open.length === 0) return;
   io.log("still open; closing the request did not approve or stop these jobs:");
@@ -137,6 +143,6 @@ export async function runRequestCommand(
   if (flag) throw new Error(`Unknown argument: ${flag}\n${REQUEST_USAGE}`);
   const summary = rest.join(" ").trim() || undefined;
   io.log(describe((await call(`request.${sub}`, { id, summary })) as WorkRequest));
-  if (sub === "done") printOpenJobs((await call("request.show", { id })) as RequestDetail, io);
+  if (sub === "done") printStillOpen((await call("request.show", { id })) as RequestDetail, io);
   return true;
 }

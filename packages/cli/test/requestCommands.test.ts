@@ -42,6 +42,19 @@ describe("nakhoda request", () => {
     expect(lines).toEqual(expect.arrayContaining([expect.stringMatching(/part of req-9$/), "  lead: Bima (ws-1)", "  pr: acme/app#7 (open, CI fail)"]));
   });
 
+  it("lists the parts of a goal, and the open ones when it is closed", async () => {
+    const parts = [
+      { requestId: "p1", title: "Done one", status: "done", state: "merged", done: true },
+      { requestId: "p2", title: "Open one", status: "active", state: "in_work", done: false },
+    ];
+    const shown = run(["request", "show", "req-1"], { ...REQ, jobs: [], parts });
+    await shown.done;
+    expect(shown.lines.slice(1)).toEqual(["  part p1  merged      Done one", "  part p2  in work     Open one"]);
+    const closed = run(["request", "done", "req-1"], { ...REQ, status: "done", jobs: [], parts });
+    await closed.done;
+    expect(closed.lines.slice(1)).toEqual(["still open; closing the request did not close these parts:", "  part p2  in work     Open one"]);
+  });
+
   it("lists by status, also when empty", async () => {
     const { call, lines, done } = run(["request", "ls", "--status", "done"], []);
     await done;
