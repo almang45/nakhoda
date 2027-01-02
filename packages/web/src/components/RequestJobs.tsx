@@ -271,7 +271,7 @@ function Job({ onOpenWorkspace, onChanged, shownRef, ...props }: Readonly<JobPro
   };
   const { workspaceId, pendingRound, rounds = [] } = job;
   return (
-    <li ref={shownRef} tabIndex={-1} className={`space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500${shownRef ? " focus:border-indigo-500" : ""}`}>
+    <li ref={shownRef} data-scope={`job:${job.id}`} tabIndex={-1} className={`space-y-2 rounded-lg border border-slate-800 bg-[#131926] p-3 text-xs focus:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500${shownRef ? " focus:border-indigo-500" : ""}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {owner && <CrewAvatar member={owner} size={24} />}
         <span className="min-w-0 break-words font-semibold text-slate-100">{job.title}</span>
@@ -360,15 +360,11 @@ interface Props {
   onOpenWorkspace: (id: string) => void;
 }
 
-/** The jobs of an open card with every round. Their texts are large, so they are only read here. */
-export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: Readonly<Props>) {
+/** A request with its jobs, read again when its card or `changes` does. */
+function useDetail(card: RequestCard, changes = 0): { detail: RequestDetail | null; error: string | null } {
   // Kept, so that a card that moves to another lane shows its jobs at once.
   const [detail, setDetail] = useKept<RequestDetail | null>(`detail:${card.id}`, null);
   const [error, setError] = useState<string | null>(null);
-  const [showArchived, setShowArchived] = useState(false);
-  const [limit, setLimit] = useState(PAGE);
-  const [changes, setChanges] = useState(0);
-  const container = useRef<HTMLDivElement>(null);
   const reads = useRef({ asked: 0, shown: 0 });
   const mounted = useRef(false);
   useEffect(() => {
@@ -377,7 +373,6 @@ export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: R
       mounted.current = false;
     };
   }, []);
-  useAgentLinks(container, openLink);
 
   // By value: the card is a new object after every event of any request. Archiving a job sends none, so an action here reads again too.
   const version = JSON.stringify(card);
@@ -400,6 +395,43 @@ export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: R
       }
     );
   }, [card.id, version, changes, setDetail]);
+  return { detail, error };
+}
+
+function Outcome({ summary }: Readonly<{ summary: string }>) {
+  return (
+    <div className="rounded border border-slate-800 p-3">
+      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Outcome</div>
+      <AgentMarkdown source={summary} />
+    </div>
+  );
+}
+
+/** The outcome of a request whose jobs are not listed. */
+export function RequestOutcome({ card }: Readonly<{ card: RequestCard }>) {
+  const container = useRef<HTMLDivElement>(null);
+  const { detail, error } = useDetail(card);
+  useAgentLinks(container, openLink);
+  return (
+    <div ref={container} className="empty:hidden">
+      {error && (
+        <p role="alert" className="break-words text-rose-300">
+          Could not read the outcome: {error}
+        </p>
+      )}
+      {detail?.summary && <Outcome summary={detail.summary} />}
+    </div>
+  );
+}
+
+/** The jobs of an open card with every round. Their texts are large, so they are only read here. */
+export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: Readonly<Props>) {
+  const [showArchived, setShowArchived] = useState(false);
+  const [limit, setLimit] = useState(PAGE);
+  const [changes, setChanges] = useState(0);
+  const container = useRef<HTMLDivElement>(null);
+  const { detail, error } = useDetail(card, changes);
+  useAgentLinks(container, openLink);
 
   const all = detail?.jobs ?? [];
   const archived = all.filter((j) => j.archivedAt !== undefined).length;
@@ -418,12 +450,7 @@ export function RequestJobs({ card, shownJob, crew, agents, onOpenWorkspace }: R
       )}
       {!detail && !error && <p className="text-xs text-slate-500">Loading jobs…</p>}
       {detail && !card.synthetic && <Timeline jobs={all} crew={crew} />}
-      {detail?.summary && (
-        <div className="rounded border border-slate-800 p-3">
-          <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Outcome</div>
-          <AgentMarkdown source={detail.summary} />
-        </div>
-      )}
+      {detail?.summary && <Outcome summary={detail.summary} />}
       {detail && all.length === 0 && <p className="text-xs text-slate-500">No jobs yet.</p>}
       <ul className="space-y-2">
         {jobs.slice(0, limit).map((job) => (

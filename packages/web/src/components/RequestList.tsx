@@ -18,6 +18,9 @@ function matches({ card, parts }: BoardCard, query: string): boolean {
 
 const holds = ({ card, parts }: BoardCard, requestId?: string): boolean => [card, ...parts].some((c) => c.id === requestId);
 const nameOf = (el: Element): string => el.getAttribute("aria-label") ?? el.textContent ?? "";
+const scopeOf = (el: Element): string | undefined => el.closest<HTMLElement>("[data-scope]")?.dataset.scope;
+/** The same control in a card that was drawn anew. Names repeat in a card, as those of two feedback forms: what it belongs to tells them apart. */
+const isSame = (a: HTMLElement, b: HTMLElement): boolean => scopeOf(a) === scopeOf(b) && (a.dataset.scope !== undefined || nameOf(a) === nameOf(b));
 
 /** A card that moves to another lane is drawn anew; what had the focus in it gets it back. */
 function useKeptFocus(root: RefObject<HTMLElement | null>) {
@@ -28,7 +31,7 @@ function useKeptFocus(root: RefObject<HTMLElement | null>) {
     last.current = null;
     if (document.activeElement !== document.body) return;
     const again = root.current?.querySelector(`[data-card="${CSS.escape(card.dataset.card ?? "")}"]`);
-    const same = [...(again?.querySelectorAll<HTMLElement>(el.tagName) ?? [])].find((e) => nameOf(e) === nameOf(el));
+    const same = [...(again?.querySelectorAll<HTMLElement>(el.tagName) ?? [])].find((e) => isSame(el, e));
     // In a closed lane it is not on the page.
     (same ?? again?.querySelector<HTMLElement>("button") ?? root.current)?.focus();
   });

@@ -5,8 +5,8 @@ import { useKept } from "../kept";
 import { FOCUS_RING, LINK_BUTTON, NEED_LABELS, PART_STATES, cost, dateTime, words, type BoardCard } from "../requestText";
 import { ago } from "./BackgroundAgentsDialog";
 import { CrewAvatar } from "./CrewAvatar";
-import { RequestActions, leftOpen, type Decide } from "./RequestActions";
-import { RequestJobs } from "./RequestJobs";
+import { RequestActions, isOpen, leftOpen, type Decide } from "./RequestActions";
+import { RequestJobs, RequestOutcome } from "./RequestJobs";
 import { RequestLinks, type PullRequests } from "./RequestLinks";
 import { SafeLink } from "./SafeLink";
 import { statusDotClass } from "./WorkspaceList";
@@ -180,6 +180,7 @@ function Part({ part, card, isMain, needs, pulls, shown, onDecide, ...shared }: 
   const kinds = [...new Set(needs.map((n) => n.kind))];
   return (
     <li
+      data-scope={`part:${card.id}`}
       className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-lg border bg-[#131926] px-3 py-2 text-[11px] @2xl:grid-cols-[5.75rem_minmax(0,1fr)_6rem_minmax(0,13rem)_4rem] ${kinds.length > 0 ? "border-orange-500/55" : "border-slate-800"}`}
     >
       <span className={`font-medium ${text}`}>{label}</span>
@@ -229,7 +230,7 @@ function OpenAgents({ ids, word, crew, agents, onOpenWorkspace }: Readonly<{ ids
       ) : (
         <ul aria-label="Open agents" className="text-[11px]">
           {open.map((a) => (
-            <li key={a.id} className="flex min-h-7 flex-wrap items-center gap-x-2">
+            <li key={a.id} data-scope={`agent:${a.id}`} className="flex min-h-7 flex-wrap items-center gap-x-2">
               <span className={`h-2 w-2 shrink-0 rounded-full motion-reduce:animate-none ${a.dot}`} />
               <span className="sr-only">{words(a.status)}</span>
               {a.crewId && <Face id={a.crewId} name={a.name} crew={crew} size={16} />}
@@ -263,6 +264,7 @@ function Opened({ board, byParts, needs, pulls, shown, onDecide, ...shared }: Re
   return (
     <div className="space-y-3 border-t border-slate-800 pt-3">
       <RequestLinks links={links} pulls={pulls} />
+      {byParts && !ownRow && !isOpen(card) && <RequestOutcome card={card} />}
       <div className="space-y-1.5">
         <h4 className={HEADING}>
           {byParts ? "Parts" : "Jobs"}

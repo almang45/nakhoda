@@ -110,7 +110,7 @@ describe("a closed card", () => {
 });
 
 describe("an opened card", () => {
-  it("has one row per part with its state, who worked on it and its PR as it was read", async () => {
+  it("has one row per part with its state, who builds it and its PR as it was read", async () => {
     render(page(goalCards(waiting)));
     await click("Title g");
     const rows = within(screen.getByRole("list", { name: "Parts of Title g" }));
@@ -141,6 +141,22 @@ describe("an opened card", () => {
     absent("Approve request Title p1");
   });
 
+  it("shows the outcome of a finished goal whose main request has no jobs", async () => {
+    vi.mocked(api.getRequest).mockImplementation(async (id) => ({ ...card(id), summary: `Outcome of ${id}`, jobs: [] }));
+    const over = { status: "done", lane: "done" } as const;
+    render(page(goalCards({ lane: "done" }, over), { requestId: "g" }));
+    await settled();
+    expect(screen.getByText("Outcome of g")).toBeTruthy();
+    expect(vi.mocked(api.getRequest).mock.calls).toEqual([["g"]]);
+  });
+
+  it("says so when the outcome cannot be read", async () => {
+    vi.mocked(api.getRequest).mockRejectedValue(new Error("offline"));
+    render(page(goalCards({ lane: "done" }, { status: "done", lane: "done" }), { requestId: "g" }));
+    await settled();
+    expect(screen.getByRole("alert").textContent).toBe("Could not read the outcome: offline");
+  });
+
   it("lists the open agents", async () => {
     render(page(goalCards({ agentIds: ["ws-rina", "ws-gone"] })));
     await click("Title g");
@@ -157,7 +173,7 @@ describe("an opened card", () => {
     await click("Review: Job own");
     expect(document.activeElement).toBe(button("Approve Job own").closest("li"));
     expect(button("Work on the goal itself").getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getAllByRole("button", { name: /^Approve request/ })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^Approve (goal|request)/ })).toHaveLength(1);
   });
 
   it("without a Lead and parts it lists the jobs directly, and a group of old jobs has no decision", async () => {
@@ -184,7 +200,7 @@ describe("a decision on the whole goal", () => {
     vi.mocked(api.settleRequest).mockResolvedValue({ closed: 1, warnings: [] });
     render(page(goalCards()));
     await click("Title g");
-    await click("Approve request Title g");
+    await click("Approve goal Title g");
     const dialog = within(screen.getByRole("alertdialog", { name: "Approve the whole goal?" }));
     expect(api.getSettlePlan).toHaveBeenCalledWith("g", "approve", true);
     expect(dialog.getByText("Requests that close, in this order").parentElement?.textContent).toContain("Title p2 (Review)Title g (Not started)");
@@ -194,12 +210,29 @@ describe("a decision on the whole goal", () => {
     expect(api.settleRequest).toHaveBeenCalledWith("g", given);
   });
 
+  it("names the one part that closes when the main request is closed already", async () => {
+    vi.mocked(api.getSettlePlan).mockResolvedValue(plan({ decision: "cancel", requests: [{ id: "p2", title: "Title p2", state: "review" }] }));
+    render(page(goalCards({}, { status: "done" })));
+    await click("Title g");
+    await click("Cancel goal Title g");
+    expect(within(screen.getByRole("alertdialog")).getByText("Requests that close, in this order").parentElement?.textContent).toContain("Title p2 (Review)");
+  });
+
+  it("has buttons that say they are about the goal, unlike those of a part", async () => {
+    render(page(goalCards()));
+    await click("Title g");
+    await click("Title p2");
+    const labels = (title: string) => within(screen.getByRole("group", { name: `Decide on ${title}` })).getAllByRole("button").map((b) => b.textContent?.trim());
+    expect(labels("Title g")).toEqual(["Approve goal…", "Send back goal", "Cancel goal…"]);
+    expect(labels("Title p2")).toEqual(["Approve…", "Send back", "Cancel…"]);
+  });
+
   it("says what is still open after it was done in part", async () => {
     vi.mocked(api.getSettlePlan).mockResolvedValue(plan({ decision: "cancel", requests }));
     vi.mocked(api.settleRequest).mockResolvedValue({ closed: 0, warnings: ["Title p2: could not be closed (disk full)"], stillOpen: ["Title p2", "Title g"] });
     render(page(goalCards()));
     await click("Title g");
-    await click("Cancel request Title g");
+    await click("Cancel goal Title g");
     await click("Cancel all of it");
     const dialog = within(screen.getByRole("alertdialog"));
     expect(dialog.getByText("Done in part")).toBeTruthy();
@@ -213,7 +246,7 @@ describe("a decision on the whole goal", () => {
     render(page([{ ...main, goal: goalOf([part("p1", "merged")], { lane: "needs_you", needs }) }, p1]));
     expect(screen.getByText("Every part is done")).toBeTruthy();
     await click("Decide: Every part is done");
-    expect(button("Approve request Title g").className).toContain("bg-emerald-600/90");
+    expect(button("Approve goal Title g").className).toContain("bg-emerald-600/90");
   });
 
   it("closes agents that an earlier decision left open: of the whole goal once it is closed, else only of that part", async () => {
@@ -273,6 +306,31 @@ describe("links, search and updates", () => {
     button("Title p3").focus();
     rerender(page(goalCards()));
     expect(document.activeElement).toBe(button("Title p3"));
+    await settled();
+  });
+
+  it("gives the focus back to the same one of two open forms, whichever that is", async () => {
+    const { rerender } = render(page(goalCards()));
+    await click("Title g");
+    await click("Title p2");
+    await click("Send back Job j2");
+    await click("Send back goal Title g");
+    const boxes = () => screen.getAllByLabelText<HTMLTextAreaElement>("What should be changed?");
+    const [ofJob, ofGoal] = boxes();
+    fireEvent.change(ofJob, { target: { value: "for the job" } });
+    fireEvent.change(ofGoal, { target: { value: "for the goal" } });
+    ofGoal.focus();
+    rerender(page(goalCards(waiting)));
+    expect(boxes()[1]).not.toBe(ofGoal);
+    expect(document.activeElement).toBe(boxes()[1]);
+    expect(boxes().map((b) => b.value)).toEqual(["for the job", "for the goal"]);
+    boxes()[0].focus();
+    rerender(page(goalCards()));
+    expect(document.activeElement).toBe(boxes()[0]);
+    const submits = () => screen.getAllByRole("button", { name: "Send feedback" });
+    submits()[1].focus();
+    rerender(page(goalCards(waiting)));
+    expect(document.activeElement).toBe(submits()[1]);
     await settled();
   });
 

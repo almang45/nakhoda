@@ -33,12 +33,13 @@ function Facts({ title, items, tone = "text-slate-200", note }: Readonly<{ title
   );
 }
 
-function Plan({ plan, drop, onDrop }: Readonly<{ plan: SettlePlan; drop: boolean; onDrop: (drop: boolean) => void }>) {
+function Plan({ cardId, plan, drop, onDrop }: Readonly<{ cardId: string; plan: SettlePlan; drop: boolean; onDrop: (drop: boolean) => void }>) {
   const waits = (id: string): boolean => plan.waiting.some((w) => w.id === id);
   const requests = plan.requests ?? [];
   return (
     <>
-      {requests.length > 1 && <Facts title="Requests that close, in this order" items={requests.map((r) => `${r.title} (${PART_STATES[r.state].label})`)} />}
+      {/* The title above names the request itself. */}
+      {requests.some((r) => r.id !== cardId) && <Facts title="Requests that close, in this order" items={requests.map((r) => `${r.title} (${PART_STATES[r.state].label})`)} />}
       <Facts
         title={plan.decision === "approve" ? "Still running, so it cannot be approved yet" : "Running now, will be stopped"}
         items={plan.running.map((r) => r.name)}
@@ -156,7 +157,7 @@ export function SettleDialog({ card, choice, fallback, onClose }: Readonly<Props
         <div id="settle-facts" aria-live="polite" className="min-h-0 space-y-3 overflow-y-auto leading-relaxed">
           {result?.stillOpen && <Facts title="Still open" items={result.stillOpen} tone="text-rose-300" note="The same decision again does the rest." />}
           {result && <Facts title={`Workspaces closed: ${result.closed}`} items={result.warnings} tone="text-amber-300" />}
-          {!result && plan && <Plan plan={plan} drop={drop} onDrop={setDrop} />}
+          {!result && plan && <Plan cardId={card.id} plan={plan} drop={drop} onDrop={setDrop} />}
           {!result && !plan && !error && <p className="text-slate-500">Checking agents and worktrees…</p>}
         </div>
         {error && (
