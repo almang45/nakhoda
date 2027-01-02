@@ -149,6 +149,7 @@ async function scheduleCommand(sub: string | undefined, target: string | undefin
   }
   if (!target) throw new Error(`Missing <id|name> for schedule ${sub}`);
   const sched = (await callSocket(`schedule.${sub}`, { target })) as ScheduledPrompt;
+  if (sub === "run" && sched.lastStatus === "error") throw new Error(`Run of ${sched.id} (${sched.name}) failed: ${sched.lastError ?? "unknown error"}`);
   const verb = { pause: "Paused", resume: "Resumed", run: "Started run of" }[sub];
   console.log(`${verb} ${sched.id} (${sched.name})`);
 }
