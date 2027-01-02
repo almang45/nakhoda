@@ -46,7 +46,7 @@ export async function handleRequestRoute(
     return { status: 200, data: { ...data, requestId: requests.mainIdOf(asked) } };
   }
 
-  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back|goal))?$/.exec(url.pathname);
+  const match = /^\/api\/requests\/([^/]+)(?:\/(done|cancel|links|settle|send-back|goal|opened))?$/.exec(url.pathname);
   if (!match) return null;
   const id = decodeURIComponent(match[1]);
   const action = match[2];
@@ -56,6 +56,11 @@ export async function handleRequestRoute(
     return { status: 200, data: await harness.settler.plan(id, parseDecision(url.searchParams.get("decision")), url.searchParams.get("goal") === "true") };
   }
   if (method !== "POST") return null;
+  if (action === "opened") {
+    // Its own call and not part of a read: an open card or page reads again with every change.
+    harness.pulls.want(requests.goalLinks(id));
+    return { status: 202, data: { ok: true } };
+  }
   const body = await readBody();
   if (action === "settle") {
     const confirmed = { shown: parseShown(body.shown), discard: parseDiscards(body.discard) };

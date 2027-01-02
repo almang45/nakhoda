@@ -124,6 +124,7 @@ import { autoCheckpoint, nakhodaWorktreeRepos, prepareWorktree, releaseWorkspace
 import { TemplateStore } from "./templates.js";
 import { answerCommand } from "./orchestratorCommands.js";
 import { START_FAILED, requestsView } from "./requestLanes.js";
+import { PullReader } from "./github/pullReader.js";
 import { pullOfWatch } from "./github/pullRequest.js";
 import { RequestSettler, worktreeInUse, type SettledClose } from "./requestSettle.js";
 import { MemoryStore } from "./memory.js";
@@ -480,6 +481,7 @@ export class NakhodaHarness {
   readonly requests: RequestService;
   readonly settler: RequestSettler;
   readonly goals: GoalService;
+  readonly pulls: PullReader;
   private scheduler: PromptScheduler;
   readonly delivery: ScheduleDelivery;
   private readonly scheduleRuns: ScheduleRunTracker;
@@ -674,7 +676,9 @@ export class NakhodaHarness {
       callingAgent: (ref) => this.callingAgent(ref),
       isSettling: (requestId) => this.settler.isSettling(requestId),
       assertMayStart: (ws) => this.settler.assertMayStart(ws),
+      linked: (link) => this.pulls.want([link]),
     });
+    this.pulls = new PullReader((ref, pull) => this.requests.recordPull(ref, pull));
     this.goals = new GoalService(this.requests, {
       state: () => this.store.getState(),
       view: () => this.requestsView(),
@@ -1064,6 +1068,7 @@ export class NakhodaHarness {
     this.chatImages.stop();
     this.agentStatus.stop();
     this.watches.dispose();
+    this.pulls.stop();
     this.keymap.stop();
     this.chat.killAll();
     // The 60 s cap is a timer in this process: an orphaned build child would run on and race the next daemon's.
@@ -3181,12 +3186,17 @@ export class NakhodaHarness {
     this.trackUsage(context.then((text) => this.recordTurnUsage(ws, u, { mapTools, mapBrief: /^<project-brief>\n/m.test(text) })));
   }
 
+  /** What the round did to the pull requests of its request is read too. */
+  private endRound(job: CrewJob, end?: Parameters<typeof closeRound>[1]): void {
+    if (closeRound(job, end)) this.pulls.want(this.requests.find(job.requestId)?.links ?? []);
+  }
+
   private checkJobCompletion(ws: Workspace, summary: string): void {
     const job = this.runningJob(ws);
     if (!job) return;
     job.status = "review";
     job.resultSummary = summary.slice(0, 800);
-    closeRound(job, { text: summary });
+    this.endRound(job, { text: summary });
     recordRoundUsage(job, ws);
     job.updatedAt = Date.now();
     this.store.scheduleSave();
@@ -3300,7 +3310,7 @@ export class NakhodaHarness {
     if (!job) return;
     job.status = "failed";
     job.resultSummary = reason.slice(0, 800);
-    closeRound(job, { text: reason, failed: true });
+    this.endRound(job, { text: reason, failed: true });
     recordRoundUsage(job, ws);
     job.updatedAt = Date.now();
     this.store.scheduleSave();
@@ -5108,7 +5118,7 @@ export class NakhodaHarness {
     job.workspaceId ??= prev.workspaceId;
     job.resultSummary = `${START_FAILED} ${err instanceof Error ? err.message : String(err)}`.slice(0, 800);
     // Open only when the workspace came up and its first prompt failed.
-    closeRound(job, { text: job.resultSummary, failed: true });
+    this.endRound(job, { text: job.resultSummary, failed: true });
     job.updatedAt = Date.now();
     this.store.scheduleSave();
     this.emitJobs();
@@ -5626,7 +5636,7 @@ export class NakhodaHarness {
       assertMayDrop(job, discard, "approve", this.startingRounds.has(job.id));
       this.dropRound(job);
       job.status = "done";
-      closeRound(job);
+      this.endRound(job);
       const last = job.rounds?.at(-1);
       if (last) last.approved = true;
       job.updatedAt = Date.now();

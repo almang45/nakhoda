@@ -28,6 +28,7 @@ vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
 vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/github/pullRequest.js")>()),
   fetchPullRequest: pullRequest,
+  fetchPullState: () => Promise.reject(new Error("no gh in tests")),
 }));
 
 const { serialized } = await import("../src/git/repoLock.js");

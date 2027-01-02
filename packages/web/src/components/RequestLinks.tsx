@@ -1,6 +1,8 @@
 import type { RequestLink, WorktreeItem } from "@nakhoda/shared";
 import { GitBranch, GitPullRequest } from "lucide-react";
+import { api } from "../api";
 import { dateTime } from "../requestText";
+import { ago } from "./BackgroundAgentsDialog";
 import { SafeLink } from "./SafeLink";
 
 /** What the Worktrees board has read, by URL. */
@@ -8,7 +10,17 @@ export type PullRequests = ReadonlyMap<string, NonNullable<WorktreeItem["pr"]>>;
 
 const ICONS = { pr: GitPullRequest, branch: GitBranch, issue: null, url: null };
 
-/** As it was last read; GitHub is never asked from here. */
+/** For the moment a card or page is opened, and only then. What is read comes with the next view of the requests. */
+export async function readPulls(requestId: string): Promise<void> {
+  try {
+    await api.requestOpened(requestId);
+  } catch (err) {
+    // The last known state stays.
+    console.warn("[nakhoda] could not ask for the state of the pull requests", err);
+  }
+}
+
+/** As it was last read, with the time. */
 function PullState({ link, pulls }: Readonly<{ link: RequestLink; pulls: PullRequests }>) {
   const seen = pulls.get(link.url ?? "");
   const read = seen?.state.toLowerCase();
@@ -23,6 +35,7 @@ function PullState({ link, pulls }: Readonly<{ link: RequestLink; pulls: PullReq
     <span className="text-slate-400" title={pull ? `Read ${dateTime(pull.readAt)}` : "Read by the Worktrees board"}>
       {state}
       {ci && `, CI ${ci}`}
+      {pull && <span className="text-slate-500"> · read {ago(pull.readAt)}</span>}
     </span>
   );
 }

@@ -348,6 +348,8 @@ export const api = {
   /** Carries out the plan the user saw; `drop`: with the rounds that wait dropped. Rejects with code "settle_changed" when it would do something else by now. */
   settleRequest: (id: string, shown: SettlePlan, drop: boolean) =>
     req<SettleResult>(`/api/requests/${encodeURIComponent(id)}/settle`, { method: "POST", body: JSON.stringify({ decision: shown.decision, shown, discard: drop ? shown.waiting : [] }) }),
+  /** The user opened its card or page: the daemon reads the state of its pull requests again when that is due. */
+  requestOpened: (id: string) => req<{ ok: boolean }>(`/api/requests/${encodeURIComponent(id)}/opened`, { method: "POST" }),
   sendBackRequest: (id: string, message: string) =>
     req<{ queued: boolean }>(`/api/requests/${encodeURIComponent(id)}/send-back`, { method: "POST", body: JSON.stringify({ message }) }),
 

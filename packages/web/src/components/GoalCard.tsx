@@ -7,7 +7,7 @@ import { ago } from "./BackgroundAgentsDialog";
 import { CrewAvatar } from "./CrewAvatar";
 import { RequestActions, isOpen, leftOpen, type Decide } from "./RequestActions";
 import { RequestJobs, RequestOutcome } from "./RequestJobs";
-import { RequestLinks, type PullRequests } from "./RequestLinks";
+import { RequestLinks, readPulls, type PullRequests } from "./RequestLinks";
 import { SafeLink } from "./SafeLink";
 import { statusDotClass } from "./WorkspaceList";
 
@@ -303,6 +303,10 @@ export function GoalCard({ board, onShow, ...props }: Readonly<Props>) {
   const { source, synthetic, status } = card;
   const byParts = goal !== undefined && !synthetic && (card.lead !== undefined || parts.length > 0);
   const needs = (goal ?? card).needs;
+  const toggle = () => {
+    if (!open) void readPulls(card.id);
+    setOpen(!open);
+  };
   // While the goal goes on, those of a closed part are only named in the part.
   const left = leftOpen(card, parts) === card;
   const allDone = goal !== undefined && goal.partsTotal > 0 && goal.partsDone === goal.partsTotal;
@@ -318,7 +322,7 @@ export function GoalCard({ board, onShow, ...props }: Readonly<Props>) {
     <li data-card={card.id} className="space-y-2 rounded-xl border border-slate-800 bg-[#101521] p-3 text-xs">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
         <h3 className="min-w-0 flex-1 basis-48">
-          <button onClick={() => setOpen(!open)} aria-expanded={open} className={`flex min-h-6 w-full items-start gap-1.5 py-1 text-left font-semibold text-slate-100 hover:text-white ${FOCUS_RING}`}>
+          <button onClick={toggle} aria-expanded={open} className={`flex min-h-6 w-full items-start gap-1.5 py-1 text-left font-semibold text-slate-100 hover:text-white ${FOCUS_RING}`}>
             <ChevronDown className={`mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500 ${open ? "" : "-rotate-90"}`} />
             <span className="min-w-0 [overflow-wrap:anywhere]">{card.title}</span>
           </button>

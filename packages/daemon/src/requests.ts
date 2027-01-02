@@ -189,13 +189,14 @@ export function openRound(job: CrewJob, round: RoundStart): void {
   });
 }
 
-/** Ends the running round, if there is one. */
-export function closeRound(job: CrewJob, end: { text?: string; failed?: boolean } = {}): void {
+/** Ends the running round; false when there is none. */
+export function closeRound(job: CrewJob, end: { text?: string; failed?: boolean } = {}): boolean {
   const round = job.rounds?.at(-1);
-  if (!round || round.endedAt !== undefined) return;
+  if (!round || round.endedAt !== undefined) return false;
   round.endedAt = Date.now();
   if (end.text !== undefined) round.resultText = capText(end.text);
   if (end.failed) round.failed = true;
+  return true;
 }
 
 /** Splits a workspace's running total over the job's rounds: the last one gets what the earlier ones in it did not. */
@@ -502,6 +503,8 @@ export interface RequestHost {
   isSettling(requestId: string): boolean;
   /** Throws while the workspace is being closed by such a decision. */
   assertMayStart(ws: Workspace): void;
+  /** A new link is on a request. */
+  linked(link: RequestLink): void;
 }
 
 export const beingClosed = (r: WorkRequest): ValidationError =>
@@ -679,10 +682,19 @@ export class RequestService {
     if (main && leadsRequests(ws, state)) main.lead = leadOf(ws, state.crew);
   }
 
-  /** Keeps what was read of a pull request on every link to it: nobody asks GitHub again once its worktree is gone. */
+  /** The links of the whole goal `id` belongs to. */
+  goalLinks(id: string): RequestLink[] {
+    const main = this.mainIdOf(id);
+    return this.host.state().requests.flatMap((r) => (r.id === main || r.parentRequestId === main ? r.links : []));
+  }
+
+  private linksTo(ref: string): RequestLink[] {
+    return this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref.toLowerCase()));
+  }
+
+  /** Keeps what was read of a pull request on every link to it. */
   recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt">): void {
-    const ref = `${owner}/${repo}#${number}`.toLowerCase();
-    const links = this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref));
+    const links = this.linksTo(`${owner}/${repo}#${number}`);
     for (const link of links) link.pull = { ...pull, readAt: Date.now() };
     if (links.length > 0) this.host.save();
   }
@@ -753,8 +765,12 @@ export class RequestService {
     const link = parseLink(value);
     if (request.links.some((l) => l.kind === link.kind && l.ref === link.ref)) return request;
     if (request.links.length >= MAX_LINKS) throw new ValidationError(`Request ${id} already has ${MAX_LINKS} links`);
-    request.links.push(link);
-    return this.noteChange(request);
+    // Known from another link to it: it may not be read again yet, or ever once it is merged.
+    const pull = link.kind === "pr" ? this.linksTo(link.ref).find((l) => l.pull)?.pull : undefined;
+    request.links.push(pull ? { ...link, pull } : link);
+    this.noteChange(request);
+    this.host.linked(request.links[request.links.length - 1]);
+    return request;
   }
 
   noteChange(request: WorkRequest): WorkRequest {

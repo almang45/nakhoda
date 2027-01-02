@@ -308,7 +308,7 @@ export const REQUEST_STATUSES = ["active", "needs_decision", "done", "failed", "
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
 
 export const REQUEST_LINK_KINDS = ["pr", "branch", "issue", "url"] as const;
-/** A pull request as it was last read; it is not followed on GitHub. */
+/** A pull request as it was last read; it is not followed on GitHub between the events that read it. */
 export interface PullReading {
   state: "open" | "closed" | "merged";
   /** null when it has no checks; absent when that read did not ask for them. */

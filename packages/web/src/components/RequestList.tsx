@@ -4,7 +4,7 @@ import { ChevronDown, Search } from "lucide-react";
 import { useKept } from "../kept";
 import { FOCUS_RING, boardCards, waitingCount, type BoardCard } from "../requestText";
 import { GoalCard, Needs, type JobTarget, type Shared } from "./GoalCard";
-import type { PullRequests } from "./RequestLinks";
+import { readPulls, type PullRequests } from "./RequestLinks";
 import { SettleDialog, type Choice } from "./SettleDialog";
 
 export type { JobTarget } from "./GoalCard";
@@ -75,15 +75,16 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   }
   // Here and not in the card, which is drawn anew in each lane: one that the reader closed stays closed.
   const shownIn = board.find((c) => holds(c, shown?.requestId))?.card.id;
-  const [, setCardOpen] = useKept(`open:${shownIn}`, false);
+  const [cardOpen, setCardOpen] = useKept(`open:${shownIn}`, false);
   const [, setPartOpen] = useKept(`part:${shown?.requestId}`, false);
   const opened = useRef<JobTarget | null>(null);
   useEffect(() => {
     if (!shown || !shownIn || opened.current === shown) return;
     opened.current = shown;
+    if (!cardOpen) void readPulls(shownIn);
     setCardOpen(true);
     setPartOpen(true);
-  }, [shown, shownIn, setCardOpen, setPartOpen]);
+  }, [shown, shownIn, cardOpen, setCardOpen, setPartOpen]);
   const arrived = useRef<JobTarget | null>(null);
   /** Once: what it leads to is drawn anew when its card changes lanes, and must not take the focus again. */
   const arrive = useCallback((el: HTMLElement | null) => {
@@ -98,7 +99,7 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   const [deciding, setDeciding] = useState<{ card: RequestCard; choice: Choice } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const keptFocus = useKeptFocus(root);
-  // What the Worktrees board has read already; gh is never asked from here.
+  // What the Worktrees board has read already.
   const pulls: PullRequests = useMemo(
     () => new Map((worktrees ?? []).flatMap((repo) => repo.worktrees).flatMap(({ pr }) => (pr ? [[pr.url, pr] as const] : []))),
     [worktrees]

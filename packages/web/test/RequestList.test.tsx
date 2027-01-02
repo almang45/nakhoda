@@ -4,7 +4,7 @@ import type { CrewJob, CrewMember, OpsSnapshot, RequestCard, RequestDetail, Requ
 
 vi.mock("../src/api", () => ({
   api: {
-    getRequest: vi.fn(),
+    getRequest: vi.fn(), requestOpened: vi.fn(),
     getSettlePlan: vi.fn(),
     settleRequest: vi.fn(),
     sendBackRequest: vi.fn(),

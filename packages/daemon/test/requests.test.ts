@@ -15,6 +15,10 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/runtime/chatRunner.js")>()),
   ChatRunner: (await import("./runtimeMocks.js")).MockChatRunner,
 }));
+vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/github/pullRequest.js")>()),
+  fetchPullState: () => Promise.reject(new Error("no gh in tests")),
+}));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const { NakhodaHarness } = await import("../src/harness.js");

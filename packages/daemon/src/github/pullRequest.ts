@@ -4,6 +4,7 @@ import { logEvent } from "../log.js";
 import { whichBin } from "../runtime/engines.js";
 
 const GH_TIMEOUT_MS = 30_000;
+const GH_STATE_TIMEOUT_MS = 15_000;
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 // Past this a rendered diff stalls the webview; the full PR is one click away on GitHub.
 export const MAX_DIFF_CHARS = 2 * 1024 * 1024;
@@ -41,13 +42,14 @@ export function capDiff(diff: string, max = MAX_DIFF_CHARS): { diff: string; tru
   return { diff: cut > 0 ? diff.slice(0, cut + 1) : "", truncated: true };
 }
 
-function gh(bin: string, endpoint: string, args: readonly string[]): Promise<string> {
+/** `what` names the call in an error. */
+function gh(bin: string, what: string, args: readonly string[], timeout = GH_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       bin,
-      ["api", ...args, endpoint],
+      args,
       {
-        timeout: GH_TIMEOUT_MS,
+        timeout,
         maxBuffer: MAX_BUFFER_BYTES,
         encoding: "utf8",
         env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" },
@@ -59,7 +61,7 @@ function gh(bin: string, endpoint: string, args: readonly string[]): Promise<str
         }
         const detail = stderr.trim() || err.message;
         // A deleted PR and a private repo this gh login cannot see both come back as 404.
-        reject(new GitHubError(/HTTP 404|Not Found/.test(detail) ? 404 : 502, `gh api ${endpoint} failed: ${detail}`));
+        reject(new GitHubError(/HTTP 404|Not Found/.test(detail) ? 404 : 502, `gh ${what} failed: ${detail}`));
       }
     );
   });
@@ -74,6 +76,22 @@ function ciOf(checks: Check[]): PullReading["ci"] {
   const isPending = (r: string): boolean => r === "PENDING" || r === "EXPECTED";
   if (results.some((r) => !isPending(r) && !["SUCCESS", "NEUTRAL", "SKIPPED"].includes(r))) return "fail";
   return results.some(isPending) ? "pending" : "pass";
+}
+
+async function ghBin(): Promise<string> {
+  const bin = await whichBin("gh");
+  if (!bin) throw new GitHubError(503, "The GitHub CLI (gh) is not installed or not on PATH");
+  return bin;
+}
+
+const STATE_FIELDS = "state,statusCheckRollup";
+
+/** State and CI result of a pull request; read only, without its diff. */
+export async function fetchPullState({ owner, repo, number }: PullRequestRef): Promise<Omit<PullReading, "readAt">> {
+  const args = ["pr", "view", `https://github.com/${owner}/${repo}/pull/${number}`, "--json", STATE_FIELDS];
+  const read = pullOfWatch(["gh", ...args], await gh(await ghBin(), "pr view", args, GH_STATE_TIMEOUT_MS));
+  if (!read) throw new GitHubError(502, "gh pr view returned no state");
+  return read.pull;
 }
 
 /** What a watch that runs `gh pr view <url> --json state,…` read of its pull request; undefined for any other command or output. */
@@ -95,13 +113,12 @@ export function pullOfWatch([bin, sub, action, url = ""]: string[], output: stri
 
 /** PR metadata and full diff through `gh api`, so private repos work with the user's gh login. */
 export async function fetchPullRequest(ref: PullRequestRef): Promise<PullRequestDiff> {
-  const bin = await whichBin("gh");
-  if (!bin) throw new GitHubError(503, "The GitHub CLI (gh) is not installed or not on PATH");
+  const bin = await ghBin();
   const endpoint = `repos/${ref.owner}/${ref.repo}/pulls/${ref.number}`;
   const started = Date.now();
   const [metaRaw, diff] = await Promise.all([
-    gh(bin, endpoint, []),
-    gh(bin, endpoint, ["-H", "Accept: application/vnd.github.diff"]),
+    gh(bin, `api ${endpoint}`, ["api", endpoint]),
+    gh(bin, `api ${endpoint}`, ["api", "-H", "Accept: application/vnd.github.diff", endpoint]),
   ]);
   let pr: PullJson;
   try {

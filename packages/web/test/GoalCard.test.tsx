@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrewJob, CrewMember, NeedsYouItem, RequestCard, RequestGoal, RequestPart, RequestsView, SettlePlan } from "@nakhoda/shared";
 
 vi.mock("../src/api", () => ({
-  api: { getRequest: vi.fn(), getSettlePlan: vi.fn(), settleRequest: vi.fn(), sendBackRequest: vi.fn(), reviewJob: vi.fn(async () => ({})), startJob: vi.fn(), archiveJob: vi.fn() },
+  api: { getRequest: vi.fn(), requestOpened: vi.fn(), getSettlePlan: vi.fn(), settleRequest: vi.fn(), sendBackRequest: vi.fn(), reviewJob: vi.fn(async () => ({})), startJob: vi.fn(), archiveJob: vi.fn() },
 }));
 
 const { api } = await import("../src/api");
@@ -117,13 +117,28 @@ describe("a closed card", () => {
 });
 
 describe("an opened card", () => {
+  it("has the state of its PRs read when it is opened, and not again while it is open or when it closes", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.mocked(api.requestOpened).mockRejectedValue(new Error("Not found"));
+    const { rerender } = render(page(goalCards()));
+    expect(api.requestOpened).not.toHaveBeenCalled();
+    await click("Title g");
+    await click("Title p2");
+    rerender(page(goalCards(waiting)));
+    await settled();
+    await click("Title g");
+    expect(vi.mocked(api.requestOpened).mock.calls).toEqual([["g"]]);
+    await click("Review: Title p2");
+    expect(api.requestOpened).toHaveBeenCalledTimes(2);
+  });
+
   it("has one row per part with its state, who builds it and its PR as it was read", async () => {
     render(page(goalCards(waiting)));
     await click("Title g");
     const rows = within(screen.getByRole("list", { name: "Parts of Title g" }));
     expect(rows.getAllByRole("button").map((b) => b.textContent)).toEqual(["Title p1", "Title p2", "Title p3"]);
     expect(row("Title p1").textContent).toMatch(/^MergedTitle p1RRinaacme\/app#7merged, CI pass/);
-    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toBe("merged, CI pass");
+    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^merged, CI pass · read \d+/);
     expect(row("Title p2").textContent).toMatch(/^ReviewTitle p2RRinafeat\/form.*Ready for review$/);
     expect(row("Title p3").textContent).toMatch(/^Not startedTitle p3No PR or branch linked/);
     expect(screen.queryByText(/Waits for/)).toBeNull();
