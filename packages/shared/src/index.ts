@@ -598,6 +598,8 @@ export interface SettlePlan {
   waiting: Array<{ id: string; title: string; round: string }>;
   /** Agents that would be stopped. An approval is refused while there are any; a cancel must name each. */
   running: Array<{ id: string; name: string }>;
+  /** Questions to the user that stay without an answer, and (`answered`) answers that did not reach the Lead yet; `title` is the question. Absent without any. */
+  decisions?: Array<{ id: string; title: string; answered: boolean }>;
   closing: Array<{ id: string; name: string }>;
   /** `keep` says why one stays; the others are removed. */
   worktrees: Array<{ path: string; branch: string; keep?: string }>;

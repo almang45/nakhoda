@@ -662,6 +662,88 @@ describe("a goal with a record", () => {
   });
 });
 
+describe("while the user's decision to close is carried out", () => {
+  const settle = async (id: string, whole: boolean) => h().settler.settle(id, "cancel", { shown: await h().settler.plan(id, "cancel", whole) });
+  /** Runs `during` once, right before the first workspace closes. */
+  const whileClosing = (during: () => Promise<void>): void => {
+    const close = h().removeWorkspace.bind(h());
+    vi.spyOn(h(), "removeWorkspace").mockImplementationOnce(async (id, how) => {
+      await during();
+      return close(id, how);
+    });
+  };
+
+  it("keeps and passes on a report, and refuses the rest without a change", async () => {
+    const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
+    const lead = await openLead(goal.id, { parent: boss.id });
+    const d = ask(lead);
+    const seen = vi.fn();
+    whileClosing(async () => {
+      expect(() => h().goals.set(goal.id, { goal: "late" }, lead.id)).toThrow(/is being closed, so nothing was stored/);
+      expect(() => ask(lead, "Late?")).toThrow(/is being closed, so nothing was stored/);
+      await expect(answer(d)).rejects.toThrow(/is being closed, so nothing was stored/);
+      await expect(h().report(lead.id, "last words", { missing: ["test: b"] })).resolves.toMatchObject({ parentId: boss.id, requestId: goal.id });
+      seen();
+    });
+    await settle(goal.id, true);
+    expect(seen).toHaveBeenCalledOnce();
+    expect(goal).toMatchObject({ status: "cancelled", record: { missing: { items: [{ kind: "test", text: "b" }] }, reports: [{ text: "last words" }] } });
+    expect(goal.record).not.toHaveProperty("goal");
+    expect([goal.record?.decisions?.length, d.answer, told(lead)]).toEqual([1, undefined, []]);
+    expect(rt.turnsOf(boss).some((t) => t.prompt.includes("last words"))).toBe(true);
+  });
+
+  it("offers an answer to another Lead when the one of a part is closed, and starts that one no more", async () => {
+    const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
+    const [lead, other] = [await openLead(piece.id), await openLead()];
+    const d = ask(lead);
+    whileClosing(async () => {
+      await answer(d);
+      h().hierarchy.flushQueued();
+      await new Promise((r) => setTimeout(r, 20));
+      expect([d.delivery, told(lead)]).toEqual(["waiting", []]);
+    });
+    await settle(piece.id, false);
+    expect(h().findWorkspace(lead.id)).toBeUndefined();
+    await vi.waitFor(() => expect([d.delivery, told(lead).length, told(other).length]).toEqual(["sent", 0, 1]));
+  });
+
+  it("sends a waiting answer once to a Lead that stays open after all", async () => {
+    const piece = h().requests.create({ title: "part", parentRequestId: goal.id });
+    const lead = await openLead(piece.id);
+    const d = ask(lead);
+    vi.spyOn(h(), "removeWorkspace").mockImplementationOnce(async () => {
+      await answer(d);
+      expect([d.delivery, told(lead)]).toEqual(["waiting", []]);
+      throw new Error("tmux said no");
+    });
+    await settle(piece.id, false);
+    await vi.waitFor(() => expect([d.delivery, told(lead).length]).toEqual(["sent", 1]));
+  });
+
+  it("is confirmed with the questions and answers that end with it", async () => {
+    const lead = await openLead();
+    await h().sendMessage(lead.id, "work");
+    const [a, b] = [ask(lead, "A?"), ask(lead, "B?")];
+    const shown = await h().settler.plan(goal.id, "cancel", true);
+    expect(shown.decisions).toEqual([{ id: a.id, title: "A?", answered: false }, { id: b.id, title: "B?", answered: false }]);
+    await answer(a);
+    await expect(h().settler.settle(goal.id, "cancel", { shown })).rejects.toThrow(/ends with this: A\?\. Nothing was done/);
+    const later = ask(lead, "C?");
+    await expect(h().settler.settle(goal.id, "cancel", { shown })).rejects.toThrow(/ends with this: A\?, C\?/);
+    await settle(goal.id, true);
+    expect([a.delivery, b.answer, later.answer, goal.status]).toEqual(["nobody", undefined, undefined, "cancelled"]);
+    expect(decisionNeeds()).toEqual([]);
+  });
+
+  it("is not asked for with an open question and only cancelled parts, but the question is", async () => {
+    const lead = await openLead();
+    h().requests.close(h().requests.create({ title: "part", parentRequestId: goal.id }).id, "cancelled");
+    ask(lead);
+    expect(needsYou(state()).map((n) => n.kind)).toEqual(["decision"]);
+  });
+});
+
 describe("a part that is named", () => {
   it("stands for its goal in show, ask and report, which say the goal", async () => {
     const piece = h().requests.create({ title: "part", parentRequestId: goal.id });

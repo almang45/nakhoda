@@ -277,6 +277,8 @@ export interface HierarchyHost {
   /** Answers to decisions that `goneId` will not get. */
   dropped(decisionIds: string[], goneId: string): void;
   agentGone(ws: Workspace): Promise<boolean>;
+  /** The user's decision to close it is being carried out. */
+  isEnding(id: string): boolean;
   /** Who gets the job results that `gone` can no longer take, and the sentence that says so. */
   heirOf(gone: Workspace): Promise<Heir | undefined>;
   /** Persist and broadcast a workspace whose tree fields changed. */
@@ -759,7 +761,8 @@ export class AgentHierarchy {
       throw new ValidationError("Your message is too long for the terminal of this agent (about 14 KB); shorten it, or put it in a file and name that");
     }
     const waits = note.fromUser && held ? false : held || this.outbox.has(parentId);
-    if (tmuxBusy || waits || this.flushing.has(parentId)) {
+    const ending = isAnswer(note) && this.host.isEnding(parentId);
+    if (tmuxBusy || waits || ending || this.flushing.has(parentId)) {
       this.enqueue(parentId, [note]);
       // An idle parent whose last batch failed has no turn end that would send it. Not a busy one: its turn may end during the try.
       if (this.stuck.has(parentId)) this.flushParent(parentId);
@@ -935,9 +938,9 @@ export class AgentHierarchy {
     if (this.heldAfterInterrupt.delete(parentId)) this.flushParent(parentId);
   }
 
-  /** Tries every queue again, for parents that were refused until a setting changed. */
-  flushQueued(): void {
-    for (const id of [...this.outbox.keys()]) this.flushParent(id);
+  /** Tries the queues again, by default all, for parents that were refused until a setting changed or that were to be closed. */
+  flushQueued(ids: string[] = [...this.outbox.keys()]): void {
+    for (const id of ids) this.flushParent(id);
   }
 
   /** For a queue that no status event of its parent sends. */
@@ -963,7 +966,9 @@ export class AgentHierarchy {
     }
     if (parent.status !== "error" && parent.status !== "working") this.notStarted.delete(parent.id);
     if (onUpdate && this.notStarted.has(parent.id)) return;
-    const queue = held ? waiting?.filter((n) => n.fromUser) : waiting;
+    // An answer must not start an agent that is being closed; when that one goes, it is offered to another.
+    const ending = this.host.isEnding(parent.id);
+    const queue = waiting?.filter((n) => (!held || n.fromUser) && !(ending && isAnswer(n)));
     if (!waiting || !queue?.length || parent.status === "working" || tmuxCannotTakeNotes(parent) || this.flushing.has(parent.id)) return;
     const sent = queue.map((n) => fitted(parent, n));
     if (parent.backend === "tmux") while (sent.length > 1 && !fits(sent)) sent.pop();

@@ -616,6 +616,7 @@ export class NakhodaHarness {
         this.appendMessage(parent, { id: crypto.randomUUID(), role: "system", content: text, notes, quiet: "untold", timestamp: Date.now() });
         this.touch(parent);
       },
+      isEnding: (id) => this.settler.ends(id),
       undelivered: (parentId, notes, waits) => this.undelivered(parentId, notes, waits),
       isFinished: (ws) => {
         const request = this.requests.ownerOf(ws);
@@ -693,6 +694,7 @@ export class NakhodaHarness {
       approve: (jobId, discard) => this.reviewJob(jobId, "approve", undefined, undefined, discard),
       roundStarting: (jobId) => this.startingRounds.has(jobId),
       close: (id, how) => this.removeWorkspace(id, how),
+      sendQueued: (ids) => this.hierarchy.flushQueued(ids),
       tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
     });
     this.delivery = new ScheduleDelivery(new ChannelRegistry(this.store.dataDir));

@@ -94,6 +94,8 @@ export interface GoalHost {
  * | Paste or Enter in doubt, or Stop and the text not cleared  | unknown    | never typed again, also not for another Lead      |
  * | Receiver exited, closed or replaced, another Lead is there | waiting    | queued for that Lead, or typed there              |
  * | Receiver gone and no other Lead, or the goal is closed     | nobody     | a new Lead reads it in `request show`             |
+ * | The Lead is being closed by the user's decision            | waiting    | queued; sent if that Lead stays open after all,   |
+ * |                                                            |            | else as when a receiver is closed                 |
  * | Restart while waiting                                      | waiting    | sent at the start, also to a stopped Lead         |
  * | Restart while sending                                      | unknown    | never typed again                                 |
  */

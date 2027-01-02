@@ -603,6 +603,7 @@ export class RequestService {
 
   /** The main request of an open goal, to write to its record; `id` can also be a part of it. */
   requireGoal(id: string): WorkRequest {
+    if (this.host.isSettling(id)) throw new ValidationError(`Request ${id} is being closed, so nothing was stored or sent. If it is still open afterwards, try again`);
     const main = this.requireOpen(this.mainIdOf(id));
     if (main.synthetic) throw new ValidationError(`${id} only groups jobs that were started without a request; nothing can be recorded on it`);
     return main;
