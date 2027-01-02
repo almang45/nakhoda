@@ -752,8 +752,17 @@ export class NakhodaHarness {
   /** `nakhoda report`: a Lead's is kept with its goal first, so it is there also when it waits or gets lost on the way. */
   async report(from: string, message: string, opts: { missing?: unknown; request?: string } = {}): Promise<ReportResult> {
     const ws = this.findWorkspace(from);
-    const kept = ws && this.goals.keepReport(ws, reportText(message), opts.missing ?? undefined, opts.request);
-    if (!kept) return this.hierarchy.report(from, message);
+    const { kept, notKept } = (ws && this.goals.keepReport(ws, reportText(message), opts.missing ?? undefined, opts.request)) ?? {};
+    if (notKept) {
+      try {
+        // The parent is the only one who gets the list then; `keepReport` has checked it.
+        const list = Array.isArray(opts.missing) && opts.missing.length > 0 ? `\n\nMissing:\n${opts.missing.map((m) => `- ${m}`).join("\n")}` : "";
+        return { ...(await this.hierarchy.report(from, `${message}${list}`)), notKept };
+      } catch (err) {
+        throw new ValidationError(`The report was not stored (${notKept}) and not sent: ${errorMessage(err)}`, { cause: err });
+      }
+    }
+    if (!ws || !kept) return this.hierarchy.report(from, message);
     if (!ws.parentId) return { parentId: null, queued: false, requestId: kept.id };
     try {
       return { ...(await this.hierarchy.report(from, message)), requestId: kept.id };

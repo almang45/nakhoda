@@ -125,20 +125,27 @@ export class GoalService {
     return this.requests.noteChange(main);
   }
 
-  /** Keeps the report of a Lead with its goal, before it is sent. Undefined for an agent that leads none. */
-  keepReport(ws: Workspace, text: string, missing: unknown, requestId: string | undefined): WorkRequest | undefined {
-    const main = requestId ? this.writable(requestId, ws.id) : this.requests.ledBy(ws);
-    if (!main) {
-      if (missing === undefined) return undefined;
-      throw new ValidationError("Only a Lead writes what is missing, and only for the goal it leads. Nothing was stored or sent; report without --missing");
-    }
+  /**
+   * Keeps the report of a Lead with its goal, also a closed one, before it is sent. `notKept` says why it could not; it is
+   * to be sent all the same. Undefined for the plain report of an agent that leads none.
+   */
+  keepReport(ws: Workspace, text: string, missing: unknown, requestId: string | undefined): { kept?: WorkRequest; notKept?: string } | undefined {
     const items = missing === undefined ? undefined : parseMissing(missing);
+    let main: WorkRequest | undefined;
+    if (requestId) {
+      try {
+        main = this.requests.requireLed(requestId, ws.id);
+      } catch (err) {
+        return { notKept: errorMessage(err) };
+      }
+    } else main = this.requests.ledBy(ws);
+    if (!main) return items && { notKept: "Only a Lead writes what is missing, and only for the goal it leads." };
     const record = recordOf(main);
     const [at, by] = [Date.now(), leadOf(ws, this.host.state().crew)];
     if (items) record.missing = { items, updatedAt: at, by };
     record.reports = [...(record.reports ?? []), { at, by, text: capText(text) }];
     trimHistory(record);
-    return this.requests.noteChange(main);
+    return { kept: this.requests.noteChange(main) };
   }
 
   ask(id: string, question: unknown, reason: unknown, fromWorkspace: string | undefined): GoalDecision {

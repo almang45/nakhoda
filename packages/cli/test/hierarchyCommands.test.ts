@@ -88,6 +88,12 @@ describe("runReport --missing", () => {
     expect(out[0]).toContain("Kept with req-1");
   });
 
+  it("says when no goal kept it", async () => {
+    const { io, out } = capture();
+    await runReport(["m", "--request", "req-1"], "ws-1", async () => ({ parentId: "p1", queued: false, notKept: "no\u001b[2J Lead" }), io);
+    expect(out).toEqual(["Reported to p1", "Not kept with a goal, only sent to the parent, so do not repeat it. Why: no [2J Lead"]);
+  });
+
   it("takes items as arguments, from stdin, or none", async () => {
     expect(await report(["all", "--missing", "high: a", "--missing", "test: b", "--request", "req-1"])).toEqual({ message: "all", fromWorkspace: "ws-1", missing: ["high: a", "test: b"], request: "req-1" });
     expect(await report(["m", "--missing", "-"], "- high: it's \"$x\"\n\n* test: b\n")).toMatchObject({ missing: ['high: it\'s "$x"', "test: b"] });

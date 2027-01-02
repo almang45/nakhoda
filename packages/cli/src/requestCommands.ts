@@ -37,7 +37,7 @@ export function takeWorkFlag(args: string[], i: number, into: Record<string, unk
 }
 
 /** Agent-written text must not move the cursor, recolour or fake lines in the reader's terminal. */
-const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ");
+export const oneLine = (text: string): string => text.replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ");
 
 function describe(r: WorkRequest): string {
   const part = r.parentRequestId ? ` · part of ${r.parentRequestId}` : "";

@@ -1,4 +1,5 @@
 import type { ChildWaitResult, ReportResult, Workspace } from "@nakhoda/shared";
+import { oneLine } from "./requestCommands.js";
 
 /** Same convention as timeout(1), so scripts can tell "children still running" from real failures. */
 export const EXIT_WAIT_TIMED_OUT = 124;
@@ -94,8 +95,9 @@ export async function runReport(
   if (!fromWorkspace) throw new Error("nakhoda report must run inside a Nakhoda workspace (NAKHODA_WORKSPACE is unset)");
   const res = (await call("report", { message, fromWorkspace, ...(missing ? { missing } : {}), ...(request ? { request } : {}) })) as ReportResult;
   if (res.parentId === null) return io.log(`Kept with ${res.requestId}, where the user reads it; there is no parent to report to`);
-  const kept = request ? `; kept with ${res.requestId}` : "";
+  const kept = request && res.requestId ? `; kept with ${res.requestId}` : "";
   io.log(`${res.queued ? `Queued for ${res.parentId} (parent is mid-turn or was interrupted)` : `Reported to ${res.parentId}`}${kept}`);
+  if (res.notKept) io.log(oneLine(`Not kept with a goal, only sent to the parent, so do not repeat it. Why: ${res.notKept}`));
 }
 
 export interface WaitArgs {

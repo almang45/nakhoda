@@ -121,10 +121,29 @@ describe("what is missing", () => {
   it("is written by who leads the goal only, and a plain report of another agent is as before", async () => {
     const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
     const child = await h().createWorkspace({ name: "child", engine: "claude", backend: "chat", cwd: rt.dir, parent: boss.id });
-    await expect(h().report(child.id, "x", { missing: [] })).rejects.toThrow(/Only a Lead/);
-    await expect(h().report(child.id, "x", { missing: [], request: goal.id })).rejects.toThrow(/Only the Lead of/);
+    // Never lost: what cannot be kept still goes to the parent.
+    await expect(h().report(child.id, "r1", { missing: [] })).resolves.toEqual({ parentId: boss.id, queued: false, notKept: expect.stringMatching(/Only a Lead/) });
+    await rt.finish(boss, "ok");
+    await expect(h().report(child.id, "r2", { missing: ["high: a", "test: b"], request: goal.id })).resolves.toMatchObject({ parentId: boss.id, notKept: expect.stringMatching(/Only the Lead of/) });
+    await rt.finish(boss, "ok");
+    await expect(h().report(child.id, "r3", { request: "req-none" })).resolves.toMatchObject({ parentId: boss.id, notKept: "Request not found: req-none" });
+    await rt.finish(boss, "ok");
+    expect(rt.turnsOf(boss).map((t) => /r\d[^]*$/.exec(t.prompt)?.[0])).toEqual(["r1", "r2\n\nMissing:\n- high: a\n- test: b", "r3"]);
     await expect(h().report(child.id, "plain")).resolves.toEqual({ parentId: boss.id, queued: false });
     expect(goal.record).toBeUndefined();
+  });
+
+  it("is kept with a closed goal as well, named or not, and says so when neither a goal nor a parent takes it", async () => {
+    const boss = await h().createWorkspace({ name: "boss", engine: "claude", backend: "chat", cwd: rt.dir });
+    const lead = await openLead(goal.id, { parent: boss.id });
+    const piece = h().requests.create({ title: "part", fromWorkspace: lead.id });
+    h().requests.close(goal.id, "done");
+    for (const opts of [{ request: goal.id }, { request: piece.id }, { request: goal.id, missing: [] }, {}]) {
+      await expect(h().report(lead.id, "after", opts)).resolves.toMatchObject({ parentId: boss.id, requestId: goal.id });
+    }
+    expect(goal.record).toMatchObject({ missing: { items: [] }, reports: [{}, {}, {}, {}] });
+    const alone = await openLead(h().requests.create({ title: "other" }).id);
+    await expect(h().report(alone.id, "x", { request: goal.id })).rejects.toThrow(/not stored \(Only the Lead of[\s\S]*not sent: .*no parent/);
   });
 
   it("is old once parts changed after it, counted by part", async () => {

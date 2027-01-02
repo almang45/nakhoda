@@ -1112,6 +1112,8 @@ export interface ReportResult {
   queued: boolean;
   /** The goal whose history keeps it: that of the Lead that wrote it. */
   requestId?: string;
+  /** Why no goal keeps it although one was named or `missing` was given; the parent got it all the same. */
+  notKept?: string;
 }
 
 // ---- Step 4: per-workspace git worktrees, checkpoints and rollback ----

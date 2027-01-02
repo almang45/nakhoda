@@ -608,6 +608,13 @@ export class RequestService {
     return main;
   }
 
+  /** The goal of `id` for a report of `fromWorkspace`, which has to lead it; it can be closed. */
+  requireLed(id: string, fromWorkspace: string): WorkRequest {
+    const main = this.requireReal(this.mainIdOf(id));
+    this.assertMayChangeGoal(main, fromWorkspace);
+    return main;
+  }
+
   /** The goal that a Lead reports on: the one it was opened for while that is open, else the newest open one it leads, else the last one. */
   ledBy(ws: Workspace): WorkRequest | undefined {
     const state = this.host.state();
