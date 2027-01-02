@@ -72,6 +72,8 @@ export const RequestList = memo(function RequestList({ view, worktrees, target, 
   if (view && asked !== given) {
     setGiven(asked);
     setShown(asked);
+    // An earlier search may hide its card.
+    if (asked) setSearch("");
     if (board.some((c) => holds(c, asked?.requestId) && c.lane === "done")) setShowDone(true);
   }
   // Here and not in the card, which is drawn anew in each lane: one that the reader closed stays closed.

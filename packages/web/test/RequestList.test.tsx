@@ -117,6 +117,15 @@ describe("the card of a linked job", () => {
     expect((await screen.findByText("Job j")).closest("li")).toBe(document.activeElement);
   });
 
+  it("is shown although an earlier search would hide it", async () => {
+    const { rerender } = render(page(card("a"), null));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "login" } });
+    expect(titles("In progress")).toEqual([]);
+    rerender(page(card("a")));
+    expect((await screen.findByText("Job j")).closest("li")).toBe(document.activeElement);
+    expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("");
+  });
+
   it("is shown in Done also when the link comes after the list, or the list after the link", async () => {
     const done = card("a", { lane: "done", status: "done" });
     const { rerender, unmount } = render(page(done, null));
