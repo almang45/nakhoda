@@ -328,7 +328,10 @@ describe("goals of a running daemon", () => {
     boss = await rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "boss", cwd: rt.dir });
     goal = create(boss.id);
   });
-  afterEach(() => rt.close());
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rt.close();
+  });
 
   it("makes what a Lead creates a part of its goal, unless told otherwise", async () => {
     const other = create(boss.id);
@@ -378,7 +381,10 @@ describe("goals of a running daemon", () => {
   });
 
   it("has its Lead back when that is reopened, also after another one or without a record", async () => {
-    vi.spyOn(rt.harness as unknown as { hasTranscript(): Promise<boolean> }, "hasTranscript").mockResolvedValue(true);
+    vi.stubEnv("HOME", rt.dir);
+    const transcripts = path.join(rt.dir, ".claude", "projects", "-slug");
+    await fs.mkdir(transcripts, { recursive: true });
+    await fs.writeFile(path.join(transcripts, `${SESSION}.jsonl`), "{}\n");
     const a = await openLead(goal.id);
     a.sessionId = SESSION;
     await rt.harness.removeWorkspace(a.id);
