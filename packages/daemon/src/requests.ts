@@ -512,13 +512,14 @@ export const beingClosed = (r: WorkRequest): ValidationError =>
 
 export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
 
-/** State and CI result each from the read that began last; a read without CI leaves the earlier result with its own time. Merged is final. */
+/** State and CI result each from the read that began last; a read without CI leaves the earlier result with its own time. Merged is final, so it wins whenever its read began. */
 function mergeReading(old: PullReading | undefined, next: PullReading): PullReading {
   if (!old) return next;
   // A time in the future is from before the clock was set back.
   const isLater = (at: number): boolean => at > next.readAt && at <= Date.now();
   const oldCiAt = old.ciReadAt ?? old.readAt;
-  const { state, readAt } = isLater(old.readAt) || (old.state === "merged" && next.state !== "merged") ? old : next;
+  const merged = [old, next].filter((p) => p.state === "merged");
+  const { state, readAt } = merged.length === 1 ? merged[0] : isLater(old.readAt) ? old : next;
   const [ci, ciReadAt] = next.ci === undefined || (old.ci !== undefined && isLater(oldCiAt)) ? [old.ci, oldCiAt] : [next.ci, next.readAt];
   return { state, readAt, ...(ci === undefined ? {} : { ci, ...(ciReadAt === readAt ? {} : { ciReadAt }) }) };
 }

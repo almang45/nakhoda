@@ -614,6 +614,11 @@ describe("goals of a running daemon", () => {
     expect(record({ state: "closed", ci: "fail" }, 15)).toEqual({ state: "open", ci: "pending", readAt: 30, ciReadAt: 20 });
     expect(record({ state: "merged" }, 40)).toEqual({ state: "merged", ci: "pending", readAt: 40, ciReadAt: 20 });
     expect(record({ state: "open" }, 50)).toEqual({ state: "merged", ci: "pending", readAt: 40, ciReadAt: 20 });
+    // Merged while the later of two reads had seen it open, or both saw it merged.
+    goal.links[0].pull = { state: "open", ci: "pending", readAt: 30 };
+    expect(record({ state: "merged", ci: "pass" }, 20)).toEqual({ state: "merged", readAt: 20, ci: "pending", ciReadAt: 30 });
+    expect(record({ state: "merged", ci: "pass" }, 40)).toEqual({ state: "merged", readAt: 40, ci: "pass" });
+    expect(record({ state: "merged", ci: "fail" }, 35)).toEqual({ state: "merged", readAt: 40, ci: "pass" });
     // From before the clock was set back.
     goal.links[0].pull = { state: "open", readAt: Date.now() + 60_000 };
     expect(record({ state: "closed" }, 60)).toEqual({ state: "closed", readAt: 60 });
@@ -649,6 +654,27 @@ describe("what was read of a pull request", () => {
     const watch = harness.addWatch(chat.id, parseWatchRequest({ pr: link }));
     await harness.watches.check(watch.id);
     expect(made.links[0].pull).toMatchObject({ state: "merged", ci: null });
+    harness.stop();
+    await harness.store.flush();
+  });
+
+  it("gets to the link from a slow check that saw the merge, although a later read had seen it open", async () => {
+    const harness = new NakhodaHarness({
+      dataDir: dir,
+      serverUrl: "http://127.0.0.1:0",
+      watchRun: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        harness.requests.recordPull({ owner: "acme", repo: "app", number: 7 }, { state: "open" }, Date.now());
+        return '{"state":"MERGED","statusCheckRollup":[]}';
+      },
+    });
+    await harness.store.init();
+    const chat = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+    const made = harness.requests.create({ title: "r" });
+    harness.requests.link(made.id, `pr:acme/app#7`);
+    const watch = harness.addWatch(chat.id, parseWatchRequest({ pr: link }));
+    await harness.watches.check(watch.id);
+    expect(made.links[0].pull).toMatchObject({ state: "merged" });
     harness.stop();
     await harness.store.flush();
   });
