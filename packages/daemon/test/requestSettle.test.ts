@@ -580,6 +580,25 @@ describe("settling a request", { timeout: 30_000 }, () => {
       await harness().settler.settle(two.id, "cancel", { stop: [], approve: [] });
       expect(harness().findWorkspace(boss.id)).toBeUndefined();
     });
+
+    it("stays while a job it gave in the open main request is not settled", async () => {
+      const one = part();
+      const boss = await openBoss(one.id);
+      harness().requests.close(one.id, "done");
+      const member = await harness().hireCrew({ name: "M", role: "dev", engine: "claude", defaultCwd: repo });
+      const given = await harness().addJob({ title: "J", instructions: "x", crewId: member.id, parent: boss.id, fromWorkspace: boss.id, autoStart: false });
+      expect(given.requestId).toBe(request.id);
+      for (const [status, closes] of [["in_progress", false], ["review", false], ["failed", false], ["done", true]] as const) {
+        given.status = status;
+        expect(harness().requests.closesWith(boss, one.id), status).toBe(closes);
+      }
+      expect((await planOf(one.id, "cancel")).closing).toEqual([boss.id]);
+      given.status = "review";
+      expect((await api(`/api/requests/${one.id}/settle`, { decision: "cancel", stop: [boss.id] })).body.error).toMatch(/is done/);
+      expect(harness().findWorkspace(boss.id)).toBeTruthy();
+      request.status = "cancelled";
+      expect(harness().requests.closesWith(boss, one.id)).toBe(true);
+    });
   });
 
   it("refuses a closed or synthetic request, a job that is being started, and bad input", async () => {

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  INTERRUPTED,
   LEAD_SLUG,
   MAX_ROUND_TEXT_BYTES,
   REQUEST_LINK_KINDS,
@@ -313,6 +314,10 @@ export function goalParts({ main, parts }: Goal): RequestPart[] {
   });
 }
 
+/** Nothing of this job is left to do: approved, stopped by an interrupt, or put away by the user. */
+export const isSettled = (job: CrewJob): boolean =>
+  job.status !== "in_progress" && (job.archivedAt !== undefined || (!job.pendingRound && (job.status === "done" || (job.status === "failed" && job.resultSummary === INTERRUPTED))));
+
 /** What tells who leads a goal. */
 export interface GoalState {
   requests: WorkRequest[];
@@ -573,8 +578,8 @@ export class RequestService {
 
   /**
    * Whether a workspace is closed with request `id`: when it was opened for it. A Lead that was opened for a part stays
-   * while another open request is its own: one it made or gave a job in. The main request it only works under is none,
-   * unless it made that. It is then closed with the last of them, or with the main request.
+   * while another open request is its own: one it made or gave a job in. The main request it only works under is its own
+   * when it made that, or while a job it gave there is not settled. It is then closed with the last of them, or with the main request.
    */
   closesWith(ws: Workspace, id: string): boolean {
     const state = this.host.state();
@@ -582,7 +587,7 @@ export class RequestService {
     if (!opened?.parentRequestId || !leadsRequests(ws, state)) return ws.requestId === id;
     const main = opened.parentRequestId;
     const isOwn = (r: WorkRequest): boolean =>
-      r.orchestratorWorkspaceId === ws.id || (r.id !== main && state.jobs.some((j) => j.requestId === r.id && j.parentId === ws.id));
+      r.orchestratorWorkspaceId === ws.id || state.jobs.some((j) => j.requestId === r.id && j.parentId === ws.id && (r.id !== main || !isSettled(j)));
     if (id !== opened.id) {
       if (isOpenRequest(opened)) return false;
       if (id === main) return true;

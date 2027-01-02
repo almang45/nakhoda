@@ -204,6 +204,7 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
     open: { requests: [part("p2"), part("p1"), main], jobs: [settled("p1")] },
     settled: { requests: [part("p2"), part("p1"), main], jobs: [settled("p1"), settled("p2")] },
     "no part": { requests: [main] },
+    "only cancelled parts": { requests: [part("p1", { status: "cancelled" }), main] },
     "main closed": { requests: [part("p2"), part("p1"), { ...main, status: "done" }], jobs: [settled("p1")] },
     "main settled": { requests: [part("p1"), main], jobs: [settled("main")] },
     "a job runs": { requests: [part("p2"), part("p1"), main], jobs: [settled("p1"), job("j-p2", "p2", { status: "in_progress" })] },
@@ -211,20 +212,29 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
     // Merged without a job is settled: as the first two columns.
     "merged, and one stuck": { requests: [part("p2"), part("p1", pr("merged")), main] },
     "merged": { requests: [part("p1", pr("merged")), main] },
+    "one part done, one cancelled": { requests: [part("p2", { status: "cancelled" }), part("p1", { status: "done" }), main] },
+    "merged, and its part cancelled": { requests: [part("p1", { status: "cancelled" }), { ...main, ...pr("merged") }] },
     "merged without a part": { requests: [{ ...main, ...pr("merged") }] },
   };
   /** The columns that say the same as an earlier one. */
-  const same: Record<string, string> = { "a job is queued": "a job runs", "merged, and one stuck": "open", merged: "settled", "merged without a part": "settled" };
+  const same: Record<string, string> = {
+    "a job is queued": "a job runs",
+    "merged, and one stuck": "open",
+    merged: "settled",
+    "one part done, one cancelled": "settled",
+    "merged, and its part cancelled": "settled",
+    "merged without a part": "settled",
+  };
   const agent = "workspace main";
-  const columns = ["open", "settled", "no part", "main closed", "main settled", "a job runs"];
+  const columns = ["open", "settled", "no part", "only cancelled parts", "main closed", "main settled", "a job runs"];
   it.each<[leadIs: string, ...needs: string[][]]>([
-    ["working", [], [], [], [], [], []],
-    ["blocked", [agent], [agent], [agent], [agent], [agent], [agent]],
-    ["idle", ["close p1"], ["close main"], [], ["close p1"], [], []],
-    ["restarted by hand", ["close p1"], ["close main"], [], ["close p1"], [], []],
-    ["never", ["close p1"], ["close main"], [], ["close p1"], [], []],
-    ["exited", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
-    ["closed", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
+    ["working", [], [], [], [], [], [], []],
+    ["blocked", [agent], [agent], [agent], [agent], [agent], [agent], [agent]],
+    ["idle", ["close p1"], ["close main"], [], [], ["close p1"], [], []],
+    ["restarted by hand", ["close p1"], ["close main"], [], [], ["close p1"], [], []],
+    ["never", ["close p1"], ["close main"], [], [], ["close p1"], [], []],
+    ["exited", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
+    ["closed", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["no_lead main"], ["close p1"], ["no_lead main"], ["no_lead main"]],
   ])("Lead %s", (leadIs, ...needs) => {
     const [workspaces, record] = leads[leadIs];
     Object.entries(goals).forEach(([parts, state]) => {
@@ -234,6 +244,13 @@ describe("what a goal asks for, by its Lead and how far it is", () => {
       expect(goal.needs.map((n) => `${n.kind} ${n.requestId}`), parts).toEqual(expected);
       expect(goal.lane, parts).toBe(expected.length > 0 ? "needs_you" : "in_progress");
     });
+  });
+
+  it("asks about each settled part once the main request is closed, also beside one in review", () => {
+    const requests = [part("p3"), part("p2"), part("p1"), { ...main, status: "done" as const }];
+    const needs = (p3: Partial<CrewJob>) => goalOf({ requests, jobs: [settled("p1"), settled("p2"), job("j-p3", "p3", p3)] }).needs.map((n) => `${n.kind} ${n.requestId}`).sort();
+    expect(needs({ status: "done" })).toEqual(["close p1", "close p2", "close p3"]);
+    expect(needs({ status: "review" })).toEqual(["close p1", "close p2", "review p3"]);
   });
 
   it("asks nothing, and is done, once everything is closed", () => {
