@@ -21,6 +21,10 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
 const pullRequest = vi.hoisted(() => vi.fn());
+vi.mock("../src/claudeBackground.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/claudeBackground.js")>()),
+  listAccountSessions: async () => ({ agents: [], interactive: [], running: new Set<string>() }),
+}));
 vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/github/pullRequest.js")>()),
   fetchPullRequest: pullRequest,
