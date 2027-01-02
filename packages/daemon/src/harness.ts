@@ -661,6 +661,7 @@ export class NakhodaHarness {
       },
       findWorkspace: (ref) => this.findWorkspace(ref),
       callingAgent: (ref) => this.callingAgent(ref),
+      isSettling: (requestId) => this.settler.isSettling(requestId),
     });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
@@ -3559,7 +3560,7 @@ export class NakhodaHarness {
     // Jobs that wait follow their parent's space until it closes.
     for (const j of state.jobs) if (j.parentId === ws.id && j.spaceId === undefined) j.spaceId = ws.spaceId ?? null;
     // Before the tree changes: what a Lead still waits for goes to whoever it reports to, except for a request that is being settled.
-    const settledJobs = new Set(settled && state.jobs.filter((j) => j.requestId === settled.requestId).map((j) => j.id));
+    const settledJobs = new Set(settled && state.jobs.filter((j) => settled.requestIds.has(j.requestId ?? "")).map((j) => j.id));
     this.hierarchy.passOnClosing(ws, settledJobs);
     if (ws.parentId && this.isLead(ws)) {
       // A job in review or failed can get another round.

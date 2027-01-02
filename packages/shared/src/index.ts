@@ -438,6 +438,8 @@ export interface RequestPart {
   state: PartState;
   /** Merged, approved or closed as done: a closed part counts also while its PR is not known to be merged. */
   done: boolean;
+  /** Who worked on it last. */
+  crewId?: string;
 }
 
 /** One goal: its main request with all parts. Lane, needs and counts are of the whole. */
@@ -452,6 +454,8 @@ export interface RequestGoal {
   /** Jobs that are not archived, for a card without a Lead. */
   jobsDone: number;
   jobsTotal: number;
+  /** How far each of those jobs is, oldest first; absent for a group of older jobs, which can be many. */
+  jobStates?: PartState[];
   /** Open workspaces of the goal, without its Lead. */
   agentIds: string[];
   /** Those of them that work now. */
@@ -486,6 +490,8 @@ export type SettleDecision = "approve" | "cancel";
 /** GET /api/requests/:id/settle: what approving or cancelling a request would do now. */
 export interface SettlePlan {
   decision: SettleDecision;
+  /** Only with `?goal=true`: the open requests of the whole goal, in the order they are closed: parts first, the main request last. */
+  requests?: Array<{ id: string; title: string; state: PartState }>;
   /** Jobs in review that become done. */
   approving: Array<{ id: string; title: string }>;
   /** Jobs that stay as they are. */
@@ -505,6 +511,8 @@ export interface SettleResult {
   closed: number;
   /** What was kept or went wrong. */
   warnings: string[];
+  /** Requests of a goal that could not be closed; the same decision again does the rest. */
+  stillOpen?: string[];
   told?: "sent" | "queued";
 }
 

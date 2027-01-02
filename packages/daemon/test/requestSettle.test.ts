@@ -590,14 +590,232 @@ describe("settling a request", { timeout: 30_000 }, () => {
       expect(given.requestId).toBe(request.id);
       for (const [status, closes] of [["in_progress", false], ["review", false], ["failed", false], ["done", true]] as const) {
         given.status = status;
-        expect(harness().requests.closesWith(boss, one.id), status).toBe(closes);
+        expect(harness().requests.closesWith(boss, new Set([one.id])), status).toBe(closes);
       }
       expect((await planOf(one.id, "cancel")).closing).toEqual([boss.id]);
       given.status = "review";
       expect((await api(`/api/requests/${one.id}/settle`, { decision: "cancel", stop: [boss.id] })).body.error).toMatch(/is done/);
       expect(harness().findWorkspace(boss.id)).toBeTruthy();
       request.status = "cancelled";
-      expect(harness().requests.closesWith(boss, one.id)).toBe(true);
+      expect(harness().requests.closesWith(boss, new Set([one.id]))).toBe(true);
+    });
+  });
+
+  describe("a whole goal", () => {
+    const goalPlan = (decision: string, id = request.id) => api<SettlePlan>(`/api/requests/${id}/settle?decision=${decision}&goal=true`);
+    /** Confirms exactly what the plan shows. */
+    const confirm = (shown: SettlePlan, over: Record<string, unknown> = {}) =>
+      api<SettleResult>(`/api/requests/${request.id}/settle`, {
+        decision: shown.decision,
+        requests: shown.requests?.map((r) => r.id),
+        stop: shown.running.map((w) => w.id),
+        approve: shown.approving.map((j) => j.id),
+        ...over,
+      });
+    const part = (title: string) => harness().requests.create({ title, parentRequestId: request.id });
+    const openBoss = async (id = request.id) => {
+      const boss = await harness().createWorkspace({ templateSlug: "lead", backend: "chat", cwd: repo, name: "boss", parent: lead.id, request: id });
+      boss.notifyParent = false;
+      return boss;
+    };
+    /** Two open parts with a job each, a closed one, one that never started, and a Lead. */
+    const goal = async (finished = true) => {
+      const [one, two, over, idle] = ["one", "two", "over", "idle"].map(part);
+      harness().requests.close(over.id, "cancelled");
+      const boss = await openBoss();
+      const jobs = [await job("first", { request: one.id, parent: boss.id }), await job("second", { request: two.id, parent: boss.id })];
+      for (const { ws } of jobs) {
+        ws.notifyParent = false;
+        if (finished) finish(ws);
+      }
+      boss.status = "idle";
+      if (harness().chat.isRunning(boss.id)) finish(boss);
+      return { one, two, over, idle, boss, jobs };
+    };
+    const statuses = (...list: WorkRequest[]) => list.map((r) => r.status);
+
+    it("names everything it touches, closes the parts before the main request and the Lead last, and merges nothing", async () => {
+      const { one, two, over, idle, boss, jobs } = await goal();
+      await vi.waitFor(() => {
+        if (harness().chat.isRunning(boss.id)) finish(boss);
+        harness().hierarchy.flushQueued();
+        expect(harness().chat.isRunning(boss.id)).toBe(false);
+        expect(boss.messages.flatMap((m) => m.notes ?? []).filter((n) => n.kind === "review")).toHaveLength(2);
+      });
+      const head = git(repo, "rev-parse", "main");
+      const shown = (await goalPlan("approve")).body;
+      expect(shown.requests).toEqual([
+        { id: one.id, title: "one", state: "review" },
+        { id: two.id, title: "two", state: "review" },
+        { id: idle.id, title: "idle", state: "not_started" },
+        { id: request.id, title: "Login", state: "not_started" },
+      ]);
+      expect(shown.approving.map((j) => j.title).sort()).toEqual(["first", "second"]);
+      expect(shown.closing.map((w) => w.id).sort()).toEqual([boss.id, ...jobs.map((j) => j.ws.id)].sort());
+      expect(shown.worktrees).toHaveLength(2);
+
+      const closes: string[] = [];
+      const close = harness().requests.close.bind(harness().requests);
+      vi.spyOn(harness().requests, "close").mockImplementation((id, status) => {
+        closes.push(id);
+        return close(id, status);
+      });
+      const removed: string[] = [];
+      harness().subscribe((e) => void (e.type === "workspace_removed" && removed.push(e.id)));
+      expect(await confirm(shown)).toMatchObject({ status: 200, body: { closed: 3, warnings: [] } });
+      expect(closes.slice(0, 4)).toEqual([one.id, two.id, idle.id, request.id]);
+      expect(removed.at(-1)).toBe(boss.id);
+      expect(statuses(one, two, idle, over, request)).toEqual(["done", "done", "done", "cancelled", "done"]);
+      expect(jobs.map((j) => j.job.status)).toEqual(["done", "done"]);
+      expect(git(repo, "rev-parse", "main")).toBe(head);
+      await vi.waitFor(() => expect(turnsOf(lead).at(-1)?.prompt).toMatch(/Approved: request Login .* with its parts one .*two .*idle .*Nothing was merged/));
+      expect((await goalPlan("cancel")).status).toBe(400);
+    });
+
+    it("cancel stops every agent that was named, and refuses when a part or an agent came after that", async () => {
+      const { one, two, boss, jobs } = await goal(false);
+      const shown = (await goalPlan("cancel")).body;
+      expect(shown.running.map((w) => w.id).sort()).toEqual(jobs.map((j) => j.ws.id).sort());
+      const late = part("late");
+      expect(await confirm(shown)).toMatchObject({ status: 409, body: { code: "settle_changed", error: expect.stringMatching(/Other parts are open now/) } });
+      const again = (await goalPlan("cancel")).body;
+      expect(await confirm(again, { stop: [jobs[0].ws.id] })).toMatchObject({ status: 409, body: { error: expect.stringContaining("second") } });
+      expect(statuses(one, two, late, request)).toEqual(["active", "active", "active", "active"]);
+      expect((await confirm(again)).body.closed).toBe(3);
+      expect(statuses(one, two, late, request)).toEqual(["cancelled", "cancelled", "cancelled", "cancelled"]);
+      expect(jobs.map((j) => j.job.status)).toEqual(["failed", "failed"]);
+      expect(harness().findWorkspace(boss.id)).toBeUndefined();
+      expect(needsYou(harness().store.getState())).toEqual([]);
+    });
+
+    it("approve is refused, and changes nothing, while an agent of any part runs", async () => {
+      const { one, request: main, jobs } = { ...(await goal(false)), request };
+      finish(jobs[0].ws);
+      const shown = (await goalPlan("approve")).body;
+      expect(shown.running.map((w) => w.id)).toContain(jobs[1].ws.id);
+      expect(await confirm(shown)).toMatchObject({ status: 409, body: { code: "settle_changed" } });
+      expect(statuses(one, main)).toEqual(["active", "active"]);
+      expect(jobs[0].job.status).toBe("review");
+    });
+
+    it("starts no job of any of its requests meanwhile, and lets no new work join", async () => {
+      const { two, idle, boss, jobs } = await goal(false);
+      const queued = await job("queued", { request: idle.id, autoStart: false });
+      const shown = (await goalPlan("cancel")).body;
+      const close = harness().removeWorkspace.bind(harness());
+      const refused: string[] = [];
+      vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+        await harness().startJob(queued.job.id).catch((err: Error) => refused.push(err.message));
+        for (const open of [request.id, two.id]) expect(() => harness().requests.requireOpen(open)).toThrow();
+        expect(() => part("new")).toThrow();
+        expect(harness().requests.activeFor(boss)).toBeUndefined();
+        await expect(harness().settler.settle(two.id, "cancel", { stop: [], approve: [] })).rejects.toThrow(/being closed already/);
+        return close(id, how);
+      });
+      const out = (await confirm(shown)).body;
+      expect(out.warnings.filter((w) => !w.startsWith("Kept worktree"))).toEqual([]);
+      expect(out.closed).toBe(3);
+      expect(refused.length).toBeGreaterThan(0);
+      expect(refused.every((m) => /is being closed/.test(m))).toBe(true);
+      expect([queued.job.status, jobs[0].job.status]).toEqual(["todo", "failed"]);
+    });
+
+    it("keeps a part that fails open with the main request and the Lead, says so, and does the rest when repeated", async () => {
+      const { one, two, idle, boss, jobs } = await goal();
+      await vi.waitFor(() => {
+        if (harness().chat.isRunning(boss.id)) finish(boss);
+        harness().hierarchy.flushQueued();
+        expect(harness().chat.isRunning(boss.id)).toBe(false);
+        expect(boss.messages.flatMap((m) => m.notes ?? []).filter((n) => n.kind === "review")).toHaveLength(2);
+      });
+      request.status = "needs_decision";
+      two.status = "needs_decision";
+      const review = harness().reviewJob.bind(harness());
+      const spy = vi.spyOn(harness(), "reviewJob").mockImplementation(async (id, ...rest) => {
+        if (id === jobs[1].job.id) throw new Error("disk full");
+        return review(id, ...rest);
+      });
+      const { status, body } = await confirm((await goalPlan("approve")).body);
+      expect(status).toBe(200);
+      expect(body).toMatchObject({ closed: 1, stillOpen: ["two", "Login"], warnings: [expect.stringMatching(/^two: could not be closed \(disk full/)] });
+      expect(statuses(one, two, idle, request)).toEqual(["done", "needs_decision", "done", "needs_decision"]);
+      expect([jobs[0].ws, jobs[1].ws, boss].map((w) => harness().findWorkspace(w.id) !== undefined)).toEqual([false, true, true]);
+      const card = (await harness().getSnapshot()).requests?.cards.find((c) => c.id === request.id);
+      expect(card?.goal).toMatchObject({ lane: "needs_you", partsDone: 2, partsTotal: 3 });
+      await vi.waitFor(() => {
+        if (harness().chat.isRunning(lead.id)) finish(lead);
+        expect(lead.messages.some((m) => /Approved in part: request Login .*Still open: two .*Login/.test(m.content))).toBe(true);
+      });
+
+      spy.mockRestore();
+      const again = (await goalPlan("approve")).body;
+      expect(again.requests?.map((r) => r.title)).toEqual(["two", "Login"]);
+      const rest = (await confirm(again)).body;
+      expect(rest).toMatchObject({ closed: 2, warnings: [] });
+      expect(rest).not.toHaveProperty("stillOpen");
+      expect(statuses(two, request)).toEqual(["done", "done"]);
+      expect(harness().findWorkspace(boss.id)).toBeUndefined();
+    });
+
+    it("closes what an earlier decision left open, of any part, and keeps the status of closed ones", async () => {
+      const { one, jobs } = await goal(false);
+      const close = harness().removeWorkspace.bind(harness());
+      const spy = vi.spyOn(harness(), "removeWorkspace").mockImplementation(async (id, how) => {
+        if (id === jobs[0].ws.id) throw new Error("tmux hung");
+        return close(id, how);
+      });
+      // Also through its Lead, which closes what is below it.
+      vi.mocked(harness().chat.interrupt).mockImplementation((id) => {
+        if (id === jobs[0].ws.id) throw new Error("tmux hung");
+        return true;
+      });
+      const first = (await confirm((await goalPlan("cancel")).body)).body;
+      expect(first.warnings.length).toBeGreaterThan(0);
+      expect(harness().findWorkspace(jobs[0].ws.id)).toBeTruthy();
+      const cards = async () => (await harness().getSnapshot()).requests?.cards ?? [];
+      expect((await cards()).find((c) => c.id === one.id)).toMatchObject({ leftOpen: true });
+
+      spy.mockRestore();
+      vi.mocked(harness().chat.interrupt).mockReset();
+      expect((await goalPlan("approve")).status).toBe(400);
+      const shown = (await goalPlan("cancel")).body;
+      expect(shown.requests).toEqual([]);
+      expect(shown.unfinished.map((j) => j.title)).toEqual(["first"]);
+      expect((await confirm(shown)).body.warnings.filter((w) => /could not/.test(w))).toEqual([]);
+      expect((await cards()).filter((c) => c.leftOpen)).toEqual([]);
+      expect(one.status).toBe("cancelled");
+    });
+
+    it("settles the parts that are still open of a main request that is closed", async () => {
+      const { one, two, idle } = await goal(false);
+      harness().requests.close(request.id, "done");
+      const shown = (await goalPlan("cancel")).body;
+      expect(shown.requests?.map((r) => r.title)).toEqual(["one", "two", "idle"]);
+      await confirm(shown);
+      expect(statuses(one, two, idle, request)).toEqual(["cancelled", "cancelled", "cancelled", "done"]);
+    });
+
+    it("closes the Leads that were opened for its parts too", async () => {
+      const leads = [await openBoss(part("one").id), await openBoss(part("two").id)];
+      expect((await goalPlan("approve")).body.closing.map((w) => w.id).sort()).toEqual(leads.map((w) => w.id).sort());
+    });
+
+    it("is refused for a part, and a single part is still decided on alone", async () => {
+      const { one, two } = await goal();
+      expect((await goalPlan("approve", one.id)).body.error).toMatch(/is a part of/);
+      const alone = (await api<SettlePlan>(`/api/requests/${one.id}/settle?decision=approve`)).body;
+      expect(alone).not.toHaveProperty("requests");
+      expect((await api(`/api/requests/${one.id}/settle`, { decision: "approve", approve: alone.approving.map((j) => j.id) })).status).toBe(200);
+      expect(statuses(one, two, request)).toEqual(["done", "active", "active"]);
+    });
+
+    it("send back tells the Orchestrator once and names the open parts", async () => {
+      const [one, two] = [part("one"), part("two")];
+      harness().requests.close(two.id, "done");
+      await api(`/api/requests/${request.id}/send-back`, { message: "Use the other API" });
+      const prompts = turnsOf(lead).map((t) => t.prompt);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(`Its open parts: one (${one.id})\n\nUse the other API`);
     });
   });
 

@@ -194,6 +194,7 @@ function requestGoal(goal: Goal, needsOf: (id: string) => Need[], agents: Worksp
     partsTotal: parts.filter((p) => p.state !== "cancelled").length,
     jobsDone: listed.filter((j) => j.status === "done").length,
     jobsTotal: listed.length,
+    ...(main.request.synthetic ? {} : { jobStates: listed.toReversed().map((j) => partState({ status: "active", links: [] }, [j])) }),
     agentIds: agents.map((w) => w.id),
     agentsWorking: agents.filter((w) => w.status === "working").length,
     ...(gone ? { leadGone: true as const } : {}),

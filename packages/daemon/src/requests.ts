@@ -310,7 +310,8 @@ export function goalParts({ main, parts }: Goal): RequestPart[] {
   const own = main.jobs.length > 0 && !main.request.synthetic ? [main] : [];
   return [...own, ...parts].map(({ request, jobs }) => {
     const state = partState(request, jobs);
-    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done" };
+    const last = jobs.length > 0 ? jobs.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)) : undefined;
+    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done", ...(last ? { crewId: last.crewId } : {}) };
   });
 }
 
@@ -477,6 +478,8 @@ export interface RequestHost {
   findWorkspace(ref: string): Workspace | undefined;
   /** The agent behind a call; undefined when it was the user. */
   callingAgent(ref: string | undefined): Workspace | undefined;
+  /** The user's decision on it is being carried out. */
+  isSettling(requestId: string): boolean;
 }
 
 export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
@@ -511,17 +514,19 @@ export class RequestService {
   requireOpen(id: string): WorkRequest {
     const request = this.require(id);
     if (!isOpenRequest(request)) throw new ValidationError(`Request ${id} is ${request.status}; create a new one`);
+    if (this.host.isSettling(id)) throw new ValidationError(`Request ${id} is being closed already`);
     return request;
   }
 
   /** The newest open request this workspace routes, else the one it works for itself; for a Lead that outlived its part, the goal of that. */
   activeFor(ws: Workspace | undefined): WorkRequest | undefined {
     if (!ws) return undefined;
-    const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && !r.synthetic && isOpenRequest(r));
+    const takesWork = (r: WorkRequest): boolean => !r.synthetic && isOpenRequest(r) && !this.host.isSettling(r.id);
+    const own = this.host.state().requests.find((r) => r.orchestratorWorkspaceId === ws.id && takesWork(r));
     if (own) return own;
     const joined = this.find(ws.requestId);
     const request = joined && !isOpenRequest(joined) && leadsRequests(ws, this.host.state()) ? this.mainOf(ws) : joined;
-    return request && !request.synthetic && isOpenRequest(request) ? request : undefined;
+    return request && takesWork(request) ? request : undefined;
   }
 
   /** The real request of a job; there a crew member has one job and one session. The migration's groupings do not count. */
@@ -577,23 +582,22 @@ export class RequestService {
   }
 
   /**
-   * Whether a workspace is closed with request `id`: when it was opened for it. A Lead that was opened for a part stays
+   * Whether a workspace is closed when the requests `ids` are: when it was opened for one. A Lead that was opened for a part stays
    * while another open request is its own: one it made or gave a job in. The main request it only works under is its own
    * when it made that, or while a job it gave there is not settled. It is then closed with the last of them, or with the main request.
    */
-  closesWith(ws: Workspace, id: string): boolean {
+  closesWith(ws: Workspace, ids: ReadonlySet<string>): boolean {
     const state = this.host.state();
     const opened = this.find(ws.requestId);
-    if (!opened?.parentRequestId || !leadsRequests(ws, state)) return ws.requestId === id;
+    if (!opened?.parentRequestId || !leadsRequests(ws, state)) return ids.has(ws.requestId ?? "");
+    const staysOpen = (r: WorkRequest): boolean => isOpenRequest(r) && !ids.has(r.id);
     const main = opened.parentRequestId;
     const isOwn = (r: WorkRequest): boolean =>
       r.orchestratorWorkspaceId === ws.id || state.jobs.some((j) => j.requestId === r.id && j.parentId === ws.id && (r.id !== main || !isSettled(j)));
-    if (id !== opened.id) {
-      if (isOpenRequest(opened)) return false;
-      if (id === main) return true;
-    }
+    if (staysOpen(opened)) return false;
+    if (ids.has(main)) return true;
     const own = state.requests.filter((r) => !r.synthetic && isOwn(r));
-    return (id === opened.id || own.some((r) => r.id === id)) && !own.some((r) => r.id !== id && isOpenRequest(r));
+    return (ids.has(opened.id) || own.some((r) => ids.has(r.id))) && !own.some(staysOpen);
   }
 
   /** `ws` is open for its request now: when it is a Lead, the goal is named after it from here on. The caller saves. */
@@ -625,7 +629,7 @@ export class RequestService {
     } else if (opts.parentRequestId === undefined && lead) {
       main = this.mainOf(lead);
       // A closed one takes no more work.
-      if (main && !isOpenRequest(main)) main = undefined;
+      if (main && (!isOpenRequest(main) || this.host.isSettling(main.id))) main = undefined;
     }
     const now = Date.now();
     const request: WorkRequest = {
@@ -660,6 +664,13 @@ export class RequestService {
     if (text) request.summary = text;
     request.status = status;
     return this.touch(request);
+  }
+
+  /** Undoes a `close` whose jobs could not be settled with it. */
+  reopen(id: string, status: "active" | "needs_decision"): void {
+    const request = this.requireReal(id);
+    request.status = status;
+    this.touch(request);
   }
 
   link(id: string, value: unknown): WorkRequest {

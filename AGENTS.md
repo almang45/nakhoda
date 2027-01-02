@@ -57,7 +57,7 @@ nakhoda/
 │   │       ├── knowledgeRoutes.ts # REST + socket handlers for templates, memory, search
 │   │       ├── requests.ts      # Requests (RequestService), source/link validation, job rounds (capped texts, tokens per round), migrateRequests and linkGoals (every start, idempotent; `parentRequestId: null` means "decided: no part", absent "made by an older daemon", so always store one of the two); who leads a goal is `goalLeads` (live Lead workspaces, role by `leadsRequests`), never the record `WorkRequest.lead`, which only keeps the name; who may change the parts of a goal is `assertMayChangeGoal`
 │   │       ├── requestLanes.ts  # needsYou(): the one rule for what waits for the user (/status, request lanes); a goal (main request and its parts, `groupGoals` in requests.ts) is counted once, and what it asks for as a whole is the table on `goalNeeds` (keep the one in goals.test.ts equal); the state of a part is `partState` in shared, nowhere else; requestsView() for the web
-│   │       ├── requestSettle.ts # Approve, cancel or send back a whole request; never merges, keeps worktrees with unsaved or unpushed work
+│   │       ├── requestSettle.ts # Approve, cancel or send back a whole request, or a goal with all its parts (`Scope`: parts first, Lead last, repeatable after an error); never merges, keeps worktrees with unsaved or unpushed work
 │   │       ├── orchestratorCommands.ts # Zero-token answers (/status, /reviews, …) in the pinned Orchestrator's chat; agent text only through `literal()`
 │   │       ├── requestRoutes.ts # REST + socket handlers for requests
 │   │       ├── spaces.ts        # Spaces: validation, load normalization (children follow their root), SpaceService CRUD/move
