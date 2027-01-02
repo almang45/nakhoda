@@ -216,11 +216,12 @@ describe("the record of a goal", () => {
       acceptance: ["a\u202eb"],
       missing: { items: [{ kind: "finding", severity: "high", text: "x\u001b[1A" }, { kind: "test", text: "y" }], updatedAt: 0, by, partsChanged: 2 },
       decisions: [
-        { id: "d1", question: "q?\r", reason: "r\u0007", askedBy: by, askedAt: 0 },
+        { id: "d1", question: "q?\r", reason: "r\u0007", askedBy: by, askedAt: 0, earlierAnswer: true },
         { id: "d2", question: "q2?", reason: "r2", askedBy: by, askedAt: 0, answer: "refuse", answerReason: "no\nlater", answeredAt: 1, delivery: "nobody" },
       ],
     });
     expect(lines.join("")).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
+    expect(lines.filter((l) => l.includes("earlier answer"))).toHaveLength(1);
     expect(lines).toEqual(
       expect.arrayContaining([
         "  goal: one",
@@ -228,6 +229,7 @@ describe("the record of a goal", () => {
         expect.stringMatching(/^ {2}missing: 2 \(written .*; old: 2 parts changed since\)$/),
         "    test: y",
         expect.stringMatching(/^ {2}decision d1 \(open/),
+        "    note: an earlier answer was damaged and may have reached the Lead; a new one replaces it",
         "  decision d2 (refused; nobody received the answer): q2?",
         "    answer's reason: no",
         "      later",

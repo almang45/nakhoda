@@ -84,12 +84,14 @@ function repairDecision(item: unknown, at: number, lost: Lost): boolean {
   need(item, "reason", isText, "", lost, name);
   repairPerson(item, "askedBy" satisfies keyof GoalDecision, lost, name);
   need(item, "askedAt", isTime, at, lost, name);
-  keepIf(item, "answer", isOneOf(["approve", "refuse"]), lost, name);
-  keepIf(item, "answerReason", isText, lost, name);
-  keepIf(item, "answeredAt", isTime, lost, name);
-  if (item.answer === undefined) {
-    // Open again: what is left of an answer must not be sent.
-    for (const key of ["answerReason", "answeredAt", "delivery"]) keepIf(item, key, () => false, lost, name);
+  // Damaged or not, it says that there was one.
+  if (item.earlierAnswer !== undefined) need(item, "earlierAnswer", (v) => v === true, true, lost, name);
+  const parts = ["answer", "answerReason", "answeredAt", "delivery"] satisfies Array<keyof GoalDecision>;
+  const reasonReads = item.answerReason === undefined || isText(item.answerReason);
+  if (!isOneOf(["approve", "refuse"])(item.answer) || !reasonReads) {
+    // Open again: without its reason an answer can lose a condition. What is left of it must not be sent.
+    if (parts.some((key) => item[key] !== undefined) && !isOneOf(["waiting", "nobody"])(item.delivery)) item.earlierAnswer = true;
+    for (const key of parts) keepIf(item, key, () => false, lost, name);
   } else {
     need(item, "answeredAt", isTime, at, lost, name);
     // It may have been typed.

@@ -310,11 +310,12 @@ export class GoalService {
 
 const recordOf = (main: WorkRequest): GoalRecord => (main.record ??= {});
 
-function answerText({ id, title }: WorkRequest, { question, answer, answerReason }: GoalDecision): string {
+function answerText({ id, title }: WorkRequest, { question, answer, answerReason, earlierAnswer }: GoalDecision): string {
   return [
     `Decision on ${title} (${id}): ${answer === "approve" ? "yes, approved" : "no, refused"}`,
     `Question: ${question}`,
     ...(answerReason ? [`Reason: ${answerReason}`] : []),
+    ...(earlierAnswer ? ["An earlier answer to this question may have reached you; this one replaces it."] : []),
     "This answers only that question. It approves no job, closes no request and merges nothing by itself.",
   ].join("\n");
 }

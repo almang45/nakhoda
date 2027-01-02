@@ -1004,10 +1004,41 @@ describe("a damaged state file", () => {
     await next.init();
     (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
 
+    ...(["sent", "sending", "unknown", undefined, "waiting", "nobody"] as const).flatMap((delivery) =>
+      [{ answer: SECRET }, { answerReason: { a: SECRET } }].map((bad): (typeof cases)[number] => [
+        `${Object.keys(bad)[0]} of an answer that is ${delivery}: open again`,
+        { record: { ...good, decisions: [{ ...done, delivery, ...bad }] } },
+        { record: { ...good, decisions: [{ ...open, id: "d2", ...(delivery === "waiting" || delivery === "nobody" ? {} : { earlierAnswer: true }) }] } },
+        ["decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", ...(delivery ? ["decisions[].delivery"] : [])],
+      ])
+    ),
+    ["the mark of an earlier answer", { record: { ...good, decisions: [{ ...open, earlierAnswer: SECRET }] } }, { record: { ...good, decisions: [{ ...open, earlierAnswer: true }] } }, ["decisions[].earlierAnswer"]],
     const loaded = state().requests.find((r) => r.id === goal.id)!;
     const expected = { record: good, source, ...Object.fromEntries(Object.keys(bad).map((k) => [k, undefined])), ...left };
     expect({ record: loaded.record, source: loaded.source }).toEqual(expected);
     const lines = log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("damaged_fields_dropped"));
+  it("asks again after an answer that the Lead may have, and says so to both, also after another start", async () => {
+    const lead = await openLead();
+    const [sent, waiting] = [ask(lead, "A?"), ask(lead, "B?")];
+    await answer(sent);
+    Object.assign(sent, { answer: SECRET });
+    Object.assign(waiting, { answer: "approve", answerReason: { only: "staging" }, answeredAt: 1, delivery: "waiting" });
+    await restart();
+    await restart();
+    await new Promise((r) => setTimeout(r, 30));
+    const now = (id: string) => h().requests.detail(goal.id).record!.decisions!.find((d) => d.id === id)!;
+    const leadNow = state().workspaces.find((w) => w.id === lead.id)!;
+    expect([now(sent.id), now(waiting.id)].map((d) => [d.answer, d.earlierAnswer])).toEqual([[undefined, true], [undefined, undefined]]);
+    expect([decisionNeeds().length, told(leadNow)]).toEqual([2, []]);
+
+    await answer(sent, { answer: "refuse" });
+    await rt.finish(leadNow, "ok");
+    await answer(waiting, { answer: "refuse" });
+    const note = "An earlier answer to this question may have reached you; this one replaces it.";
+    await vi.waitFor(() => expect(told(leadNow).map((t) => [t.includes("no, refused"), t.includes(note)])).toEqual([[true, true], [true, false]]));
+    expect(now(sent.id)).toMatchObject({ answer: "refuse", earlierAnswer: true });
+  });
+
     expect(lines).toHaveLength(1);
     expect((JSON.parse(lines[0]) as { fields: string[] }).fields.sort()).toEqual([...fields].sort());
     expect(log.mock.calls.map(([line]) => String(line)).join("")).not.toContain(SECRET);

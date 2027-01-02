@@ -391,6 +391,8 @@ export interface GoalDecision {
   answerReason?: string;
   answeredAt?: number;
   delivery?: AnswerDelivery;
+  /** Asked again because its first answer was damaged on disk, and that one may have reached the Lead. Stays once it is answered again. */
+  earlierAnswer?: true;
 }
 
 /** One `nakhoda report` of a Lead. */

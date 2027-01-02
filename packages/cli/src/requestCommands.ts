@@ -67,6 +67,7 @@ function describeDecision(d: GoalDecision): string[] {
   return [
     `  decision ${d.id} (${answer}): ${d.question}`,
     `    why: ${d.reason}`,
+    ...(d.earlierAnswer ? [`    note: an earlier answer was damaged and may have reached the Lead; ${d.answer === undefined ? "a new one" : "this one"} replaces it`] : []),
     ...(d.answerReason ? textLines(d.answerReason).map((l, i) => (i === 0 ? `    answer's reason: ${l}` : `      ${l}`)) : []),
   ].map(oneLine);
 }
