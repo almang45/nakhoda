@@ -660,7 +660,7 @@ export class NakhodaHarness {
         this.scheduleRequests();
       },
       findWorkspace: (ref) => this.findWorkspace(ref),
-      isLead: (ws) => this.leadsRequest(ws) && !this.isOrchestrator(ws.id),
+      callingAgent: (ref) => this.callingAgent(ref),
     });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
@@ -3844,6 +3844,7 @@ export class NakhodaHarness {
     // First: only the pinned one takes its children in other spaces back.
     if (pin) state.settings.orchestrator = { workspaceId: ws.id };
     this.moveReferences(record, ws);
+    this.requests.leadOpened(ws);
     if (pin) {
       this.emitOrchestrator();
     } else if (record.pinned) {

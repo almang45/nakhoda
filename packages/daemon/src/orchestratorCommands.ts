@@ -4,27 +4,20 @@ import {
   type CrewJob,
   type CrewMember,
   type OrchestratorCommand,
+  type RequestPart,
   type RequestStatus,
   type UsageReport,
   type WorkRequest,
-  type Workspace,
 } from "@nakhoda/shared";
-import { groupJobs, isOpenRequest, type RequestGroup } from "./requests.js";
-import { MAX_REVIEW_ROUNDS, goalParts, groupGoals, needsYou, type Goal, type Need } from "./requestLanes.js";
+import { goalParts, groupGoals, groupJobs, isOpenRequest, type Goal, type GoalState, type RequestGroup } from "./requests.js";
+import { MAX_REVIEW_ROUNDS, needsYou, type Need } from "./requestLanes.js";
 
 const MAX_ROWS = 20;
 const MAX_TEXT_CHARS = 200;
 const MAX_RESULT_CHARS = 400;
 
-interface CommandState {
-  requests: WorkRequest[];
-  jobs: CrewJob[];
-  workspaces: Workspace[];
-  crew: CrewMember[];
-}
-
 export interface CommandSource {
-  state: CommandState;
+  state: GoalState;
   usage: (range: { from: number; to: number }) => Promise<UsageReport>;
 }
 
@@ -82,7 +75,7 @@ function needRow({ kind, request, job, workspace }: Need, crew: CrewMember[]): s
 }
 
 /** Each kind is cut on its own, so a long list of one does not hide the others. */
-function needRows(state: CommandState): string[] {
+function needRows(state: GoalState): string[] {
   const needs = needsYou(state);
   const goalOf = ({ request }: Need): string => {
     const main = state.requests.find((r) => r.id === request?.parentRequestId);
@@ -100,7 +93,7 @@ function goalRow(goal: Goal): string {
   return `${named(request.title, request.id)}, ${words(request.status)}${done}${jobs ? `; jobs: ${jobs}` : ""}`;
 }
 
-function statusAnswer(state: CommandState): string {
+function statusAnswer(state: GoalState): string {
   const inState = (s: RequestStatus): WorkRequest[] => state.requests.filter((r) => r.status === s);
   const isOpen = ({ request }: RequestGroup): boolean => state.requests.includes(request) && isOpenRequest(request);
   const open = groupGoals(groupJobs(state))
@@ -119,18 +112,18 @@ function statusAnswer(state: CommandState): string {
   ].join("\n");
 }
 
-function reviewsAnswer({ jobs, crew }: CommandState): string {
+function reviewsAnswer({ jobs, crew }: GoalState): string {
   const inReview = jobs.filter((j) => j.status === "review");
   if (inReview.length === 0) return "No job is in review.";
   return [...heading("Jobs in review"), ...rows(inReview, (j) => jobRowWithResult(j, crew))].join("\n");
 }
 
-function jobRowWithPrs(job: CrewJob, { requests, crew }: CommandState): string {
+function jobRowWithPrs(job: CrewJob, { requests, crew }: GoalState): string {
   const prs = requests.find((r) => r.id === job.requestId)?.links.filter((l) => l.kind === "pr") ?? [];
   return jobRow(job, crew) + (prs.length > 0 ? `; PR ${prs.map((l) => link(l.ref, l.url)).join(", ")}` : "");
 }
 
-function jobsAnswer(state: CommandState, arg: string): string {
+function jobsAnswer(state: GoalState, arg: string): string {
   const { jobs, crew } = state;
   const member = crew.find((c) => c.id === arg || c.name.toLowerCase() === arg.toLowerCase());
   if (arg && !member) {
@@ -144,16 +137,21 @@ function jobsAnswer(state: CommandState, arg: string): string {
 const label = (text: string): string => literal(text).replaceAll("(", String.raw`\(`);
 const link = (text: string, url?: string): string => (url ? `[${label(text)}](<${url}>)` : literal(text));
 
-function requestAnswer({ requests, jobs, crew }: CommandState, id: string): string {
+function requestAnswer(state: GoalState, id: string): string {
+  const { requests, jobs, crew } = state;
   const found = requests.find((r) => r.id === id);
   if (!found) return id ? `No request "${literal(id)}".` : "Usage: `/request <id>`; `/status` lists the open ones.";
   const own = jobs.filter((j) => j.requestId === id);
+  const goal = groupGoals(groupJobs(state)).find((g) => g.main.request === found);
+  const parts = goal ? goalParts(goal).filter((p) => p.requestId !== id) : [];
+  const partRow = (p: RequestPart): string => `${named(requests.find((r) => r.id === p.requestId)?.title ?? "", p.requestId)}, ${words(p.state)}`;
   return [
     `${named(found.title, found.id)}, ${words(found.status)}`,
     "",
     ...(found.source ? [`- Source: ${link(found.source.ref, found.source.url)}`] : []),
     ...rows(found.links, (l) => `${l.kind}: ${link(l.ref, l.url)}`),
     ...(found.summary ? [`- Outcome: ${literal(found.summary, MAX_RESULT_CHARS)}`] : []),
+    ...(parts.length > 0 ? [...heading("Parts"), ...rows(parts, partRow)] : []),
     ...heading("Jobs"),
     ...(own.length > 0 ? rows(own, (j) => jobRowWithResult(j, crew)) : ["None."]),
   ].join("\n");

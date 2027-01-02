@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { INTERRUPTED, partState, type CrewJob, type PullReading, type RequestGoal, type WorkRequest, type Workspace } from "@nakhoda/shared";
 import { needsYou, requestsView, type LaneState } from "../src/requestLanes.js";
+import { parseWatchRequest } from "../src/watch.js";
 import { linkGoals } from "../src/requests.js";
 import { JobRuntime } from "./jobRuntime.js";
 
@@ -18,6 +20,13 @@ vi.mock("../src/runtime/chatRunner.js", async (importOriginal) => ({
 }));
 vi.mock("../src/ops/index.js", async () => ({ OpsManager: (await import("./runtimeMocks.js")).MockOpsManager }));
 
+const pullRequest = vi.hoisted(() => vi.fn());
+vi.mock("../src/github/pullRequest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/github/pullRequest.js")>()),
+  fetchPullRequest: pullRequest,
+}));
+
+const { startServer } = await import("../src/server.js");
 const { NakhodaHarness } = await import("../src/harness.js");
 const { DataStore } = await import("../src/store.js");
 
@@ -25,13 +34,15 @@ const request = (id: string, over: Partial<WorkRequest> = {}): WorkRequest => ({
 const part = (id: string, over: Partial<WorkRequest> = {}): WorkRequest => request(id, { parentRequestId: "main", orchestratorWorkspaceId: "ws-lead", ...over });
 const job = (id: string, requestId: string, over: Partial<CrewJob> = {}): CrewJob =>
   ({ id, requestId, title: `Job ${id}`, crewId: "c1", cwd: "/r", status: "in_progress", createdAt: 5, updatedAt: 5, ...over }) as CrewJob;
-const ws = (id: string, over: Partial<Workspace> = {}): Workspace => ({ id, name: id, status: "idle", activity: "", engine: "claude", ...over }) as Workspace;
+const ws = (id: string, over: Partial<Workspace> = {}): Workspace => ({ id, name: id, status: "idle", activity: "", engine: "claude", ...(id.startsWith("ws-lead") ? { templateSlug: "lead" } : {}), ...over }) as Workspace;
 
 const main = request("main", { lead: { workspaceId: "ws-lead", crewId: "c9", name: "Bima" } });
 const lead = (over: Partial<Workspace> = {}): Workspace => ws("ws-lead", { requestId: "main", ...over });
 const pr = (state?: PullReading["state"]): Pick<WorkRequest, "links"> => ({ links: [{ kind: "pr", ref: "acme/app#7", ...(state ? { pull: { state, readAt: 1 } } : {}) }] });
 
-const cardsOf = (state: Partial<LaneState>) => requestsView({ requests: [], jobs: [], workspaces: [], ...state }).cards;
+const full = (state: Partial<LaneState>): LaneState => ({ requests: [], jobs: [], workspaces: [], crew: [], settings: {}, ...state });
+const viewOf = (state: Partial<LaneState>) => requestsView(full(state));
+const cardsOf = (state: Partial<LaneState>) => viewOf(state).cards;
 const goalOf = (state: Partial<LaneState>, id = "main"): RequestGoal => cardsOf(state).find((c) => c.id === id)!.goal!;
 const kinds = (goal: RequestGoal) => goal.needs.map((n) => [n.kind, n.requestId]);
 
@@ -115,7 +126,7 @@ describe("the card of a goal", () => {
 
   it("leaves out nothing that is in no goal", () => {
     const state = { requests: [request("solo")], jobs: [job("j", "solo"), job("old", "", { requestId: undefined })], workspaces: [ws("ws-x", { status: "blocked" })] };
-    const view = requestsView(state);
+    const view = viewOf(state);
     expect(view.cards.map((c) => [c.synthetic ?? false, c.goal?.parts.length, c.goal?.jobsTotal])).toEqual(expect.arrayContaining([[false, 1, 1], [true, 0, 1]]));
     expect(view.other.map((n) => n.workspaceId)).toEqual(["ws-x"]);
   });
@@ -125,11 +136,15 @@ describe("the card of a goal", () => {
     expect(goalOf(state)).toMatchObject({ lane: "in_progress", needs: [] });
   });
 
-  it("asks to close once, when nothing of the goal is left to do", () => {
+  it("asks to close once when nothing of the goal is left to do, and for a settled part beside a stuck one", () => {
     const done = (id: string, requestId: string) => job(id, requestId, { status: "done" });
     const requests = [part("p2"), part("p1"), main];
-    const close = (jobs: CrewJob[], workspaces = [lead()]) => needsYou({ requests, jobs, workspaces }).filter((n) => n.kind === "close").map((n) => n.request?.id);
-    expect(close([done("j1", "p1")])).toEqual([]);
+    const close = (jobs: CrewJob[], workspaces = [lead()]) => needsYou(full({ requests, jobs, workspaces })).filter((n) => n.kind === "close").map((n) => n.request?.id);
+    // p2 has no job, or a failed one the user has seen: nothing runs, so somebody has to be told.
+    expect(close([done("j1", "p1")])).toEqual(["p1"]);
+    const seen = [lead(), ws("ws-f", { jobId: "j2", errorSeenAt: 9 })];
+    expect(close([done("j1", "p1"), job("j2", "p2", { status: "failed", resultSummary: "x", workspaceId: "ws-f" })], seen)).toEqual(["p1"]);
+    for (const status of ["in_progress", "todo"] as const) expect(close([done("j1", "p1"), job("j2", "p2", { status })]), status).toEqual([]);
     expect(close([done("j1", "p1"), done("j2", "p2")])).toEqual(["main"]);
     expect(close([done("j1", "p1"), done("j2", "p2")], [lead({ status: "working" })])).toEqual([]);
   });
@@ -156,8 +171,8 @@ describe("No Lead works on this", () => {
     const asked = unfinished([], { requests: [part("p1", { status: "needs_decision" }), main] });
     expect(kinds(asked)).toEqual(expect.arrayContaining([["decision", "p1"], ["no_lead", "main"]]));
     expect(unfinished([])).toMatchObject({ lane: "needs_you", needs: [{ kind: "no_lead" }] });
-    const taken = { ...main, lead: { workspaceId: "ws-new", name: "Sari" } };
-    expect(unfinished([ws("ws-new", { requestId: "main" })], { requests: [part("p1"), taken] }).lane).toBe("in_progress");
+    const taken = { ...main, lead: { workspaceId: "ws-lead-new", name: "Sari" } };
+    expect(unfinished([ws("ws-lead-new", { requestId: "main" })], { requests: [part("p1"), taken] }).lane).toBe("in_progress");
     const closed = unfinished([], { requests: [part("p1", { status: "cancelled", updatedAt: 9 }), { ...main, status: "cancelled", updatedAt: 9 }], jobs: [] });
     expect(closed).toMatchObject({ lane: "done", needs: [] });
   });
@@ -168,9 +183,64 @@ describe("No Lead works on this", () => {
   });
 });
 
+// The rule as a table; the comment on `goalNeeds` holds the same one.
+describe("what a goal asks for, by its Lead and how far it is", () => {
+  const leads: Record<string, [Workspace[], WorkRequest["lead"]]> = {
+    working: [[lead({ status: "working" })], main.lead],
+    blocked: [[lead({ status: "blocked" })], main.lead],
+    idle: [[lead()], main.lead],
+    never: [[], undefined],
+    exited: [[lead({ agentExited: true })], main.lead],
+    closed: [[], main.lead],
+  };
+  const settled = (id: string) => job(`j-${id}`, id, { status: "done" });
+  const goals: Record<string, Partial<LaneState>> = {
+    open: { requests: [part("p2"), part("p1"), main], jobs: [settled("p1")] },
+    settled: { requests: [part("p2"), part("p1"), main], jobs: [settled("p1"), settled("p2")] },
+    "no part": { requests: [main] },
+    "main closed": { requests: [part("p2"), part("p1"), { ...main, status: "done" }], jobs: [settled("p1")] },
+  };
+  const agent = "workspace main";
+  it.each<[leadIs: string, open: string[], settled: string[], noPart: string[], mainClosed: string[]]>([
+    ["working", [], [], [], []],
+    ["blocked", [agent], [agent], [agent], [agent]],
+    ["idle", ["close p1"], ["close main"], [], ["close p1"]],
+    ["never", ["close p1"], ["close main"], [], ["close p1"]],
+    ["exited", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"]],
+    ["closed", ["no_lead main", "close p1"], ["close main"], ["no_lead main"], ["close p1"]],
+  ])("Lead %s", (leadIs, ...expected) => {
+    const [workspaces, record] = leads[leadIs];
+    Object.entries(goals).forEach(([parts, state], i) => {
+      const requests = state.requests!.map((r) => (r.id === "main" ? { ...r, lead: record } : r));
+      const goal = goalOf({ ...state, requests, workspaces });
+      expect(goal.needs.map((n) => `${n.kind} ${n.requestId}`), parts).toEqual(expected[i]);
+      expect(goal.lane, parts).toBe(expected[i].length > 0 ? "needs_you" : "in_progress");
+    });
+  });
+
+  it("asks nothing, and is done, once everything is closed", () => {
+    for (const [workspaces, record] of [leads.idle, leads.closed]) {
+      expect(goalOf({ requests: [part("p1", { status: "done" }), { ...main, status: "done", lead: record }], workspaces })).toMatchObject({ lane: "done", needs: [] });
+    }
+  });
+
+  it("calls finished work with an open PR ready to close, not without a Lead", () => {
+    expect(goalOf({ requests: [part("p1", pr("open")), main], jobs: [settled("p1")] }).needs.map((n) => n.kind)).toEqual(["close"]);
+  });
+
+  it("goes by the agents: a pinned Orchestrator or a job with that role leads nothing, a lost session or closed pane is gone", () => {
+    const lost = (status: Workspace["status"], detail: string) => lead({ status, statusSource: { kind: "runtime", detail, at: 1 } });
+    const noLead = (w: Workspace, settings: LaneState["settings"] = {}) => kinds(goalOf({ ...goals["no part"], workspaces: [w], settings })).length > 0;
+    expect(noLead(lead())).toBe(false);
+    expect(noLead(lead(), { orchestrator: { workspaceId: "ws-lead" } })).toBe(true);
+    expect(noLead(lead({ jobId: "j" }))).toBe(true);
+    expect(noLead(lost("idle", "tmux session not found"))).toBe(true);
+    expect(noLead(lost("error", "agent pane closed, was idle"))).toBe(true);
+  });
+});
+
 describe("linkGoals", () => {
-  const isLead = (w: Workspace): boolean => w.id.startsWith("ws-lead");
-  const link = (requests: WorkRequest[], workspaces: Workspace[] = []): boolean => linkGoals({ requests, workspaces, crew: [] }, isLead);
+  const link = (requests: WorkRequest[], workspaces: Workspace[] = []): boolean => linkGoals({ requests, workspaces, crew: [], settings: {} });
 
   beforeEach(() => {
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -196,6 +266,18 @@ describe("linkGoals", () => {
     expect(requests.filter((r) => r.parentRequestId).map((r) => [r.id, r.parentRequestId])).toEqual([["open", "main"], ["decision", "main"]]);
     expect(requests.at(-1)?.lead).toEqual({ workspaceId: "ws-lead", name: "Lead: main" });
     expect(link(requests, workspaces)).toBe(false);
+  });
+
+  it("leaves a request that has parts a main request, so that none of them is hidden", () => {
+    const requests = [part("q", { parentRequestId: "r" }), request("r", { orchestratorWorkspaceId: "ws-lead" }), request("main")];
+    link(requests, [lead()]);
+    expect(requests.map((r) => r.parentRequestId)).toEqual(["r", undefined, undefined]);
+  });
+
+  it("names the Lead of a part on the main request", () => {
+    const requests = [part("p1"), request("main")];
+    link(requests, [lead({ requestId: "p1" })]);
+    expect(requests.map((r) => r.lead?.workspaceId)).toEqual([undefined, "ws-lead"]);
   });
 
   it("drops a missing, own, nested or synthetic parent, keeps the request, and logs it once", () => {
@@ -228,7 +310,7 @@ describe("goals of a running daemon", () => {
   let goal: WorkRequest;
   const openLead = (requestId?: string) =>
     rt.harness.createWorkspace({ engine: "claude", backend: "chat", name: "Lead: goal", templateSlug: "lead", cwd: rt.dir, parent: boss.id, ...(requestId ? { request: requestId } : {}) });
-  const create = (fromWorkspace: string, parentRequestId?: string | null) => rt.harness.requests.create({ title: "part", fromWorkspace, parentRequestId });
+  const create = (fromWorkspace: string | undefined, parentRequestId?: string | null) => rt.harness.requests.create({ title: "part", fromWorkspace, parentRequestId });
 
   beforeEach(async () => {
     rt = await JobRuntime.start(NakhodaHarness, "chat");
@@ -243,8 +325,98 @@ describe("goals of a running daemon", () => {
     expect(goal.parentRequestId).toBeNull();
     expect(create(chief.id).parentRequestId).toBe(goal.id);
     expect(create(chief.id, null).parentRequestId).toBeNull();
-    expect(create(chief.id, other.id).parentRequestId).toBe(other.id);
+    expect(create(chief.id, goal.id).parentRequestId).toBe(goal.id);
+    expect(() => create(chief.id, other.id)).toThrow(/Only the Lead/);
+  });
+
+  it("lets only its Lead, the Orchestrator and the user add a part to a goal", async () => {
+    const before = rt.harness.requests.list().length;
+    expect(() => create(boss.id, goal.id)).toThrow(`Only the Lead of ${goal.id}`);
+    expect(rt.harness.requests.list()).toHaveLength(before);
+    expect(create(undefined, goal.id).parentRequestId).toBe(goal.id);
+    const shell = await rt.harness.createWorkspace({ engine: "shell", backend: "tmux", cwd: rt.dir });
+    expect(create(shell.id, goal.id).parentRequestId).toBe(goal.id);
+    rt.harness.store.getState().settings.orchestrator = { workspaceId: boss.id };
     expect(create(boss.id, goal.id).parentRequestId).toBe(goal.id);
+  });
+
+  const leadIs = async (request = goal) => {
+    const card = (await rt.harness.getSnapshot()).requests!.cards.find((c) => c.id === request.id)!;
+    return [card.lead?.workspaceId, card.goal?.leadGone ?? false];
+  };
+  const SESSION = "77daff52-58fa-4ac8-aaea-16e6c46071b3";
+
+  it("has a Lead while any of them works, whichever was opened last", async () => {
+    const [a, b] = [await openLead(goal.id), await openLead(goal.id)];
+    await rt.harness.removeWorkspace(b.id);
+    expect(await leadIs()).toEqual([a.id, false]);
+    await rt.harness.removeWorkspace(a.id);
+    expect((await leadIs())[1]).toBe(true);
+  });
+
+  it("is taken over by a Lead that is opened for one of its parts", async () => {
+    const first = await openLead(goal.id);
+    const piece = create(first.id);
+    await rt.harness.removeWorkspace(first.id);
+    const second = await openLead(piece.id);
+    expect(goal.lead?.workspaceId).toBe(second.id);
+    expect(piece.lead).toBeUndefined();
+    expect(await leadIs()).toEqual([second.id, false]);
+  });
+
+  it("has its Lead back when that is reopened, also after another one or without a record", async () => {
+    vi.spyOn(rt.harness as unknown as { hasTranscript(): Promise<boolean> }, "hasTranscript").mockResolvedValue(true);
+    const a = await openLead(goal.id);
+    a.sessionId = SESSION;
+    await rt.harness.removeWorkspace(a.id);
+    await rt.harness.removeWorkspace((await openLead(goal.id)).id);
+    expect((await leadIs())[1]).toBe(true);
+    const { workspace: again } = await rt.harness.reopenWorkspace(a.id);
+    expect(goal.lead?.workspaceId).toBe(again.id);
+    expect(await leadIs()).toEqual([again.id, false]);
+    await rt.harness.removeWorkspace(again.id);
+    goal.lead = undefined;
+    expect(goal.lead).toBeUndefined();
+    await rt.harness.reopenWorkspace(again.id);
+    expect(goal.lead).toMatchObject({ name: "Lead: goal" });
+  });
+
+  it("moves the record with what else named a replaced workspace", async () => {
+    const [a, b] = [await openLead(goal.id), boss];
+    (rt.harness as unknown as { moveReferences(old: Workspace, ws: Workspace): void }).moveReferences(a, b);
+    expect(goal.lead?.workspaceId).toBe(b.id);
+  });
+
+  it("loses a Lead that is adopted for another goal, which gains it", async () => {
+    const other = create(boss.id);
+    const a = await openLead(goal.id);
+    // Its own start would tie it to boss; an opened Lead of the user can be adopted.
+    a.parentId = null;
+    rt.harness.adoptWorkspaces({ workspaces: [a.id], parent: boss.id, request: other.id });
+    expect(other.lead?.workspaceId).toBe(a.id);
+    expect((await leadIs())[1]).toBe(true);
+    expect(await leadIs(other)).toEqual([a.id, false]);
+  });
+
+  it("records the Lead of what it makes outside its goal", async () => {
+    const a = await openLead(goal.id);
+    const apart = create(a.id, null);
+    rt.harness.requests.close(goal.id, "done");
+    const later = create(a.id);
+    expect([apart, later].map((r) => [r.parentRequestId, r.lead?.workspaceId])).toEqual([[null, a.id], [null, a.id]]);
+    expect(await leadIs(later)).toEqual([a.id, false]);
+    await rt.harness.removeWorkspace(a.id);
+    expect([(await leadIs(apart))[1], (await leadIs(later))[1]]).toEqual([true, true]);
+  });
+
+  it("lists the parts in the detail of the main request", () => {
+    const [a, b] = [create(undefined, goal.id), create(undefined, goal.id)];
+    rt.harness.requests.close(a.id, "done");
+    expect(rt.harness.requests.detail(goal.id).parts).toEqual([
+      { requestId: a.id, title: "part", status: "done", state: "done", done: true },
+      { requestId: b.id, title: "part", status: "active", state: "not_started", done: false },
+    ]);
+    expect(rt.harness.requests.detail(a.id).parts).toBeUndefined();
   });
 
   it("stays one level deep for a Lead that was opened for a part", async () => {
@@ -254,7 +426,7 @@ describe("goals of a running daemon", () => {
   });
 
   it("refuses a parent that is missing, closed, a part, or only a group of jobs", async () => {
-    const piece = create(boss.id, goal.id);
+    const piece = create(undefined, goal.id);
     const closed = create(boss.id);
     rt.harness.requests.close(closed.id, "done");
     const group = create(boss.id);
@@ -305,11 +477,54 @@ describe("goals of a running daemon", () => {
   });
 
   it("approves, sends back and cancels only the request that is named", async () => {
-    const [a, b] = [create(boss.id, goal.id), create(boss.id, goal.id)];
+    const [a, b] = [create(undefined, goal.id), create(undefined, goal.id)];
     rt.harness.requests.close(a.id, "done");
     expect([goal.status, a.status, b.status]).toEqual(["active", "done", "active"]);
     rt.harness.requests.close(goal.id, "cancelled");
     expect([goal.status, a.status, b.status]).toEqual(["cancelled", "done", "active"]);
+  });
+});
+
+describe("what was read of a pull request", () => {
+  let dir: string;
+  const link = "https://github.com/acme/app/pull/7";
+  beforeEach(async () => {
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), "nakhoda-pulls-"));
+  });
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it("gets from the check of a watch to the link", async () => {
+    const harness = new NakhodaHarness({ dataDir: dir, serverUrl: "http://127.0.0.1:0", watchRun: async () => '{"state":"MERGED","statusCheckRollup":[]}' });
+    await harness.store.init();
+    const chat = await harness.createWorkspace({ engine: "claude", backend: "chat", cwd: dir });
+    const made = harness.requests.create({ title: "r" });
+    harness.requests.link(made.id, `pr:acme/app#7`);
+    const watch = harness.addWatch(chat.id, parseWatchRequest({ pr: link }));
+    await harness.watches.check(watch.id);
+    expect(made.links[0].pull).toMatchObject({ state: "merged", ci: null });
+    harness.stop();
+    await harness.store.flush();
+  });
+
+  it("gets from the side panel to the link", async () => {
+    pullRequest.mockResolvedValue({ url: link, state: "open" });
+    const server = await startServer({ host: "127.0.0.1", port: 0, dataDir: dir });
+    try {
+      const made = server.harness.requests.create({ title: "r" });
+      server.harness.requests.link(made.id, `pr:acme/app#7`);
+      const { port } = server.httpServer.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${port}/api/github/pull?url=${encodeURIComponent(link)}`, {
+        headers: { authorization: `Bearer ${server.harness.store.getToken()}` },
+      });
+      expect(res.status).toBe(200);
+      expect(made.links[0].pull).toMatchObject({ state: "open" });
+    } finally {
+      await server.close();
+    }
   });
 });
 

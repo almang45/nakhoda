@@ -34,7 +34,7 @@ describe("answerCommand", () => {
   const used: UsageTotals = { turns: 3, inputTokens: 1200, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 5, costUsd: 1.5, unpricedTurns: 1 };
   const usage = vi.fn(async () => ({ used }) as never);
   const source = (state: Partial<CommandSource["state"]> = {}): CommandSource => ({
-    state: { requests: [], jobs: [], workspaces: [], crew: [{ id: "c1", name: "Ada" } as never], ...state },
+    state: { requests: [], jobs: [], workspaces: [], crew: [{ id: "c1", name: "Ada" } as never], settings: {}, ...state },
     usage,
   });
   const ask = (text: string, state?: Partial<CommandSource["state"]>): Promise<string> => answerCommand(parseOrchestratorCommand(text)!, source(state));
@@ -196,6 +196,12 @@ describe("answerCommand", () => {
     expect(await ask("/request req-1", { requests: [request({})] })).toContain("None.");
     expect(await ask("/request")).toContain("Usage:");
     expect(await ask("/request nope")).toBe('No request "nope".');
+  });
+
+  it("/request lists the parts of a goal with id and state, and none for a part", async () => {
+    const requests = [request({ id: "p1", title: "Part one", parentRequestId: "req-1", status: "done" }), request({})];
+    expect(await ask("/request req-1", { requests })).toContain("**Parts**\n\n- **Part one** (`p1`), done");
+    expect(await ask("/request p1", { requests })).not.toContain("**Parts**");
   });
 
   it("/usage reports today or this month", async () => {

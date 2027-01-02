@@ -1,6 +1,5 @@
 import {
   INTERRUPTED,
-  partState,
   workspaceLabel,
   type CrewJob,
   type NeedsYouItem,
@@ -8,7 +7,6 @@ import {
   type RequestCard,
   type RequestGoal,
   type RequestLane,
-  type RequestPart,
   type RequestsView,
   type WorkRequest,
   type Workspace,
@@ -16,7 +14,7 @@ import {
 import { agentEnded, mayBeInTurn } from "./agentStatus/statusMapping.js";
 import { acceptsNotes } from "./hierarchy.js";
 import { andonLamp } from "./ops/andon.js";
-import { groupJobs, isOpenRequest, requestIdOf, totalUsage, type RequestGroup } from "./requests.js";
+import { goalLeads, goalParts, groupGoals, groupJobs, isOpenRequest, leadOf, requestIdOf, totalUsage, type Goal, type GoalState, type RequestGroup } from "./requests.js";
 
 /** Like INTERRUPTED, what the harness gives a job that failed with no error in its workspace. */
 export const START_FAILED = "Could not start:";
@@ -28,47 +26,11 @@ export const START_FAILED = "Could not start:";
 export const MAX_REVIEW_ROUNDS = 5;
 const MAX_TEXT_CHARS = 200;
 
-export interface LaneState {
-  requests: WorkRequest[];
-  jobs: CrewJob[];
-  workspaces: Workspace[];
-}
+export type LaneState = GoalState;
 
 type NeedSubject = { job?: undefined; workspace?: undefined } | { job: CrewJob; workspace?: undefined } | { job?: undefined; workspace: Workspace };
 /** Only a workspace can wait for the user outside any request. */
 export type Need = { kind: NeedsYouKind } & (({ request: WorkRequest } & NeedSubject) | { request?: undefined; job?: undefined; workspace: Workspace });
-
-/** A main request with its parts, oldest first. A request that is in no goal is one of its own. */
-export interface Goal {
-  main: RequestGroup;
-  parts: RequestGroup[];
-}
-
-export function groupGoals(groups: Map<string, RequestGroup>): Goal[] {
-  const goals = new Map<string, Goal>();
-  const isPart = ({ request }: RequestGroup): boolean => groups.has(request.parentRequestId ?? "");
-  for (const [id, main] of groups) if (!isPart(main)) goals.set(id, { main, parts: [] });
-  for (const group of groups.values()) if (isPart(group)) goals.get(group.request.parentRequestId ?? "")?.parts.unshift(group);
-  return [...goals.values()];
-}
-
-/** The main request is a part as well when it has jobs of its own. */
-export function goalParts({ main, parts }: Goal): RequestPart[] {
-  const own = main.jobs.length > 0 && !main.request.synthetic ? [main] : [];
-  return [...own, ...parts].map(({ request, jobs }) => {
-    const state = partState(request, jobs);
-    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done" };
-  });
-}
-
-const isUnfinished = (p: RequestPart): boolean => !p.done && p.state !== "cancelled";
-
-/** The Lead that was last opened for the request is closed, or its agent has exited. */
-function leadGone({ lead }: WorkRequest, workspaces: Map<string, Workspace>): boolean {
-  if (!lead) return false;
-  const ws = workspaces.get(lead.workspaceId);
-  return !ws || agentEnded(ws);
-}
 
 /** The request a workspace works for: that of its job, else its own. */
 function requestFinder(state: LaneState, groups: Map<string, RequestGroup>): (ws: Workspace) => WorkRequest | undefined {
@@ -133,28 +95,55 @@ export function needsYou(state: LaneState, groups = groupJobs(state)): Need[] {
       if (kind) needs.push({ kind, request, job });
     }
   }
-  const goals = groupGoals(groups);
-  for (const goal of goals) {
-    const { request } = goal.main;
-    if (isOpenRequest(request) && leadGone(request, workspacesById) && goalParts(goal).some(isUnfinished)) needs.push({ kind: "no_lead", request });
-  }
   const asked = new Set(needs.map((n) => n.request?.id));
   // A turn that waits for an answer is not over either.
   const atWork = state.workspaces.filter(mayBeInTurn);
   const working = new Set(atWork.map((w) => requestOf(w)?.id));
   const workingIds = new Set(atWork.map((w) => w.id));
-  // Asked once for a whole goal: a part with nothing left to do waits for the other parts, not for the user.
-  for (const { main, parts } of goals) {
-    const all = [main, ...parts];
-    const open = all.filter((g) => !g.request.synthetic && isOpenRequest(g.request));
-    if (open.length === 0 || all.some((g) => asked.has(g.request.id) || working.has(g.request.id))) continue;
-    // Its Orchestrator may be about to add the next job.
-    if (open.some((g) => workingIds.has(g.request.orchestratorWorkspaceId ?? ""))) continue;
-    // A main request without jobs is over with its parts.
-    const over = (g: RequestGroup): boolean => (g.jobs.length > 0 ? g.jobs.every(isSettled) : g === main && parts.length > 0);
-    if (open.every(over)) needs.push({ kind: "close", request: open[0].request });
+  const leadsOf = goalLeads(state);
+  for (const goal of groupGoals(groups)) {
+    const all = [goal.main, ...goal.parts];
+    const inTurn = all.some((g) => working.has(g.request.id) || (isOpenRequest(g.request) && workingIds.has(g.request.orchestratorWorkspaceId ?? "")));
+    needs.push(...goalNeeds(goal, leadGone(goal.main.request, leadsOf), inTurn, asked));
   }
   return needs;
+}
+
+/** It had a Lead, and no agent leads it now. */
+const leadGone = (main: WorkRequest, leadsOf: (main: WorkRequest) => Workspace[]): boolean => main.lead !== undefined && leadsOf(main).every(agentEnded);
+
+/**
+ * What a goal asks the user for as a whole. "Settled" is an open request whose jobs are all approved, interrupted or
+ * archived; "closed" a main request that was closed while the parts of the first column are still open.
+ *
+ * | Lead             | p1 settled, p2 without a job | all settled    | no part, no job | main closed    |
+ * |------------------|------------------------------|----------------|-----------------|----------------|
+ * | working          | nothing                      | nothing        | nothing         | nothing        |
+ * | blocked          | the agent's own need         | the same       | the same        | the same       |
+ * | idle, never had  | close p1                     | close the goal | nothing         | close p1       |
+ * | exited or closed | no Lead, close p1            | close the goal | no Lead         | close p1       |
+ *
+ * Nothing is ready to close while a job of the goal runs or is queued, or an agent of it is in a turn. What a request
+ * asks for itself (`asked`) comes before closing it. The lane is "needs you" with any need, else "in progress" while a
+ * request of the goal is open or a job runs, else "done". `goals.test.ts` holds the same table.
+ */
+function goalNeeds(goal: Goal, gone: boolean, inTurn: boolean, asked: ReadonlySet<string | undefined>): Need[] {
+  const { main, parts } = goal;
+  const open = [main, ...parts].filter((g) => !g.request.synthetic && isOpenRequest(g.request));
+  const settled = (g: RequestGroup): boolean => g.jobs.length > 0 && g.jobs.every(isSettled);
+  // A main request without jobs is as far as its parts.
+  const isFrame = (g: RequestGroup): boolean => g === main && main.jobs.length === 0 && parts.length > 0;
+  const done = new Set(goalParts(goal).filter((p) => p.done).map((p) => p.requestId));
+  const noLead = gone && open.includes(main) && open.some((g) => !isFrame(g) && !settled(g) && !done.has(g.request.id));
+  const needs: Need[] = noLead ? [{ kind: "no_lead", request: main.request }] : [];
+
+  const queued = open.some((g) => g.jobs.some((j) => j.status === "todo" && !j.waitingReason && j.archivedAt === undefined));
+  if (open.length === 0 || inTurn || queued || [main, ...parts].some((g) => g.jobs.some(isRunning))) return needs;
+  const asks = (g: RequestGroup): boolean => asked.has(g.request.id) || (noLead && g === main);
+  // Asked once when the whole goal is settled; else for each settled request, as the others may be stuck.
+  const over = open.every((g) => isFrame(g) || settled(g));
+  const closable = over ? open.slice(0, open.some(asks) ? 0 : 1) : open.filter((g) => settled(g) && !asks(g));
+  return [...needs, ...closable.map((g): Need => ({ kind: "close", request: g.request }))];
 }
 
 function laneOf({ request, jobs }: RequestGroup, needs: Need[]): RequestLane {
@@ -168,7 +157,7 @@ function laneOf({ request, jobs }: RequestGroup, needs: Need[]): RequestLane {
 
 function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
   // With its text, as web UIs from before this kind have no label for it.
-  if (kind === "no_lead") return { kind, title: request?.title ?? "", text: `${request?.lead?.name ?? "Its Lead"} is gone and parts are not done` };
+  if (kind === "no_lead") return { kind, title: request?.title ?? "", text: `${request?.lead?.name ?? "Its Lead"} is gone and the work is not done` };
   const cut = (text: string | undefined): { text?: string } => (text ? { text: text.slice(0, MAX_TEXT_CHARS) } : {});
   if (workspace) return { kind, title: workspaceLabel(workspace), workspaceId: workspace.id, ...cut(workspace.activity) };
   if (!job) return { kind, title: request.title };
@@ -181,7 +170,7 @@ function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
   };
 }
 
-function requestGoal(goal: Goal, needsOf: (id: string) => Need[], workspaces: Workspace[], gone: boolean): RequestGoal {
+function requestGoal(goal: Goal, needsOf: (id: string) => Need[], agents: Workspace[], gone: boolean): RequestGoal {
   const { main } = goal;
   const all = [main, ...goal.parts];
   const jobs = all.flatMap((g) => g.jobs);
@@ -189,7 +178,6 @@ function requestGoal(goal: Goal, needsOf: (id: string) => Need[], workspaces: Wo
   const parts = goalParts(goal);
   const needs = all.flatMap((g) => needsOf(g.request.id).map((n) => ({ ...needItem(n), requestId: g.request.id })));
   const lanes = all.map((g) => laneOf(g, needsOf(g.request.id)));
-  const agents = workspaces.filter((w) => w.id !== main.request.lead?.workspaceId);
   return {
     lane: (["needs_you", "in_progress"] as const).find((l) => lanes.includes(l)) ?? "done",
     needs,
@@ -216,7 +204,7 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
   }
   const needsOf = (id: string): Need[] => byRequest.get(id) ?? [];
   const requestOf = requestFinder(state, groups);
-  const workspacesById = new Map(state.workspaces.map((w) => [w.id, w]));
+  const leadsOf = goalLeads(state);
   // By goal: the workspaces of its main request and of every part.
   const openIn = new Map<string, Workspace[]>();
   for (const ws of state.workspaces) {
@@ -227,7 +215,9 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
   const goals = new Map(
     groupGoals(groups).map((goal) => {
       const { request } = goal.main;
-      return [request.id, requestGoal(goal, needsOf, openIn.get(request.id) ?? [], leadGone(request, workspacesById))] as const;
+      const leads = leadsOf(request);
+      const agents = (openIn.get(request.id) ?? []).filter((w) => !leads.includes(w));
+      return [request.id, requestGoal(goal, needsOf, agents, leadGone(request, leadsOf))] as const;
     })
   );
   const receivers = new Map(state.workspaces.filter((w) => acceptsNotes(w)).map((w) => [w.id, workspaceLabel(w)]));
@@ -235,6 +225,9 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
     const { summary: _summary, crewSessions: _sessions, ...request } = group.request;
     const needs = needsOf(request.id);
     const goal = goals.get(request.id);
+    // The record is of the Lead that was opened last; another one may have outlived it.
+    const live = goal && !request.synthetic ? leadsOf(group.request).filter((w) => !agentEnded(w)) : [];
+    const lead = live.length > 0 && !live.some((w) => w.id === request.lead?.workspaceId) ? leadOf(live[0], state.crew) : request.lead;
     const orchestrator = receivers.get(request.orchestratorWorkspaceId ?? "");
     return {
       ...request,
@@ -242,6 +235,7 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
       lane: laneOf(group, needs),
       needs: needs.map(needItem),
       usage: totalUsage(group.jobs),
+      ...(lead ? { lead } : {}),
       ...(orchestrator ? { orchestrator } : {}),
       ...(!request.synthetic && !isOpenRequest(request) && leftOpen(request.id) ? { leftOpen: true as const } : {}),
       ...(goal ? { goal } : {}),

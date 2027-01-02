@@ -381,9 +381,11 @@ export interface JobRound {
 /** `nakhoda request show`: the request with its jobs, rounds included, oldest first. */
 export interface RequestDetail extends WorkRequest {
   jobs: CrewJob[];
+  /** Of a main request, oldest first, without its own jobs. Absent when it has none, and from daemons that know no goals. */
+  parts?: Array<RequestPart & { title: string; status: RequestStatus }>;
 }
 
-/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back, "close" a request with nothing left to do, "no_lead" a goal with unfinished parts whose Lead is gone. */
+/** Why something waits for the user: "review" is a job nobody works on after, "rounds" one that keeps coming back, "close" a request with nothing left to do, "no_lead" an unfinished goal whose Lead is gone. */
 export const NEEDS_YOU_KINDS = ["decision", "workspace", "no_lead", "waiting", "failed", "rounds", "review", "close"] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 /** One thing that waits for the user. Every string can come from an agent: render it as text only. */
