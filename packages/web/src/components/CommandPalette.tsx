@@ -42,14 +42,15 @@ function search(query: string, items: PaletteItem[]): PaletteItem[] {
     .sort((a, b) => scattered(a) - scattered(b));
 }
 
-/** For when Enter moves the focus at once: while it is still held down, it must not press what is there. */
-export function swallowHeldEnter(): void {
+/** For when Enter or Escape moves the focus at once: while it is still held down, it must not act on what is there. */
+export function swallowHeldKey(): void {
+  const held = (e: globalThis.KeyboardEvent) => e.key === "Enter" || e.key === "Escape";
   const stop = () => {
     window.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("keyup", onKeyUp, true);
   };
   const onKeyDown = (e: globalThis.KeyboardEvent) => {
-    if (e.key !== "Enter") return;
+    if (!held(e)) return;
     // A fresh press: the keyup went to another window.
     if (!e.repeat) {
       stop();
@@ -59,7 +60,7 @@ export function swallowHeldEnter(): void {
     e.stopImmediatePropagation();
   };
   const onKeyUp = (e: globalThis.KeyboardEvent) => {
-    if (e.key === "Enter") stop();
+    if (held(e)) stop();
   };
   window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("keyup", onKeyUp, true);
@@ -93,7 +94,7 @@ export function CommandPalette({ title, placeholder, items, onRun, onClose }: Re
       e.preventDefault();
       // Still held from before the palette opened.
       if (e.repeat) return;
-      swallowHeldEnter();
+      swallowHeldKey();
       onRun(shown[current]);
     }
   };

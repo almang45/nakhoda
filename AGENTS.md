@@ -167,6 +167,8 @@ Map build for the brief (`Harness.mapBuild`): the child `nakhoda map build` runs
 
 `NAKHODA_URL` is the HTTP API; it requires `Authorization: Bearer <token>` (token in `$NAKHODA_DATA/token`). Prefer the CLI/socket for agent coordination.
 
+In the web UI the sidebar lies over the page below 60rem (`--breakpoint-beside` in `packages/web/src/index.css`, the same value as `WIDE` in `App.tsx`). While open it is an entry of `useEscape` and the page is `inert`; go to pages with `setNav` and to workspaces with `pickFocus`/`showWorkspace`, which close it.
+
 ## Configuration & Privacy Rules
 
 - **Keep the repository company-agnostic**: never commit real internal company names, personal usernames, private repo URLs, ticket keys, tokens, or credentials in code, tests, or docs. Use generic placeholders (`acme`, `example.com`, `PROJ-123`).
