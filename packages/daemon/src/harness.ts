@@ -568,7 +568,7 @@ export class NakhodaHarness {
       },
       checked: (watch, output) => {
         const read = pullOfWatch(watch.command, output);
-        if (read) this.requests.recordPull(read.ref, read.pull);
+        if (read) this.requests.recordPull(read.ref, read.pull, watch.lastCheckAt ?? Date.now());
       },
       avoided: (watch) => this.trackUsage(this.recordAvoided(watch)),
       context: (id) => {
@@ -678,7 +678,7 @@ export class NakhodaHarness {
       assertMayStart: (ws) => this.settler.assertMayStart(ws),
       linked: (link) => this.pulls.want([link]),
     });
-    this.pulls = new PullReader((ref, pull) => this.requests.recordPull(ref, pull));
+    this.pulls = new PullReader((ref, pull, startedAt) => this.requests.recordPull(ref, pull, startedAt));
     this.goals = new GoalService(this.requests, {
       state: () => this.store.getState(),
       view: () => this.requestsView(),

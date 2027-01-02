@@ -410,8 +410,9 @@ export async function startServer(options: {
       if (pathname === "/api/github/pull" && req.method === "GET") {
         const ref = parsePullRequestUrl(url.searchParams.get("url") ?? "");
         if (!ref) throw new ValidationError("url must be a https://github.com/<owner>/<repo>/pull/<number> link");
+        const startedAt = Date.now();
         const pull = await fetchPullRequest(ref);
-        harness.requests.recordPull(ref, { state: pull.state });
+        harness.requests.recordPull(ref, { state: pull.state }, startedAt);
         sendJson(res, 200, pull);
         return;
       }

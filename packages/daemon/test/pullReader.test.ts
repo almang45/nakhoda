@@ -178,6 +178,18 @@ describe("what makes the daemon read", () => {
     expect(goal.links[0].pull).toEqual(before);
   });
 
+  it("does not replace what was read while a slow one was on its way", async () => {
+    let answer: (pull: Pull) => void = () => undefined;
+    read.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    rt.harness.requests.link(goal.id, "pr:acme/app#1");
+    now += 2000;
+    rt.harness.requests.recordPull({ owner: "acme", repo: "app", number: 1 }, { state: "closed" }, now);
+    now += 2000;
+    answer({ state: "open", ci: "fail" });
+    await settled();
+    expect(goal.links[0].pull).toEqual({ state: "closed", readAt: now - 2000, ci: "fail", ciReadAt: now - 4000 });
+  });
+
   it("gives a second link what the first one knows, also once it is merged and never read again", async () => {
     read.mockResolvedValue({ state: "merged", ci: "pass" });
     rt.harness.requests.link(goal.id, "pr:acme/app#1");

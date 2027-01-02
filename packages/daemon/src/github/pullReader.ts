@@ -25,7 +25,7 @@ export class PullReader {
   private running = 0;
   private stopped = false;
 
-  constructor(private readonly record: (ref: PullRequestRef, pull: Omit<PullReading, "readAt">) => void) {}
+  constructor(private readonly record: (ref: PullRequestRef, pull: Omit<PullReading, "readAt">, startedAt: number) => void) {}
 
   /** Returns at once. */
   want(links: readonly RequestLink[]): void {
@@ -68,12 +68,13 @@ export class PullReader {
 
   private async read(ref: PullRequestRef): Promise<void> {
     const key = keyOf(ref);
-    this.askedAt.set(key, Date.now());
+    const startedAt = Date.now();
+    this.askedAt.set(key, startedAt);
     try {
       const pull = await this.fetch(ref);
       if (this.stopped) return;
       this.failed.delete(key);
-      this.record(ref, pull);
+      this.record(ref, pull, startedAt);
     } catch (err) {
       const error = errorMessage(err);
       // Once per PR until it works again, and once for all that fail alike: offline, they all do.

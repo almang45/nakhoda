@@ -65,6 +65,15 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("the state of a PR", () => {
+  it("names the time of its CI result when that is from an earlier read", () => {
+    const pull = { state: "open" as const, ci: "fail" as const, readAt: Date.now(), ciReadAt: Date.now() - 2 * 3_600_000 };
+    const [main, p1, ...rest] = goalCards();
+    render(page([main, { ...p1, links: [{ ...p1.links[0], pull }] }, ...rest], { requestId: "p1" }));
+    expect(within(row("Title p1")).getByTitle(/^Read /).textContent).toMatch(/^open, CI fail \(read 2h ago\) · read /);
+  });
+});
+
 describe("a closed card", () => {
   it("stands for the whole goal: its Lead, parts and agents, with no card for a part", () => {
     render(page(goalCards({ agentsWorking: 2 })));

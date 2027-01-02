@@ -40,6 +40,7 @@ function PullState({ link, pulls }: Readonly<{ link: RequestLink; pulls: PullReq
     <span className="text-slate-400" title={pull ? `Read ${dateTime(pull.readAt)}` : "Read by the Worktrees board"}>
       {state}
       {ci && `, CI ${ci}`}
+      {ci && pull?.ciReadAt && <span className="text-slate-500"> (read {ago(pull.ciReadAt)})</span>}
       {pull && <span className="text-slate-500"> · read {ago(pull.readAt)}</span>}
     </span>
   );

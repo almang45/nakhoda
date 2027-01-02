@@ -313,7 +313,10 @@ export interface PullReading {
   state: "open" | "closed" | "merged";
   /** null when it has no checks; absent when that read did not ask for them. */
   ci?: "pass" | "fail" | "pending" | null;
+  /** When that read began. */
   readAt: number;
+  /** The same for `ci`, when it is from another read than the state. */
+  ciReadAt?: number;
 }
 export interface RequestLink {
   kind: (typeof REQUEST_LINK_KINDS)[number];

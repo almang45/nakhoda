@@ -512,6 +512,17 @@ export const beingClosed = (r: WorkRequest): ValidationError =>
 
 export const isOpenRequest = (r: WorkRequest): boolean => r.status === "active" || r.status === "needs_decision";
 
+/** State and CI result each from the read that began last; a read without CI leaves the earlier result with its own time. Merged is final. */
+function mergeReading(old: PullReading | undefined, next: PullReading): PullReading {
+  if (!old) return next;
+  // A time in the future is from before the clock was set back.
+  const isLater = (at: number): boolean => at > next.readAt && at <= Date.now();
+  const oldCiAt = old.ciReadAt ?? old.readAt;
+  const { state, readAt } = isLater(old.readAt) || (old.state === "merged" && next.state !== "merged") ? old : next;
+  const [ci, ciReadAt] = next.ci === undefined || (old.ci !== undefined && isLater(oldCiAt)) ? [old.ci, oldCiAt] : [next.ci, next.readAt];
+  return { state, readAt, ...(ci === undefined ? {} : { ci, ...(ciReadAt === readAt ? {} : { ciReadAt }) }) };
+}
+
 export class RequestService {
   constructor(private readonly host: RequestHost) {}
 
@@ -692,10 +703,10 @@ export class RequestService {
     return this.host.state().requests.flatMap((r) => r.links.filter((l) => l.kind === "pr" && l.ref.toLowerCase() === ref.toLowerCase()));
   }
 
-  /** Keeps what was read of a pull request on every link to it. */
-  recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt">): void {
+  /** Keeps what was read of a pull request on every link to it. `startedAt`: when that read began, as a slow one may end after a later one. */
+  recordPull({ owner, repo, number }: PullRequestRef, pull: Omit<PullReading, "readAt" | "ciReadAt">, startedAt: number): void {
     const links = this.linksTo(`${owner}/${repo}#${number}`);
-    for (const link of links) link.pull = { ...pull, readAt: Date.now() };
+    for (const link of links) link.pull = mergeReading(link.pull, { ...pull, readAt: startedAt });
     if (links.length > 0) this.host.save();
   }
 
