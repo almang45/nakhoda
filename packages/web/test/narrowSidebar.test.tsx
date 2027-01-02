@@ -10,6 +10,7 @@ vi.mock("../src/api", () => ({
     markRead: vi.fn(async () => ({ ok: true })),
     listTemplates: vi.fn(async () => []),
     createWorkspace: vi.fn(),
+    startOrchestrator: vi.fn(async () => Promise.reject(Object.assign(new Error("It costs."), { code: "orchestrator_replace" }))),
     getSettings: vi.fn(async () => ({ defaultClaudeAccount: null, workdirs: [], disabledMods: [] })),
   },
 }));
@@ -24,7 +25,11 @@ vi.mock("../src/osNotify", () => ({
   maybeOsNotify: vi.fn(),
   requestOsNotifyPermissionOnFirstGesture: () => () => undefined,
 }));
-vi.mock("../src/components/CrewRoster", () => ({ CrewRoster: () => null }));
+vi.mock("../src/components/CrewRoster", () => ({
+  CrewRoster: ({ onOrchestrator }: { onOrchestrator: (m: { id: string; name: string }) => void }) => (
+    <button onClick={() => onOrchestrator({ id: "c-1", name: "Ada" })}>orchestrate</button>
+  ),
+}));
 vi.mock("../src/components/HerdrImportDialog", () => ({ HerdrImportDialog: () => <p>herdr</p> }));
 vi.mock("../src/components/BackgroundAgentsDialog", () => ({ BackgroundAgentsDialog: () => <p>background</p>, ago: () => "" }));
 vi.mock("../src/components/RequestList", () => ({ RequestList: () => null }));
@@ -43,10 +48,15 @@ vi.mock("../src/components/ChatPane", async () => {
   };
 });
 vi.mock("../src/components/TerminalPane", () => ({
-  TerminalPane: ({ workspace, focusRequest }: { workspace: Workspace; focusRequest?: number | null }) => {
+  TerminalPane: ({ workspace, focusRequest, holdFocus }: { workspace: Workspace; focusRequest?: number | null; holdFocus?: boolean }) => {
     const input = useRef<HTMLTextAreaElement | null>(null);
+    // As the real pane does (terminalPaneExit.test.tsx covers that one).
+    const held = useRef(holdFocus);
     useEffect(() => {
-      if (focusRequest != null) input.current?.focus();
+      held.current = holdFocus;
+    }, [holdFocus]);
+    useEffect(() => {
+      if (focusRequest != null && !held.current) input.current?.focus();
     }, [focusRequest]);
     return <textarea ref={input} aria-label={`${workspace.name} input`} className="xterm-helper-textarea" />;
   },
@@ -91,6 +101,9 @@ function start(width: "narrow" | "wide", requests?: RequestsView, bindings = {},
 const menu = () => screen.getByRole("button", { name: /^Menu/ });
 /** By role, so null while it is hidden from Tab and screen readers. */
 const sidebar = () => screen.queryByRole("complementary", { name: "Sidebar" });
+const emit = (event: object) => act(() => FakeSocket.last?.onmessage?.({ data: JSON.stringify(event) }));
+const nextWorkspace = () => fireEvent.keyDown(document.activeElement ?? window, { key: "ArrowDown", code: "ArrowDown", altKey: true });
+const notify = () => emit({ type: "toast", toast: { id: "t-1", title: "Done", body: "Look here", level: "info", workspaceId: "term2", timestamp: 0 } });
 const inSidebar = () => within(screen.getByRole("complementary", { name: "Sidebar" }));
 const openMenu = () => fireEvent.click(menu());
 const page = () => screen.getByRole("main", { hidden: true }).closest("[inert]");
@@ -226,6 +239,17 @@ describe("sidebar of a narrow window", () => {
     expect(sidebar()).toBeNull();
   });
 
+  it("lies over the notifications while it is open", () => {
+    start("narrow");
+    notify();
+    const stack = () => screen.getByText("Look here").closest(".fixed")?.classList;
+    expect(stack()?.contains("z-50")).toBe(true);
+    openMenu();
+    // The sidebar is z-40.
+    expect(stack()?.contains("z-30")).toBe(true);
+    expect(stack()?.contains("z-50")).toBe(false);
+  });
+
   it("counts as covering the page, so that native views step aside", () => {
     start("narrow");
     openMenu();
@@ -300,6 +324,53 @@ describe("sidebar of a wide window", () => {
     expect(screen.getByText("fresh uncovered")).toBeTruthy();
     expect(right.isConnected).toBe(true);
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it.each([
+    ["the agent on screen closes", () => emit({ type: "workspace_removed", id: "term" })],
+    ["a shortcut goes to the next one", nextWorkspace],
+    [
+      "a notification is clicked",
+      () => {
+        notify();
+        // The browser moves the focus on a press unless it is told not to.
+        expect(fireEvent.mouseDown(screen.getByText("Look here"))).toBe(false);
+        fireEvent.click(screen.getByText("Look here"));
+      },
+    ],
+  ])("keeps the cursor in the New Agent form when %s", (_, change) => {
+    start("wide", undefined, {}, [ws("term"), ws("term2")]);
+    openForm(screen.getByLabelText("term input"));
+    change();
+    expect(screen.getByLabelText("term2 input")).toBeTruthy();
+    expect(document.activeElement).toBe(nameField());
+  });
+
+  it.each([
+    [
+      "space",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        fireEvent.click(inSidebar().getByRole("button", { name: "New space" }));
+      },
+    ],
+    ["Herdr", () => fireEvent.click(screen.getByRole("button", { name: "Import from Herdr…" }))],
+    ["background", () => fireEvent.click(screen.getByRole("button", { name: "Attach background…" }))],
+    [
+      "replace",
+      async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        fireEvent.click(inSidebar().getByRole("button", { name: /^Requests/ }));
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "orchestrate" })));
+        expect(screen.getByRole("alertdialog")).toBeTruthy();
+      },
+    ],
+  ])("keeps the cursor out of the terminal behind the %s dialog", async (_, open) => {
+    start("wide", undefined, {}, [ws("term"), ws("term2")]);
+    openForm(screen.getByLabelText("term input"));
+    await Promise.resolve(open());
+    nextWorkspace();
+    expect(document.activeElement).not.toBe(screen.getByLabelText("term2 input"));
   });
 
   it.each(["Import from Herdr…", "Attach background…"])("does not put the cursor behind the dialog of %s", (name) => {

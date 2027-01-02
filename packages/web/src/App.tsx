@@ -921,6 +921,9 @@ export function App() {
   };
   const requestList = <RequestList target={jobTarget} view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
 
+  /** Lies over the page: a terminal that appears or is picked behind it must not take the cursor. */
+  const dialogOpen = showNew || showHerdr || showBg || editingSpace !== undefined || palette !== null || confirmClose !== null || confirmReplace !== null;
+
   const renderWorkspacePane = (ws: Workspace | null) => {
     if (!ws) {
       return (
@@ -960,7 +963,7 @@ export function App() {
         onDelete={onDelete}
         connection={connection}
         focusRequest={ws.id === focusTargetId ? focusPick.n : null}
-        holdFocus={palette !== null || confirmClose !== null}
+        holdFocus={dialogOpen}
         findHint={chordHint(keymap, "terminal.find", IS_MAC)}
       />
     );
@@ -1484,12 +1487,14 @@ export function App() {
         />
       )}
 
-      {/* Update card and toasts share one stack so neither covers the other. Under the headers: at the bottom it lay over the message box. */}
-      <div className="pointer-events-none fixed top-24 right-4 z-50 w-80 space-y-2 [&>*]:pointer-events-auto">
+      {/* Update card and toasts share one stack so neither covers the other. Under the headers: at the bottom it lay over the message box. Under an open sidebar too, or a tap there hits a toast. */}
+      <div className={`pointer-events-none fixed top-24 right-4 w-80 space-y-2 [&>*]:pointer-events-auto ${menuOpen ? "z-30" : "z-50"}`}>
         {isDesktop() && <UpdateBanner />}
         {toasts.map((t) => (
           <div
             key={t.id}
+            // The cursor stays in an open form.
+            onMouseDown={(e) => dialogOpen && e.preventDefault()}
             onClick={() => {
               if (t.workspaceId) {
                 openWorkspace(t.workspaceId);
