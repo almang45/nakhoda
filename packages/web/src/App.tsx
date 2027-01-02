@@ -23,6 +23,7 @@ import {
   Clock,
   Inbox,
   LoaderCircle,
+  Menu,
   Plus,
   Settings,
   Terminal,
@@ -37,7 +38,7 @@ import { CrewAvatar } from "./components/CrewAvatar";
 import { CrewRoster } from "./components/CrewRoster";
 import { RequestList, type JobTarget } from "./components/RequestList";
 import { RequestsBadge } from "./components/RequestsBadge";
-import { waitingCount } from "./requestText";
+import { needYou, waitingCount } from "./requestText";
 import { UsageView } from "./components/UsageView";
 import { EngineSelect, engineBlocked, useEngineChoice } from "./components/EngineSelect";
 import { WorkdirInput } from "./components/WorkdirInput";
@@ -142,6 +143,9 @@ function UnauthorizedScreen() {
   );
 }
 
+/** From here on the sidebar fits beside the page; below it lies over the page. The same as `--breakpoint-beside` in index.css. */
+const WIDE = "(min-width: 60rem)";
+
 function toggled(set: ReadonlySet<string>, key: string): Set<string> {
   const next = new Set(set);
   if (!next.delete(key)) next.add(key);
@@ -185,7 +189,14 @@ export function App() {
   const [keymapFile, setKeymapFile] = useState<KeymapState>(NO_OVERRIDES);
   const keymap = useMemo(() => resolveKeymap(DEFAULT_KEYMAP, keymapFile.bindings, MENU_CHORDS), [keymapFile]);
 
-  const [nav, setNav] = useState<NavMode>("workspace");
+  const [nav, setNavOnly] = useState<NavMode>("workspace");
+  /** The sidebar of a narrow window; a wide one always shows it. */
+  const [menuOpen, setMenuOpen] = useState(false);
+  /** Going anywhere, in whatever way, uncovers the page. */
+  const setNav = useCallback((target: NavMode) => {
+    setNavOnly(target);
+    setMenuOpen(false);
+  }, []);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [secondaryId, setSecondaryId] = useState<string | null>(null);
   // The pane the user last picked; n bumps on every pick so picking the same pane again refocuses it.
@@ -311,7 +322,7 @@ export function App() {
       cancelled = true;
       unlisten?.();
     };
-  }, []);
+  }, [setNav]);
 
   useEffect(() => {
     if (!isDesktop()) return;
@@ -338,6 +349,24 @@ export function App() {
 
   useEscape(showNew, () => setShowNew(false));
   useEscape(opsDrawerOpen, () => setOpsDrawerOpen(false));
+  useEscape(menuOpen, () => setMenuOpen(false));
+  const sidebar = useRef<HTMLElement | null>(null);
+  const menuButton = useRef<HTMLButtonElement | null>(null);
+  const menuClose = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    menuClose.current?.focus();
+    const wide = window.matchMedia(WIDE);
+    const onWide = () => setMenuOpen(false);
+    wide.addEventListener("change", onWide);
+    const aside = sidebar.current;
+    return () => {
+      wide.removeEventListener("change", onWide);
+      // Unless something else took it. A terminal picked in the sidebar takes it right after this.
+      const at = document.activeElement;
+      if (!at || at === document.body || aside?.contains(at)) menuButton.current?.focus();
+    };
+  }, [menuOpen]);
   // The next visit to the page is not for that job.
   if (nav !== "crew" && jobTarget) setJobTarget(null);
   // Crew, Schedules, Memory and Settings go back to the workspaces once no popup is left open.
@@ -476,6 +505,7 @@ export function App() {
 
   const pickFocus = useCallback((id: string) => {
     setUsedPane(null);
+    setMenuOpen(false);
     setFocusPick((p) => ({ id, n: p.n + 1 }));
   }, []);
   const showWorkspace = useCallback(
@@ -488,6 +518,8 @@ export function App() {
 
   // Tab is not a binding: it depends on where focus is, so it stays outside the keymap.
   useEffect(() => {
+    // Over the page the sidebar is all there is to walk through.
+    if (menuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Tab" || e.shiftKey || !isInSidebar(e.target)) return;
       // Tab is the agent's autocomplete, not focus navigation: hand it back to the terminal last typed in.
@@ -500,7 +532,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [menuOpen]);
 
   const jumpToUrgent = () => {
     // Urgent work in another space is still urgent: jump there, switching the filter if needed.
@@ -605,6 +637,7 @@ export function App() {
 
   const openNewWorkspace = () => {
     setNewSpace(currentSpaceId ?? "");
+    setMenuOpen(false);
     setShowNew(true);
   };
 
@@ -906,8 +939,17 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#090b10] text-slate-100">
+      {menuOpen && (
+        <button type="button" aria-label="Close menu" tabIndex={-1} onClick={() => setMenuOpen(false)} className="fixed inset-0 z-40 bg-black/60 beside:hidden" />
+      )}
       {/* Left cmux-style Vertical Sidebar */}
-      <aside data-sidebar className="flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018]">
+      <aside
+        ref={sidebar}
+        id="sidebar"
+        data-sidebar
+        aria-label="Sidebar"
+        className={`flex w-64 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1018] max-beside:fixed max-beside:inset-y-0 max-beside:left-0 max-beside:z-40 ${menuOpen ? "" : "max-beside:hidden"}`}
+      >
         {/* Brand */}
         <div
           data-tauri-drag-region
@@ -917,13 +959,18 @@ export function App() {
             <img src="/icon-192.png" alt="Nakhoda" className="h-5 w-5 rounded" />
             <span className="text-sm font-bold tracking-tight text-slate-100">nakhoda</span>
           </div>
-          <button
-            onClick={openNewWorkspace}
-            title="New Agent or Terminal"
-            className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-500"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={openNewWorkspace}
+              title="New Agent or Terminal"
+              className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-500"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <button ref={menuClose} type="button" onClick={() => setMenuOpen(false)} aria-label="Close sidebar" className="rounded p-1 text-slate-400 hover:bg-slate-800 beside:hidden">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Top Navigation */}
@@ -980,7 +1027,8 @@ export function App() {
             filter={spaceFilter}
             onFilter={(f) => {
               setSpaceFilter(f);
-              setNav("workspace");
+              // Not setNav: the list it filters is in the sidebar, which stays open to pick from.
+              setNavOnly("workspace");
             }}
             onEdit={setEditingSpace}
             shortcut={(digit) => chordHint(keymap, `space.select:${digit}`, IS_MAC)}
@@ -1002,6 +1050,7 @@ export function App() {
               onToggleSection={toggleSpaceSection}
               expandedTrees={expandedTrees}
               onToggleTree={toggleTree}
+              tabbable={menuOpen}
               selectedId={nav === "workspace" ? (activeWs?.id ?? null) : null}
               secondaryId={nav === "workspace" && splitMode ? (secondaryWs?.id ?? null) : null}
               onSelect={handleSelectWorkspace}
@@ -1077,8 +1126,23 @@ export function App() {
       </aside>
 
       {/* Right Main Area */}
-      <div className="flex flex-1 flex-col min-w-0">
+      {/* Isolated while covered, so that nothing opened on the page lies over the sidebar. */}
+      <div inert={menuOpen} className={`flex flex-1 flex-col min-w-0 ${menuOpen ? "isolate" : ""}`}>
         <TopOpsBar
+          menu={
+            <button
+              ref={menuButton}
+              type="button"
+              onClick={() => setMenuOpen(true)}
+              aria-label={requestsWaiting > 0 ? `Menu, ${needYou(requestsWaiting)}` : "Menu"}
+              aria-expanded={menuOpen}
+              aria-controls="sidebar"
+              className="relative rounded p-1 text-slate-300 hover:bg-slate-800 beside:hidden"
+            >
+              <Menu className="h-4 w-4" />
+              {requestsWaiting > 0 && <span className="absolute right-0 top-0 h-2 w-2 rounded-full bg-orange-400" />}
+            </button>
+          }
           ops={ops}
           splitMode={splitMode}
           onToggleSplit={() => setSplitMode((v) => !v)}
