@@ -438,7 +438,7 @@ export interface RequestPart {
   state: PartState;
   /** Merged, approved or closed as done: a closed part counts also while its PR is not known to be merged. */
   done: boolean;
-  /** Who worked on it last. */
+  /** Who builds it: of its last job that is no review. The reviewer when it has nothing else. */
   crewId?: string;
 }
 

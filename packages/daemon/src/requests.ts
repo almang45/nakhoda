@@ -305,13 +305,19 @@ export function groupGoals(groups: Map<string, RequestGroup>): Goal[] {
   return [...goals.values()];
 }
 
+/** Only reviews so far; one that has not started is what its crew member's role says. */
+function isReviewJob(job: CrewJob, crew: CrewMember[]): boolean {
+  const kinds = job.rounds?.length ? job.rounds.map((r) => r.kind) : [firstRoundKind(crew.find((c) => c.id === job.crewId)?.templateSlug)];
+  return kinds.every((k) => k === "review" || k === "re-review");
+}
+
 /** The main request is a part as well when it has jobs of its own. */
-export function goalParts({ main, parts }: Goal): RequestPart[] {
+export function goalParts({ main, parts }: Goal, crew: CrewMember[] = []): RequestPart[] {
   const own = main.jobs.length > 0 && !main.request.synthetic ? [main] : [];
   return [...own, ...parts].map(({ request, jobs }) => {
     const state = partState(request, jobs);
-    const last = jobs.length > 0 ? jobs.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)) : undefined;
-    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done", ...(last ? { crewId: last.crewId } : {}) };
+    const built = jobs.find((j) => !isReviewJob(j, crew)) ?? jobs.at(0);
+    return { requestId: request.id, state, done: request.status === "done" || state === "merged" || state === "done", ...(built ? { crewId: built.crewId } : {}) };
   });
 }
 

@@ -106,10 +106,23 @@ describe("the card of a goal", () => {
     });
   });
 
-  it("says who worked on a part last, and how far each job is, but not for a group of old jobs", () => {
+  it("names who builds a part, and the reviewer only when it has nothing but reviews", () => {
+    const rounds = (...kinds: string[]) => ({ rounds: kinds.map((kind, i) => ({ round: i + 1, kind, startedAt: 1 })) }) as Partial<CrewJob>;
+    const jobs = [
+      job("queued", "p1", { crewId: "reviewer", status: "todo", updatedAt: 9 }),
+      job("rev", "p1", { crewId: "reviewer", updatedAt: 8, ...rounds("review", "re-review") }),
+      job("new", "p1", { crewId: "builder", ...rounds("implement", "fix") }),
+      job("old", "p1", { crewId: "earlier", updatedAt: 7, ...rounds("implement") }),
+      job("only", "p2", { crewId: "reviewer", ...rounds("review") }),
+    ];
+    const crew = [{ id: "reviewer", templateSlug: "pr-reviewer" }] as LaneState["crew"];
+    const goal = goalOf({ requests: [part("p3"), part("p2"), part("p1"), main], jobs, crew, workspaces: [lead()] });
+    expect(goal.parts.map((p) => p.crewId)).toEqual(["builder", "reviewer", undefined]);
+  });
+
+  it("says how far each job is, but not for a group of old jobs", () => {
     const jobs = [job("j3", "p1", { status: "review", crewId: "c3", updatedAt: 7 }), job("j2", "p1", { status: "done", crewId: "c2", updatedAt: 9 }), job("j1", "p1", { archivedAt: 1, crewId: "c1" })];
     const goal = goalOf({ requests: [part("p2"), part("p1"), main], jobs, workspaces: [lead()] });
-    expect(goal.parts.map((p) => p.crewId)).toEqual(["c2", undefined]);
     expect(goal).toMatchObject({ jobsDone: 1, jobsTotal: 2, jobStates: ["done", "review"] });
     expect(goalOf({ requests: [request("main", { synthetic: true })], jobs: [job("j", "main")], workspaces: [] })).not.toHaveProperty("jobStates");
   });

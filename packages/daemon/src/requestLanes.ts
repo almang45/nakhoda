@@ -178,12 +178,12 @@ function needItem({ kind, request, job, workspace }: Need): NeedsYouItem {
   };
 }
 
-function requestGoal(goal: Goal, needsOf: (id: string) => Need[], agents: Workspace[], gone: boolean): RequestGoal {
+function requestGoal(goal: Goal, crew: LaneState["crew"], needsOf: (id: string) => Need[], agents: Workspace[], gone: boolean): RequestGoal {
   const { main } = goal;
   const all = [main, ...goal.parts];
   const jobs = all.flatMap((g) => g.jobs);
   const listed = jobs.filter((j) => j.archivedAt === undefined);
-  const parts = goalParts(goal);
+  const parts = goalParts(goal, crew);
   const needs = all.flatMap((g) => needsOf(g.request.id).map((n) => ({ ...needItem(n), requestId: g.request.id })));
   const lanes = all.map((g) => laneOf(g, needsOf(g.request.id)));
   return {
@@ -226,7 +226,7 @@ export function requestsView(state: LaneState, leftOpen: (requestId: string) => 
       const { request } = goal.main;
       const leads = leadsOf(request);
       const agents = (openIn.get(request.id) ?? []).filter((w) => !leads.includes(w));
-      return [request.id, requestGoal(goal, needsOf, agents, leadGone(request, leadsOf))] as const;
+      return [request.id, requestGoal(goal, state.crew, needsOf, agents, leadGone(request, leadsOf))] as const;
     })
   );
   const receivers = new Map(state.workspaces.filter((w) => acceptsNotes(w)).map((w) => [w.id, workspaceLabel(w)]));
