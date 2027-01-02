@@ -125,6 +125,17 @@ describe("what makes the daemon read", () => {
     piece = rt.harness.requests.create({ title: "part", parentRequestId: goal.id });
   });
   afterEach(() => rt.close());
+  /** The next daemon on the same folder. */
+  const reload = async (): Promise<void> => {
+    rt.harness.stop();
+    await rt.harness.store.flush();
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    next.pulls.fetch = read;
+    (rt as { harness: typeof next }).harness = next;
+    const { requests } = next.store.getState();
+    [goal, piece] = [goal, piece].map(({ id }) => requests.find((r) => r.id === id)!);
+  };
 
   it("a new link, which does not wait for it", async () => {
     read.mockReturnValue(new Promise(() => undefined));
@@ -188,6 +199,24 @@ describe("what makes the daemon read", () => {
     answer({ state: "open", ci: "fail" });
     await settled();
     expect(goal.links[0].pull).toEqual({ state: "closed", readAt: now - 2000, ci: "fail", ciReadAt: now - 4000 });
+  });
+
+  it("treats a number with leading zeros as the same PR, also one that is stored already", async () => {
+    read.mockResolvedValue({ state: "merged", ci: "pass" });
+    const old = (n: string): RequestLink => link(7, { ref: `acme/app#${n}`, url: `https://github.com/acme/app/pull/${n}` });
+    goal.links = [old("007"), { kind: "branch", ref: "feat/x" }, { kind: "branch", ref: "Feat/x" }, link(7), old("07")];
+    piece.links = [old("0007"), old("07")];
+    await reload();
+    expect([goal.links.map((l) => l.ref), piece.links]).toEqual([["feat/x", "Feat/x", "acme/app#7"], [link(7)]]);
+    await opened(piece.id);
+    await settled();
+    expect([piece.links[0].pull?.state, goal.links[2].pull?.state]).toEqual(["merged", "merged"]);
+    now += MIN_GAP_MS;
+    await opened(goal.id);
+    rt.harness.requests.link(piece.id, "pr:acme/app#007");
+    await settled();
+    expect(piece.links).toHaveLength(1);
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it("gives a second link what the first one knows, also once it is merged and never read again", async () => {

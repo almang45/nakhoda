@@ -43,6 +43,8 @@ const TRUNCATED_MARK = "\n[truncated]";
 const UNSAFE_CHARS = /[\p{Cc}\p{Bidi_Control}]/u;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]{0,31}-\d{1,10}$/;
 const GITHUB_REF = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#(\d{1,10})$/;
+/** What GitHub counts up to: a signed 32-bit number. */
+const MAX_PR_NUMBER = 2 ** 31 - 1;
 
 // ---- Input validation ----
 
@@ -96,6 +98,12 @@ export function parseSource(args: Record<string, unknown>): WorkSource | undefin
   };
 }
 
+/** One way to write each number, as links are compared by it. */
+function pullLink(repo: string, number: number): RequestLink {
+  if (number < 1 || number > MAX_PR_NUMBER) throw new ValidationError(`the number of a pr link must be from 1 to ${MAX_PR_NUMBER}`);
+  return { kind: "pr", ref: `${repo}#${number}`, url: `https://github.com/${repo}/pull/${number}` };
+}
+
 /** "pr:owner/repo#N", "issue:<ref>", "branch:<name>" or "url:https://…". */
 export function parseLink(value: unknown): RequestLink {
   const [kind, ref] = splitKind(parseLine(value, "link", MAX_URL_CHARS), REQUEST_LINK_KINDS) ?? [];
@@ -108,7 +116,8 @@ export function parseLink(value: unknown): RequestLink {
   const gh = GITHUB_REF.exec(ref);
   if (kind === "pr" && !gh) throw new ValidationError("a pr link must be pr:owner/repo#N");
   if (!gh || kind === "branch") return { kind, ref };
-  return { kind, ref, url: `https://github.com/${gh[1]}/${kind === "pr" ? "pull" : "issues"}/${gh[2]}` };
+  if (kind === "pr") return pullLink(gh[1], Number(gh[2]));
+  return { kind, ref, url: `https://github.com/${gh[1]}/issues/${gh[2]}` };
 }
 
 export function parseRequestStatus(value: unknown): RequestStatus | undefined {
@@ -522,6 +531,25 @@ function mergeReading(old: PullReading | undefined, next: PullReading): PullRead
   const { state, readAt } = merged.length === 1 ? merged[0] : isLater(old.readAt) ? old : next;
   const [ci, ciReadAt] = next.ci === undefined || (old.ci !== undefined && isLater(oldCiAt)) ? [old.ci, oldCiAt] : [next.ci, next.readAt];
   return { state, readAt, ...(ci === undefined ? {} : { ci, ...(ciReadAt === readAt ? {} : { ciReadAt }) }) };
+}
+
+/** Runs on every start: links stored with leading zeros ("#007") become the one that is meant. True when something changed. */
+export function repairLinks(requests: WorkRequest[]): boolean {
+  const all = (): RequestLink[] => requests.flatMap((r) => (r.links ?? []).filter((l) => l.kind === "pr"));
+  const isSame = (a: RequestLink, b: RequestLink): boolean => a.kind === b.kind && a.ref.toLowerCase() === b.ref.toLowerCase();
+  const padded = new Set(all().filter((l) => /#0+[1-9]\d*$/.test(l.ref)));
+  for (const link of padded) {
+    const [repo, number] = link.ref.split("#");
+    Object.assign(link, pullLink(repo, Number(number)));
+    // It never got a state of its own; one that is known to be merged is not read again.
+    const pull = all().find((l) => l.pull && isSame(l, link))?.pull;
+    if (pull) link.pull = { ...pull };
+  }
+  for (const r of padded.size > 0 ? requests.filter((q) => q.links) : []) {
+    const isTwice = (l: RequestLink, i: number): boolean => padded.has(l) && r.links.some((o, at) => o !== l && isSame(o, l) && (!padded.has(o) || at < i));
+    r.links = r.links.filter((l, i) => !isTwice(l, i));
+  }
+  return padded.size > 0;
 }
 
 export class RequestService {
