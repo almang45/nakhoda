@@ -1,16 +1,19 @@
 import { useEffect, useRef } from "react";
 import { useKept } from "../kept";
 
+/** For `aria-controls` of the button that opens the form. */
+export const feedbackFormId = (id: string): string => `feedback:${id}`;
+
 /** `onSend` resolves to true once the text was taken; otherwise the text stays in the form. `id` is who it is for: its text is kept. */
 export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: string; onSend: (text: string) => Promise<boolean> }>) {
   const [text, setText] = useKept(`text:${id}`, "");
   const [busy, setBusy] = useKept(`sending:${id}`, false);
   const box = useRef<HTMLTextAreaElement>(null);
-  // Also when its card was drawn anew under the user's hands, but only from its own buttons or when nothing else has the focus.
+  // Also when its card was drawn anew under the user's hands, but only from the button that opened it or when nothing has the focus.
   useEffect(() => {
     const el = box.current;
     const active = document.activeElement;
-    if (!el || (active && !active.contains(el) && !el.form?.parentElement?.contains(active))) return;
+    if (!el || (active && !active.contains(el) && active.getAttribute("aria-controls") !== el.form?.id)) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
@@ -25,6 +28,7 @@ export function FeedbackForm({ id, hint, onSend }: Readonly<{ id: string; hint: 
   };
   return (
     <form
+      id={feedbackFormId(id)}
       className="space-y-1.5"
       onSubmit={(e) => {
         e.preventDefault();

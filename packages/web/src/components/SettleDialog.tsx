@@ -2,13 +2,17 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import type { RequestCard, SettleDecision, SettlePlan, SettleResult } from "@nakhoda/shared";
 import { api } from "../api";
 import { useEscape } from "../escape";
-import { words } from "../requestText";
+import { PART_STATES, words } from "../requestText";
 
 const TEXT = {
   approve: { title: "Approve this request?", act: "Approve and close", color: "bg-emerald-600 hover:bg-emerald-500" },
+  approveGoal: { title: "Approve the whole goal?", act: "Approve and close all", color: "bg-emerald-600 hover:bg-emerald-500" },
+  cancelGoal: { title: "Cancel the whole goal?", act: "Cancel all of it", color: "bg-rose-600 hover:bg-rose-500" },
   cancel: { title: "Cancel this request?", act: "Cancel the request", color: "bg-rose-600 hover:bg-rose-500" },
   close: { title: "Close the agents this request left open?", act: "Close them", color: "bg-rose-600 hover:bg-rose-500" },
 } as const;
+
+const RESULT_TITLE = { all: "Done, with something to check", part: "Done in part" };
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -29,10 +33,13 @@ function Facts({ title, items, tone = "text-slate-200", note }: Readonly<{ title
   );
 }
 
-function Plan({ plan, drop, onDrop }: Readonly<{ plan: SettlePlan; drop: boolean; onDrop: (drop: boolean) => void }>) {
+function Plan({ cardId, plan, drop, onDrop }: Readonly<{ cardId: string; plan: SettlePlan; drop: boolean; onDrop: (drop: boolean) => void }>) {
   const waits = (id: string): boolean => plan.waiting.some((w) => w.id === id);
+  const requests = plan.requests ?? [];
   return (
     <>
+      {/* The title above names the request itself. */}
+      {requests.some((r) => r.id !== cardId) && <Facts title="Requests that close, in this order" items={requests.map((r) => `${r.title} (${PART_STATES[r.state].label})`)} />}
       <Facts
         title={plan.decision === "approve" ? "Still running, so it cannot be approved yet" : "Running now, will be stopped"}
         items={plan.running.map((r) => r.name)}
@@ -67,30 +74,37 @@ function Plan({ plan, drop, onDrop }: Readonly<{ plan: SettlePlan; drop: boolean
   );
 }
 
+/** "close": only what an earlier decision left open. */
+export type Choice = SettleDecision | "close";
+
 interface Props {
+  /** With `goal`, all its parts are decided on too. */
   card: RequestCard;
-  decision: SettleDecision;
+  choice: Choice;
   /** Takes the focus when the button that opened this went with its card. */
   fallback: RefObject<HTMLElement | null>;
   onClose: () => void;
 }
 
 /** Says what the decision will do before it is made, and afterwards what was kept. */
-export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Props>) {
+export function SettleDialog({ card, choice, fallback, onClose }: Readonly<Props>) {
   const [plan, setPlan] = useState<SettlePlan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drop, setDrop] = useState(false);
   const [result, setResult] = useState<SettleResult | null>(null);
   const backRef = useRef<HTMLButtonElement>(null);
-  const text = TEXT[card.leftOpen ? "close" : decision];
+  const decision = choice === "approve" ? "approve" : "cancel";
+  const goal = card.goal !== undefined;
+  const hasParts = card.goal?.parts.some((p) => p.requestId !== card.id);
+  const text = TEXT[hasParts && choice !== "close" ? (`${choice}Goal` as const) : choice];
   useEscape(true, () => {
     if (!busy) onClose();
   });
 
   const loadPlan = useCallback(
-    () => api.getSettlePlan(card.id, decision).then(setPlan, (err: unknown) => setError(messageOf(err))),
-    [card.id, decision]
+    () => api.getSettlePlan(card.id, decision, goal).then(setPlan, (err: unknown) => setError(messageOf(err))),
+    [card.id, decision, goal]
   );
   useEffect(() => void loadPlan(), [loadPlan]);
   useEffect(() => {
@@ -113,8 +127,8 @@ export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Pro
     setBusy(true);
     setError(null);
     try {
-      const done = await api.settleRequest(card.id, { ...agreed, waiting: drop ? agreed.waiting : [] });
-      if (done.warnings.length === 0) onClose();
+      const done = await api.settleRequest(card.id, agreed, drop);
+      if (done.warnings.length === 0 && !done.stillOpen) onClose();
       else setResult(done);
     } catch (err) {
       setError(messageOf(err));
@@ -138,11 +152,12 @@ export function SettleDialog({ card, decision, fallback, onClose }: Readonly<Pro
         aria-describedby="settle-facts"
         className="flex max-h-full w-full max-w-lg flex-col gap-3 rounded-xl border border-slate-700 bg-[#111622] p-5 text-xs"
       >
-        <h2 className="text-sm font-semibold text-slate-100">{result ? "Done, with something to check" : text.title}</h2>
+        <h2 className="text-sm font-semibold text-slate-100">{result ? RESULT_TITLE[result.stillOpen ? "part" : "all"] : text.title}</h2>
         <p className="break-words font-medium text-slate-200">{card.title}</p>
         <div id="settle-facts" aria-live="polite" className="min-h-0 space-y-3 overflow-y-auto leading-relaxed">
+          {result?.stillOpen && <Facts title="Still open" items={result.stillOpen} tone="text-rose-300" note="The same decision again does the rest." />}
           {result && <Facts title={`Workspaces closed: ${result.closed}`} items={result.warnings} tone="text-amber-300" />}
-          {!result && plan && <Plan plan={plan} drop={drop} onDrop={setDrop} />}
+          {!result && plan && <Plan cardId={card.id} plan={plan} drop={drop} onDrop={setDrop} />}
           {!result && !plan && !error && <p className="text-slate-500">Checking agents and worktrees…</p>}
         </div>
         {error && (

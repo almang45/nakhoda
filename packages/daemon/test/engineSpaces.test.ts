@@ -369,7 +369,7 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
 
       await expect(rt.harness.approveJob(j.id, undefined, "one")).rejects.toThrow("is being started");
       if (request) {
-        const settle = rt.harness.settler.settle(request, "approve", { stop: [], approve: [], discard: [{ id: j.id, round: "one" }] });
+        const settle = rt.harness.settler.settle(request, "approve", { shown: await rt.harness.settler.plan(request, "approve"), discard: [{ id: j.id, round: "one" }] });
         await expect(settle).rejects.toThrow("is being started");
         expect(rt.harness.requests.require(request).status).toBe("active");
       }
@@ -448,7 +448,7 @@ describe.each(["chat", "tmux"] as const)("an account limited to one space, on %s
         const { j, request } = await failedFollowUp();
         const { waiting } = await rt.harness.settler.plan(request, "approve");
         expect(waiting).toEqual([{ id: j.id, title: "Build", round: "one" }]);
-        await rt.harness.settler.settle(request, "approve", { stop: [], approve: [], discard: [{ id: j.id, round: "one" }] });
+        await rt.harness.settler.settle(request, "approve", { shown: await rt.harness.settler.plan(request, "approve"), discard: [{ id: j.id, round: "one" }] });
         expect(j).toMatchObject(finished);
         expect(j.rounds).toMatchObject([{ approved: true }]);
       });

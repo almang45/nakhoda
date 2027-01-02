@@ -36,6 +36,7 @@ import { TerminalPane } from "./components/TerminalPane";
 import { ChatPane } from "./components/ChatPane";
 import { CrewAvatar } from "./components/CrewAvatar";
 import { CrewRoster } from "./components/CrewRoster";
+import { openAgent, type OpenAgent } from "./components/GoalCard";
 import { RequestList, type JobTarget } from "./components/RequestList";
 import { RequestsBadge } from "./components/RequestsBadge";
 import { needYou, waitingCount } from "./requestText";
@@ -168,9 +169,9 @@ export function App() {
     () => filterBySpace(workspaces, spaceFilter, spaces),
     [workspaces, spaceFilter, spaces]
   );
-  // Keyed by the ids: a streaming chat replaces `workspaces` many times a second, and the request list must not follow.
-  const workspaceKey = workspaces.map((w) => w.id).join(" ");
-  const workspaceIds = useMemo(() => new Set(workspaceKey ? workspaceKey.split(" ") : []), [workspaceKey]);
+  // Keyed by what the request list shows: a streaming chat replaces `workspaces` many times a second, and the list must not follow.
+  const agentsKey = JSON.stringify(workspaces.map(openAgent));
+  const agents = useMemo(() => new Map((JSON.parse(agentsKey) as OpenAgent[]).map((a) => [a.id, a])), [agentsKey]);
   const groupedBySpace = spaceFilter === "all" && spaces.length > 0;
   const [crew, setCrew] = useState<CrewMember[]>([]);
   /** null until a daemon that knows the view has sent it. */
@@ -919,7 +920,7 @@ export function App() {
       pushToast({ id: `job-${jobId}-${Date.now()}`, title: "Could not show the job", body: err instanceof Error ? err.message : String(err), level: "error" });
     }
   };
-  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} workspaceIds={workspaceIds} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
+  const requestList = <RequestList target={jobTarget} view={requests} crew={crew} agents={agents} worktrees={ops?.worktrees} onOpenWorkspace={openById} />;
 
   /** Lies over the page: a terminal that appears or is picked behind it must not take the cursor. */
   const dialogOpen = showNew || showHerdr || showBg || editingSpace !== undefined || palette !== null || confirmClose !== null || confirmReplace !== null;
