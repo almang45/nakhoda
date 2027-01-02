@@ -75,6 +75,36 @@ describe("runReport", () => {
   });
 });
 
+describe("runReport --missing", () => {
+  const report = async (argv: string[], stdin = "") => {
+    const call = vi.fn<SocketCall>(async () => ({ parentId: "p1", queued: false }));
+    await runReport(argv, "ws-1", call, capture().io, (async function* () { yield stdin; })());
+    return call.mock.calls[0][1];
+  };
+
+  it("says where it is kept without a parent", async () => {
+    const { io, out } = capture();
+    await runReport(["m"], "ws-1", async () => ({ parentId: null, queued: false, requestId: "req-1" }), io);
+    expect(out[0]).toContain("Kept with req-1");
+  });
+
+  it("takes items as arguments, from stdin, or none", async () => {
+    expect(await report(["all", "--missing", "high: a", "--missing", "test: b", "--request", "req-1"])).toEqual({ message: "all", fromWorkspace: "ws-1", missing: ["high: a", "test: b"], request: "req-1" });
+    expect(await report(["m", "--missing", "-"], "- high: it's \"$x\"\n\n* test: b\n")).toMatchObject({ missing: ['high: it\'s "$x"', "test: b"] });
+    expect(await report(["m", "--missing", "none"])).toMatchObject({ missing: [] });
+  });
+
+  it("refuses a form that says two things or nothing", async () => {
+    for (const argv of [["m", "--missing"], ["m", "--missing", "none", "--missing", "high: a"], ["m", "--missing", "-"], ["m", "--missing", "high: a", "--request"]]) {
+      await expect(report(argv), argv.join(" ")).rejects.toThrow(/Usage/);
+    }
+  });
+
+  it("leaves a report without it as it was, whatever its words", async () => {
+    expect(await report(["about", "--request", "x"])).toEqual({ message: "about --request x", fromWorkspace: "ws-1" });
+  });
+});
+
 describe("parseWaitArgs", () => {
   it("parses mode, timeout and target", () => {
     expect(parseWaitArgs(["--children", "all", "--timeout", "30", "lead"])).toEqual({

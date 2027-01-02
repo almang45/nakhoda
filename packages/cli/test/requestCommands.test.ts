@@ -170,3 +170,58 @@ describe("nakhoda job add --request", () => {
     await expect(runJobCommand(["job", "add", "T", "--request"], call, io, "/repo", "")).rejects.toThrow("--request needs a value");
   });
 });
+
+describe("the record of a goal", () => {
+  it("is set with one --accept per criterion", async () => {
+    const { call, done } = run(["request", "set", "req-1", "--goal", "Ship it", "--accept", "a", "--accept", "b", "--requested-by", "Ana"]);
+    await done;
+    expect(call).toHaveBeenCalledWith("request.set", { id: "req-1", goal: "Ship it", acceptance: ["a", "b"], requestedBy: "Ana", fromWorkspace: "ws-me" });
+    for (const bad of [[], ["--goal"], ["--accept", "--goal"], ["--request", "req-2"], ["text"]]) {
+      await expect(run(["request", "set", "req-1", ...bad]).done, bad.join(" ")).rejects.toThrow(/Usage/);
+    }
+  });
+
+  it("gets a decision from one question and a reason, and passes an answer on to be refused", async () => {
+    const { call, lines, done } = run(["request", "ask", "req-1", "Shall we?", "--reason", "B is slow"], { id: "dec-1" });
+    await done;
+    expect(call).toHaveBeenCalledWith("request.ask", { id: "req-1", question: "Shall we?", reason: "B is slow", fromWorkspace: "ws-me" });
+    expect(lines[0]).toContain("dec-1");
+    for (const bad of [[], ["Shall we?"], ["Shall", "we?", "--reason", "x"]]) await expect(run(["request", "ask", "req-1", ...bad]).done).rejects.toThrow(/Usage/);
+    const answer = run(["request", "answer", "req-1", "dec-1", "approve"]);
+    await answer.done;
+    expect(answer.call).toHaveBeenCalledWith("request.answer", { id: "req-1", fromWorkspace: "ws-me" });
+  });
+
+  it("is shown with what is missing and the decisions, and no text moves the cursor", async () => {
+    const by = { workspaceId: "ws-1", name: "Bi\u001b[2Jma" };
+    const shown = async (record: object) => {
+      const { lines, done } = run(["request", "show", "req-1"], { ...REQ, source: { ...REQ.source, requestedBy: "Ana" }, jobs: [], record });
+      await done;
+      return lines.slice(1);
+    };
+    expect(await shown({})).toEqual(["  requested by: Ana", "  goal: not written", "  missing: never written"]);
+    expect((await shown({ missing: { items: [], updatedAt: 0, by: { name: "L" }, partsChanged: 0 } })).at(-1)).toBe("  missing: nothing (written 1970-01-01 00:00 UTC by L)");
+    const lines = await shown({
+      goal: "one\ntwo\u001b[1A",
+      acceptance: ["a\u202eb"],
+      missing: { items: [{ kind: "finding", severity: "high", text: "x\u001b[1A" }, { kind: "test", text: "y" }], updatedAt: 0, by, partsChanged: 2 },
+      decisions: [
+        { id: "d1", question: "q?\r", reason: "r\u0007", askedBy: by, askedAt: 0 },
+        { id: "d2", question: "q2?", reason: "r2", askedBy: by, askedAt: 0, answer: "refuse", answerReason: "no\nlater", answeredAt: 1, delivery: "nobody" },
+      ],
+    });
+    expect(lines.join("")).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        "  goal: one",
+        "  accept: a b",
+        expect.stringMatching(/^ {2}missing: 2 \(written .*; old: 2 parts changed since\)$/),
+        "    test: y",
+        expect.stringMatching(/^ {2}decision d1 \(open/),
+        "  decision d2 (refused; nobody received the answer): q2?",
+        "    answer's reason: no",
+        "      later",
+      ])
+    );
+  });
+});

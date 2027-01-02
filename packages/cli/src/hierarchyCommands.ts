@@ -40,16 +40,58 @@ export function formatTreeLines(list: Workspace[]): string[] {
   });
 }
 
+const REPORT_USAGE = [
+  'Usage: nakhoda report "<message>" [--missing "<item>"]... [--request ID]',
+  '       nakhoda report "<message>" --missing none',
+  "       nakhoda report \"<message>\" --missing - <<'EOF'     one item per line, no quoting needed",
+  "  an item starts with critical:, high:, medium:, low: (a finding), finding:, test: or other:",
+].join("\n");
+
+async function readAll(input: AsyncIterable<Buffer | string>): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of input) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** What a Lead's report says is missing. Undefined without `--missing`: then every argument is part of the message, as before. */
+async function takeMissing(argv: string[], stdin: AsyncIterable<Buffer | string>): Promise<{ words: string[]; missing: string[]; request?: string } | undefined> {
+  if (!argv.includes("--missing")) return undefined;
+  const words: string[] = [];
+  const given: string[] = [];
+  let request: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== "--missing" && argv[i] !== "--request") {
+      words.push(argv[i]);
+      continue;
+    }
+    const value = argv[i + 1]?.trim();
+    if (!value || value.startsWith("--")) throw new Error(`${argv[i]} needs a value\n${REPORT_USAGE}`);
+    if (argv[i] === "--request") request = value;
+    else given.push(value);
+    i++;
+  }
+  if (given.length > 1 && (given.includes("none") || given.includes("-"))) throw new Error(`--missing none and --missing - stand alone\n${REPORT_USAGE}`);
+  if (given[0] === "none") return { words, missing: [], request };
+  // A list mark is how agents write lists; it is no part of the item.
+  const lines = given[0] === "-" ? (await readAll(stdin)).split("\n") : given;
+  const missing = lines.map((l) => l.trim().replace(/^[-*]\s+/, "")).filter(Boolean);
+  if (missing.length === 0) throw new Error(`No item on stdin; say --missing none when nothing is missing\n${REPORT_USAGE}`);
+  return { words, missing, request };
+}
+
 export async function runReport(
   argv: string[],
   fromWorkspace: string | undefined,
   call: SocketCall,
-  io: CommandIo
+  io: CommandIo,
+  stdin: AsyncIterable<Buffer | string> = process.stdin
 ): Promise<void> {
-  const message = argv.join(" ").trim();
+  const taken = await takeMissing(argv, stdin);
+  const message = (taken?.words ?? argv).join(" ").trim();
   if (!message) throw new Error("Missing <message>");
   if (!fromWorkspace) throw new Error("nakhoda report must run inside a Nakhoda workspace (NAKHODA_WORKSPACE is unset)");
-  const res = (await call("report", { message, fromWorkspace })) as ReportResult;
+  const res = (await call("report", { message, fromWorkspace, ...(taken ? { missing: taken.missing, request: taken.request } : {}) })) as ReportResult;
+  if (res.parentId === null) return io.log(`Kept with ${res.requestId}, where the user reads it; there is no parent to report to`);
   io.log(res.queued ? `Queued for ${res.parentId} (parent is mid-turn or was interrupted)` : `Reported to ${res.parentId}`);
 }
 

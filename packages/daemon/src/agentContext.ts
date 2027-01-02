@@ -58,7 +58,7 @@ function section(tag: string, content: string): string {
 
 const ORCHESTRATE_NOTE =
   "You can orchestrate other agents with the `nakhoda` CLI: list, new, send (add --wait to block for the reply), " +
-  "read, interrupt, kill, notify, adopt, report, wait, crew, job add, job start, job send-back, job approve, job rm, job prune, request new/ls/show/done/cancel/link, ops, search (past transcripts), template list. " +
+  "read, interrupt, kill, notify, adopt, report, wait, crew, job add, job start, job send-back, job approve, job rm, job prune, request new/ls/show/set/ask/done/cancel/link, ops, search (past transcripts), template list. " +
   "If your role hands out crew jobs: follow-up work on one (re-review, fixes) goes to its existing session: `nakhoda job send-back <job-id> <feedback>`, or " +
   "`job add --request <id>` for the same crew member, which becomes that job's next round. Without `--request`, `job add` is only for new work: " +
   "when the crew member already has a job in the open request it is refused; run `nakhoda request new` first for other work.";
