@@ -8,6 +8,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   execFile: (...args: Parameters<typeof execFile>) => execFile(...args),
 }));
 const { TmuxBackend, TmuxDeliveryUnknownError, tmuxQuote } = await import("../src/runtime/tmux.js");
+const { ReceiverClosingError } = await import("../src/runtime/chatRunner.js");
 
 describe("TmuxBackend.run", () => {
   it("passes -u, so tmux keeps tabs and UTF-8 in -F output when the daemon has no UTF-8 locale (launchd)", async () => {
@@ -133,6 +134,18 @@ describe("TmuxBackend.sendText guards", () => {
     await done;
     // Neither an Enter nor backspaces: both would go to the dialog.
     expect(execFile.mock.calls).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
+  it("clears the text and presses no Enter when the receiver begins to close after the paste", async () => {
+    vi.useFakeTimers();
+    execFile.mockClear();
+    const may = vi.fn().mockImplementationOnce(() => undefined).mockImplementation(() => { throw new ReceiverClosingError("w"); });
+    const done = backend().sendText("s1", "one line", true, may);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(done).resolves.toBe("dropped");
+    const cmds = execFile.mock.calls.map((c) => c[1].join(" "));
+    expect([cmds.length, isClear(cmds[1], 8), cmds.some(isEnter)]).toEqual([2, true, false]);
     vi.useRealTimers();
   });
 

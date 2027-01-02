@@ -97,8 +97,8 @@ export interface GoalHost {
  * | Receiver gone and no other Lead, or the goal is closed     | nobody     | a new Lead reads it in `request show`             |
  * | A dialog opened before the paste                           | waiting    | queued, goes out at a later turn end              |
  * | A dialog opened between the paste and its Enter            | unknown    | never typed again, no Enter is pressed            |
- * | The Lead is being closed by the user's decision            | waiting    | queued; sent if that Lead stays open after all,   |
- * |                                                            |            | else as when a receiver is closed                 |
+ * | The Lead is being closed by the user's decision, also when | waiting    | queued; sent if that Lead stays open after all,   |
+ * | that comes before the Enter and the text was cleared       |            | else as when a receiver is closed                 |
  * | Restart while waiting                                      | waiting    | sent at the start, also to a stopped Lead         |
  * | Restart while sending                                      | unknown    | never typed again                                 |
  */

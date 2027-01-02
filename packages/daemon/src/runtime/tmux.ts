@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { ReceiverClosingError } from "./chatRunner.js";
 import { strippedEnvVars, whichBin, wrapCommandEnv } from "./engines.js";
 import { AGENT_EXITED_OPTION, AGENT_PANE_OPTION, AgentPaneError, type NoAgentPane } from "./paneLifecycle.js";
 import { foregroundProgram } from "./paneTitle.js";
@@ -20,7 +21,7 @@ export class TmuxUnsupportedError extends Error {}
 /** The paste was cut off or its Enter failed: the text may or may not have arrived, so it must not be typed again. With any other error nothing was typed. */
 export class TmuxDeliveryUnknownError extends Error {}
 
-/** False: the agent has exited. "dropped": Stop came before the Enter and the text was cleared; "left": it may still be in the input. */
+/** False: the agent has exited. "dropped": Stop, or the closing of the receiver, came before the Enter and the text was cleared; "left": it may still be in the input. */
 export type SendOutcome = boolean | "dropped" | "left";
 
 /** Parses `tmux -V` ("tmux 3.7b", "tmux next-3.6", "tmux 3.2a"); null when it carries no version number. */
@@ -431,16 +432,19 @@ export class TmuxBackend {
     await new Promise((resolve) => setTimeout(resolve, PASTE_SETTLE_MS));
     const interrupted = () => this.interrupts.get(sessionName) !== interruptsBefore;
     if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
-    const assertMaySubmit = (): void => {
+    const refusal = async (): Promise<SendOutcome | undefined> => {
       try {
         assertMayType?.();
+        return undefined;
       } catch (err) {
+        if (err instanceof ReceiverClosingError) return this.dropEnter(sessionName, target, text, "closing");
         logEvent("info", "tmux", "send_enter_dropped", { session: sessionName, reason: "refused" });
         // Not cleared: backspaces would go to the dialog.
         throw new TmuxDeliveryUnknownError(`The text was typed but not submitted, and may still be in the input: ${errorMessage(err)}`, { cause: err });
       }
     };
-    assertMaySubmit();
+    const refused = await refusal();
+    if (refused) return refused;
     // The agent may have exited during the settle; Enter must not reach the shell either.
     const enter = `send-keys -t ${tmuxQuote(target)} Enter`;
     try {
@@ -451,7 +455,8 @@ export class TmuxBackend {
       logEvent("warn", "tmux", "send_enter_retry", { session: sessionName, error: errorMessage(err) });
     }
     if (interrupted()) return this.dropEnter(sessionName, target, text, "interrupted");
-    assertMaySubmit();
+    const refusedAgain = await refusal();
+    if (refusedAgain) return refusedAgain;
     try {
       return await this.guardedSend(sessionName, target, enter);
     } catch (err) {

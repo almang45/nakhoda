@@ -96,6 +96,9 @@ export class ChatBusyError extends Error {
   }
 }
 
+/** The receiver is being closed by the user's decision. */
+export class ReceiverClosingError extends ChatBusyError {}
+
 const MAX_STDERR_CHARS = 64 * 1024;
 const MAX_SUGGESTION_CHARS = 500;
 /** How long the exit of a process that could not be signalled may take to arrive before it counts as a refusal. */

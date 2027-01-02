@@ -713,6 +713,24 @@ describe("a dialog of the receiver", () => {
     }
   });
 
+  it("is not taken for the closing of its Lead, which would clear the text with keys that the dialog gets", async () => {
+    const { lead } = await withDialog();
+    const d = ask(lead);
+    let asked: unknown;
+    vi.mocked(h().tmux.sendText).mockImplementationOnce(async (_session, _text, _enter, assertMayType) => {
+      vi.spyOn(h().settler, "ends").mockReturnValue(true);
+      lead.status = "blocked";
+      try {
+        assertMayType?.();
+      } catch (err) {
+        asked = err;
+      }
+      throw asked;
+    });
+    await answer(d);
+    expect(String(asked)).toMatch(/has opened a dialog/);
+  });
+
   it("gets the answer that is meant for it", async () => {
     const { lead } = await withDialog();
     lead.status = "blocked";
@@ -986,24 +1004,6 @@ describe("a damaged state file", () => {
     ["an answer that is none: open again, and not sent", { record: { ...good, decisions: [{ ...done, answer: SECRET, delivery: "waiting" }] } }, { record: { ...good, decisions: [{ ...open, id: "d2" }] } }, [
       "decisions[].answer", "decisions[].answerReason", "decisions[].answeredAt", "decisions[].delivery",
     ]],
-    ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
-    ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],
-  ];
-
-  it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {
-    h().stop();
-    await h().store.flush();
-    const file = path.join(rt.dir, "state.json");
-    const onDisk = await saved();
-    const { record: _r, source: _s, ...rest } = onDisk.requests[0];
-    onDisk.requests[0] = { ...rest, record: good, source, ...bad } as WorkRequest;
-    await fs.writeFile(file, JSON.stringify(onDisk));
-    const log = vi.mocked(process.stderr.write);
-    log.mockClear();
-    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
-    await next.init();
-    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
-
     ...(["sent", "sending", "unknown", undefined, "waiting", "nobody"] as const).flatMap((delivery) =>
       [{ answer: SECRET }, { answerReason: { a: SECRET } }].map((bad): (typeof cases)[number] => [
         `${Object.keys(bad)[0]} of an answer that is ${delivery}: open again`,
@@ -1013,10 +1013,10 @@ describe("a damaged state file", () => {
       ])
     ),
     ["the mark of an earlier answer", { record: { ...good, decisions: [{ ...open, earlierAnswer: SECRET }] } }, { record: { ...good, decisions: [{ ...open, earlierAnswer: true }] } }, ["decisions[].earlierAnswer"]],
-    const loaded = state().requests.find((r) => r.id === goal.id)!;
-    const expected = { record: good, source, ...Object.fromEntries(Object.keys(bad).map((k) => [k, undefined])), ...left };
-    expect({ record: loaded.record, source: loaded.source }).toEqual(expected);
-    const lines = log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("damaged_fields_dropped"));
+    ["a source of no kind", { source: { kind: SECRET, ref: "x" } }, {}, ["request.source"]],
+    ["fields of a source", { source: { ...source, url: `javascript:${SECRET}`, title: 1, requestedBy: [SECRET] } }, { source: { kind: "jira", ref: "PROJ-1" } }, ["source.url", "source.title", "source.requestedBy"]],
+  ];
+
   it("asks again after an answer that the Lead may have, and says so to both, also after another start", async () => {
     const lead = await openLead();
     const [sent, waiting] = [ask(lead, "A?"), ask(lead, "B?")];
@@ -1039,6 +1039,24 @@ describe("a damaged state file", () => {
     expect(now(sent.id)).toMatchObject({ answer: "refuse", earlierAnswer: true });
   });
 
+  it.each(cases)("costs only what is damaged: %s", async (_what, bad, left, fields) => {
+    h().stop();
+    await h().store.flush();
+    const file = path.join(rt.dir, "state.json");
+    const onDisk = await saved();
+    const { record: _r, source: _s, ...rest } = onDisk.requests[0];
+    onDisk.requests[0] = { ...rest, record: good, source, ...bad } as WorkRequest;
+    await fs.writeFile(file, JSON.stringify(onDisk));
+    const log = vi.mocked(process.stderr.write);
+    log.mockClear();
+    const next = new NakhodaHarness({ dataDir: rt.dir, serverUrl: "http://127.0.0.1:0" });
+    await next.init();
+    (rt as { harness: InstanceType<typeof NakhodaHarness> }).harness = next;
+
+    const loaded = state().requests.find((r) => r.id === goal.id)!;
+    const expected = { record: good, source, ...Object.fromEntries(Object.keys(bad).map((k) => [k, undefined])), ...left };
+    expect({ record: loaded.record, source: loaded.source }).toEqual(expected);
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((l) => l.includes("damaged_fields_dropped"));
     expect(lines).toHaveLength(1);
     expect((JSON.parse(lines[0]) as { fields: string[] }).fields.sort()).toEqual([...fields].sort());
     expect(log.mock.calls.map(([line]) => String(line)).join("")).not.toContain(SECRET);

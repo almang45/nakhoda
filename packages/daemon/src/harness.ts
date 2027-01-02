@@ -77,7 +77,7 @@ import { DataStore } from "./store.js";
 import { MAX_CLOSED_WORKSPACES, SessionOpenError, SessionUncheckedError, canReopen, closedFields } from "./closedWorkspaces.js";
 import { MAX_TMUX_TEXT_BYTES, TmuxBackend, TmuxDeliveryUnknownError, tmuxBytes, type ExitMark, type SendOutcome, type TmuxSessionInfo } from "./runtime/tmux.js";
 import { AgentExitedError, AgentPaneError, PaneMarkers, PaneRefusedError, paneCommand } from "./runtime/paneLifecycle.js";
-import { ChatBusyError, ChatRunner, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
+import { ChatBusyError, ChatRunner, ReceiverClosingError, chatImagesRefusal, type ChatTurnUsage, type PermissionReply } from "./runtime/chatRunner.js";
 import { applyPaneTitles, foregroundProgram, endsWithUserShell, isInteractiveShell } from "./runtime/paneTitle.js";
 import { permissionReply } from "./agentStatus/chatApprovals.js";
 import {
@@ -2647,10 +2647,11 @@ export class NakhodaHarness {
     const withAnswer = opts?.notes?.some((n) => n.decisionId) === true;
     // For a terminal again right before the text: no await separates this one only from the turn of a chat.
     const assertMayType = (answersDialog: boolean): void => {
-      if (withAnswer && this.settler.ends(ws.id)) throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} is being closed and the message was not sent`);
+      // First: with a dialog open, the text of one that is closing must not be cleared either.
       if (ws.backend === "tmux" && ws.status === "blocked" && !answersDialog) {
         throw new ChatBusyError(ws.id, `${workspaceLabel(ws)} has opened a dialog and the message was not sent; answer the dialog first, then send it again`);
       }
+      if (withAnswer && this.settler.ends(ws.id)) throw new ReceiverClosingError(ws.id, `${workspaceLabel(ws)} is being closed and the message was not sent`);
     };
     // Read from the marker, not ws.agentExited: the poll that sets the flag can be seconds behind.
     if (ws.backend === "tmux" && adapterFor(ws.engine).agent && this.paneMarkers.read(ws.id)) {
@@ -5856,11 +5857,11 @@ export class NakhodaHarness {
       run.attach(workspace.id);
       // The turn would keep it open; its next run finds another workspace.
       this.settler.assertMayStart(workspace);
-      await this.sendMessage(workspace.id, text, { onTurnEnd: (outcome) => run.finish(outcome) });
       // Any message to an open dialog answers it, and nobody meant this one to.
       if (workspace.backend === "tmux" && workspace.status === "blocked") {
         throw new ChatBusyError(workspace.id, `${workspaceLabel(workspace)} has an open dialog and the scheduled prompt was not sent; answer the dialog, then run the schedule again`);
       }
+      await this.sendMessage(workspace.id, text, { onTurnEnd: (outcome) => run.finish(outcome) });
       run.dispatched();
     } catch (err) {
       run.finish({ status: "error", text: errorMessage(err) });
