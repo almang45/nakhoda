@@ -175,6 +175,8 @@ Map build for the brief (`Harness.mapBuild`): the child `nakhoda map build` runs
 
 In the web UI the sidebar lies over the page below 60rem (`--breakpoint-beside` in `packages/web/src/index.css`, the same value as `WIDE` in `App.tsx`). While open it is an entry of `useEscape` and the page is `inert`; go to pages with `setNav` and to workspaces with `pickFocus`/`showWorkspace`, which close it.
 
+The page of a goal (`packages/web/src/components/GoalPage.tsx`) has the only address in the web UI: `#/requests/<id>`, in `route.ts`, after the `#` so that the daemon, the PWA and the desktop app need no route for it. `App.tsx` keeps what an entry without an address shows in `history.state.nav`; every change of page goes through `setNavOnly`/`setNav`, which leave the address, and a link to a goal is a plain `<a href={goalHref(id)}>`. The page reads `GET /api/requests/:id/goal` again when its cards in the Requests view change, so whatever it shows must move `goal.updatedAt` (`requestGoal`). What it decides on stands once, under "Needs you"; the rows below get it as `decidedAbove`. State that must survive an update is in `useKept`.
+
 ## Configuration & Privacy Rules
 
 - **Keep the repository company-agnostic**: never commit real internal company names, personal usernames, private repo URLs, ticket keys, tokens, or credentials in code, tests, or docs. Use generic placeholders (`acme`, `example.com`, `PROJ-123`).
