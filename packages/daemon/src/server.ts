@@ -8,6 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { MAX_CHAT_IMAGE_BYTES, TERMINAL_LAUNCHES, parsePullRequestUrl, type NotificationToast, type TerminalLaunch } from "@nakhoda/shared";
 import { GitHubError, fetchPullRequest } from "./github/pullRequest.js";
+import { AlreadyAnsweredError } from "./goals.js";
 import { SettleChangedError } from "./requestSettle.js";
 import { type DiscardRound, JobOpenError, NakhodaHarness, OrchestratorPinnedError, OrchestratorReplaceError, parseOlderThan } from "./harness.js";
 import { attachTmuxControl, type TerminalBridgeHandle } from "./runtime/tmuxControl.js";
@@ -1026,6 +1027,10 @@ export async function startServer(options: {
         sendJson(res, 409, { error: err.message, code: "session_unchecked" });
         return;
       }
+      if (err instanceof AlreadyAnsweredError) {
+        sendJson(res, 409, { error: err.message, code: "already_answered" });
+        return;
+      }
       if (err instanceof SettleChangedError) {
         sendJson(res, 409, { error: err.message, code: "settle_changed" });
         return;
@@ -1375,7 +1380,7 @@ async function handleSocketCommand(
     case "report": {
       const from = optionalString(args.fromWorkspace);
       if (!from) throw new ValidationError("report must run inside a Nakhoda workspace (NAKHODA_WORKSPACE is unset)");
-      return harness.hierarchy.report(from, typeof args.message === "string" ? args.message : "");
+      return harness.report(from, typeof args.message === "string" ? args.message : "", { missing: args.missing, request: optionalString(args.request) });
     }
     case "wait": {
       const target = optionalString(args.target) ?? optionalString(args.fromWorkspace);

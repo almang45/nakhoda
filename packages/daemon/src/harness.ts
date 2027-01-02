@@ -32,6 +32,7 @@ import {
   type ChatPermissionMode,
   type NotificationToast,
   type OpsSnapshot,
+  type ReportResult,
   type RequestsView,
   type RuntimeBackend,
   type ScheduleNotifyOn,
@@ -90,7 +91,8 @@ import {
   isClaudeEngine,
   sessionEnv,
 } from "./runtime/engines.js";
-import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, sliceCodePoints, type ChildRole, type NoteCard } from "./hierarchy.js";
+import { AgentHierarchy, HierarchyError, MAX_REPORT_CHARS, ParentGoneError, acceptsNotes, ancestorIds, closingTree, hierarchyPromptNote, messageCommand, parentPointer, passedOn, reportText, sliceCodePoints, tmuxCannotTakeNotes, type ChildRole, type NoteCard } from "./hierarchy.js";
+import { GoalService } from "./goals.js";
 import { OpsManager } from "./ops/index.js";
 import { ENGINE_ADAPTERS, type LaunchPart, adapterFor, type EngineFamily } from "./engines/index.js";
 import { OverCapError, crewEngines, firstUnderCap, pickCrewEngine } from "./crewEngine.js";
@@ -476,6 +478,7 @@ export class NakhodaHarness {
   readonly spaces: SpaceService;
   readonly requests: RequestService;
   readonly settler: RequestSettler;
+  readonly goals: GoalService;
   private scheduler: PromptScheduler;
   readonly delivery: ScheduleDelivery;
   private readonly scheduleRuns: ScheduleRunTracker;
@@ -619,8 +622,14 @@ export class NakhodaHarness {
         return request !== undefined && !isOpenRequest(request) && !this.isRunning(ws);
       },
       deliver: async (parentId, text, fromName, notes) => {
-        await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
+        await this.goals.deliver(notes, async () => {
+          const parent = this.findWorkspace(parentId);
+          // Its turn may have begun while the state was saved.
+          if (parent && tmuxCannotTakeNotes(parent)) throw new ChatBusyError(parentId);
+          await this.sendMessage(parentId, text, { fromWorkspace: fromName, notes });
+        });
       },
+      dropped: (decisionIds) => this.goals.dropped(decisionIds),
       agentGone: (ws) => this.agentGone(ws),
       heirOf: async (gone) => {
         const to = await this.resultReceiver(this.parentOf(gone));
@@ -663,6 +672,16 @@ export class NakhodaHarness {
       callingAgent: (ref) => this.callingAgent(ref),
       isSettling: (requestId) => this.settler.isSettling(requestId),
       assertMayStart: (ws) => this.settler.assertMayStart(ws),
+    });
+    this.goals = new GoalService(this.requests, {
+      state: () => this.store.getState(),
+      view: () => this.requestsView(),
+      flush: () => this.store.flush(),
+      saveNow: () => this.store.saveNow(),
+      callingAgent: (ref) => this.callingAgent(ref),
+      takesMessages: async (ws) =>
+        acceptsNotes(ws) && !agentEnded(ws) && !this.hierarchy.isRemoving(ws.id) && !(this.hierarchy.sessionLost(ws) && (await this.agentGone(ws))),
+      tell: (to, text, fromName, card, fromUser) => this.hierarchy.tell(to, text, fromName, card, fromUser),
     });
     this.settler = new RequestSettler(this.requests, {
       jobs: () => this.store.getState().jobs,
@@ -725,6 +744,21 @@ export class NakhodaHarness {
       const { first, receiver } = await this.resultReceivers(ws, job);
       if ([first, receiver].some((parent) => parent && lostItsJob(parent))) continue;
       this.reportFailure(ws, job);
+    }
+    // Not awaited: `listening` resolves only after this.
+    void (this.listening ?? Promise.resolve()).then(() => this.goals.resume());
+  }
+
+  /** `nakhoda report`: a Lead's is kept with its goal first, so it is there also when it waits or gets lost on the way. */
+  async report(from: string, message: string, opts: { missing?: unknown; request?: string } = {}): Promise<ReportResult> {
+    const ws = this.findWorkspace(from);
+    const kept = ws && this.goals.keepReport(ws, reportText(message), opts.missing ?? undefined, opts.request);
+    if (!kept) return this.hierarchy.report(from, message);
+    if (!ws.parentId) return { parentId: null, queued: false, requestId: kept.id };
+    try {
+      return { ...(await this.hierarchy.report(from, message)), requestId: kept.id };
+    } catch (err) {
+      throw new ValidationError(`The report is stored with ${kept.id}, where the user reads it, so do not repeat it. It did not reach a parent: ${errorMessage(err)}`, { cause: err });
     }
   }
 
@@ -3942,6 +3976,7 @@ export class NakhodaHarness {
     for (const r of requests) {
       if (r.orchestratorWorkspaceId === old.id) r.orchestratorWorkspaceId = ws.id;
       if (r.lead?.workspaceId === old.id) r.lead.workspaceId = ws.id;
+      for (const { askedBy } of r.record?.decisions ?? []) if (askedBy.workspaceId === old.id) askedBy.workspaceId = ws.id;
     }
     for (const above of this.startingUnder) if (above.parent?.id === old.id) above.parent = ws;
     for (const c of closed) if (c.parentId === old.id) c.parentId = ws.id;

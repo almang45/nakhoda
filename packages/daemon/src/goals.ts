@@ -1,0 +1,294 @@
+import crypto from "node:crypto";
+import {
+  MISSING_KINDS,
+  SEVERITIES,
+  type ChildNote,
+  type CrewJob,
+  type GoalDecision,
+  type GoalHistoryEntry,
+  type GoalPage,
+  type GoalRecord,
+  type MissingItem,
+  type RequestsView,
+  type WorkRequest,
+  type Workspace,
+} from "@nakhoda/shared";
+import { openDecisions, syncDecisionStatus, trimHistory } from "./goalRecord.js";
+import type { NoteCard } from "./hierarchy.js";
+import { NotFoundError } from "./knowledgeRoutes.js";
+import { errorMessage, logEvent } from "./log.js";
+import { capText, goalLeads, groupGoals, groupJobs, leadOf, parseLine, parsePerson, parseSource, type GoalState, type RequestService } from "./requests.js";
+import { ValidationError } from "./runtime/engines.js";
+import { AgentExitedError } from "./runtime/paneLifecycle.js";
+import { TmuxDeliveryUnknownError } from "./runtime/tmux.js";
+
+const MAX_GOAL_CHARS = 4000;
+const MAX_ITEM_CHARS = 500;
+const MAX_ACCEPTANCE = 30;
+const MAX_MISSING = 50;
+const MAX_OPEN_DECISIONS = 20;
+// With the question and reason of a decision it still fits into one message to a terminal.
+const MAX_ANSWER_REASON_CHARS = 2000;
+// Control characters but for a line break and a tab, and bidi overrides.
+const UNSAFE_TEXT = /[^\P{Cc}\n\t]|\p{Bidi_Control}/u;
+const MISSING_LINE = /^([a-z]+)\s*:\s*(.*)$/i;
+
+/** Maps to 409: answered in another tab, say. */
+export class AlreadyAnsweredError extends ValidationError {}
+
+function parseText(value: unknown, field: string, max: number): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) throw new ValidationError(`${field} is required`);
+  if (text.length > max) throw new ValidationError(`${field} exceeds ${max} characters`);
+  if (UNSAFE_TEXT.test(text)) throw new ValidationError(`${field} must not contain control characters`);
+  return text;
+}
+
+function parseLines(value: unknown, field: string, max: number): string[] {
+  if (!Array.isArray(value)) throw new ValidationError(`${field} must be a list`);
+  if (value.length > max) throw new ValidationError(`${field} takes at most ${max} items`);
+  return value.map((v) => parseLine(v, field, MAX_ITEM_CHARS));
+}
+
+/** Items as an agent writes them, "high: …", "finding: …", "test: …" or "other: …". An empty list: nothing is missing. */
+export function parseMissing(value: unknown): MissingItem[] {
+  return parseLines(value, "missing", MAX_MISSING).map((line) => {
+    const [, prefix = "", text = ""] = MISSING_LINE.exec(line) ?? [];
+    const word = prefix.toLowerCase();
+    const severity = SEVERITIES.find((s) => s === word);
+    const kind = severity ? "finding" : MISSING_KINDS.find((k) => k === word);
+    if (!kind || !text) {
+      throw new ValidationError(`missing: each item starts with one of ${[...SEVERITIES, ...MISSING_KINDS].map((w) => `"${w}:"`).join(", ")}, not "${line.slice(0, 40)}". Nothing was stored or sent.`);
+    }
+    return { kind, ...(severity ? { severity } : {}), text };
+  });
+}
+
+export interface GoalHost {
+  state(): GoalState;
+  view(): RequestsView;
+  /** Resolves once the state is on disk. */
+  flush(): Promise<void>;
+  /** The same in the background, tried again when it fails. */
+  saveNow(): void;
+  callingAgent(ref: string | undefined): Workspace | undefined;
+  /** An agent runs there that takes messages, now or when its turn has ended. */
+  takesMessages(ws: Workspace): Promise<boolean>;
+  tell(to: string, text: string, fromName: string, card: NoteCard, fromUser: true): Promise<boolean>;
+}
+
+/**
+ * What is written about a goal: its aim, what is missing, the reports of its Lead and the decisions it asks the user for.
+ *
+ * An answer is stored first and then goes to the Lead as a note of `AgentHierarchy`, by its rules. `delivery` follows
+ * it: each step is on disk before the text is typed, so that no restart types it twice.
+ */
+export class GoalService {
+  /** Answers given to the hierarchy since the start: it holds them until they are typed or dropped. */
+  private readonly handedOver = new Set<string>();
+
+  constructor(
+    private readonly requests: RequestService,
+    private readonly host: GoalHost
+  ) {}
+
+  set(id: string, args: Record<string, unknown>, fromWorkspace: string | undefined): WorkRequest {
+    const main = this.writable(id, fromWorkspace);
+    const given = (key: string): boolean => args[key] !== undefined && args[key] !== null;
+    if (!["goal", "acceptance", "source", "sourceUrl", "requestedBy"].some(given)) throw new ValidationError("nothing to set: give a goal, acceptance criteria, a source or who asked");
+    const goal = given("goal") ? parseText(args.goal, "goal", MAX_GOAL_CHARS) : undefined;
+    const acceptance = given("acceptance") ? parseLines(args.acceptance, "acceptance", MAX_ACCEPTANCE) : undefined;
+    const { source } = main;
+    const person = given("requestedBy") ? parsePerson(args.requestedBy) : source?.requestedBy;
+    const from = given("source") || !source || given("sourceUrl") ? parseSource(args) : source;
+    if (from) main.source = { ...from, ...(person ? { requestedBy: person } : {}) };
+    const record = recordOf(main);
+    if (goal) record.goal = goal;
+    if (acceptance) record.acceptance = acceptance;
+    return this.requests.noteChange(main);
+  }
+
+  /** Keeps the report of a Lead with its goal, before it is sent. Undefined for an agent that leads none. */
+  keepReport(ws: Workspace, text: string, missing: unknown, requestId: string | undefined): WorkRequest | undefined {
+    const main = requestId ? this.writable(requestId, ws.id) : this.requests.ledBy(ws);
+    if (!main) {
+      if (missing === undefined) return undefined;
+      throw new ValidationError("Only a Lead writes what is missing, and only for the goal it leads. Nothing was stored or sent; report without --missing");
+    }
+    const items = missing === undefined ? undefined : parseMissing(missing);
+    const record = recordOf(main);
+    const [at, by] = [Date.now(), leadOf(ws, this.host.state().crew)];
+    if (items) record.missing = { items, updatedAt: at, by };
+    record.reports = [...(record.reports ?? []), { at, by, text: capText(text) }];
+    trimHistory(record);
+    return this.requests.noteChange(main);
+  }
+
+  ask(id: string, question: unknown, reason: unknown, fromWorkspace: string | undefined): GoalDecision {
+    const main = this.writable(id, fromWorkspace);
+    const agent = this.host.callingAgent(fromWorkspace);
+    if (!agent) throw new ValidationError("Only an agent asks for a decision, from its own workspace: the user is the one who answers");
+    const decision: GoalDecision = {
+      id: `dec-${crypto.randomBytes(4).toString("hex")}`,
+      question: parseLine(question, "question", MAX_ITEM_CHARS),
+      reason: parseLine(reason, "reason", MAX_ITEM_CHARS),
+      askedBy: leadOf(agent, this.host.state().crew),
+      askedAt: Date.now(),
+    };
+    if (openDecisions(main).length >= MAX_OPEN_DECISIONS) throw new ValidationError(`${id} already has ${MAX_OPEN_DECISIONS} open decisions; wait for an answer`);
+    const record = recordOf(main);
+    record.decisions = [...(record.decisions ?? []), decision];
+    trimHistory(record);
+    syncDecisionStatus(main);
+    this.requests.noteChange(main);
+    logEvent("info", "goals", "decision_asked", { requestId: id, decisionId: decision.id, workspaceId: agent.id });
+    return decision;
+  }
+
+  /** The user's answer. It decides this question and nothing else. */
+  async answer(id: string, decisionId: string, args: Record<string, unknown>): Promise<GoalDecision> {
+    const main = this.requests.requireGoal(id);
+    const decision = main.record?.decisions?.find((d) => d.id === decisionId);
+    if (!decision) throw new NotFoundError(`Decision not found: ${decisionId}`);
+    const { answer } = args;
+    if (answer !== "approve" && answer !== "refuse") throw new ValidationError("answer must be approve or refuse");
+    const reason = args.reason === undefined || args.reason === null || args.reason === "" ? undefined : parseText(args.reason, "reason", MAX_ANSWER_REASON_CHARS);
+    if (decision.answer) throw new AlreadyAnsweredError(`This question has an answer already: ${decision.answer}`);
+    Object.assign(decision, { answer, ...(reason ? { answerReason: reason } : {}), answeredAt: Date.now(), delivery: "waiting" });
+    syncDecisionStatus(main);
+    this.requests.noteChange(main);
+    logEvent("info", "goals", "decision_answered", { requestId: id, decisionId, answer });
+    try {
+      await this.host.flush();
+    } catch (err) {
+      // The user is told that it failed, so the question has to be open again.
+      for (const key of ["answer", "answerReason", "answeredAt", "delivery"] as const) delete decision[key];
+      syncDecisionStatus(main);
+      this.requests.noteChange(main);
+      throw err;
+    }
+    await this.handOver(main, decision);
+    return decision;
+  }
+
+  /** At the start: what an earlier daemon stored and did not type. */
+  async resume(): Promise<void> {
+    for (const { main, decision } of this.decisions()) await this.handOver(main, decision);
+  }
+
+  /** Types `notes`, and keeps track of the answers among them. */
+  async deliver(notes: readonly ChildNote[], type: () => Promise<void>): Promise<void> {
+    const ids = notes.flatMap((n) => n.decisionId ?? []);
+    const answers = ids.length > 0 ? this.decisions().filter(({ decision }) => ids.includes(decision.id)) : [];
+    if (answers.length === 0) return type();
+    this.mark(answers, "sending");
+    try {
+      await this.host.flush();
+      await type();
+    } catch (err) {
+      if (err instanceof TmuxDeliveryUnknownError) this.mark(answers, "unknown");
+      else this.mark(answers, err instanceof AgentExitedError ? "nobody" : "waiting");
+      throw err;
+    }
+    this.mark(answers, "sent");
+    this.host.saveNow();
+  }
+
+  /** The hierarchy let go of these without typing them. */
+  dropped(decisionIds: readonly string[]): void {
+    this.mark(this.decisions().filter(({ decision }) => decision.delivery === "waiting" && decisionIds.includes(decision.id)), "nobody");
+  }
+
+  page(id: string): GoalPage {
+    const groups = groupJobs(this.host.state());
+    const mainId = groups.get(id)?.request.parentRequestId ?? id;
+    const goal = groupGoals(groups).find((g) => g.main.request.id === mainId);
+    if (!goal) throw new NotFoundError(`Request not found: ${id}`);
+    const cards = new Map(this.host.view().cards.map((c) => [c.id, c]));
+    const all = [goal.main, ...goal.parts];
+    const record = this.requests.recordOf(goal);
+    return {
+      requests: all.flatMap(({ request, jobs }) => {
+        const card = cards.get(request.id);
+        return card ? [{ card, ...(request.summary ? { summary: request.summary } : {}), jobs: jobs.toReversed() }] : [];
+      }),
+      ...(record ? { record } : {}),
+      // Reversed first, so that of two at the same time the later one is on top as well.
+      history: [...all.flatMap(({ request, jobs }) => jobs.flatMap((j) => roundEntries(request.id, j))), ...recordEntries(goal.main.request.record ?? {})].toReversed().sort((a, b) => b.at - a.at),
+    };
+  }
+
+  private writable(id: string, fromWorkspace: string | undefined): WorkRequest {
+    const main = this.requests.requireGoal(id);
+    this.requests.assertMayChangeGoal(main, fromWorkspace);
+    return main;
+  }
+
+  private decisions(): Array<{ main: WorkRequest; decision: GoalDecision }> {
+    return this.host.state().requests.flatMap((main) => (main.record?.decisions ?? []).map((decision) => ({ main, decision })));
+  }
+
+  private mark(answers: ReadonlyArray<{ main: WorkRequest; decision: GoalDecision }>, delivery: NonNullable<GoalDecision["delivery"]>): void {
+    for (const { main, decision } of answers) {
+      decision.delivery = delivery;
+      // Also tells the web UI, which reads the goal again when its time changes.
+      this.requests.noteChange(main);
+    }
+  }
+
+  private async handOver(main: WorkRequest, decision: GoalDecision): Promise<void> {
+    if (decision.delivery !== "waiting" || this.handedOver.has(decision.id)) return;
+    this.handedOver.add(decision.id);
+    try {
+      const to = await this.receiver(main, decision);
+      if (!to) return this.dropped([decision.id]);
+      // While it is queued there, it keeps waiting.
+      await this.host.tell(to.id, answerText(main, decision), "user", { kind: "report", decision: true, decisionId: decision.id, head: 0 }, true);
+    } catch (err) {
+      logEvent("warn", "goals", "answer_not_delivered", { requestId: main.id, decisionId: decision.id, error: errorMessage(err) });
+      this.dropped([decision.id]);
+    }
+  }
+
+  /** Who asked, while it still leads the goal; else another Lead of it. */
+  private async receiver(main: WorkRequest, { askedBy }: GoalDecision): Promise<Workspace | undefined> {
+    const state = this.host.state();
+    const orchestrator = state.workspaces.filter((w) => w.id === state.settings.orchestrator?.workspaceId && w.id === askedBy.workspaceId);
+    const rank = (w: Workspace): number => [askedBy.workspaceId, main.lead?.workspaceId].indexOf(w.id);
+    const order = (w: Workspace): number => (rank(w) < 0 ? 2 : rank(w));
+    const candidates = [...orchestrator, ...goalLeads(state)(main)].sort((a, b) => order(a) - order(b));
+    for (const ws of candidates) if (await this.host.takesMessages(ws)) return ws;
+    return undefined;
+  }
+}
+
+const recordOf = (main: WorkRequest): GoalRecord => (main.record ??= {});
+
+function answerText({ id, title }: WorkRequest, { question, answer, answerReason }: GoalDecision): string {
+  return [
+    `Decision on ${title} (${id}): ${answer === "approve" ? "yes, approved" : "no, refused"}`,
+    `Question: ${question}`,
+    ...(answerReason ? [`Reason: ${answerReason}`] : []),
+    "This answers only that question. It approves no job, closes no request and merges nothing by itself.",
+  ].join("\n");
+}
+
+function roundEntries(requestId: string, job: CrewJob): GoalHistoryEntry[] {
+  return (job.rounds ?? []).map((r) => ({
+    at: r.endedAt ?? r.startedAt,
+    kind: r.kind === "review" || r.kind === "re-review" ? "review" : "round",
+    requestId,
+    jobId: job.id,
+    round: r.round,
+  }));
+}
+
+function recordEntries({ reports = [], decisions = [] }: GoalRecord): GoalHistoryEntry[] {
+  return [
+    ...reports.map((r) => ({ kind: "report" as const, ...r })),
+    ...decisions.flatMap(({ id: decisionId, askedAt, answeredAt }): GoalHistoryEntry[] => [
+      { kind: "decision", decisionId, event: "asked", at: askedAt },
+      ...(answeredAt === undefined ? [] : [{ kind: "decision" as const, decisionId, event: "answered" as const, at: answeredAt }]),
+    ]),
+  ];
+}
